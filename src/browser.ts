@@ -1,0 +1,149 @@
+import { chromium, type Browser, type BrowserContext } from "playwright";
+import { execSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import type { BrowserConfig, ViewportConfig } from "./types.js";
+
+export function resolveExecutablePath(cfg: BrowserConfig): string | undefined {
+  const fromEnv = process.env.SCREENPLAY_CHROMIUM_PATH;
+  const p = cfg.executablePath ?? fromEnv;
+  if (p) {
+    if (!existsSync(p)) throw new Error(`Chromium executable not found at ${p}`);
+    return p;
+  }
+  return undefined;
+}
+
+/** Make sure the Playwright-managed Chromium exists, downloading it if needed. */
+export function ensureChromium(cfg: BrowserConfig, log: (s: string) => void = () => {}) {
+  if (resolveExecutablePath(cfg)) return;
+  const managed = chromium.executablePath();
+  if (managed && existsSync(managed)) return;
+  log("Chromium not found, downloading via Playwright (one time)...");
+  const res = spawnSync(process.execPath, [playwrightCli(), "install", "chromium"], {
+    stdio: "inherit",
+  });
+  if (res.status !== 0) throw new Error("Failed to install Chromium. Run `npx playwright install chromium` manually or set browser.executablePath.");
+}
+
+// `require` shim for ESM
+import { createRequire } from "node:module";
+import { dirname as dirOf, join as joinPath, resolve as resolvePath } from "node:path";
+const require = createRequire(import.meta.url);
+
+/** Playwright's own CLI. Its package exports do not include "./cli", so find it next to package.json. */
+export function playwrightCli(): string {
+  return joinPath(dirOf(require.resolve("playwright/package.json")), "cli.js");
+}
+
+/** Keeps target=_blank links and window.open in the recorded tab. */
+export const SAME_TAB_SCRIPT = `document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
+    if (a) a.target = '_self';
+  }, true); window.open = (u) => { if (u) location.href = String(u); return window; };`;
+
+/**
+ * Scenario files are compiled by tsx, whose esbuild settings wrap every named function in
+ * a `__name()` call. A function passed to `page.evaluate` is serialized without that
+ * helper, so the page needs its own copy or the call throws `__name is not defined`.
+ */
+export const NAME_HELPER_SCRIPT = `globalThis.__name ??= (fn) => fn;`;
+
+export interface LaunchedBrowser {
+  browser?: Browser;
+  context: BrowserContext;
+  close: () => Promise<void>;
+}
+
+/**
+ * The storage state file, resolved from the folder screenplay was run in. A missing file stops
+ * the run: going on without it would rehearse or record the app logged out.
+ */
+export function resolveStorageState(cfg: BrowserConfig): string | undefined {
+  const state = cfg.storageState;
+  if (!state) return undefined;
+  // Playwright also takes the state itself as an object; only a path needs resolving.
+  if (typeof state !== "string") return state;
+  const file = resolvePath(state);
+  if (!existsSync(file)) throw new Error(`Storage state file not found at ${file}. Save a login with \`screenplay login --url <app> -o ${state}\`, or point browser.storageState at an existing file.`);
+  return file;
+}
+
+export async function launchBrowser(cfg: BrowserConfig, viewport: ViewportConfig, log?: (s: string) => void): Promise<LaunchedBrowser> {
+  ensureChromium(cfg, log);
+  const executablePath = resolveExecutablePath(cfg);
+  const storageState = resolveStorageState(cfg);
+  // No --disable-features here: Chromium keeps only the last one, so it would replace
+  // Playwright's own list (which already includes Translate) instead of adding to it.
+  const args = [
+    "--disable-blink-features=AutomationControlled",
+    "--hide-scrollbars",
+    "--disable-smooth-scrolling",
+    "--font-render-hinting=none",
+    "--autoplay-policy=no-user-gesture-required",
+    ...(cfg.args ?? []),
+  ];
+  const contextOptions = {
+    viewport: { width: viewport.width, height: viewport.height },
+    deviceScaleFactor: viewport.deviceScaleFactor,
+    locale: cfg.locale,
+    timezoneId: cfg.timezoneId,
+    colorScheme: cfg.colorScheme,
+    ignoreHTTPSErrors: true,
+  };
+
+  const sameTab = SAME_TAB_SCRIPT;
+
+  if (cfg.userDataDir) {
+    const context = await chromium.launchPersistentContext(cfg.userDataDir, {
+      headless: cfg.headless,
+      executablePath,
+      args,
+      ...contextOptions,
+    });
+    // A persistent context takes no storageState option, so the file is loaded after launch.
+    // Playwright replaces the profile's cookies, and the storage of each origin in the file.
+    if (storageState) await context.setStorageState(storageState);
+    context.setDefaultTimeout(cfg.timeout);
+    await context.addInitScript(NAME_HELPER_SCRIPT);
+    if (cfg.sameTabLinks) await context.addInitScript(sameTab);
+    return { context, close: () => context.close() };
+  }
+
+  const browser = await chromium.launch({ headless: cfg.headless, executablePath, args });
+  const context = await browser.newContext({
+    ...contextOptions,
+    storageState,
+  });
+  context.setDefaultTimeout(cfg.timeout);
+  await context.addInitScript(NAME_HELPER_SCRIPT);
+  if (cfg.sameTabLinks) await context.addInitScript(sameTab);
+  return {
+    browser,
+    context,
+    close: async () => {
+      await context.close().catch(() => {});
+      await browser.close().catch(() => {});
+    },
+  };
+}
+
+/**
+ * Connect to a browser started by `screenplay session start`, instead of launching one. The
+ * returned handle never closes the browser: the daemon owns its lifetime.
+ */
+export async function connectToSession(port: number, cfg: BrowserConfig): Promise<LaunchedBrowser> {
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+  const context = browser.contexts()[0];
+  if (!context) throw new Error(`Session on port ${port} has no browser context.`);
+  context.setDefaultTimeout(cfg.timeout);
+  return { browser, context, close: async () => { await browser.close().catch(() => {}); } };
+}
+
+export function chromiumInfo(cfg: BrowserConfig): { path: string; version?: string } {
+  const path = resolveExecutablePath(cfg) ?? chromium.executablePath();
+  let version: string | undefined;
+  try {
+    version = execSync(`"${path}" --version`, { encoding: "utf8", timeout: 5000 }).trim();
+  } catch {}
+  return { path, version };
+}
