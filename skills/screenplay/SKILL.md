@@ -19,17 +19,17 @@ The workflow has five stages, in this order:
 
 Do this once per project, before the first recording. Each step is safe to repeat.
 
-1. **Check whether it is already installed.** If `package.json` (in the project or a `videos/` folder) lists `screenplay`, skip to step 4.
+1. **Check whether it is already installed.** If `package.json` (in the project or a `videos/` folder) lists `screenplay-video`, skip to step 4.
 2. **Check Node.** `node -v` must be 20 or newer. If Node is missing or older, tell the user and stop: nothing else works without it.
-3. **Install the package where the scenarios will live.** Exported scenarios run `import … from "screenplay"`, so the package has to be installed next to them.
-   - **A JavaScript or TypeScript project** (it has a `package.json`): add screenplay as a dev dependency with the project's own package manager, which the lockfile tells you: `npm i -D screenplay`, `pnpm add -D screenplay`, `yarn add -D screenplay` or `bun add -d screenplay`.
+3. **Install the package where the scenarios will live.** Exported scenarios run `import … from "screenplay-video"`, so the package has to be installed next to them.
+   - **A JavaScript or TypeScript project** (it has a `package.json`): add `screenplay-video` as a dev dependency with the project's own package manager, which the lockfile tells you: `npm i -D screenplay-video`, `pnpm add -D screenplay-video`, `yarn add -D screenplay-video` or `bun add -d screenplay-video`.
    - **Anything else, or when the app's dependencies should stay untouched:** give the videos their own folder.
      ```bash
-     mkdir -p videos && cd videos && npm init -y && npm pkg set type=module && npm i -D screenplay
+     mkdir -p videos && cd videos && npm init -y && npm pkg set type=module && npm i -D screenplay-video
      ```
      Run every screenplay command from that folder. Scenario files, the `.screenplay/` state folder and `recordings/` all stay in it.
 
-   The CLI comes with the package: run it as `npx screenplay <command>`. `npx screenplay guide` prints the whole workflow on one screen. A global install (`npm i -g screenplay`) gives a bare `screenplay` command, but scenarios still need the local install.
+   The CLI comes with the package: run it as `npx screenplay <command>`. `npx screenplay guide` prints the whole workflow on one screen. A global install (`npm i -g screenplay-video`) gives a bare `screenplay` command, but scenarios still need the local install.
 4. **Prepare the machine.** Run `npx screenplay setup`. It:
    - downloads Chromium (about 650 MB, once per machine)
    - checks ffmpeg, which ships with the package
@@ -38,14 +38,14 @@ Do this once per project, before the first recording. Each step is safe to repea
    It ends with `Ready.` or with `✗` lines that say what is wrong. On a Linux server, missing system libraries are the usual failure. Fix them with `npx screenplay setup --with-deps`, which needs sudo. If you can't use sudo, give the user that command to run.
 5. **Register the MCP server (optional, recommended).** Its replies carry the screenshot, so one call both acts and shows the page. Register it for the agent you are running in:
    ```bash
-   claude mcp add screenplay -- npx -y screenplay mcp     # Claude Code
-   codex mcp add screenplay -- npx -y screenplay mcp      # Codex
+   claude mcp add screenplay -- npx -y screenplay-video mcp     # Claude Code
+   codex mcp add screenplay -- npx -y screenplay-video mcp      # Codex
    ```
-   Other clients take `{"command": "npx", "args": ["-y", "screenplay", "mcp"]}` in their MCP config.
+   Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}` in their MCP config.
 
    MCP servers load when a session starts, so the tools only appear in the next session. Don't wait for them: use the CLI for the rest of this session, and tell the user that restarting gives them the MCP tools. The MCP server and the CLI share one browser session, so switching between them loses nothing.
 
-To update later, run `npm i -D screenplay@latest`, then `npx screenplay session stop` so the running browser session picks up the new version.
+To update later, run `npm i -D screenplay-video@latest`, then `npx screenplay session stop` so the running browser session picks up the new version.
 
 ## The commands
 
@@ -152,7 +152,7 @@ The exported file is ordinary TypeScript. Edit its timing (`s.wait`), typing spe
 Put the login in a scenario's `explore.setup`, then start the session with that file. The session logs in once and every later step reuses it. The exported scenario imports that file and runs the same login before recording.
 
 ```ts
-import { defineScenario, withExplore } from "screenplay";
+import { defineScenario, withExplore } from "screenplay-video";
 
 export default withExplore(defineScenario({ name: "login" }, async () => {}), {
   pages: [],
@@ -198,7 +198,7 @@ A login saved with `screenplay login` works too. Set `browser.storageState` in t
 Scenarios are TypeScript modules, and the runner can be used from code:
 
 ```ts
-import { recordScenario, renderRecording, dryRunScenario } from "screenplay";
+import { recordScenario, renderRecording, dryRunScenario } from "screenplay-video";
 import scenario from "./demo.js";
 
 const rec = await recordScenario(scenario, { outDir: "out/demo" });

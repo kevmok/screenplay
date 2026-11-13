@@ -1,5 +1,5 @@
 {
-  "name": "screenplay",
+  "name": "screenplay-video",
   "version": "0.2.0",
   "description": "Scripted, agent-friendly screen recordings of web apps with Screen Studio style cursor, zoom and framing. Runs headless.",
   "type": "module",
@@ -24,7 +24,7 @@
     "screen-studio"
   ],
   "bin": {
-    "screenplay": "./dist/cli.js"
+    "screenplay": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

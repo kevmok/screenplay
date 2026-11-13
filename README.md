@@ -29,18 +29,18 @@ It works with Claude Code, Codex, Cursor and the other agents the [skills CLI](h
 Agents can drive screenplay through its CLI, but the MCP server is faster. Each MCP reply carries a screenshot, so one call acts on the page and shows the result.
 
 ```bash
-claude mcp add screenplay -- npx -y screenplay mcp
-codex mcp add screenplay -- npx -y screenplay mcp
+claude mcp add screenplay -- npx -y screenplay-video mcp
+codex mcp add screenplay -- npx -y screenplay-video mcp
 ```
 
-Other clients take `{"command": "npx", "args": ["-y", "screenplay", "mcp"]}`. The MCP server and the CLI share one browser, so an agent can switch between them mid-task.
+Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and the CLI share one browser, so an agent can switch between them mid-task.
 
 ## Doing it yourself
 
 Everything the agent does, you can do yourself from a terminal.
 
 ```bash
-npm i -D screenplay
+npm i -D screenplay-video
 npx screenplay setup
 ```
 
@@ -100,7 +100,7 @@ A dry run paces the page exactly like the recording, so if the dry run passes, t
 The export is a plain TypeScript file, and you can edit it by hand:
 
 ```ts
-import { defineScenario } from "screenplay";
+import { defineScenario } from "screenplay-video";
 
 export default defineScenario({ name: "create-project" }, async (s) => {
   await s.goto("http://localhost:3000/projects");
@@ -147,7 +147,7 @@ Waits play in real time by default, because a 20 second deploy is part of the st
 Put the login in a scenario's `explore.setup`:
 
 ```ts
-import { defineScenario, withExplore } from "screenplay";
+import { defineScenario, withExplore } from "screenplay-video";
 
 export default withExplore(defineScenario({ name: "login" }, async () => {}), {
   pages: [],
