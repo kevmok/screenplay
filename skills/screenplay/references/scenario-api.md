@@ -14,7 +14,7 @@ Read this when you edit an exported scenario by hand or write one from scratch. 
 ## Scenario file
 
 ```ts
-import { defineScenario } from "screenplay";
+import { defineScenario } from "screenplay-video";
 
 export default defineScenario(
   {

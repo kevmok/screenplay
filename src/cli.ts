@@ -564,7 +564,7 @@ program
   .action((file: string) => {
     writeFileSync(
       resolve(file),
-      `import { defineScenario } from "screenplay";
+      `import { defineScenario } from "${packageImport(file)}";
 
 export default defineScenario(
   {
