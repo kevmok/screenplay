@@ -665,9 +665,10 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */
 const saveLook = (manifestPath: string, look: UserScenarioConfig) =>
   Effect.gen(function* () {
-    // Written back as read, not as decoded, so keys this version does not know about survive.
-    const raw = (yield* readManifestJson(manifestPath)) as RecordingManifest;
-    yield* decodeManifest(raw, manifestPath);
+    const json = yield* readManifestJson(manifestPath);
+    yield* decodeManifest(json, manifestPath);
+    // Checked, but written back as read rather than as decoded, so keys this version does not know survive.
+    const raw = json as RecordingManifest;
     delete raw.renderConfig;
     const { version, createdAt, config, ...rest } = raw;
     // Next to `config`, where someone editing the manifest sees what overrides it.
