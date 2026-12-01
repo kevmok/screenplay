@@ -2,10 +2,19 @@
  * The errors screenplay fails with. Each is caught by its tag. A message is a plain sentence that
  * says what went wrong and, where there is one, what to do about it: agents act on these.
  */
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
+
+/** An error's own message, for a failure screenplay passes on under one of these tags. */
+export const messageOf = (cause: unknown): string => (Predicate.isError(cause) ? cause.message : String(cause));
 
 /** Chromium did not start, connect or answer. */
 export class BrowserError extends Schema.TaggedError<BrowserError>()("BrowserError", {
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** A take's frames could not be captured: the session's capture refused, or a frame could not be written. */
+export class CaptureError extends Schema.TaggedError<CaptureError>()("CaptureError", {
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
