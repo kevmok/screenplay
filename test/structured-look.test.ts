@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { readFileSync } from "node:fs";
 import { format } from "node:util";
+import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Effect, Layer, Schema } from "effect";
 import { findIn, lookResult, requestFor, VERBS } from "../src/code-mode/api.js";
 import type { Request } from "../src/code-mode/api.js";
@@ -129,7 +130,7 @@ function daemon() {
         return Effect.succeed({ ok: true, lines: ['✓ #1 await s.click({ role: "button", name: "Retry", near: "Build 102" });'] });
       },
     }),
-  );
+  ).pipe(Layer.merge(NodeWorkerPlatform.layerPlatform));
   return { sent, layer };
 }
 
@@ -211,7 +212,7 @@ describe("a Look", () => {
 
   it.effect("a look without page data fails in the script instead of returning nothing", () =>
     Effect.gen(function* () {
-      const layer = Layer.succeed(Rehearsal, Rehearsal.of({ send: () => Effect.succeed({ ok: true, lines: ["/  \"x\""] }) }));
+      const layer = Layer.succeed(Rehearsal, Rehearsal.of({ send: () => Effect.succeed({ ok: true, lines: ["/  \"x\""] }) })).pipe(Layer.merge(NodeWorkerPlatform.layerPlatform));
       const reply = yield* runCode('await s.find("button", "x");').pipe(Effect.provide(layer));
       assert.isFalse(reply.ok);
       assert.include(reply.lines.join("\n"), "s.find got no page data from the session");
