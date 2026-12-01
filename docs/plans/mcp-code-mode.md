@@ -103,3 +103,15 @@ Values the script stores on `state` (one object per MCP server, cleared by `scre
   - The journal methods.
   - An end-to-end over stdio using only the 5 tools: rehearse a flow on `test/fixtures/builds.html`, clean up the journal and export from a script, then dry-run and record the export.
 - **Gate:** run that flow with both tool sets and compare the tool calls and reply bytes it takes.
+
+## Measured (0.3.0)
+
+- **`tools/list`** (the JSON of the `tools` array): the ten tools at b3acb87 were 11,470 characters. Code mode's five are 10,800, `screenplay_run` with its `outputSchema` 8,899 of them. `--tools all` lists 14,302.
+- **The gate** (`test/mcp-stdio.e2e.test.ts`; `npx vitest run test/mcp-stdio.e2e.test.ts --silent=false` prints it). One flow on `test/fixtures/builds.html`: look around, mark the start, retry the failed build, make a slip, drop the slip from the journal, export, then dry-run, record and stop. Screenshots are on, as they are by default.
+
+  | | Tool calls to the export | Reply bytes to the export | Tool calls in all | Reply bytes in all |
+  |---|---|---|---|---|
+  | Code mode, 5 tools | 2 | 55,293 | 5 | 226,130 |
+  | `--tools all`, per-step tools | 11 | 305,402 | 14 | 475,070 |
+
+- **Departures from this plan.** `journal.keep(ids)` means what `screenplay journal keep` means (export these though they look like a detour), not "drop every step except these". It is the same daemon request, and one word should not mean two things. `drop`, `keep`, `setup` and `clear` resolve to the journal after the change, and `JournalEntry` carries `lands` (where the export puts the step) in place of `setup` and `mark`. `journal.export` also takes `from` and `force`, as `screenplay_export` does, since code mode has no other way to pass them. Steps in the structured reply carry their journal `id`, and a cut reply sets `truncated`.

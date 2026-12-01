@@ -10,6 +10,7 @@ import type { CliError, HelpDoc } from "effect/cli";
 import { resolveConfig } from "./config.js";
 import { BrowserError, ConfigError, ScenarioLoadError, StepError, UsageError, failureText, messageOf } from "./errors.js";
 import { Ffmpeg } from "./ffmpeg.js";
+import { exportRequest, packageImport } from "./package-import.js";
 import { packageRoot } from "./paths.js";
 import { JournalRequest, type Reply } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
@@ -253,19 +254,6 @@ function printReply(reply: { ok: boolean; lines: string[] }) {
   if (!reply.ok) process.exitCode = 1;
 }
 
-/** What an exported scenario should import: the package, or this repo's source when run from inside it. */
-function packageImport(fromFile: string): string {
-  const file = resolve("package.json");
-  if (!existsSync(file)) return pkg.name;
-  // A folder whose package.json does not read is simply not this repo.
-  const here = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }))(Result.getOrUndefined(Result.try(() => JSON.parse(readFileSync(file, "utf8")))));
-  if (Option.isSome(here) && here.value.name === pkg.name && existsSync(resolve("src/index.ts"))) {
-    const rel = relative(dirname(resolve(fromFile)), resolve("src/index.js"));
-    return rel.startsWith(".") ? rel : `./${rel}`;
-  }
-  return pkg.name;
-}
-
 const doCmd = command(
   "do",
   "Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound",
@@ -404,14 +392,7 @@ const sessionExport = command(
       const store = yield* Effect.promise(() => import("./runner/session-store.js"));
       const file = o.file;
       const info = yield* store.ensureSessionInfo({ log });
-      printReply(
-        yield* store.sessionCommand(info, (daemon) =>
-          daemon.Export({
-            file: resolve(file), name: o.name ?? basename(file).replace(/\.[^.]+$/, ""), from: o.from ? resolve(o.from) : undefined,
-            verify: !o.noVerify, force: o.force || undefined, pkg: packageImport(file), budget: 180000,
-          }),
-        ),
-      );
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Export(exportRequest({ file, name: o.name, from: o.from, verify: !o.noVerify, force: o.force || undefined }))));
     }),
 );
 
@@ -914,7 +895,9 @@ WHEN SOMETHING FAILS
   Nothing hangs: commands give up with a non-zero exit code. Do not wrap them in long timeouts.
 
 MCP
-  \`screenplay mcp\` serves all of this as MCP tools (screenplay_do, screenplay_run, screenplay_look, screenplay_export, screenplay_dry_run, screenplay_record, …).
+  \`screenplay mcp\` serves all of this as MCP tools, code first: a screenplay_run script (with s, journal and state)
+  does the looking, the steps and the export; screenplay_record, screenplay_dry_run, screenplay_start and
+  screenplay_stop do the rest. \`screenplay mcp --tools all\` adds the per-step screenplay_do, screenplay_look, … tools.
   Each reply carries the screenshot itself, so one call acts and shows the page.
   SCREENPLAY_SESSION_PORT=9322 gives a second agent on the same machine its own browser, profile and journal.
 
@@ -926,12 +909,20 @@ THE LOOK (after the export works)
   Waits play in real time unless wrapped: s.lapse(8, () => ...) or s.trim(() => ...).
 `;
 
-const mcp = Command.make("mcp", {}, () =>
-  Effect.gen(function* () {
-    const { mcpServer } = yield* Effect.promise(() => import("./mcp.js"));
-    yield* mcpServer;
-  }),
-).pipe(Command.withDescription("Run screenplay as a local MCP server over stdio. It launches Chrome itself; every step returns the numbered view and its screenshot"));
+const mcp = Command.make(
+  "mcp",
+  {
+    tools: Flag.Literals("tools", ["code", "all"]).pipe(
+      Flag.withDescription("code: screenplay_run and the four tools a script should not do (the default). all: the per-step tools too, for a host that runs its own code mode"),
+      Flag.withDefault("code" as const),
+    ),
+  },
+  ({ tools }) =>
+    Effect.gen(function* () {
+      const { mcpServer } = yield* Effect.promise(() => import("./mcp.js"));
+      yield* mcpServer(tools);
+    }),
+).pipe(Command.withDescription("Run screenplay as a local MCP server over stdio. It launches Chrome itself; an agent drives the page with one screenplay_run script per turn, and each reply ends with the numbered view and its screenshot"));
 
 const guide = Command.make("guide", {}, () => Console.log(GUIDE)).pipe(Command.withDescription("The whole agent workflow on one screen. Read this instead of the source"));
 
