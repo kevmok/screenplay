@@ -76,7 +76,7 @@ await s.run(async (page) => {
 }, "dismiss banner");
 ```
 
-A role target always needs `name`. `{ role: "list" }` alone crashes the step in 0.3.0; use a selector for an element without a name. A named target waits up to `browser.timeout` (15000 ms) to appear, so never add a wait before a step only to let the page render.
+A role target always needs `name`, because a role alone doesn't say which element: `{ role: "list" }` fails the step. Use a selector for an element without a name. A named target waits up to `browser.timeout` (15000 ms) to appear, so never add a wait before a step only to let the page render.
 
 ## Pacing
 
