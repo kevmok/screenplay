@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
+
 ## 0.3.0
 
 Requires Node 22.19 or later (0.2.0 ran on Node 20).

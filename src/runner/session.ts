@@ -636,7 +636,8 @@ export class Session {
       return locator;
     }
 
-    return yield* new TargetNotFound({ message: `Cannot use ${describe(target)} for this action: pass a selector, a @eNN handle, or a { role, name } target.` });
+    const nameless = "role" in target ? notAPlace(target) : undefined;
+    return yield* new TargetNotFound({ message: nameless ?? `Cannot use ${describe(target)} for this action: pass a selector, a @eNN handle, or a { role, name } target.` });
   });
 
   /** Pages in the index that also define this handle, so the error can explain a collision. */
@@ -666,6 +667,8 @@ export class Session {
       }
       return box;
     }
+    const misnamed = notAPlace(target);
+    if (misnamed) return yield* new TargetNotFound({ message: misnamed });
     if ("width" in target && "height" in target) return target as Rect;
     const vp = this.config.viewport;
     const p = { x: resolveCoord(target.x, vp.width), y: resolveCoord(target.y, vp.height) };
@@ -1177,6 +1180,21 @@ function isLocator(v: unknown): v is Locator {
   return Predicate.isObject(v) && Predicate.isFunction(v.boundingBox);
 }
 
+const isCoord = (v: unknown) => typeof v === "number" || (typeof v === "string" && v.trim() !== "");
+
+/**
+ * Why an object that is neither an element nor a point can't be aimed at, or undefined when it
+ * is a point or a rect. A role target without its name lands here: with no name it isn't one.
+ */
+function notAPlace(t: object): string | undefined {
+  const o = t as Record<string, unknown>;
+  const rect = !("width" in o) || (typeof o.width === "number" && typeof o.height === "number");
+  if (isCoord(o.x) && isCoord(o.y) && rect) return undefined;
+  if (typeof o.role === "string")
+    return `{ role: "${o.role}" } has no name, so there is nothing to find it by. Add the name the view shows ({ role: "${o.role}", name: "…" }), or use a CSS selector for an element without one.`;
+  return `Cannot aim at ${JSON.stringify(t)}: pass a selector, { role, name }, { text }, a point { x, y } or a rect { x, y, width, height }.`;
+}
+
 function resolveCoord(v: number | string, size: number): number {
   if (typeof v === "number") return v;
   const s = v.trim();
@@ -1261,6 +1279,7 @@ export function describe(t: Target | null): string {
   if (isLocator(t)) return t.toString();
   if (isRoleTarget(t)) return `role=${t.role} name="${t.name}"${t.nth ? ` nth=${t.nth}` : ""}${t.near ? ` near="${t.near}"` : ""}`;
   if (isTextTarget(t)) return `text=${t.text instanceof RegExp ? t.text : JSON.stringify(t.text)}${t.nth ? ` nth=${t.nth}` : ""}`;
+  if (notAPlace(t)) return JSON.stringify(t);
   if ("width" in t) return `rect(${t.x},${t.y},${t.width}x${t.height})`;
   return `point(${t.x},${t.y})`;
 }
