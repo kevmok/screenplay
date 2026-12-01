@@ -95,9 +95,15 @@ export const readSessionInfo = Effect.fnUntraced(function* (path?: string): Effe
   return yield* decodeSessionInfo(json, file);
 });
 
-/** Throws a `SessionError` when the file is not one screenplay wrote. */
 export function readSession(path?: string): SessionInfo | null {
-  return Effect.runSync(readSessionInfo(path));
+  return Effect.runSync(
+    readSessionInfo(path).pipe(
+      // A file that does not parse names no browser to attach to, so it counts as no session, as
+      // it always has: `session start` writes over it, and `record` launches its own browser.
+      // Failing here would leave every command stuck until someone deleted it by hand.
+      Effect.catchReason("SessionError", "SessionFileInvalid", () => Effect.succeed(null)),
+    ),
+  );
 }
 
 export function writeSession(info: SessionInfo, path?: string): string {
