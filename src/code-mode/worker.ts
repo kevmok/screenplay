@@ -5,10 +5,13 @@
  * wherever the script is. A rejection that nobody handles is this run's alone, so two runs at
  * once (MCP allows it) cannot take each other's.
  *
- * Each `s.<verb>` call goes to the main thread, which checks it, sends it to the daemon and
- * answers with what the step reported. The script still runs in a `node:vm` context, so that it
- * sees `s`, `console`, `sleep` and plain web globals, not this thread's `process`. That is not a
- * security boundary.
+ * Each `s.<verb>` and `journal.<method>` call goes to the main thread, which checks it, sends it
+ * to the daemon and answers with what the step reported. The script still runs in a `node:vm`
+ * context, so that it sees `s`, `journal`, `state`, `console`, `sleep` and plain web globals, not
+ * this thread's `process`. That is not a security boundary.
+ *
+ * `state` comes in as a copy of what the last run left, and goes back as a copy when the script
+ * ends: a thread has no memory of its own across runs.
  *
  * It loads no Effect, as the render worker does not: a thread per run would pay for it on every
  * run. It speaks the main thread's effect/workers protocol by hand; the protocol's types come
@@ -22,6 +25,7 @@ import vm from "node:vm";
 import { parentPort, workerData } from "node:worker_threads";
 import type { PlatformMessage as ToMain } from "effect/workers/Worker";
 import type { PlatformMessage as FromMain } from "effect/workers/WorkerRunner";
+import type { Owner } from "./api.js";
 
 /** What the main thread starts a run with. */
 export interface ScriptInit {
@@ -32,8 +36,10 @@ export interface ScriptInit {
   readonly file: string;
   /** The script as the agent sent it, whose lines a failure quotes. */
   readonly source: string;
-  /** The methods of `s`, one per verb. */
-  readonly verbs: ReadonlyArray<string>;
+  /** The methods of `s` (one per verb) and of `journal`. */
+  readonly methods: Readonly<Record<Owner, ReadonlyArray<string>>>;
+  /** What the script finds on `state`. */
+  readonly state: unknown;
 }
 
 /** A statement of the script: its line in what the agent sent, and its text. */
@@ -50,18 +56,22 @@ export interface Failure {
 
 export type FromScript =
   | { readonly _tag: "Print"; readonly text: string }
-  | { readonly _tag: "Call"; readonly id: number; readonly verb: string; readonly args: ReadonlyArray<unknown>; readonly site?: Site }
+  | { readonly _tag: "Call"; readonly id: number; readonly of: Owner; readonly verb: string; readonly args: ReadonlyArray<unknown>; readonly site?: Site }
   /** The answer to a Ping, and the sleep the script is in, if any. */
   | { readonly _tag: "Pong"; readonly sleeping?: Site }
   /**
    * The script is done: its own promise settled and every call it made has its answer. What it
-   * returned (printed) or why it stopped, and the rejections it started and never handled.
+   * returned (printed, and as JSON when it is data) or why it stopped, the rejections it started
+   * and never handled, and what it left on `state`, or why that cannot be kept.
    */
   | {
       readonly _tag: "End";
       readonly returned?: string;
+      readonly json?: unknown;
       readonly failure?: Failure;
       readonly unawaited: ReadonlyArray<Failure>;
+      readonly state?: unknown;
+      readonly unsaved?: string;
     };
 
 export type ToScript =
@@ -107,6 +117,26 @@ function stackOf(error: unknown): string | undefined {
   }
 }
 
+/**
+ * What the script returned, as the reply prints it: JSON when it is data, so nothing nested is
+ * left out, and a Look as its view. The JSON goes too, for the reply's fields.
+ */
+function printable(value: unknown): { readonly returned: string; readonly json?: unknown } {
+  const printsAs = isObject(value) && Object.hasOwn(value, inspect.custom);
+  try {
+    const json = printsAs ? undefined : JSON.stringify(value);
+    if (json !== undefined) return { returned: json, json: JSON.parse(json) };
+    return { returned: format(value), json: printsAs ? JSON.parse(JSON.stringify(value)) : undefined };
+  } catch (e) {
+    // A cycle, a BigInt, or a getter of the script's that throws.
+    try {
+      return { returned: format(value) };
+    } catch {
+      return { returned: `a value that cannot be printed (${describe(e)})` };
+    }
+  }
+}
+
 if (parentPort && workerData) {
   const port = parentPort;
   const init = workerData as ScriptInit;
@@ -136,15 +166,14 @@ if (parentPort && workerData) {
     ended = true;
     // The same rejection reaches every promise chained to it; it failed once.
     const reasons = [...new Set(unhandled.values())];
-    let returned: string | undefined;
-    if ("value" in result && result.value !== undefined) {
-      try {
-        returned = format(result.value);
-      } catch (e) {
-        returned = `a value that cannot be printed (${describe(e)})`;
-      }
+    const returned = "value" in result && result.value !== undefined ? printable(result.value) : {};
+    const end = { _tag: "End", ...returned, failure: "error" in result ? failureOf(result.error) : undefined, unawaited: reasons.map(failureOf) } as const;
+    // A copy of state goes back; one that holds a function cannot travel, and the last run's stays.
+    try {
+      tell({ ...end, state: structuredClone(context.state) });
+    } catch (e) {
+      tell({ ...end, unsaved: describe(e) });
     }
-    tell({ _tag: "End", returned, failure: "error" in result ? failureOf(result.error) : undefined, unawaited: reasons.map(failureOf) });
   };
 
   /**
@@ -168,16 +197,16 @@ if (parentPort && workerData) {
     end();
   });
 
-  const call = (verb: string, args: unknown[]): Promise<unknown> => {
+  const call = (of: Owner, verb: string, args: unknown[]): Promise<unknown> => {
     // After the end the thread is about to stop; nothing more goes to the session.
     if (ended) return new Promise(() => {});
     const site = siteOf(new Error().stack);
     const id = ++lastId;
     try {
-      tell({ _tag: "Call", id, verb, args, site });
+      tell({ _tag: "Call", id, of, verb, args, site });
     } catch (e) {
       // A function or a class instance cannot travel to the main thread.
-      const error = new TypeError(`s.${verb} was called wrong: ${describe(e)} Pass strings, numbers, RegExps, elements from s.find and s.look, and plain objects of those.`);
+      const error = new TypeError(`${of}.${verb} was called wrong: ${describe(e)} Pass strings, numbers, RegExps, elements from s.find and s.look, and plain objects of those.`);
       failures.set(error, { site, detail: [error.message] });
       return Promise.reject(error);
     }
@@ -209,8 +238,11 @@ if (parentPort && workerData) {
     },
   });
 
+  const methods = (of: Owner) => Object.freeze(Object.fromEntries(init.methods[of].map((verb) => [verb, (...args: unknown[]) => call(of, verb, args)])));
   const context = vm.createContext({
-    s: Object.freeze(Object.fromEntries(init.verbs.map((verb) => [verb, (...args: unknown[]) => call(verb, args)]))),
+    s: methods("s"),
+    journal: methods("journal"),
+    state: init.state,
     console: new Console({ stdout: printed, stderr: printed, colorMode: false }),
     sleep,
     // A timer still pending when the run ends never fires: the thread stops with the run.

@@ -20,7 +20,7 @@ import { chromium, type BrowserContext, type Page, type Request } from "playwrig
 import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT, type PlaywrightStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, StepError } from "../errors.js";
-import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportRequest, type ElementRef, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
+import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportReply, type ExportRequest, type ElementRef, type JournalReply, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort } from "../protocol-server.js";
 import { decodeUserConfig } from "../schema/config.js";
 import type { ScenarioConfig } from "../types.js";
@@ -39,6 +39,7 @@ import {
   replaceStepsBlock,
   stepsBlock,
   formatJournal,
+  journalLines,
   isCameraStep,
   keptEntries,
   markDetours,
@@ -702,7 +703,7 @@ const CommandsLive = SessionRpcs.toLayer(
       }
       saveJournal();
       const lines = formatJournal(journal);
-      return { ok: true, lines: lines.length ? lines : ["The journal is empty. Steps taken with `screenplay do` land here."] } satisfies Reply;
+      return { ok: true, lines: lines.length ? lines : ["The journal is empty. Steps taken with `screenplay do` land here."], entries: journalLines(journal) } satisfies JournalReply;
     });
 
     /** Replay the kept steps in a fresh tab of the same logged-in browser. */
@@ -808,7 +809,7 @@ const CommandsLive = SessionRpcs.toLayer(
       writeFileSync(file, out);
       lines.push(`${updated ? "Updated the steps block in" : ok ? "Wrote" : "Wrote (unverified path)"} ${relative(process.cwd(), file)}: ${setupSteps.length ? `${setupSteps.length} setup + ` : ""}${body.length} recorded steps from ${pathOf(startAt)}`);
       lines.push(`Next: screenplay record ${relative(process.cwd(), file)}`);
-      return { ok, lines } satisfies Reply;
+      return { ok, lines, written: { file, setup: setupSteps.length, steps: body.length, verified: ok && req.verify !== false } } satisfies ExportReply;
     });
 
     /**

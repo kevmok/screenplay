@@ -2,7 +2,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { compact, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, Rehearsal, runBudget, runCode } from "../src/code-mode/run.js";
+import { compact, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, Rehearsal, REPLY_CAP, runBudget, runCode, TRUNCATED } from "../src/code-mode/run.js";
 import { VERBS, type Request } from "../src/code-mode/api.js";
 import type { CommandReply } from "../src/runner/session-store.js";
 
@@ -316,5 +316,194 @@ describe("a run's budget", () => {
       for (const bad of ["", "0", "-5", "1.5", "99999999999", "Infinity"]) assert.match(yield* refused(bad), /^--timeout takes a whole number/, bad);
       assert.strictEqual(yield* refused(0, "timeout"), `timeout takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not 0.`);
       assert.match(yield* refused(1e12, "timeout"), /^timeout takes/);
+    }));
+});
+
+/**
+ * A daemon with a journal: each step is an entry, and the journal and export requests answer the
+ * way the real daemon's do, with the entries and what was written as data.
+ */
+function journaled() {
+  const sent: Request[] = [];
+  let entries: Array<{ id: number; code: string; lands: string }> = [];
+  const journal = (ok = true, lines = entries.map((e) => `#${e.id} ${e.lands} ${e.code}`)) => ({ ok, lines, entries: entries.map((e) => ({ ...e })) });
+  const layer = Layer.succeed(
+    Rehearsal,
+    Rehearsal.of({
+      send: (request) =>
+        Effect.sync(() => {
+          sent.push(request);
+          const body = request.body as { action?: string; ids?: number[]; file?: string; verify?: boolean };
+          switch (request.path) {
+            case "/look":
+              return { ...VIEW, page: { url: "http://acme.dev/app.html", title: "Acme", elements: [] } };
+            case "/journal": {
+              const missing = (body.ids ?? []).filter((id) => !entries.some((e) => e.id === id));
+              if (missing.length) return { ok: false, lines: [`No journal step ${missing.map((m) => `#${m}`).join(", ")}.`] };
+              if (body.action === "clear") entries = [];
+              for (const e of entries) if (body.ids?.includes(e.id)) e.lands = body.action === "keep" ? "record" : body.action!;
+              return journal();
+            }
+            case "/export": {
+              const kept = entries.filter((e) => e.lands === "record");
+              if (!kept.length) return { ok: false, lines: ["Nothing to export: no recorded steps. `screenplay journal` shows where each step landed."] };
+              return {
+                ok: true,
+                lines: [`✓ verified: ${kept.length} steps replay cleanly from /app.html (0.1s)`, `Wrote ${body.file}: ${kept.length} recorded steps from /app.html`, `Next: screenplay record ${body.file}`],
+                written: { file: `/work/${body.file}`, setup: 0, steps: kept.length, verified: body.verify !== false },
+              };
+            }
+            default: {
+              const id = (entries.at(-1)?.id ?? 0) + 1;
+              const code = `await s.${request.body.verb}(${JSON.stringify((request.body.args as string[])[0])});`;
+              entries.push({ id, code, lands: "record" });
+              return { ok: true, lines: [`✓ #${id} ${code}`, '+ 7 status "Created acme"', "view: /tmp/step.jpg"] };
+            }
+          }
+        }),
+    }),
+  ).pipe(Layer.merge(NodeWorkerPlatform.layerPlatform));
+  return { sent, layer };
+}
+
+describe("journal in a script", () => {
+  it.effect("entries, drop, keep, setup and clear send the journal requests, and are not steps", () =>
+    Effect.gen(function* () {
+      const { sent, layer } = journaled();
+      const reply = yield* runCode(
+        [
+          'await s.click("a");',
+          'await s.click("b");',
+          'await s.click("c");',
+          "const all = await journal.entries();",
+          "const dropped = await journal.drop(2);",
+          "await journal.keep([1]);",
+          "const set = await journal.setup([3]);",
+          "console.log(all.length, dropped.find((e) => e.id === 2).lands, set.map((e) => e.lands).join(','));",
+          "const cleared = await journal.clear();",
+          "return { ids: all.map((e) => e.id), cleared: cleared.length };",
+        ].join("\n"),
+      ).pipe(Effect.provide(layer));
+      assert.isTrue(reply.ok, JSON.stringify(reply.lines));
+      assert.deepStrictEqual(
+        sent.filter((r) => r.path === "/journal").map((r) => r.body),
+        [{}, { action: "drop", ids: [2] }, { action: "keep", ids: [1] }, { action: "setup", ids: [3] }, { action: "clear" }],
+      );
+      assert.include(reply.lines, "3 drop record,drop,setup");
+      assert.include(reply.lines, 'returned {"ids":[1,2,3],"cleared":0}');
+      assert.include(reply.lines, "ran 3 steps in 0.0s");
+      assert.deepStrictEqual(reply.report.steps.map((st) => [st.n, st.id, st.line]), [[1, 1, 1], [2, 2, 2], [3, 3, 3]]);
+      assert.deepStrictEqual(reply.report.returned, { ids: [1, 2, 3], cleared: 0 });
+    }));
+
+  it.effect("a journal call the daemon refuses throws at its line, and one made wrong says how to call it", () =>
+    Effect.gen(function* () {
+      const { layer } = journaled();
+      const missing = yield* runCode('await s.click("a");\nawait journal.drop([9]);').pipe(Effect.provide(layer));
+      assert.include(missing.lines, "✗ stopped at line 2: await journal.drop([9]);");
+      assert.include(missing.lines, "  No journal step #9.");
+      assert.deepStrictEqual(missing.report.error, { line: 2, message: "No journal step #9." });
+      const wrong = yield* runCode('await journal.drop("3");').pipe(Effect.provide(layer));
+      assert.match(wrong.lines.join("\n"), /journal\.drop was called wrong: ids must be number or array\. It takes journal\.drop\(ids: number \| number\[\]\)/s);
+    }));
+
+  it.effect("export writes the kept steps and resolves to what it wrote", () =>
+    Effect.gen(function* () {
+      const { sent, layer } = journaled();
+      const reply = yield* runCode('await s.click("a");\nreturn journal.export("demo.ts", { name: "demo" });').pipe(Effect.provide(layer));
+      assert.isTrue(reply.ok, reply.lines.join("\n"));
+      assert.deepStrictEqual(sent.find((r) => r.path === "/export")!.body, { file: "demo.ts", name: "demo", verify: undefined, from: undefined, force: undefined });
+      assert.deepStrictEqual(reply.report.returned, {
+        file: "/work/demo.ts", setup: 0, steps: 1, verified: true,
+        notes: ["✓ verified: 1 steps replay cleanly from /app.html (0.1s)", "Wrote demo.ts: 1 recorded steps from /app.html"],
+      });
+      // With no file it writes demo.ts; an export that wrote nothing throws.
+      const empty = yield* runCode("await journal.clear();\nawait journal.export();").pipe(Effect.provide(layer));
+      assert.strictEqual(sent.filter((r) => r.path === "/export").at(-1)!.body.file, "demo.ts");
+      assert.include(empty.lines, "✗ stopped at line 2: await journal.export();");
+      assert.include(empty.lines, "  Nothing to export: no recorded steps. `screenplay journal` shows where each step landed.");
+    }));
+});
+
+describe("state between runs", () => {
+  it.effect("what one run leaves on state the next finds, found elements included", () =>
+    Effect.gen(function* () {
+      const { layer } = journaled();
+      const el = { number: 4, role: "row", name: "Build 102", region: "main", box: { x: 0, y: 200, width: 600, height: 48 }, disabled: false };
+      const first = yield* runCode(`state.runs = (state.runs ?? 0) + 1;\nstate.row = ${JSON.stringify(el)};`).pipe(Effect.provide(layer));
+      assert.deepStrictEqual(first.state, { runs: 1, row: el });
+      const second = yield* runCode("state.runs++;\nreturn state.row.name;", { state: first.state }).pipe(Effect.provide(layer));
+      assert.deepStrictEqual(second.state, { runs: 2, row: el });
+      assert.include(second.lines, 'returned "Build 102"');
+      // Assigned whole, it is kept whole.
+      const replaced = yield* runCode('state = { only: "this" };', { state: second.state }).pipe(Effect.provide(layer));
+      assert.deepStrictEqual(replaced.state, { only: "this" });
+    }));
+
+  it.effect("a state that cannot be copied is not kept, and the reply says so", () =>
+    Effect.gen(function* () {
+      const { layer } = journaled();
+      const reply = yield* runCode("state.fn = () => 1;", { state: { kept: true } }).pipe(Effect.provide(layer));
+      assert.isTrue(reply.ok);
+      assert.deepStrictEqual(reply.state, { kept: true });
+      assert.match(reply.lines.join("\n"), /^note: state was not kept for the next run, which keeps plain data only: .*could not be cloned/m);
+    }));
+});
+
+describe("before anything runs", () => {
+  it.effect("a name s or journal does not have refuses the script, with the name it likely meant", () =>
+    Effect.gen(function* () {
+      const { sent, layer } = journaled();
+      const reply = yield* runCode('await s.click("a");\nawait s.click("b");\nawait s.clik("c");\nawait journal.dorp([1]);').pipe(Effect.provide(layer));
+      assert.isFalse(reply.ok);
+      assert.deepStrictEqual(reply.lines, [
+        "✗ line 3 uses s.clik, which s does not have: did you mean s.click?",
+        '  await s.clik("c");',
+        "✗ line 4 uses journal.dorp, which journal does not have: did you mean journal.drop?",
+        "  await journal.dorp([1]);",
+        "Nothing ran.",
+      ]);
+      assert.strictEqual(sent.length, 0, "a step ran");
+      assert.strictEqual(reply.report.error?.line, 3);
+    }));
+
+  it.effect("a local s is the script's own, and a name far from any says what there is", () =>
+    Effect.gen(function* () {
+      const { layer } = journaled();
+      const local = yield* runCode('for (const s of [{ x: 1 }]) console.log(s.x);\nawait s.waitfor("x").catch(() => {});').pipe(Effect.provide(layer));
+      assert.deepStrictEqual(local.lines.slice(0, 1), ["✗ line 2 uses s.waitfor, which s does not have: did you mean s.waitFor?"]);
+      const far = yield* runCode("await journal.frobnicate();").pipe(Effect.provide(layer));
+      assert.strictEqual(far.lines[0], "✗ line 1 uses journal.frobnicate, which journal does not have: it has entries, drop, keep, setup, clear, export.");
+    }));
+});
+
+describe("the reply's cap", () => {
+  it.effect("what the script prints and returns is cut to fit, the run's own lines are kept, and the fields are cut the same", () =>
+    Effect.gen(function* () {
+      const { layer } = journaled();
+      const reply = yield* runCode('await s.click("a");\nfor (let i = 0; i < 2000; i++) console.log(`line ${i} `.padEnd(40, "."));\nreturn "x".repeat(30000);').pipe(Effect.provide(layer));
+      const text = reply.lines.join("\n");
+      assert.isBelow(text.length, REPLY_CAP + 200);
+      assert.include(reply.lines, TRUNCATED);
+      // The step, how the run ended and the view are all there.
+      assert.match(reply.lines[0], /^✓ #1 /);
+      assert.include(reply.lines, "ran 1 step in 0.0s");
+      assert.deepStrictEqual(reply.lines.slice(-VIEW.lines.length), VIEW.lines);
+      assert.isTrue(reply.report.truncated);
+      assert.deepStrictEqual(reply.report.output, reply.lines.filter((l) => l.startsWith("line ")));
+      assert.isBelow(reply.report.output.length, 2000);
+      const returned = reply.lines.find((l) => l.startsWith("returned "))!;
+      assert.strictEqual(reply.report.returned, returned.slice("returned ".length));
+      assert.isTrue(String(reply.report.returned).startsWith('"xxx'));
+    }));
+
+  it.effect("a reply under the cap is left whole", () =>
+    Effect.gen(function* () {
+      const { layer } = journaled();
+      const reply = yield* runCode('console.log("hi");\nreturn [1, { a: { b: { c: 2 } } }];').pipe(Effect.provide(layer));
+      assert.notInclude(reply.lines, TRUNCATED);
+      // JSON, so nothing nested is left out.
+      assert.include(reply.lines, 'returned [1,{"a":{"b":{"c":2}}}]');
+      assert.deepStrictEqual(reply.report, { ok: true, steps: [], output: ["hi"], returned: [1, { a: { b: { c: 2 } } }], view: { url: "http://acme.dev/app.html", title: "Acme" } });
     }));
 });

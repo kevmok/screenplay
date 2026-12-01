@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiInterface, requestFor, VERBS } from "../src/code-mode/api.js";
+import { apiInterface, JOURNAL, nearest, requestFor, VERBS } from "../src/code-mode/api.js";
 import { DO_VERBS } from "../src/protocol.js";
 
 /** Elements the daemon really sent, which the interface's PageElement must describe field for field. */
@@ -38,6 +38,27 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   find: { good: ['"button", "retry"', '"row", /failed/i', `"button", "Retry", { within: ${EL} }`, '"link", "docs", { region: /nav/ }'], bad: ['"button"', '"button", 3', '"row", "x", { within: 3 }'] },
   findAll: { good: ['"tab"', '"row", /failed/i', '"button", undefined, { region: "main" }'], bad: ["", '"row", "x", { region: 1 }'] },
 };
+
+/** The same, for journal. */
+const JOURNAL_CALLS: Record<string, { good: string[]; bad: string[] }> = {
+  entries: { good: [""], bad: ["1"] },
+  drop: { good: ["3", "[3, 4]"], bad: ["", '"3"', "[1.5]"] },
+  keep: { good: ["[1]"], bad: ['["1"]'] },
+  setup: { good: ["2"], bad: ["null"] },
+  clear: { good: [""], bad: ["[1]"] },
+  export: { good: ["", '"demo.ts"', '"demo.ts", { name: "demo", verify: false, from: "login.ts", force: true }'], bad: ["3", '"demo.ts", { verify: "no" }'] },
+};
+
+test("the journal interface lists exactly the methods journal has, and a misspelt name finds the one it meant", () => {
+  const j = /^interface Journal \{\n([\s\S]*?)^\}/m.exec(apiInterface())![1];
+  assert.deepEqual([...j.matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]), JOURNAL.map((v) => v.name));
+  assert.deepEqual(Object.keys(JOURNAL_CALLS).sort(), JOURNAL.map((v) => v.name).sort());
+  assert.equal(nearest("s", "clik"), "click");
+  assert.equal(nearest("s", "wait_for"), "waitFor");
+  assert.equal(nearest("s", "scroll-to"), "scrollTo");
+  assert.equal(nearest("journal", "entires"), "entries");
+  assert.equal(nearest("s", "frobnicate"), undefined);
+});
 
 test("the s interface lists exactly the methods s has", () => {
   const s = /^interface S \{\n([\s\S]*?)^\}/m.exec(apiInterface())![1];
@@ -78,6 +99,20 @@ test("TypeScript and the runtime check accept and refuse the same calls", () => 
       bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
     }
   }
+  for (const verb of JOURNAL) {
+    for (const args of JOURNAL_CALLS[verb.name].good) {
+      const checked = requestFor(verb, args ? (Function(`return [${args}]`)() as unknown[]) : []);
+      assert.ok("request" in checked, `journal.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
+      good.push(`void journal.${verb.name}(${args});`);
+    }
+    for (const args of JOURNAL_CALLS[verb.name].bad) {
+      const checked = requestFor(verb, args ? (Function(`return [${args}]`)() as unknown[]) : []);
+      assert.ok("error" in checked, `journal.${verb.name}(${args}) should be refused`);
+      // A whole number is a type TypeScript has no word for; the runtime check is stricter there.
+      if (args !== "[1.5]") bad.push(`// @ts-expect-error\nvoid journal.${verb.name}(${args});`);
+    }
+  }
+  good.push("state.anything = 1;", "state = {};");
   const dir = mkdtempSync(join(tmpdir(), "screenplay-api-"));
   try {
     writeFileSync(join(dir, "s.d.ts"), apiInterface());

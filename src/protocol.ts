@@ -131,6 +131,17 @@ export const JournalRequest = Schema.Struct({
 });
 export type JournalRequest = typeof JournalRequest.Type;
 
+/** Where a journaled step lands in the export, as `screenplay journal` lists it. */
+export const JOURNAL_LANDS = ["explore", "setup", "record", "detour", "drop", "failed", "mark"] as const;
+
+/** One journaled step, as data: the line `screenplay journal` prints for it, in fields. */
+export const JournalLine = Schema.Struct({ id: Schema.Number, code: Schema.String, lands: Schema.Literals(JOURNAL_LANDS) });
+export type JournalLine = typeof JournalLine.Type;
+
+/** The journal's reply: its lines, and the same steps as data, which older clients do not read. */
+export const JournalReply = Schema.Struct({ ...Reply.fields, entries: Schema.optional(Schema.Array(JournalLine)) });
+export type JournalReply = typeof JournalReply.Type;
+
 export const ExportRequest = Schema.Struct({
   file: Schema.String,
   name: Schema.optional(Schema.String),
@@ -142,6 +153,13 @@ export const ExportRequest = Schema.Struct({
   budget,
 });
 export type ExportRequest = typeof ExportRequest.Type;
+
+/** The file an export wrote, and how many steps went into its setup and its recording. */
+export const ExportWritten = Schema.Struct({ file: Schema.String, setup: Schema.Number, steps: Schema.Number, verified: Schema.Boolean });
+
+/** An export's reply: its lines, and what it wrote, when it wrote a file. */
+export const ExportReply = Schema.Struct({ ...Reply.fields, written: Schema.optional(ExportWritten) });
+export type ExportReply = typeof ExportReply.Type;
 
 /** `screenplay mark <name>`: a `do mark`, journaled the same way. */
 export const MarkRequest = Schema.Struct({ name: Schema.String, budget });
@@ -172,8 +190,8 @@ export const CaptureStopped = Schema.Struct({
 export class SessionRpcs extends RpcGroup.make(
   Rpc.make("Do", { payload: DoRequest, success: Reply, error: SessionError }),
   Rpc.make("Look", { payload: LookRequest, success: LookReply, error: SessionError }),
-  Rpc.make("Journal", { payload: JournalRequest, success: Reply, error: SessionError }),
-  Rpc.make("Export", { payload: ExportRequest, success: Reply, error: SessionError }),
+  Rpc.make("Journal", { payload: JournalRequest, success: JournalReply, error: SessionError }),
+  Rpc.make("Export", { payload: ExportRequest, success: ExportReply, error: SessionError }),
   Rpc.make("Mark", { payload: MarkRequest, success: Reply, error: SessionError }),
   Rpc.make("CaptureStart", { payload: CaptureStartRequest, success: CaptureStarted, error: BrowserError }),
   Rpc.make("CaptureWritten", { payload: CaptureRequest, success: CaptureWritten, error: BrowserError }),

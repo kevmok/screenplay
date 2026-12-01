@@ -1,12 +1,13 @@
 /**
- * The `s` a code-mode script runs against. One table says, for each verb, what it takes and which
- * daemon request it becomes. The TypeScript interface in the tool description, the argument
- * checks and the requests are all read from it, so what the model is told and what runs cannot
- * drift apart.
+ * The `s` and `journal` a code-mode script runs against. One table says, for each method, what it
+ * takes and which daemon request it becomes. The TypeScript interface in the tool description,
+ * the check of the names a script uses, the argument checks and the requests are all read from
+ * it, so what the model is told and what runs cannot drift apart.
  */
 import { inspect, types } from "node:util";
 import { Result, Schema, SchemaParser } from "effect";
-import { PageElement, type ElementRef, type LookPage } from "../protocol.js";
+import { ExportWritten, JOURNAL_LANDS, JournalLine, LookPage, PageElement, type ElementRef } from "../protocol.js";
+import type { CommandReply } from "../runner/session-store.js";
 import { describeIssue } from "../schema/issue.js";
 
 /** A parameter type: how it reads in the interface, and the schema that checks it at run time. */
@@ -33,8 +34,11 @@ const options = (fields: Record<string, Kind>): Kind =>
     Schema.Struct(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, Schema.optional(v.schema)]))),
   );
 
-const Pick = options({ role: Str, nth: Num });
-const Within = options({ region: Name, within: Element });
+/** A kind the interface declares once under a name, as `type Name = …`, and writes by that name. */
+const named = (name: string, k: Kind): Kind & { readonly declares: string } => ({ ts: name, schema: k.schema, declares: `type ${name} = ${k.ts};` });
+
+const Pick = named("Which", options({ role: Str, nth: Num }));
+const Within = named("Within", options({ region: Name, within: Element }));
 
 interface Param {
   readonly name: string;
@@ -42,22 +46,36 @@ interface Param {
   readonly optional?: boolean;
 }
 
-/** What a call sends: one daemon command, journaled like the same `screenplay do`. */
+/**
+ * What a call sends: one daemon command. A `/do` is journaled like the same `screenplay do`; the
+ * others are the requests `screenplay look`, `screenplay journal` and `screenplay session export`
+ * send.
+ */
 export interface Request {
-  readonly path: "/do" | "/look";
+  readonly path: "/do" | "/look" | "/journal" | "/export";
   readonly body: Record<string, unknown>;
 }
 
+/** The objects a script calls methods on. */
+export type Owner = "s" | "journal";
+
 export interface Verb {
+  readonly of: Owner;
   readonly name: string;
   readonly doc: string;
   readonly params: ReadonlyArray<Param>;
   /** What the call resolves to, as the interface writes it. A step resolves to what it reported. */
   readonly returns?: string;
   readonly request: (...args: any[]) => Request;
-  /** For a call that only reads the page: its value, from the look's page and text. It is not a step. */
-  readonly read?: (page: LookPage, text: string, ...args: any[]) => unknown;
+  /**
+   * For a call that is not a step: its value, from the daemon's reply and its text. It throws
+   * when the call failed. Such a call is not a step: it is neither counted nor listed as one.
+   */
+  readonly answer?: (reply: CommandReply, text: string, ...args: any[]) => unknown;
 }
+
+/** One object's methods. */
+const table = (of: Owner, rows: ReadonlyArray<Omit<Verb, "of">>): ReadonlyArray<Verb> => rows.map((row) => ({ ...row, of }));
 
 const p = (name: string, k: Kind, optional = false): Param => ({ name, kind: k, optional });
 
@@ -114,10 +132,32 @@ export function lookResult(page: LookPage, text: string): LookPage & { readonly 
   return Object.defineProperties(result, { toString: asText, [inspect.custom]: asText });
 }
 
+/**
+ * The page data of a look's reply. The reply arrives typed as the lines every command has, so the
+ * page is checked against its schema here. A look that failed, or a session too old to send the
+ * page, throws in the script like a failed step.
+ */
+function pageOf(reply: CommandReply, method: string): LookPage {
+  return dataOf(reply, method, "page", LookPage);
+}
+
+/** A field a newer daemon adds to its reply, checked against its schema. */
+function dataOf<A>(reply: CommandReply, method: string, field: string, schema: Schema.Codec<A, unknown>): A {
+  if (!reply.ok) throw new Error(reply.lines.join("\n"));
+  const raw = (reply as unknown as Record<string, unknown>)[field];
+  if (raw === undefined)
+    throw new Error(`${method} got no ${field} data from the session, which a session started by an older screenplay does not send. Run \`screenplay session stop\` and start it again.`);
+  const decoded = SchemaParser.decodeUnknownResult(schema)(raw);
+  if (Result.isFailure(decoded)) throw new Error(`${method} got ${field} data it cannot read: ${describeIssue(decoded.failure).text}.`);
+  return decoded.success;
+}
+
+const read = (reply: CommandReply, text: string) => lookResult(pageOf(reply, "s.look"), text);
+
 /** The daemon's own default, as `screenplay do wait-for` sends it. */
 const WAIT_TIMEOUT = 30000;
 
-export const VERBS: ReadonlyArray<Verb> = [
+export const VERBS: ReadonlyArray<Verb> = table("s", [
   { name: "goto", doc: "Open a URL, or a path on the current site.", params: [p("url", Str)], request: (url) => step("goto", [url]) },
   { name: "click", doc: "Click an element.", params: [p("target", Target), p("opts", Pick, true)], request: (t, o) => aimed("click", t, [], o) },
   {
@@ -156,25 +196,89 @@ export const VERBS: ReadonlyArray<Verb> = [
     params: [p("opts", options({ filter: Str, role: Str, all: Bool }), true)],
     returns: "Look",
     request: (o) => ({ path: "/look", body: { filter: o?.filter, role: o?.role, all: o?.all } }),
-    read: lookResult,
+    answer: read,
   },
   {
     name: "find",
-    doc: "The first element with this role whose name matches, or null. name: a string found anywhere in it, any case, or a RegExp. region narrows to one region; within, to the elements inside another (the buttons of a row). Reads the page now; not journaled.",
+    doc: "The first element with this role whose name matches, or null. name: a string found anywhere in it, any case, or a RegExp. Reads the page now; not journaled.",
     params: [p("role", Str), p("name", Name), p("opts", Within, true)],
     returns: "PageElement | null",
     request: () => peek,
-    read: (page, _text, role, name, o) => findIn(page.elements, role, name, o)[0] ?? null,
+    answer: (reply, _text, role, name, o) => findIn(pageOf(reply, "s.find").elements, role, name, o)[0] ?? null,
   },
   {
     name: "findAll",
-    doc: "Every element with this role, and this name if given, in the order of their numbers, off screen too. Options as for find. Reads the page now; not journaled.",
+    doc: "Every element with this role, and this name if given, in the order of their numbers, off screen too. Reads the page now; not journaled.",
     params: [p("role", Str), p("name", Name, true), p("opts", Within, true)],
     returns: "PageElement[]",
     request: () => peek,
-    read: (page, _text, role, name, o) => findIn(page.elements, role, name, o),
+    answer: (reply, _text, role, name, o) => findIn(pageOf(reply, "s.findAll").elements, role, name, o),
   },
-];
+]);
+
+const Ids = kind("number | number[]", Schema.Union([Schema.Int, Schema.Array(Schema.Int)]));
+const entries = (reply: CommandReply) => dataOf(reply, "journal", "entries", Schema.Array(JournalLine));
+const action = (what: "drop" | "keep" | "setup") => (ids: number | number[]): Request => ({ path: "/journal", body: { action: what, ids: typeof ids === "number" ? [ids] : ids } });
+
+/** What `journal.export()` resolves to. */
+export interface Exported {
+  readonly file: string;
+  readonly setup: number;
+  readonly steps: number;
+  readonly verified: boolean;
+  readonly notes: ReadonlyArray<string>;
+}
+
+/** The export's reply as the script gets it. The CLI's next step is not the script's to take. */
+const exported = (reply: CommandReply): Exported => {
+  const written = dataOf(reply, "journal.export", "written", ExportWritten);
+  return { ...written, notes: reply.lines.filter((l) => l && !l.startsWith("Next: ")) };
+};
+
+/**
+ * The journal: the steps taken, and the export. These are the requests `screenplay journal` and
+ * `screenplay session export` send. None is a step, and none is journaled.
+ */
+export const JOURNAL: ReadonlyArray<Verb> = table("journal", [
+  { name: "entries", doc: "Every step taken, oldest first, and where each lands in the export.", params: [], returns: "JournalEntry[]", request: () => ({ path: "/journal", body: {} }), answer: entries },
+  { name: "drop", doc: "Leave these steps out of the export. Resolves to the journal after.", params: [p("ids", Ids)], returns: "JournalEntry[]", request: action("drop"), answer: entries },
+  { name: "keep", doc: "Export these steps though they look like a detour. Before the marks, keep means setup.", params: [p("ids", Ids)], returns: "JournalEntry[]", request: action("keep"), answer: entries },
+  { name: "setup", doc: "Replay these before the recording starts, unrecorded (a login, test data).", params: [p("ids", Ids)], returns: "JournalEntry[]", request: action("setup"), answer: entries },
+  { name: "clear", doc: "Empty the journal.", params: [], returns: "JournalEntry[]", request: () => ({ path: "/journal", body: { action: "clear" } }), answer: entries },
+  {
+    name: "export",
+    doc: 'Replay the kept steps in a fresh tab to prove them (a failed replay throws), then write the scenario. In an existing file only the steps block is replaced, unless force. from: a scenario whose config and login to inherit.',
+    params: [p("file", Str, true), p("opts", options({ name: Str, verify: Bool, from: Str, force: Bool }), true)],
+    returns: "Exported",
+    request: (file = "demo.ts", o) => ({ path: "/export", body: { file, name: o?.name, verify: o?.verify, from: o?.from, force: o?.force } }),
+    answer: exported,
+  },
+]);
+
+/** Every method a script can call, by object. */
+export const API: Readonly<Record<Owner, ReadonlyArray<Verb>>> = { s: VERBS, journal: JOURNAL };
+
+const distance = (a: string, b: string) => {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diagonal = above;
+    }
+  }
+  return row[b.length];
+};
+
+/** The method a misspelt name most likely meant, if one is close: `clik` is click, `wait_for` waitFor. */
+export function nearest(of: Owner, name: string): string | undefined {
+  const plain = (n: string) => n.toLowerCase().replace(/[-_]/g, "");
+  const scored = API[of].map((v) => ({ name: v.name, d: distance(plain(name), plain(v.name)) })).sort((a, b) => a.d - b.d);
+  const best = scored[0];
+  return best && best.d <= Math.max(2, Math.floor(name.length / 3)) ? best.name : undefined;
+}
 
 /** The fields of an element, as the interface writes them. Keyed by the wire schema, so neither can gain a field alone. */
 const ELEMENT_FIELDS: { readonly [K in keyof PageElement]-?: { readonly ts: string; readonly doc?: string } } = {
@@ -201,20 +305,36 @@ function elementInterface(): string[] {
   return ["/** One numbered element of the page, as s.look(), s.find() and s.findAll() return it. State fields are there when the page says. */", "interface PageElement {", ...fields, "}"];
 }
 
-/** The interface of `s`, as the tool description shows it. */
+const methodsOf = (verbs: ReadonlyArray<Verb>) => verbs.map((v) => `  /** ${v.doc} */\n  ${signature(v)}: Promise<${v.returns ?? "string"}>;`);
+
+/** The interface of `s`, `journal` and `state`, as the tool description shows it. */
 export function apiInterface(): string {
-  const methods = VERBS.map((v) => `  /** ${v.doc} */\n  ${signature(v)}: Promise<${v.returns ?? "string"}>;`);
   return [
-    '/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". The role and nth options pick among plain-word matches. */',
+    '/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". */',
     "type Target = string | number | PageElement;",
     ...elementInterface(),
     "/** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */",
     "interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }",
-    "/** Each step call is journaled like `screenplay do`, and resolves to what the step reported; a failed step throws. look, find and findAll only read the page. */",
+    "/** role and nth pick among plain-word matches. */",
+    Pick.declares,
+    "/** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */",
+    Within.declares,
+    "/** Each step resolves to what it reported. look, find and findAll only read the page. */",
     "interface S {",
-    ...methods,
+    ...methodsOf(VERBS),
+    "}",
+    "/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. */",
+    `interface JournalEntry { id: number; code: string; lands: ${JOURNAL_LANDS.map((l) => JSON.stringify(l)).join(" | ")} }`,
+    "/** The file written, its setup and recorded step counts, whether the replay proved it, and what the export said. */",
+    "interface Exported { file: string; setup: number; steps: number; verified: boolean; notes: string[] }",
+    "/** The journal and its export. These calls are not steps and are not journaled. */",
+    "interface Journal {",
+    ...methodsOf(JOURNAL),
     "}",
     "declare const s: S;",
+    "declare const journal: Journal;",
+    "/** Plain data kept for the next run, until screenplay_stop. `screenplay run` starts each run with {}. */",
+    "declare let state: Record<string, any>;",
     "declare function sleep(ms: number): Promise<void>;",
   ].join("\n");
 }
@@ -225,18 +345,18 @@ export function apiInterface(): string {
  */
 export function requestFor(verb: Verb, args: unknown[]): { request: Request } | { error: string } {
   if (args.length > verb.params.length)
-    return { error: `s.${verb.name} takes ${verb.params.length || "no"} argument${verb.params.length === 1 ? "" : "s"}, not ${args.length}: s.${signature(verb)}` };
+    return { error: `${verb.of}.${verb.name} takes ${verb.params.length || "no"} argument${verb.params.length === 1 ? "" : "s"}, not ${args.length}: ${verb.of}.${signature(verb)}` };
   const tuple = Schema.Tuple(verb.params.map((x) => (x.optional ? Schema.optional(x.kind.schema) : x.kind.schema)));
   const decoded = SchemaParser.decodeUnknownResult(tuple)(args);
   if (Result.isFailure(decoded)) {
     // "[1] must be string" reads better with the parameter's name.
     const why = describeIssue(decoded.failure).text.replace(/^\[(\d+)\]/, (_, i: string) => verb.params[Number(i)]?.name ?? `argument ${i}`);
-    return { error: `s.${verb.name} was called wrong: ${why}. It takes s.${signature(verb)}` };
+    return { error: `${verb.of}.${verb.name} was called wrong: ${why}. It takes ${verb.of}.${signature(verb)}` };
   }
   try {
     return { request: verb.request(...(decoded.success as ReadonlyArray<unknown>)) };
   } catch (e) {
-    if (e instanceof Misuse) return { error: `s.${verb.name} was called wrong: ${e.message}. It takes s.${signature(verb)}` };
+    if (e instanceof Misuse) return { error: `${verb.of}.${verb.name} was called wrong: ${e.message}. It takes ${verb.of}.${signature(verb)}` };
     throw e;
   }
 }
