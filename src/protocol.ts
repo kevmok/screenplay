@@ -33,8 +33,17 @@ export const Reply = Schema.Struct({
 });
 export type Reply = typeof Reply.Type;
 
+/**
+ * A wait in milliseconds. The daemon gives a command its timeout plus its budget, so NaN or a
+ * negative in either would stop the command as soon as it starts, and blame the page.
+ */
+export const Millis = Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThanOrEqualTo(0));
+
+/** Which of several equally good matches: 1 is the best one. */
+export const Nth = Schema.Number.check(Schema.isInt().abort(), Schema.isGreaterThanOrEqualTo(1));
+
 /** Milliseconds the command may take, on top of its own wait. */
-const budget = Schema.optional(Schema.Number);
+const budget = Schema.optional(Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThan(0)));
 
 /** The verbs `screenplay do` takes, in the order its "Unknown verb" message lists them. */
 export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "mark"] as const;
@@ -54,11 +63,11 @@ export const DoRequest = Schema.Struct({
   verb: Schema.String,
   args: Schema.optional(Schema.Array(Schema.String)),
   role: Schema.optional(Schema.String),
-  nth: Schema.optional(Schema.Number),
+  nth: Schema.optional(Nth),
   /** Takes the place of the target in `args`, which then only names it for a reader. */
   element: Schema.optional(ElementRef),
   /** For wait-for and wait-url. It extends the budget by as much. */
-  timeout: Schema.optional(Schema.Number),
+  timeout: Schema.optional(Millis),
   gone: Schema.optional(Schema.Boolean),
   budget,
 });
