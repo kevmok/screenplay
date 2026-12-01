@@ -88,9 +88,9 @@ sharedOpts(
   if (o.render) {
     // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
     const res = await renderRecording({ recordingDir: rec.outDir, contactSheet: o.contactSheet, log, onProgress: progress });
-    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
+    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
   } else {
-    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
+    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
   }
 });
 
@@ -175,7 +175,7 @@ function packageImport(fromFile: string): string {
 
 program
   .command("do")
-  .description("Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out")
+  .description("Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound")
   .argument("<verb>", "what to do")
   .argument("[args...]", 'the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y')
   .option("--role <role>", "only consider elements with this ARIA role")
@@ -603,6 +603,8 @@ THE LOOP (no scenario file, no selectors, no probe scripts)
   screenplay do wait-for "Deployed" --timeout 120000       # slow server step
   screenplay do zoom 14                                    # camera only
   screenplay do zoom-out
+  screenplay do spotlight 14                               # dim everything else; spotlight-off ends it
+  screenplay do caption "Projects deploy in seconds"       # text over the video; caption with no text clears it
   screenplay session export demo.ts              # replays the path to prove it, then writes it
   screenplay record demo.ts                      # -> output.mp4
 

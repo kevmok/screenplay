@@ -42,9 +42,9 @@ export interface OutputConfig {
 export interface MotionBlurConfig {
   /** Default true. */
   enabled: boolean;
-  /** Most sub-frames averaged per output frame. Slow moves use fewer. Default 8. */
+  /** Most sub-frames averaged per output frame. Slow moves use fewer. Default 16. */
   samples: number;
-  /** Fraction of a frame the shutter is open, 0 to 1. 0.5 is a film camera's 180 degrees. Default 0.5. */
+  /** Fraction of a frame the shutter is open, 0 to 1. 0.5 is a film camera's 180 degrees. Default 0.35. */
   shutter: number;
 }
 
