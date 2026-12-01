@@ -175,3 +175,10 @@ From G (merged after 5fee999):
 - `find` has no way to match any role.
 - `screenplay run --help` (cli.ts, F's file) still says "plus mark and look". It should name find and findAll after F merges.
 - Pre-existing: the change list after a click among several same-named buttons reports buttons that never changed ("~ 8 button "Retry" is now enabled"), because the diff pairs elements by role and name in order.
+
+From H (merged after aa5f17b):
+- Library import cost, as medians of 15 runs at load 4.5–5.5: `dist/index.js` takes 255ms against 149ms for the old build, and `dist/compositor/render.js` takes 233ms against 149ms. Most of `index.js`'s extra cost is `session-store.ts` loading `protocol.ts`, which pulls in `effect/rpc`, `effect/http` and `NodeHttpClient`; loading the client only when a command is sent would remove it. Deep imports (`effect/Effect`) save only about 25ms per entry point, and a single whole-package import anywhere undoes that, so they are not used.
+- `output.lossless` now encodes without loss: x264 `-qp 0` or VP9 `-lossless 1`. The mp4 needs the High 4:4:4 Predictive profile, which Safari and QuickTime cannot open.
+- At the merge, all four saved recordings render frame for frame (framemd5) the same as the old build.
+- `failureText` trimming is still open (cli.ts, F's).
+- `tsconfig` does not cover `test/`, so the tests are only checked by running them.
