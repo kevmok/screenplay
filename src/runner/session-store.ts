@@ -10,6 +10,7 @@ import { request } from "node:http";
 import { chromium } from "playwright";
 import { resolveExecutablePath, ensureChromium, resolveStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
+import { distFile } from "../paths.js";
 import type { BrowserConfig, UserScenarioConfig } from "../types.js";
 import type { SessionBrowser, SessionInfo } from "../schema/session.js";
 
@@ -158,11 +159,8 @@ export function daemonBuild(): string {
   }
 }
 
-/** Path to this module's sibling daemon entry, resolved from the built output. */
-function daemonEntry(): string {
-  const here = new URL(import.meta.url).pathname;
-  return join(dirname(here), "session-daemon.js");
-}
+/** The daemon entry, from the built output. */
+const daemonEntry = () => distFile("runner/session-daemon.js");
 
 /** Load a setup callback from a scenario file, so a session can log in the same way. */
 export async function loadSetup(file: string, required = true): Promise<((page: import("playwright").Page) => Promise<void>) | undefined> {
