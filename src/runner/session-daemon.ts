@@ -15,11 +15,12 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from "
 import { dirname, join, relative, resolve } from "node:path";
 import { NodeRuntime } from "@effect/platform-node";
 import { Context, Effect, Layer, Result, Schema } from "effect";
+import { absurd } from "effect/Function";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright";
 import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, StepError } from "../errors.js";
-import { DEFAULT_BUDGET_MS, SessionRpcs, type DoRequest, type ExportRequest, type JournalRequest, type LookRequest, type Reply } from "../protocol.js";
+import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportRequest, type JournalRequest, type LookRequest, type Reply } from "../protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort } from "../protocol-server.js";
 import { decodeUserConfig } from "../schema/config.js";
 import type { ScenarioConfig } from "../types.js";
@@ -488,7 +489,10 @@ const CommandsLive = SessionRpcs.toLayer(
       const [a, b] = req.args ?? [];
       const need = (v: string | undefined, what: string) =>
         v === undefined || v === "" ? Effect.fail(misstep(req.verb, `screenplay do ${req.verb} needs ${what}.`)) : Effect.succeed(v);
-      switch (req.verb) {
+      const verb = req.verb;
+      // Kept a String in the schema, so an unknown verb gets this sentence and not a decode error.
+      if (!isDoVerb(verb)) return yield* misstep(verb, `Unknown verb "${verb}". Verbs: ${DO_VERBS.join(" ")}.`);
+      switch (verb) {
         case "goto": {
           const url = yield* need(a, "a URL or path");
           if (/^https?:/.test(url)) return { verb: "goto", url };
@@ -498,7 +502,7 @@ const CommandsLive = SessionRpcs.toLayer(
         case "click":
         case "hover":
         case "zoom":
-          return { verb: req.verb, target: yield* resolveQuery(obs, yield* need(a, "a target"), req.verb, req, notes) };
+          return { verb, target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes) };
         case "scroll-to":
           return { verb: "scrollTo", target: yield* resolveQuery(obs, yield* need(a, "a target"), "scrollTo", req, notes) };
         case "type":
@@ -534,7 +538,8 @@ const CommandsLive = SessionRpcs.toLayer(
           return { verb: "waitFor", target, gone: req.gone, timeout: req.timeout };
         }
         default:
-          return yield* misstep(req.verb, `Unknown verb "${req.verb}". Verbs: goto click type press hover scroll scroll-to wait-for wait-url wait zoom zoom-out spotlight spotlight-off caption sound mark.`);
+          // Every verb in DO_VERBS has its case, so this does not compile when one is missing.
+          return absurd(verb);
       }
     });
 
