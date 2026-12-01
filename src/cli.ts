@@ -14,7 +14,7 @@ import { packageRoot } from "./paths.js";
 import { JournalRequest, type Reply } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
 import { decodeUserConfig } from "./schema/config.js";
-import { PlaywrightSignals, StoppedBy } from "./signals.js";
+import { LastWords, PlaywrightSignals, StoppedBy, secondSignal, signalExitCode, type LastWord } from "./signals.js";
 import type { UserScenarioConfig } from "./types.js";
 
 /*
@@ -1007,9 +1007,19 @@ if (budget > 0) {
  * The signal that stopped the CLI. `runMain` interrupts on SIGINT and SIGTERM alike, so this
  * listener, added before its own, keeps the name: a take says which one stopped it, and SIGTERM
  * exits 143 rather than 130.
+ *
+ * `runMain` only interrupts again on a second signal, and the first may be waiting on a browser
+ * or session that stopped answering. So a second one ends the process here, at once: the runs
+ * still open keep what they can without waiting, and say what was left unsaved. A browser the
+ * run launched goes with the process.
  */
 let stoppedBy: NodeJS.Signals | undefined;
-const noteSignal = (signal: NodeJS.Signals) => void (stoppedBy ??= signal);
+const lastWords = new Set<LastWord>();
+const noteSignal = (signal: NodeJS.Signals) => {
+  if (!stoppedBy) return void (stoppedBy = signal);
+  console.error(secondSignal(signal, lastWords));
+  process.exit(signalExitCode(signal));
+};
 process.on("SIGINT", noteSignal);
 process.on("SIGTERM", noteSignal);
 
@@ -1022,6 +1032,7 @@ const MainLayer = Layer.mergeAll(
   Ffmpeg.layer,
   NodeWorkerPlatform.layerPlatform,
   Layer.succeed(StoppedBy, () => stoppedBy),
+  Layer.succeed(LastWords, lastWords),
   // Signals interrupt the command, whose scope closes the browser after the take is saved.
   Layer.succeed(PlaywrightSignals, false),
 );
@@ -1032,6 +1043,6 @@ NodeRuntime.runMain(main(process.argv.slice(2)).pipe(Effect.provide(MainLayer)),
   teardown: (exit, onExit) => {
     process.off("SIGINT", noteSignal);
     process.off("SIGTERM", noteSignal);
-    Runtime.defaultTeardown(exit, (code) => onExit(code === 130 && stoppedBy === "SIGTERM" ? 143 : code));
+    Runtime.defaultTeardown(exit, (code) => onExit(code === 130 ? signalExitCode(stoppedBy) : code));
   },
 });
