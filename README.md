@@ -26,7 +26,7 @@ It works with Claude Code, Codex, Cursor and the other agents the [skills CLI](h
 
 ### The MCP server
 
-Agents can drive screenplay through its CLI, but the MCP server is faster. Each MCP reply carries a screenshot, so one call acts on the page and shows the result.
+Agents can drive screenplay through its CLI, but the MCP server is faster. It is code first: the agent drives the page, reads it and cleans up the journal with one `screenplay_run` script per turn, and each reply ends with the numbered view and its screenshot.
 
 ```bash
 claude mcp add screenplay -- npx -y screenplay-video mcp
@@ -34,6 +34,29 @@ codex mcp add screenplay -- npx -y screenplay-video mcp
 ```
 
 Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and the CLI share one browser, so an agent can switch between them mid-task.
+
+`screenplay mcp` lists five tools:
+
+| Tool | What it does |
+|---|---|
+| `screenplay_run {code}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
+| `screenplay_record {file}` | Records, renders and reviews a take. |
+| `screenplay_dry_run {file}` | Runs a scenario at recording pace without capturing, for takes that are costly to repeat. |
+| `screenplay_start {scenario, url, headed}` | Starts the session with a login, a start URL or a visible window. Optional. |
+| `screenplay_stop` | Closes the session and clears `state`. |
+
+A script's reply lists each step and what it changed, what the script printed and returned, and the page at the end. The same reply comes in fields too (`structuredContent`). A script that names a method `s` or `journal` does not have, such as `s.clik`, is refused before any step runs, with the name it likely meant. The reply is cut at about 24,000 characters, so filter in the script:
+
+```ts
+const row = await s.find("row", /failed/i);
+await s.click(await s.find("button", "Retry", { within: row }));
+await s.waitFor("passed on retry");
+const slip = (await journal.entries()).filter((e) => e.code.includes("Settings"));
+await journal.drop(slip.map((e) => e.id));
+return journal.export("demo.ts");
+```
+
+A host that runs code mode itself (it writes code that calls MCP tools) should get plain tools instead: `screenplay mcp --tools all` also lists `screenplay_do`, `screenplay_look`, `screenplay_mark`, `screenplay_journal` and `screenplay_export`, one call per step.
 
 ## Doing it yourself
 
@@ -80,6 +103,19 @@ After the first view, each step prints only what changed. `+` marks new elements
 screenplay reads each element's purpose from the page's markup. It never clicks anything to find out what it does, because a Delete button clicked just to see what it does would really delete.
 
 You can also name targets in plain words (`click "create project"`), as `role:name` (`button:Create`), with `text=…` or `css=…`, or as a point (`640,360`).
+
+### Several steps at once
+
+Once the next few targets are known, an agent sends them as one script: `npx screenplay run script.ts`, or `screenplay_run` over MCP. A CLI script has `journal` too; its `state` starts empty on every run. Each `s` call is the same journaled step as `do`, so one call replaces a model turn per step. `s.find`, `s.findAll` and `s.look` return the page's elements as data, so a script can pick its own targets:
+
+```ts
+for (const row of await s.findAll("row", /failed/i)) {
+  await s.click(await s.find("button", "Retry", { within: row }));
+  await s.waitFor(`${row.name.split(" ").slice(0, 2).join(" ")} passed`);
+}
+```
+
+A found element is journaled by role and name, never by number, so the export reads like any other.
 
 ### Mark, export, record
 
@@ -184,9 +220,9 @@ The session, `record` and `dry-run` load the file before any setup runs, so a sc
 
 Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
-The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. Rendering launches no browser. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. On a machine where the native canvas can't load, the same drawing code runs in headless Chromium instead (`output.renderer: "chromium"` forces it).
+The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
-The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
+The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 
 ## Limitations
 

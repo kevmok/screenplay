@@ -1,24 +1,27 @@
-import { readFileSync, existsSync } from "node:fs";
-import type { Locator, Page } from "playwright";
+import { resolve as resolvePath } from "node:path";
+import { errors as playwrightErrors, type Locator, type Page } from "playwright";
+import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effect";
 import type { CameraTarget, Easing, Point, Rect, RecordedEvent, ScenarioConfig, WaitEdit } from "../types.js";
-import { clamp, curvedPath, mulberry32, resolveEasing, sleep } from "../motion.js";
+import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
+import { clamp, curvedPath, mulberry32, resolveEasing } from "../motion.js";
 import { resolveCursorSpeed } from "../config.js";
+import { isEasing } from "../schema/config.js";
 import type { InventoryPage } from "../inventory.js";
 import {
   DEFAULT_INDEX_PATH,
-  addressOf,
   targetOf,
   candidateLocators,
   findEntry,
-  normalizeIndex,
   pagesWithHandle,
   isHandle,
   isRoleTarget,
   isTextTarget,
-  resolveTextTarget,
+  readIndex,
+  resolveTextTargetEffect,
   samePage,
-  resolveRoleTarget,
-  findAllRoleTargets,
+  resolveRoleTargetEffect,
+  findAllRoleTargetsEffect,
+  tryPage,
   type AvrIndex,
   type Match,
   type TextTarget,
@@ -118,9 +121,41 @@ export interface SessionMode {
   rehearsal?: boolean;
 }
 
+type GotoOptions = { waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit"; edit?: WaitEdit };
+type WaitForOptions = { state?: "visible" | "attached" | "hidden" | "detached"; timeout?: number; edit?: WaitEdit };
+type ReadyOptions = { timeout?: number; settle?: number; edit?: WaitEdit };
+
+/** What a step's helpers fail with. A step turns the target errors into its StepError. */
+type Failure = StepError | BrowserError | TargetNotFound | TargetAmbiguous;
+
+/** A target that did not resolve fails the step that used it, under the step's name and with the same message. */
+const asStep = <A, R>(effect: Effect.Effect<A, Failure, R>, step: string): Effect.Effect<A, StepError | BrowserError, R> =>
+  Effect.catchTag(effect, ["TargetNotFound", "TargetAmbiguous"], (e) => Effect.fail(new StepError({ step, message: e.message, cause: e })));
+
+/**
+ * A wait on the target's own element. Running out of time means the element never showed up,
+ * which is a target that was not found; any other failure is the browser's.
+ */
+const waitOnTarget = (wait: () => Promise<void>): Effect.Effect<void, TargetNotFound | BrowserError> =>
+  tryPage(wait).pipe(
+    Effect.catchTag("BrowserError", (e): Effect.Effect<never, TargetNotFound | BrowserError> =>
+      e.cause instanceof playwrightErrors.TimeoutError ? Effect.fail(new TargetNotFound({ message: e.message, cause: e.cause })) : Effect.fail(e),
+    ),
+  );
+
+/** Every pause a step takes. These are the video's pacing, so they run on the Clock. */
+const pause = (ms: number): Effect.Effect<void> => Effect.sleep(Math.max(0, ms));
+
+/** Steps that only add to what is drawn over the video, so a spotlight need not be re-measured after them. */
+const OVERLAY_STEPS = new Set(["spotlight", "spotlightOff", "caption", "sound", "mark"]);
+
 /**
  * The scripting surface handed to scenarios. Every method both drives the real browser
  * and appends to the event log that the compositor later uses for cursor and camera.
+ *
+ * Each async method runs an Effect program, also public as the method's name plus `Effect`
+ * (`click` runs `clickEffect`), on one runtime per session. The two share the session's state,
+ * so code that runs Effect itself can mix them.
  */
 export class Session {
   readonly events: RecordedEvent[] = [];
@@ -134,6 +169,8 @@ export class Session {
   private waitEditStack: WaitEdit[][] = [];
   /** Things a step did that the author should know about but that did not fail it. */
   private notes: string[] = [];
+  /** Runs every step's program. One per session rather than one per call, so what the steps share is provided in one place. */
+  private readonly runtime = ManagedRuntime.make(Layer.empty);
 
   constructor(
     readonly page: Page,
@@ -175,6 +212,13 @@ export class Session {
     return out;
   }
 
+  /** An easing the list lacks is drawn as `smooth`, as it always was; the note says so. */
+  private easingOf(given: Easing | undefined, fallback: Easing): Easing {
+    if (given === undefined || isEasing(given)) return given ?? fallback;
+    this.note(`easing ${JSON.stringify(given)} is not linear, smooth, snappy, spring, easeOut, easeIn or four bezier numbers; used smooth.`);
+    return "smooth";
+  }
+
   private note(msg: string) {
     this.notes.push(msg);
   }
@@ -187,47 +231,70 @@ export class Session {
     return this.clock();
   }
 
-  private async step(name: string, detail?: string) {
-    if (name !== "spotlight" && name !== "spotlightOff" && name !== "caption" && name !== "sound" && name !== "mark") await this.followSpotlight();
+  /** The hook a dry run or a recording takes its screenshots and checks in. What it throws fails the step as is. */
+  private readonly step = Effect.fnUntraced({ self: this }, function* (name: string, detail?: string) {
+    if (!OVERLAY_STEPS.has(name)) yield* this.followSpotlight();
     this.log({ type: "step", t: this.now(), name, detail });
-    await this.hooks.onStep?.(name, detail);
-  }
+    const onStep = this.hooks.onStep;
+    if (onStep) yield* Effect.promise(() => onStep(name, detail));
+  });
 
   // ----------------------------------------------------------------------
   // Recording control
   // ----------------------------------------------------------------------
 
-  /** Begin the recorded portion. Everything before this is setup and not included in the video. */
-  async startRecording() {
+  /** The runner's own callback. What it throws fails the call as is. */
+  private recordingChange(state: "start" | "pause" | "resume" | "stop"): Effect.Effect<void> {
+    return Effect.promise(() => this.onRecordingChange(state));
+  }
+
+  readonly startRecordingEffect = Effect.fn("Session.startRecording")({ self: this }, function* () {
     if (this.recordingState === "recording") return;
     this.recordingState = "recording";
-    await this.onRecordingChange("start");
+    yield* this.recordingChange("start");
     this.log({ type: "recording", t: this.now(), state: "start" });
     this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
     this.lastUrl = "";
     this.noteUrl(this.page.url());
+  });
+
+  /** Begin the recorded portion. Everything before this is setup and not included in the video. */
+  async startRecording() {
+    return this.runtime.runPromise(this.startRecordingEffect());
   }
 
-  async pauseRecording() {
+  readonly pauseRecordingEffect = Effect.fn("Session.pauseRecording")({ self: this }, function* () {
     if (this.recordingState !== "recording") return;
     this.recordingState = "paused";
     this.log({ type: "recording", t: this.now(), state: "pause" });
-    await this.onRecordingChange("pause");
+    yield* this.recordingChange("pause");
+  });
+
+  async pauseRecording() {
+    return this.runtime.runPromise(this.pauseRecordingEffect());
   }
 
-  async resumeRecording() {
+  readonly resumeRecordingEffect = Effect.fn("Session.resumeRecording")({ self: this }, function* () {
     if (this.recordingState !== "paused") return;
     this.recordingState = "recording";
-    await this.onRecordingChange("resume");
+    yield* this.recordingChange("resume");
     this.log({ type: "recording", t: this.now(), state: "resume" });
     this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
+  });
+
+  async resumeRecording() {
+    return this.runtime.runPromise(this.resumeRecordingEffect());
   }
 
-  async stopRecording() {
+  readonly stopRecordingEffect = Effect.fn("Session.stopRecording")({ self: this }, function* () {
     if (this.recordingState === "stopped" || this.recordingState === "idle") return;
     this.recordingState = "stopped";
     this.log({ type: "recording", t: this.now(), state: "stop" });
-    await this.onRecordingChange("stop");
+    yield* this.recordingChange("stop");
+  });
+
+  async stopRecording() {
+    return this.runtime.runPromise(this.stopRecordingEffect());
   }
 
   get isRecording() {
@@ -238,151 +305,175 @@ export class Session {
   // Navigation and waiting
   // ----------------------------------------------------------------------
 
-  async goto(url: string, opts: { waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit"; edit?: WaitEdit } = {}) {
-    const t = this.now();
-    try {
-      await this.page.goto(url, { waitUntil: opts.waitUntil ?? "load" });
-    } finally {
-      this.log({ type: "idle", t, end: this.now(), reason: `goto ${url}`, edit: opts.edit });
-    }
-    await this.step("goto", url);
+  /** Log a wait as idle time, whether it passed, failed or was interrupted. */
+  private idle<A, E, R>(t: number, reason: () => string, edit: WaitEdit | undefined, wait: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+    return Effect.ensuring(wait, Effect.sync(() => this.log({ type: "idle", t, end: this.now(), reason: reason(), edit })));
   }
 
-  /** Wait for an element to reach a state. Time spent here is trimmed in post when idleTrim is on. */
-  async waitFor(target: Target, opts: { state?: "visible" | "attached" | "hidden" | "detached"; timeout?: number; edit?: WaitEdit } = {}) {
+  readonly gotoEffect = Effect.fn("Session.goto")({ self: this }, function* (url: string, opts: GotoOptions = {}): Effect.fn.Return<void, StepError | BrowserError> {
+    const t = this.now();
+    yield* this.idle(
+      t,
+      () => `goto ${url}`,
+      opts.edit,
+      tryPage(() => this.page.goto(url, { waitUntil: opts.waitUntil ?? "load" })).pipe(
+        Effect.mapError((e) => new StepError({ step: `goto ${url}`, message: e.message, cause: e })),
+      ),
+    );
+    yield* this.step("goto", url);
+  });
+
+  async goto(url: string, opts: GotoOptions = {}) {
+    return this.runtime.runPromise(this.gotoEffect(url, opts));
+  }
+
+  readonly waitForEffect = Effect.fn("Session.waitFor")({ self: this }, function* (target: Target, opts: WaitForOptions = {}): Effect.fn.Return<void, StepError> {
     const t = this.now();
     const state = opts.state ?? "visible";
     const timeout = opts.timeout ?? this.config.browser.timeout;
-    try {
-      if (isRoleTarget(target) || isTextTarget(target)) {
-        // A role+name or text target can appear, change name, or disappear, so poll for it
-        // rather than resolving once and waiting on a locator that may not exist yet.
-        await this.pollRoleTarget(target, state, timeout);
-      } else {
-        const loc = await this.toLocator(target);
-        await loc.waitFor({ state, timeout });
-      }
-    } catch (e) {
-      throw new Error(`waitFor ${describe(target)} failed: ${(e as Error).message}`);
-    } finally {
-      this.log({ type: "idle", t, end: this.now(), reason: `waitFor ${describe(target)}`, edit: opts.edit });
-    }
+    const wait: Effect.Effect<void, Failure> =
+      isRoleTarget(target) || isTextTarget(target)
+        ? // A role+name or text target can appear, change name, or disappear, so poll for it
+          // rather than resolving once and waiting on a locator that may not exist yet.
+          this.pollTarget(target, state, timeout)
+        : Effect.flatMap(this.toLocator(target), (loc) => tryPage(() => loc.waitFor({ state, timeout })));
+    yield* this.idle(
+      t,
+      () => `waitFor ${describe(target)}`,
+      opts.edit,
+      Effect.mapError(wait, (e) => new StepError({ step: `waitFor ${describe(target)}`, message: `waitFor ${describe(target)} failed: ${e.message}`, cause: e })),
+    );
+  });
+
+  /** Wait for an element to reach a state. Time spent here is trimmed in post when idleTrim is on. */
+  async waitFor(target: Target, opts: WaitForOptions = {}) {
+    return this.runtime.runPromise(this.waitForEffect(target, opts));
   }
 
   /** Poll a role+name or text target until it reaches the state, reporting what is on the page on timeout. */
-  private async pollRoleTarget(target: RoleTarget | TextTarget, state: string, timeout: number) {
+  private readonly pollTarget = Effect.fnUntraced({ self: this }, function* (target: RoleTarget | TextTarget, state: string, timeout: number): Effect.fn.Return<void, Failure> {
     const wantGone = state === "hidden" || state === "detached";
     // For "visible" and "hidden" only visible elements count, so a hidden match neither
     // satisfies a visible wait nor holds up a hidden one.
     const visible = state === "visible" || state === "hidden";
-    const deadline = Date.now() + timeout;
-    let last: unknown;
-    while (Date.now() < deadline) {
-      try {
-        const { locator } = isTextTarget(target)
-          ? await resolveTextTarget(this.page, target, { visible })
-          : await resolveRoleTarget(this.page, target, { visible });
-        await locator.waitFor({ state: visible ? "visible" : "attached", timeout: 500 });
-        if (!wantGone) return;
-      } catch (e) {
-        // A closed or crashed page never changes again, so fail now rather than at the timeout.
-        const gone = this.page.isClosed() ? "was closed" : /^[\w.]+: (Target|Page) crashed/.test((e as Error).message) ? "crashed" : null;
-        if (gone) throw new Error(`the page ${gone} during the wait (${(e as Error).message.split("\n")[0].trim()})`);
-        // Several matches still means it is on the page, which is all a wait asks.
-        if (/matched \d+ elements/.test((e as Error).message)) {
-          if (!wantGone) return;
-        } else {
-          last = e;
-          if (wantGone) return;
-        }
-      }
-      await sleep(200);
-    }
-    if (last) throw last;
-    throw new Error(`${describe(target)} did not ${wantGone ? "disappear" : "appear"} within ${timeout}ms.`);
-  }
+    const deadline = (yield* Clock.currentTimeMillis) + timeout;
+    const page = this.page;
+    const find = isTextTarget(target) ? resolveTextTargetEffect(page, target, { visible }) : resolveRoleTargetEffect(page, target, { visible });
+    let last: Failure | undefined;
+    // One look at the page: whether the wait is over, and why it is not.
+    const look = Effect.gen(function* () {
+      if ((yield* Clock.currentTimeMillis) >= deadline) return "expired" as const;
+      const seen = yield* Effect.result(Effect.flatMap(find, ({ locator }) => tryPage(() => locator.waitFor({ state: visible ? "visible" : "attached", timeout: 500 }))));
+      if (seen._tag === "Success") return wantGone ? ("pending" as const) : ("done" as const);
+      const e = seen.failure;
+      // A closed or crashed page never changes again, so fail now rather than at the timeout.
+      const gone = page.isClosed() ? "was closed" : /^[\w.]+: (Target|Page) crashed/.test(e.message) ? "crashed" : null;
+      if (gone) return yield* new BrowserError({ message: `the page ${gone} during the wait (${e.message.split("\n")[0].trim()})`, cause: e });
+      // Several matches still means it is on the page, which is all a wait asks.
+      if (e._tag === "TargetAmbiguous") return wantGone ? ("pending" as const) : ("done" as const);
+      last = e;
+      return wantGone ? ("done" as const) : ("pending" as const);
+    });
+    const outcome = yield* Effect.repeat(look, { schedule: Schedule.spaced(200), until: (o) => o !== "pending" });
+    if (outcome === "done") return;
+    if (last) return yield* last;
+    return yield* new StepError({
+      step: `waitFor ${describe(target)}`,
+      message: `${describe(target)} did not ${wantGone ? "disappear" : "appear"} within ${timeout}ms.`,
+    });
+  });
+
+  readonly waitForURLEffect = Effect.fn("Session.waitForURL")({ self: this }, function* (url: string | RegExp, opts: { timeout?: number; edit?: WaitEdit } = {}): Effect.fn.Return<void, StepError> {
+    const t = this.now();
+    yield* this.idle(
+      t,
+      () => `waitForURL ${url}`,
+      opts.edit,
+      tryPage(() => this.page.waitForURL(url, { timeout: opts.timeout })).pipe(
+        Effect.mapError((e) => new StepError({ step: `waitForURL ${url}`, message: e.message, cause: e })),
+      ),
+    );
+  });
 
   /** Wait for a URL (string, glob or regex). */
   async waitForURL(url: string | RegExp, opts: { timeout?: number; edit?: WaitEdit } = {}) {
-    const t = this.now();
-    try {
-      await this.page.waitForURL(url, { timeout: opts.timeout });
-    } finally {
-      this.log({ type: "idle", t, end: this.now(), reason: `waitForURL ${url}`, edit: opts.edit });
-    }
+    return this.runtime.runPromise(this.waitForURLEffect(url, opts));
   }
+
+  readonly waitForNetworkIdleEffect = Effect.fn("Session.waitForNetworkIdle")({ self: this }, function* (opts: { timeout?: number; edit?: WaitEdit } = {}): Effect.fn.Return<void, StepError> {
+    const t = this.now();
+    yield* this.idle(
+      t,
+      () => "networkidle",
+      opts.edit,
+      tryPage(() => this.page.waitForLoadState("networkidle", { timeout: opts.timeout })).pipe(
+        Effect.mapError((e) => new StepError({ step: "networkidle", message: e.message, cause: e })),
+      ),
+    );
+  });
 
   /** Wait for the network to go quiet. */
   async waitForNetworkIdle(opts: { timeout?: number; edit?: WaitEdit } = {}) {
-    const t = this.now();
-    try {
-      await this.page.waitForLoadState("networkidle", { timeout: opts.timeout });
-    } finally {
-      this.log({ type: "idle", t, end: this.now(), reason: "networkidle", edit: opts.edit });
-    }
+    return this.runtime.runPromise(this.waitForNetworkIdleEffect(opts));
   }
 
-  /**
-   * Wait until the page is actually usable: network quiet and the interactive element
-   * count stable. Single-page apps render after `load`, so `goto` alone can hand back a
-   * skeleton. Call this after navigation instead of guessing a fixed wait.
-   */
-  async readyForInteraction(opts: { timeout?: number; settle?: number; edit?: WaitEdit } = {}) {
+  readonly readyForInteractionEffect = Effect.fn("Session.readyForInteraction")({ self: this }, function* (opts: ReadyOptions = {}): Effect.fn.Return<void, StepError> {
     const t = this.now();
     const timeout = opts.timeout ?? this.config.browser.timeout;
-    const deadline = Date.now() + timeout;
+    const deadline = (yield* Clock.currentTimeMillis) + timeout;
+    const page = this.page;
     let prev = -1;
-    try {
-      // Apps that poll never go network-idle, so this wait only gets a share of the budget.
-      // The element count below is what decides readiness.
-      await this.page
-        .waitForLoadState("networkidle", { timeout: Math.min(timeout / 3, 5000) })
-        .catch(() => {});
+    const settle = Effect.gen(function* () {
+      yield* tryPage(() => page.waitForLoadState("networkidle", { timeout: Math.min(timeout / 3, 5000) })).pipe(
+        // Apps that poll never go network-idle, so this wait only gets a share of the budget.
+        // The element count below is what decides readiness.
+        Effect.catchTag("BrowserError", () => Effect.void),
+      );
 
       let stable = 0;
-      let lastError: unknown;
+      let lastError: BrowserError | undefined;
       while (stable < 2) {
-        if (Date.now() >= deadline) {
+        if ((yield* Clock.currentTimeMillis) >= deadline) {
           const why =
             prev < 0
-              ? `the page could not be inspected${lastError ? `: ${(lastError as Error).message ?? lastError}` : ""}`
+              ? `the page could not be inspected${lastError ? `: ${lastError.message}` : ""}`
               : prev === 0
                 ? "no interactive element became visible"
                 : `the interactive element count never settled (last count ${prev})`;
-          throw new Error(`Page not ready after ${timeout}ms: ${why}`);
+          return yield* new StepError({ step: "ready", message: `Page not ready after ${timeout}ms: ${why}` });
         }
-        await sleep(300);
-        let count: number;
-        try {
-          count = await this.page.evaluate(() => {
-            let n = 0;
-            for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role], summary, h1, h2, h3")) {
-              const r = el.getBoundingClientRect();
-              if (r.width >= 1 && r.height >= 1) n++;
-            }
-            return n;
-          });
-        } catch (err) {
+        yield* pause(300);
+        const counted = yield* Effect.result(tryPage(() => page.evaluate(countInteractive)));
+        if (counted._tag === "Failure") {
           // A navigation mid-check destroys the execution context. Start counting again.
-          lastError = err;
+          lastError = counted.failure;
           stable = 0;
           continue;
         }
+        const count = counted.success;
         if (count === prev && count > 0) stable++;
         else {
           stable = 0;
           prev = count;
         }
       }
-      if (opts.settle) await sleep(opts.settle);
-    } finally {
-      this.log({ type: "idle", t, end: this.now(), reason: `ready (${prev} interactive elements)`, edit: opts.edit });
-    }
-    await this.step("ready", `${prev}`);
+      if (opts.settle) yield* pause(opts.settle);
+    });
+    yield* this.idle(t, () => `ready (${prev} interactive elements)`, opts.edit, settle);
+    yield* this.step("ready", `${prev}`);
+  });
+
+  /**
+   * Wait until the page is actually usable: network quiet and the interactive element
+   * count stable. Single-page apps render after `load`, so `goto` alone can hand back a
+   * skeleton. Call this after navigation instead of guessing a fixed wait.
+   */
+  async readyForInteraction(opts: ReadyOptions = {}) {
+    return this.runtime.runPromise(this.readyForInteractionEffect(opts));
   }
 
   /** Alias of readyForInteraction, for terse scenarios. */
-  ready(opts: { timeout?: number; settle?: number; edit?: WaitEdit } = {}) {
+  ready(opts: ReadyOptions = {}) {
     return this.readyForInteraction(opts);
   }
 
@@ -414,45 +505,58 @@ export class Session {
     return this.withWaitEdit("trim", fn);
   }
 
-  private async withWaitEdit<T>(edit: WaitEdit, fn: () => Promise<T> | T): Promise<T> {
-    const before = this.events.length;
-    const t = this.now();
-    const pending: WaitEdit[] = [];
-    this.waitEditStack.push(pending);
-    try {
-      return await fn();
-    } finally {
-      this.waitEditStack.pop();
-      // Any idle events recorded during the callback inherit this edit mode. Waits log
-      // theirs even when they throw, so a wait that times out is edited like one that passes.
-      let waited = false;
-      for (let i = before; i < this.events.length; i++) {
-        const ev = this.events[i];
-        if (ev.type === "idle") {
-          ev.edit = edit;
-          waited = true;
-        }
-      }
-      // A callback that logged no wait of its own (s.wait, a custom poll) is one long wait.
-      if (!waited) this.log({ type: "idle", t, end: this.now(), reason: "hold", edit });
-      void pending;
-    }
+  /** The callback is the scenario's own code, so what it throws comes back out as is. */
+  private withWaitEdit<T>(edit: WaitEdit, fn: () => Promise<T> | T): Promise<T> {
+    return this.runtime.runPromise(this.holdEffect(edit, Effect.promise(async () => fn())));
   }
+
+  /** {@link hold} for an Effect: the waits it performs take this edit mode. */
+  holdEffect<A, E, R>(edit: WaitEdit, wait: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+    return Effect.suspend(() => {
+      const before = this.events.length;
+      const t = this.now();
+      const pending: WaitEdit[] = [];
+      this.waitEditStack.push(pending);
+      return Effect.ensuring(
+        wait,
+        Effect.sync(() => {
+          this.waitEditStack.pop();
+          // Any idle events recorded during the callback inherit this edit mode. Waits log
+          // theirs even when they throw, so a wait that times out is edited like one that passes.
+          let waited = false;
+          for (let i = before; i < this.events.length; i++) {
+            const ev = this.events[i];
+            if (ev.type === "idle") {
+              ev.edit = edit;
+              waited = true;
+            }
+          }
+          // A callback that logged no wait of its own (s.wait, a custom poll) is one long wait.
+          if (!waited) this.log({ type: "idle", t, end: this.now(), reason: "hold", edit });
+          void pending;
+        }),
+      );
+    });
+  }
+
+  readonly waitEffect = Effect.fn("Session.wait")({ self: this }, function* (ms: number) {
+    if (this.mode.fast) return;
+    yield* pause(ms);
+  });
 
   /** Intentional pause that stays in the video. */
   async wait(ms: number) {
-    if (this.mode.fast) return;
-    await sleep(ms);
+    return this.runtime.runPromise(this.waitEffect(ms));
   }
 
-  /** Run an arbitrary function against the page; treated as idle setup time. */
+  /** {@link run} for an Effect: its time is idle setup time. */
+  runEffect<A, E, R>(effect: Effect.Effect<A, E, R>, label = "run"): Effect.Effect<A, E, R> {
+    return Effect.suspend(() => this.idle(this.now(), () => label, undefined, effect));
+  }
+
+  /** Run an arbitrary function against the page; treated as idle setup time. What it throws comes back out as is. */
   async run<T>(fn: (page: Page) => Promise<T>, label = "run"): Promise<T> {
-    const t = this.now();
-    try {
-      return await fn(this.page);
-    } finally {
-      this.log({ type: "idle", t, end: this.now(), reason: label });
-    }
+    return this.runtime.runPromise(this.runEffect(Effect.promise(() => fn(this.page)), label));
   }
 
   // ----------------------------------------------------------------------
@@ -467,11 +571,13 @@ export class Session {
     if (this.indexLoaded) return this.index;
     this.indexLoaded = true;
     const path = this.config.indexPath ?? this.config.explore?.index ?? DEFAULT_INDEX_PATH;
-    try {
-      if (existsSync(path)) this.index = normalizeIndex(JSON.parse(readFileSync(path, "utf8")) as AvrIndex);
-    } catch {
-      this.index = null;
-    }
+    this.index = this.runtime.runSync(
+      readIndex(path).pipe(
+        // A broken index only stops handles resolving; selectors and role+name targets still
+        // work. The author hears why once, and the steps go on.
+        Effect.catchTag("InventoryError", (e) => Effect.sync(() => (this.note(e.message), null))),
+      ),
+    );
     return this.index;
   }
 
@@ -485,58 +591,53 @@ export class Session {
    * resolved against the live page so a stale or ambiguous address fails with advice
    * rather than acting on the wrong element.
    */
-  private async toLocator(target: Target): Promise<Locator> {
+  private readonly toLocator = Effect.fnUntraced({ self: this }, function* (target: Target): Effect.fn.Return<Locator, Failure> {
     if (isLocator(target)) return target;
 
     if (typeof target === "string") {
       if (!isHandle(target)) return this.page.locator(target).first();
+      const page = this.page;
+      const notInInventory = () =>
+        new TargetNotFound({
+          message: `${target} is not in the inventory for ${page.url()}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`,
+        });
       const entry = this.findByHandle(target);
       if (!entry) {
         const collisions = this.handleCollisions(target);
-        throw new Error(
-          collisions.length > 1
-            ? `${target} is defined on ${collisions.length} pages (${collisions.join(", ")}) and not on ${this.page.url()}. Handles are per page: run \`screenplay explore\` for this page, or address the element by role+name.`
-            : `${target} is not in the inventory for ${this.page.url()}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`,
-        );
+        if (collisions.length <= 1) return yield* notInInventory();
+        return yield* new TargetNotFound({
+          message: `${target} is defined on ${collisions.length} pages (${collisions.join(", ")}) and not on ${page.url()}. Handles are per page: run \`screenplay explore\` for this page, or address the element by role+name.`,
+        });
       }
-      for (const cand of candidateLocators(this.page, entry)) {
-        if ((await cand.locator.count().catch(() => 0)) >= 1) return cand.locator.first();
-      }
+      const firstMatch = Effect.gen(function* () {
+        for (const cand of candidateLocators(page, entry)) {
+          // A candidate the page cannot count (a selector built from an unusual id) is not a match.
+          const count = yield* tryPage(() => cand.locator.count()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(0)));
+          if (count >= 1) return cand.locator.first();
+        }
+        return yield* notInInventory();
+      });
+      const fallback = targetOf(entry);
+      // An element with no name (a live region not filled in yet) is addressed by its own handle,
+      // so there is no role+name to fall back to, and resolving the handle again would never end.
+      // Its candidates are looked for until the browser timeout, as a role+name target is.
+      if (isHandle(fallback)) return yield* untilPresent(firstMatch, this.config.browser.timeout);
       // Nothing matched: fall back to the recorded role+name so the caller gets a real error.
-      const fallback = await this.toLocator(targetOf(entry));
-      return fallback;
+      return yield* firstMatch.pipe(Effect.catchTag("TargetNotFound", () => this.toLocator(fallback)));
     }
 
     if (isRoleTarget(target)) {
-      const { locator } = await this.untilPresent(() => resolveRoleTarget(this.page, target));
+      const { locator } = yield* untilPresent(resolveRoleTargetEffect(this.page, target), this.config.browser.timeout);
       return locator;
     }
 
     if (isTextTarget(target)) {
-      const { locator } = await this.untilPresent(() => resolveTextTarget(this.page, target));
+      const { locator } = yield* untilPresent(resolveTextTargetEffect(this.page, target), this.config.browser.timeout);
       return locator;
     }
 
-    throw new Error(`Cannot use ${describe(target)} for this action: pass a selector, a @eNN handle, or a { role, name } target.`);
-  }
-
-  /**
-   * Resolve a named target, waiting for it to appear the way Playwright's own actions do.
-   * A page that is still rendering (skeletons, a filter bar that hydrates late) gets until
-   * the browser timeout; only a target that never shows up is an error. Ambiguity is not
-   * waited on: more matches will not make it less ambiguous.
-   */
-  private async untilPresent<T>(resolve: () => Promise<T>): Promise<T> {
-    const deadline = Date.now() + this.config.browser.timeout;
-    for (;;) {
-      try {
-        return await resolve();
-      } catch (e) {
-        if (!/^No element matched/.test((e as Error).message) || Date.now() >= deadline) throw e;
-        await sleep(250);
-      }
-    }
-  }
+    return yield* new TargetNotFound({ message: `Cannot use ${describe(target)} for this action: pass a selector, a @eNN handle, or a { role, name } target.` });
+  });
 
   /** Pages in the index that also define this handle, so the error can explain a collision. */
   private handleCollisions(handle: string): string[] {
@@ -551,18 +652,17 @@ export class Session {
     return findEntry(index, handle, this.page.url());
   }
 
-  /** Resolve a target to a CSS px rectangle, scrolling it into view smoothly when needed. */
-  async resolveRect(target: Target, opts: { scrollIntoView?: boolean } = {}): Promise<Rect> {
+  private readonly rectOf = Effect.fnUntraced({ self: this }, function* (target: Target, opts: { scrollIntoView?: boolean } = {}): Effect.fn.Return<Rect, Failure> {
     if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
-      const loc = await this.toLocator(target);
-      await loc.waitFor({ state: "visible" });
-      let box = await loc.boundingBox();
-      if (!box) throw new Error(`Target not visible: ${describe(target)}`);
+      const loc = yield* this.toLocator(target);
+      yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
+      let box = yield* tryPage(() => loc.boundingBox());
+      if (!box) return yield* new TargetNotFound({ message: `Target not visible: ${describe(target)}` });
       const vp = this.config.viewport;
       const outside = box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width;
       if (outside && opts.scrollIntoView !== false) {
-        await this.scrollTo(loc);
-        box = (await loc.boundingBox()) ?? box;
+        yield* this.scrollToEffect(loc);
+        box = (yield* tryPage(() => loc.boundingBox())) ?? box;
       }
       return box;
     }
@@ -570,23 +670,39 @@ export class Session {
     const vp = this.config.viewport;
     const p = { x: resolveCoord(target.x, vp.width), y: resolveCoord(target.y, vp.height) };
     return { x: p.x, y: p.y, width: 0, height: 0 };
+  });
+
+  readonly resolveRectEffect = (target: Target, opts: { scrollIntoView?: boolean } = {}): Effect.Effect<Rect, StepError | BrowserError> =>
+    asStep(this.rectOf(target, opts), `resolveRect ${describe(target)}`);
+
+  /** Resolve a target to a CSS px rectangle, scrolling it into view smoothly when needed. */
+  async resolveRect(target: Target, opts: { scrollIntoView?: boolean } = {}): Promise<Rect> {
+    return this.runtime.runPromise(this.resolveRectEffect(target, opts));
   }
 
-  private async resolvePoint(target: Target, offset?: Point): Promise<Point> {
-    const r = await this.resolveRect(target);
+  private readonly resolvePoint = Effect.fnUntraced({ self: this }, function* (target: Target, offset?: Point) {
+    const r = yield* this.rectOf(target);
     let ox = offset?.x ?? 0, oy = offset?.y ?? 0;
     if (Math.abs(ox) <= 0.5 && Math.abs(oy) <= 0.5 && (ox !== 0 || oy !== 0)) {
       ox *= r.width;
       oy *= r.height;
     }
     return { x: r.x + r.width / 2 + ox, y: r.y + r.height / 2 + oy };
-  }
+  });
+
+  readonly moveEffect = Effect.fn("Session.move")(
+    { self: this },
+    function* (target: Target, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      const to = yield* this.resolvePoint(target, opts.offset);
+      yield* this.moveToPoint(to, opts);
+      yield* this.step("move", describe(target));
+    },
+    (effect, ...[target]) => asStep(effect, `move ${describe(target)}`),
+  );
 
   /** Move the cursor to a target with a human-looking eased path. */
   async move(target: Target, opts: MoveOptions = {}) {
-    const to = await this.resolvePoint(target, opts.offset);
-    await this.moveToPoint(to, opts);
-    await this.step("move", describe(target));
+    return this.runtime.runPromise(this.moveEffect(target, opts));
   }
 
   /** Alias of move; hover states show in the recording because the real pointer moves. */
@@ -594,13 +710,13 @@ export class Session {
     return this.move(target, opts);
   }
 
-  private async moveToPoint(to: Point, opts: MoveOptions = {}) {
+  private readonly moveToPoint = Effect.fnUntraced({ self: this }, function* (to: Point, opts: MoveOptions = {}) {
     const from = { ...this.cursor };
     const dist = Math.hypot(to.x - from.x, to.y - from.y);
     if (dist < 0.5) return;
     const m = this.config.motion;
     if (this.mode.fast) {
-      await this.page.mouse.move(to.x, to.y);
+      yield* tryPage(() => this.page.mouse.move(to.x, to.y));
       this.cursor = to;
       this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
       return;
@@ -613,203 +729,271 @@ export class Session {
     let elapsed = 0;
     while (elapsed < duration) {
       const p = path(ease(elapsed / duration));
-      await this.page.mouse.move(p.x, p.y);
+      yield* tryPage(() => this.page.mouse.move(p.x, p.y));
       this.cursor = p;
       this.log({ type: "mouse", t: this.now(), x: p.x, y: p.y });
-      await sleep(interval);
+      yield* pause(interval);
       elapsed = this.now() - start;
     }
-    await this.page.mouse.move(to.x, to.y);
+    yield* tryPage(() => this.page.mouse.move(to.x, to.y));
     this.cursor = to;
     this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
-  }
+  });
+
+  readonly clickEffect = Effect.fn("Session.click")(
+    { self: this },
+    function* (target: Target, opts: ClickOptions = {}): Effect.fn.Return<void, Failure> {
+      yield* this.moveToPointFor(target, opts);
+      const button = opts.button ?? "left";
+      const count = opts.clickCount ?? 1;
+      for (let i = 0; i < count; i++) {
+        yield* tryPage(() => this.page.mouse.down({ button }));
+        this.pressed = true;
+        this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
+        if (!this.mode.fast) yield* pause(opts.hold ?? this.config.motion.clickHold);
+        yield* tryPage(() => this.page.mouse.up({ button }));
+        this.pressed = false;
+        this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
+        if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
+      }
+      if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+      yield* this.step("click", describe(target));
+    },
+    (effect, ...[target]) => asStep(effect, `click ${describe(target)}`),
+  );
 
   async click(target: Target, opts: ClickOptions = {}) {
-    await this.moveToPointFor(target, opts);
-    const button = opts.button ?? "left";
-    const count = opts.clickCount ?? 1;
-    for (let i = 0; i < count; i++) {
-      await this.page.mouse.down({ button });
-      this.pressed = true;
-      this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
-      if (!this.mode.fast) await sleep(opts.hold ?? this.config.motion.clickHold);
-      await this.page.mouse.up({ button });
-      this.pressed = false;
-      this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
-      if (count > 1 && i < count - 1 && !this.mode.fast) await sleep(80);
-    }
-    if (!this.mode.fast) await sleep(opts.settle ?? 150);
-    await this.step("click", describe(target));
+    return this.runtime.runPromise(this.clickEffect(target, opts));
   }
 
   dblclick(target: Target, opts: ClickOptions = {}) {
     return this.click(target, { ...opts, clickCount: 2 });
   }
 
-  private async moveToPointFor(target: Target, opts: MoveOptions) {
-    const to = await this.resolvePoint(target, opts.offset);
-    await this.moveToPoint(to, opts);
-  }
+  private readonly moveToPointFor = Effect.fnUntraced({ self: this }, function* (target: Target, opts: MoveOptions) {
+    const to = yield* this.resolvePoint(target, opts.offset);
+    yield* this.moveToPoint(to, opts);
+  });
+
+  readonly dragEffect = Effect.fn("Session.drag")(
+    { self: this },
+    function* (from: Target, to: Target, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      yield* this.moveToPointFor(from, opts);
+      yield* tryPage(() => this.page.mouse.down());
+      this.pressed = true;
+      this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+      if (!this.mode.fast) yield* pause(120);
+      yield* this.moveToPointFor(to, opts);
+      yield* tryPage(() => this.page.mouse.up());
+      this.pressed = false;
+      this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+      yield* this.step("drag", `${describe(from)} -> ${describe(to)}`);
+    },
+    (effect, ...[from, to]) => asStep(effect, `drag ${describe(from)} -> ${describe(to)}`),
+  );
 
   /** Press and hold the mouse, drag to a target, release. */
   async drag(from: Target, to: Target, opts: MoveOptions = {}) {
-    await this.moveToPointFor(from, opts);
-    await this.page.mouse.down();
-    this.pressed = true;
-    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
-    if (!this.mode.fast) await sleep(120);
-    await this.moveToPointFor(to, opts);
-    await this.page.mouse.up();
-    this.pressed = false;
-    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
-    await this.step("drag", `${describe(from)} -> ${describe(to)}`);
+    return this.runtime.runPromise(this.dragEffect(from, to, opts));
   }
 
   // ----------------------------------------------------------------------
   // Keyboard
   // ----------------------------------------------------------------------
 
+  /** What has focus now. A page in the middle of navigating cannot say, and that is no reason to stop typing. */
+  private focused() {
+    return tryPage(() => this.page.evaluate(focusedEditable)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+  }
+
+  readonly typeEffect = Effect.fn("Session.type")(
+    { self: this },
+    function* (target: Target | null, text: string, opts: TypeOptions = {}): Effect.fn.Return<void, Failure> {
+      if (target && opts.click !== false) {
+        yield* this.clickEffect(target, { settle: 80 });
+        let focused = yield* this.focused();
+        // Focus can land a moment later, in a palette or editor the click opened.
+        if (focused && !focused.editable) {
+          yield* pause(150);
+          focused = yield* this.focused();
+        }
+        if (focused && !focused.editable) {
+          const msg = `${describe(target)} is not a text field: after clicking it, ${focused.what} has focus, so the typing goes nowhere. Pick the input itself, or type with no target if the app reads keys directly.`;
+          // A rehearsal stops here so the step never reaches the scenario; an existing scenario keeps running.
+          if (this.mode.rehearsal) return yield* new StepError({ step: `type ${describe(target)}`, message: msg });
+          this.note(msg);
+        }
+      }
+      const m = this.config.motion;
+      const wpm = opts.wpm ?? m.wpm;
+      const jitter = opts.jitter ?? m.typingJitter;
+      const base = 60000 / (wpm * 5);
+      // Text typed while recording is paused or stopped is off camera, and often a secret:
+      // the page gets it, the event log, the dry-run sheet and the key overlay do not.
+      const hidden = this.recordingState === "paused" || this.recordingState === "stopped";
+      const key = (k: string) => (hidden ? "•" : k);
+      const at = { x: this.cursor.x, y: this.cursor.y, source: "type" as const, show: hidden ? false : opts.showKeys };
+      const keyboard = this.page.keyboard;
+      if (opts.instant || this.mode.fast) {
+        yield* tryPage(() => keyboard.insertText(text));
+        this.log({ type: "key", t: this.now(), key: "insertText", ...at });
+      } else {
+        const chars = Array.from(text);
+        for (const ch of chars) {
+          if (opts.mistakes && this.rng() < opts.mistakes && /[a-z]/i.test(ch)) {
+            const wrong = neighbour(ch, this.rng);
+            yield* tryPage(() => keyboard.type(wrong));
+            this.log({ type: "key", t: this.now(), key: key(wrong), ...at });
+            yield* pause(base * (1 + this.rng()) + 120);
+            yield* tryPage(() => keyboard.press("Backspace"));
+            this.log({ type: "key", t: this.now(), key: key("Backspace"), ...at });
+            yield* pause(base * 0.8);
+          }
+          if (ch === "\n") yield* tryPage(() => keyboard.press("Enter"));
+          else yield* tryPage(() => keyboard.type(ch));
+          this.log({ type: "key", t: this.now(), key: key(ch), ...at });
+          let delay = base * (1 + (this.rng() * 2 - 1) * jitter);
+          if (ch === " " || ch === "." || ch === ",") delay *= 1.6;
+          yield* pause(delay);
+        }
+      }
+      if (!this.mode.fast) yield* pause(opts.settle ?? 200);
+      yield* this.step("type", hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text);
+    },
+    (effect, ...[target]) => asStep(effect, `type ${describe(target)}`),
+  );
+
   /**
    * Type text with a natural cadence. Pass `null` as the target to type into whatever is focused.
    */
   async type(target: Target | null, text: string, opts: TypeOptions = {}) {
-    if (target && opts.click !== false) {
-      await this.click(target, { settle: 80 });
-      let focused = await this.page.evaluate(focusedEditable).catch(() => null);
-      // Focus can land a moment later, in a palette or editor the click opened.
-      if (focused && !focused.editable) {
-        await sleep(150);
-        focused = await this.page.evaluate(focusedEditable).catch(() => null);
-      }
-      if (focused && !focused.editable) {
-        const msg = `${describe(target)} is not a text field: after clicking it, ${focused.what} has focus, so the typing goes nowhere. Pick the input itself, or type with no target if the app reads keys directly.`;
-        // A rehearsal stops here so the step never reaches the scenario; an existing scenario keeps running.
-        if (this.mode.rehearsal) throw new Error(msg);
-        this.note(msg);
-      }
-    }
-    const m = this.config.motion;
-    const wpm = opts.wpm ?? m.wpm;
-    const jitter = opts.jitter ?? m.typingJitter;
-    const base = 60000 / (wpm * 5);
-    // Text typed while recording is paused or stopped is off camera, and often a secret:
-    // the page gets it, the event log, the dry-run sheet and the key overlay do not.
-    const hidden = this.recordingState === "paused" || this.recordingState === "stopped";
-    const key = (k: string) => (hidden ? "•" : k);
-    const at = { x: this.cursor.x, y: this.cursor.y, source: "type" as const, show: hidden ? false : opts.showKeys };
-    if (opts.instant || this.mode.fast) {
-      await this.page.keyboard.insertText(text);
-      this.log({ type: "key", t: this.now(), key: "insertText", ...at });
-    } else {
-      const chars = Array.from(text);
-      for (const ch of chars) {
-        if (opts.mistakes && this.rng() < opts.mistakes && /[a-z]/i.test(ch)) {
-          const wrong = neighbour(ch, this.rng);
-          await this.page.keyboard.type(wrong);
-          this.log({ type: "key", t: this.now(), key: key(wrong), ...at });
-          await sleep(base * (1 + this.rng()) + 120);
-          await this.page.keyboard.press("Backspace");
-          this.log({ type: "key", t: this.now(), key: key("Backspace"), ...at });
-          await sleep(base * 0.8);
-        }
-        if (ch === "\n") await this.page.keyboard.press("Enter");
-        else await this.page.keyboard.type(ch);
-        this.log({ type: "key", t: this.now(), key: key(ch), ...at });
-        let delay = base * (1 + (this.rng() * 2 - 1) * jitter);
-        if (ch === " " || ch === "." || ch === ",") delay *= 1.6;
-        await sleep(delay);
-      }
-    }
-    if (!this.mode.fast) await sleep(opts.settle ?? 200);
-    await this.step("type", hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text);
+    return this.runtime.runPromise(this.typeEffect(target, text, opts));
   }
+
+  readonly pressEffect = Effect.fn("Session.press")({ self: this }, function* (key: string, opts: { settle?: number; showKeys?: boolean } = {}): Effect.fn.Return<void, BrowserError> {
+    yield* tryPage(() => this.page.keyboard.press(key));
+    this.log({ type: "key", t: this.now(), key, x: this.cursor.x, y: this.cursor.y, source: "press", show: opts.showKeys });
+    if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+    yield* this.step("press", key);
+  });
 
   /** Press a key or chord, e.g. "Enter", "Control+K". `showKeys` overrides the keys.mode overlay rule. */
   async press(key: string, opts: { settle?: number; showKeys?: boolean } = {}) {
-    await this.page.keyboard.press(key);
-    this.log({ type: "key", t: this.now(), key, x: this.cursor.x, y: this.cursor.y, source: "press", show: opts.showKeys });
-    if (!this.mode.fast) await sleep(opts.settle ?? 150);
-    await this.step("press", key);
+    return this.runtime.runPromise(this.pressEffect(key, opts));
   }
 
   // ----------------------------------------------------------------------
   // Scrolling
   // ----------------------------------------------------------------------
 
+  readonly scrollEffect = Effect.fn("Session.scroll")(
+    { self: this },
+    function* (opts: ScrollOptions & { within?: Target } = {}): Effect.fn.Return<void, Failure> {
+      const dx = opts.dx ?? 0, dy = opts.dy ?? 0;
+      if (dx === 0 && dy === 0) return;
+      const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
+      const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
+      const t0 = this.now();
+      const within = opts.within ? yield* this.toLocator(opts.within) : null;
+      const handle = within ? yield* tryPage(() => within.elementHandle()) : null;
+      yield* tryPage(() => this.page.evaluate(animateScroll, { el: handle, dx, dy, duration, table }));
+      this.log({ type: "scroll", t: t0, dx, dy });
+      if (!this.mode.fast) yield* pause(100);
+      yield* this.step("scroll", `${dx},${dy}`);
+    },
+    (effect, ...[opts]) => asStep(effect, `scroll ${opts?.dx ?? 0},${opts?.dy ?? 0}`),
+  );
+
   /**
    * Scroll by a delta with an eased animation. Scrolls the document by default, or the
    * container given in `within`. Programmatic, so it does not depend on where the pointer is.
    */
   async scroll(opts: ScrollOptions & { within?: Target } = {}) {
-    const dx = opts.dx ?? 0, dy = opts.dy ?? 0;
-    if (dx === 0 && dy === 0) return;
-    const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
-    const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
-    const t0 = this.now();
-    const handle = opts.within ? await (await this.toLocator(opts.within)).elementHandle() : null;
-    await this.page.evaluate(animateScroll, { el: handle, dx, dy, duration, table });
-    this.log({ type: "scroll", t: t0, dx, dy });
-    if (!this.mode.fast) await sleep(100);
-    await this.step("scroll", `${dx},${dy}`);
+    return this.runtime.runPromise(this.scrollEffect(opts));
   }
+
+  readonly scrollToEffect = Effect.fn("Session.scrollTo")(
+    { self: this },
+    function* (target: Target, opts: ScrollOptions = {}): Effect.fn.Return<void, Failure> {
+      const loc = yield* this.toLocator(target);
+      yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
+      const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
+      const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
+      const t0 = this.now();
+      const dy = yield* tryPage(() => loc.evaluate(scrollElementIntoView, { block: opts.block ?? "center", margin: opts.margin ?? 40, duration, table }));
+      this.log({ type: "scroll", t: t0, dx: 0, dy });
+      if (!this.mode.fast) yield* pause(100);
+      yield* this.step("scrollTo", describe(target));
+    },
+    (effect, ...[target]) => asStep(effect, `scrollTo ${describe(target)}`),
+  );
 
   /** Smoothly scroll the element's scroll container until the element sits at the given block position. */
   async scrollTo(target: Target, opts: ScrollOptions = {}) {
-    const loc = await this.toLocator(target);
-    await loc.waitFor({ state: "attached" });
-    const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
-    const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
-    const t0 = this.now();
-    const dy = await loc.evaluate(scrollElementIntoView, { block: opts.block ?? "center", margin: opts.margin ?? 40, duration, table });
-    this.log({ type: "scroll", t: t0, dx: 0, dy });
-    if (!this.mode.fast) await sleep(100);
-    await this.step("scrollTo", describe(target));
+    return this.runtime.runPromise(this.scrollToEffect(target, opts));
   }
 
   // ----------------------------------------------------------------------
   // Camera
   // ----------------------------------------------------------------------
 
+  /** What of an element is drawn. One that cannot be measured is framed by its box. */
+  private inkOf(loc: Locator) {
+    return tryPage(() => loc.evaluate(inkRect)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+  }
+
+  readonly zoomEffect = Effect.fn("Session.zoom")(
+    { self: this },
+    function* (target: Target, opts: ZoomOptions = {}): Effect.fn.Return<void, Failure> {
+      const z = this.config.zoom;
+      const vp = this.config.viewport;
+      let rect = yield* this.rectOf(target);
+      const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
+      // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
+      if (isElement && opts.scale === undefined) {
+        const loc = yield* this.toLocator(target);
+        rect = (yield* this.inkOf(loc)) ?? rect;
+      }
+      const margin = opts.margin ?? z.margin;
+      let scale = opts.scale;
+      if (scale === undefined) {
+        scale = rect.width > 0 && rect.height > 0 ? fitScale(rect, vp, margin) : z.autoScale;
+        if (scale < MIN_USEFUL_ZOOM) {
+          // Fitting the whole target would barely move the camera. Zoom to the usual scale on its centre instead.
+          this.note(
+            `${describe(target)} is ${Math.round(rect.width)}x${Math.round(rect.height)}px, too big to zoom onto whole; zoomed x${z.autoScale} on its centre. Pass a scale, or zoom onto something smaller inside it.`,
+          );
+          scale = z.autoScale;
+        }
+      }
+      scale = clamp(scale, 1, z.maxScale);
+      if (scale < MIN_USEFUL_ZOOM) this.note(`zoom x${scale.toFixed(2)} barely moves the camera.`);
+      const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
+      const duration = opts.duration ?? z.duration;
+      this.manualZoomActive = true;
+      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? z.followCursor, source: "manual" });
+      if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
+      yield* this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
+    },
+    (effect, ...[target]) => asStep(effect, `zoom ${describe(target)}`),
+  );
+
   /** Zoom the camera onto a target. Purely a post-processing instruction; the page is untouched. */
   async zoom(target: Target, opts: ZoomOptions = {}) {
-    const z = this.config.zoom;
-    const vp = this.config.viewport;
-    let rect = await this.resolveRect(target);
-    const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
-    // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
-    if (isElement && opts.scale === undefined) {
-      const loc = await this.toLocator(target);
-      rect = (await loc.evaluate(inkRect).catch(() => null)) ?? rect;
-    }
-    const margin = opts.margin ?? z.margin;
-    let scale = opts.scale;
-    if (scale === undefined) {
-      scale = rect.width > 0 && rect.height > 0 ? fitScale(rect, vp, margin) : z.autoScale;
-      if (scale < MIN_USEFUL_ZOOM) {
-        // Fitting the whole target would barely move the camera. Zoom to the usual scale on its centre instead.
-        this.note(
-          `${describe(target)} is ${Math.round(rect.width)}x${Math.round(rect.height)}px, too big to zoom onto whole; zoomed x${z.autoScale} on its centre. Pass a scale, or zoom onto something smaller inside it.`,
-        );
-        scale = z.autoScale;
-      }
-    }
-    scale = clamp(scale, 1, z.maxScale);
-    if (scale < MIN_USEFUL_ZOOM) this.note(`zoom x${scale.toFixed(2)} barely moves the camera.`);
-    const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
-    const duration = opts.duration ?? z.duration;
-    this.manualZoomActive = true;
-    this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: opts.easing ?? z.easing, follow: opts.follow ?? z.followCursor, source: "manual" });
-    if (opts.wait !== false && !this.mode.fast) await sleep(duration);
-    await this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
+    return this.runtime.runPromise(this.zoomEffect(target, opts));
   }
+
+  readonly zoomOutEffect = Effect.fn("Session.zoomOut")({ self: this }, function* (opts: { duration?: number; easing?: Easing; wait?: boolean } = {}) {
+    const duration = opts.duration ?? this.config.zoom.duration;
+    this.manualZoomActive = false;
+    this.log({ type: "zoomOut", t: this.now(), duration, easing: this.easingOf(opts.easing, this.config.zoom.easing), source: "manual" });
+    if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
+    yield* this.step("zoomOut");
+  });
 
   /** Return the camera to the full frame. */
   async zoomOut(opts: { duration?: number; easing?: Easing; wait?: boolean } = {}) {
-    const duration = opts.duration ?? this.config.zoom.duration;
-    this.manualZoomActive = false;
-    this.log({ type: "zoomOut", t: this.now(), duration, easing: opts.easing ?? this.config.zoom.easing, source: "manual" });
-    if (opts.wait !== false && !this.mode.fast) await sleep(duration);
-    await this.step("zoomOut");
+    return this.runtime.runPromise(this.zoomOutEffect(opts));
   }
 
   /** Turn automatic click zooming on or off from this point in the timeline. */
@@ -821,28 +1005,40 @@ export class Session {
   // Overlays: drawn in post, the page is untouched
   // ----------------------------------------------------------------------
 
+  readonly spotlightEffect = Effect.fn("Session.spotlight")(
+    { self: this },
+    function* (target: Target, opts: { wait?: number } = {}): Effect.fn.Return<void, Failure> {
+      let rect = yield* this.rectOf(target);
+      if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
+        rect = (yield* this.inkOf(yield* this.toLocator(target))) ?? rect;
+      }
+      this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      this.spotTarget = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target) ? yield* this.toLocator(target) : null;
+      this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
+      if (!this.mode.fast) yield* pause(opts.wait ?? 300);
+      yield* this.step("spotlight", describe(target));
+    },
+    (effect, ...[target]) => asStep(effect, `spotlight ${describe(target)}`),
+  );
+
   /**
    * Dim everything but a target. It stays on through the steps that follow, until
    * `spotlightOff()` or another `spotlight()`, which glides straight to the new target.
    */
   async spotlight(target: Target, opts: { wait?: number } = {}) {
-    let rect = await this.resolveRect(target);
-    if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
-      rect = (await (await this.toLocator(target)).evaluate(inkRect).catch(() => null)) ?? rect;
-    }
-    this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    this.spotTarget = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target) ? await this.toLocator(target) : null;
-    this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
-    if (!this.mode.fast) await sleep(opts.wait ?? 300);
-    await this.step("spotlight", describe(target));
+    return this.runtime.runPromise(this.spotlightEffect(target, opts));
   }
 
-  /** Stop dimming. */
-  async spotlightOff() {
+  readonly spotlightOffEffect = Effect.fn("Session.spotlightOff")({ self: this }, function* () {
     this.spotRect = null;
     this.spotTarget = null;
     this.log({ type: "spotlight", t: this.now(), rect: null });
-    await this.step("spotlightOff");
+    yield* this.step("spotlightOff");
+  });
+
+  /** Stop dimming. */
+  async spotlightOff() {
+    return this.runtime.runPromise(this.spotlightOffEffect());
   }
 
   private spotRect: Rect | null = null;
@@ -852,10 +1048,13 @@ export class Session {
    * After a step, keep the spotlight on its element: a scroll or a layout change moves it, and a
    * hole left where it used to be would highlight whatever took its place.
    */
-  private async followSpotlight() {
-    if (!this.spotRect || !this.spotTarget) return;
-    // Short: a gone element should end the spotlight now, not after the browser timeout.
-    const now = await this.spotTarget.evaluate(inkRect, undefined, { timeout: 500 }).catch(() => undefined);
+  private readonly followSpotlight = Effect.fnUntraced({ self: this }, function* () {
+    const spotTarget = this.spotTarget;
+    if (!this.spotRect || !spotTarget) return;
+    const now = yield* tryPage(() => spotTarget.evaluate(inkRect, undefined, { timeout: 500 })).pipe(
+      // Short: a gone element should end the spotlight now, not after the browser timeout.
+      Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+    );
     if (now === undefined) {
       this.spotRect = null;
       this.spotTarget = null;
@@ -868,7 +1067,12 @@ export class Session {
     if (Math.abs(now.x - r.x) + Math.abs(now.y - r.y) + Math.abs(now.width - r.width) + Math.abs(now.height - r.height) < 2) return;
     this.spotRect = now;
     this.log({ type: "spotlight", t: this.now(), rect: now });
-  }
+  });
+
+  readonly captionEffect = Effect.fn("Session.caption")({ self: this }, function* (text: string | null, opts: { hold?: number } = {}) {
+    this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
+    yield* this.step("caption", text ?? "(clear)");
+  });
 
   /**
    * Show a caption over the video. It stays until the next caption, or until it has been up long
@@ -876,49 +1080,63 @@ export class Session {
    * touched and the scenario does not wait: the following steps play under the caption.
    */
   async caption(text: string | null, opts: { hold?: number } = {}) {
-    this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
-    await this.step("caption", text ?? "(clear)");
+    return this.runtime.runPromise(this.captionEffect(text, opts));
   }
+
+  readonly soundEffect = Effect.fn("Session.sound")({ self: this }, function* (file: string, opts: { volume?: number } = {}) {
+    this.log({ type: "sound", t: this.now(), file: resolvePath(file), volume: opts.volume });
+    yield* this.step("sound", file);
+  });
 
   /** Play a sound file (a click, a chime, a voiceover line) from this moment in the video. */
   async sound(file: string, opts: { volume?: number } = {}) {
-    const { resolve } = await import("node:path");
-    this.log({ type: "sound", t: this.now(), file: resolve(file), volume: opts.volume });
-    await this.step("sound", file);
+    return this.runtime.runPromise(this.soundEffect(file, opts));
   }
+
+  readonly markEffect = Effect.fn("Session.mark")({ self: this }, function* (name: string) {
+    yield* this.step("mark", name);
+  });
 
   /** Add a named marker; shows up in dry-run sheets and the event log. */
   async mark(name: string) {
-    await this.step("mark", name);
+    return this.runtime.runPromise(this.markEffect(name));
   }
 
   // ----------------------------------------------------------------------
   // Discovery
   // ----------------------------------------------------------------------
 
+  readonly findEffect = (target: RoleTarget): Effect.Effect<Match[], BrowserError> => findAllRoleTargetsEffect(this.page, target);
+
   /**
    * List every element matching a role+name target (a RegExp name matches a group).
    * Use this to survey a page and choose an address, instead of guessing selectors.
    */
   async find(target: RoleTarget): Promise<Match[]> {
-    return findAllRoleTargets(this.page, target);
+    return this.runtime.runPromise(this.findEffect(target));
   }
 
   /** Convenience alias for `find({ role, name })`. */
   async findAll(role: string, name: string | RegExp, opts: { within?: string | Locator } = {}): Promise<Match[]> {
-    return findAllRoleTargets(this.page, { role, name, ...opts });
+    return this.runtime.runPromise(this.findEffect({ role, name, ...opts }));
   }
+
+  readonly inventoryEffect = Effect.fn("Session.inventory")({ self: this }, function* (opts: { scroll?: boolean } = {}) {
+    const { collectInventory } = yield* Effect.promise(() => import("../inventory.js"));
+    return (yield* tryPage(() =>
+      this.page.evaluate(collectInventory, {
+        max: this.config.explore?.max ?? 250,
+        scroll: opts.scroll ?? false,
+      }),
+    )) as InventoryPage;
+  });
 
   /**
    * Refresh the inventory for the current page and return it. Lets a scenario inspect
    * what is on screen mid-run instead of relying on a stale index.
    */
   async inventory(opts: { scroll?: boolean } = {}): Promise<InventoryPage> {
-    const { collectInventory } = await import("../inventory.js");
-    return (await this.page.evaluate(collectInventory, {
-      max: this.config.explore?.max ?? 250,
-      scroll: opts.scroll ?? false,
-    })) as InventoryPage;
+    return this.runtime.runPromise(this.inventoryEffect(opts));
   }
 
   /** Handles from the index for the current page, as `handle -> address` pairs. */
@@ -930,8 +1148,33 @@ export class Session {
   }
 }
 
+/**
+ * Resolve a named target, waiting for it to appear the way Playwright's own actions do.
+ * A page that is still rendering (skeletons, a filter bar that hydrates late) gets until
+ * `timeout`, looking again every 250 ms; only a target that never shows up is an error.
+ * Ambiguity is not waited on: more matches will not make it less ambiguous.
+ */
+export const untilPresent = <A, E extends { readonly _tag: string }>(resolve: Effect.Effect<A, E>, timeout: number): Effect.Effect<A, E> =>
+  Effect.flatMap(Clock.currentTimeMillis, (start) => {
+    const deadline = start + timeout;
+    return Effect.retry(resolve, {
+      schedule: Schedule.spaced(250).pipe(Schedule.while(({ now }) => now < deadline)),
+      while: (e) => e._tag === "TargetNotFound",
+    });
+  });
+
+/** Runs inside the page. How many interactive elements and headings are drawn. */
+const countInteractive = () => {
+  let n = 0;
+  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role], summary, h1, h2, h3")) {
+    const r = el.getBoundingClientRect();
+    if (r.width >= 1 && r.height >= 1) n++;
+  }
+  return n;
+};
+
 function isLocator(v: unknown): v is Locator {
-  return typeof v === "object" && v !== null && "boundingBox" in v && typeof (v as Locator).boundingBox === "function";
+  return Predicate.isObject(v) && Predicate.isFunction(v.boundingBox);
 }
 
 function resolveCoord(v: number | string, size: number): number {

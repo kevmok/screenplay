@@ -35,7 +35,7 @@ Do this once per project, before the first recording. Each step is safe to repea
    - starts a headless browser to prove recording will work
 
    It ends with `Ready.` or with `✗` lines that say what is wrong. On a Linux server, missing system libraries are the usual failure. Fix them with `npx screenplay setup --with-deps`, which needs sudo. If you can't use sudo, give the user that command to run.
-5. **Register the MCP server (optional, recommended).** Its replies carry the screenshot, so one call both acts and shows the page. Register it for the agent you are running in:
+5. **Register the MCP server (optional, recommended).** It is code first: one `screenplay_run` script per turn drives the page, reads it and edits the journal, and the reply carries the screenshot, so one call both acts and shows the page. Register it for the agent you are running in:
    ```bash
    claude mcp add screenplay -- npx -y screenplay-video mcp     # Claude Code
    codex mcp add screenplay -- npx -y screenplay-video mcp      # Codex
@@ -48,19 +48,23 @@ To update later, run `npm i -D screenplay-video@latest`, then `npx screenplay se
 
 ## The commands
 
-| Step | MCP tool | CLI |
+Over MCP, `screenplay mcp` lists five tools. Everything you do on the page and in the journal goes through `screenplay_run`:
+
+| Step | MCP (`screenplay mcp`) | CLI |
 |---|---|---|
 | Start, optionally with login | `screenplay_start {scenario, url, headed, viewport}` | first command with `--scenario login.ts` |
-| Act | `screenplay_do {verb, target, text}` | `npx screenplay do <verb> <target> [text]` |
-| Look at the page | `screenplay_look {filter, role, all}` | `npx screenplay look` |
-| Mark | `screenplay_mark {name: "start"}` | `npx screenplay mark start` |
-| Journal | `screenplay_journal {action, ids}` | `npx screenplay journal [drop\|keep\|setup] 3-5` |
-| Export | `screenplay_export {file}` | `npx screenplay session export demo.ts` |
+| Look at the page | `screenplay_run {}` (no code) | `npx screenplay look` |
+| Act, one step or several | `screenplay_run {code: 'await s.click("12");'}` | `npx screenplay do <verb> <target> [text]`, or `npx screenplay run script.ts` |
+| Mark | `await s.mark("start")` in a script | `npx screenplay mark start` |
+| Journal | `journal.entries()`, `journal.drop(ids)`, `keep`, `setup`, `clear` in a script | `npx screenplay journal [drop\|keep\|setup] 3-5` |
+| Export | `return journal.export("demo.ts")` in a script | `npx screenplay session export demo.ts` |
 | Record | `screenplay_record {file}` | `npx screenplay record demo.ts` |
 | Dry run (optional) | `screenplay_dry_run {file}` | `npx screenplay dry-run demo.ts` |
 | Stop the browser | `screenplay_stop` | `npx screenplay session stop` |
 
-Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`, `spotlight`, `spotlight-off`, `caption`, `sound`.
+A host that writes code which calls MCP tools itself should run `screenplay mcp --tools all`. That also lists the classic one-call-per-step tools: `screenplay_do {verb, target, text}`, `screenplay_look {filter, role, all}`, `screenplay_mark {name}`, `screenplay_journal {action, ids}` and `screenplay_export {file}`.
+
+Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`, `spotlight`, `spotlight-off`, `caption`, `sound`, `mark`.
 
 ## Plan the video before opening the browser
 
@@ -101,6 +105,42 @@ Targets can also be plain words (`"new project"`), `role:name` (`button:Create`)
 
 Every line in the view is read from markup. screenplay never clicks anything to find out what it does. That is deliberate: a Delete or Create button tried in the background would really run.
 
+## Several steps at once
+
+Once you know the next few targets, from a view you have read or plain words you are sure of, send them as one script instead of one `do` each. The script is the body of an async function, in TypeScript or JavaScript. Each `await s.<verb>(…)` is the same journaled step as `do` (`s.scrollTo`, `s.waitFor`, `s.zoomOut` and so on in camelCase):
+
+```ts
+await s.type("project name", "acme-prod");
+await s.click("create project");
+await s.waitFor("Created", { timeout: 60000 });
+await s.zoom("acme-prod");
+```
+
+The reply has one line per step with what changed, what the script printed, what it returned (as JSON), then the page. A failed step throws, and `try`/`catch` works; uncaught, it stops the script, names its line, and keeps the steps before it in the journal. One call replaces a model turn per step, which is where most of a rehearsal's time goes. The reply is cut at about 24,000 characters, so return what you need, not whole pages of data. A script that names a method that does not exist (`s.clik`) runs nothing and says which name you meant.
+
+Over MCP the reply also comes as fields (`structuredContent`): `ok`, each step's journal `id`, script `line` and `changed` lines, `output`, `returned`, `error` and the final `view`.
+
+When the target depends on what the page shows, such as the row whose status is Failed or each tab in turn, let the script pick it. `s.look()`, `s.find(role, name)` and `s.findAll(role, name?)` return the page's numbered elements as data: role, name, region, box, and state such as `disabled`, `checked` or `value`. Pass a found element to any step. It is journaled by role and name, never by its number:
+
+```ts
+for (const row of await s.findAll("row", /failed/i)) {
+  await s.click(await s.find("button", "Retry", { within: row }));
+  await s.waitFor(`${row.name.split(" ").slice(0, 2).join(" ")} passed`);
+}
+```
+
+A script can tidy the journal and export too. `journal` calls are not steps and are not journaled:
+
+```ts
+const slip = (await journal.entries()).filter((e) => e.code.includes("Settings"));
+await journal.drop(slip.map((e) => e.id));
+return journal.export("demo.ts"); // { file, setup, steps, verified, notes }; then screenplay_record {file}
+```
+
+`state` is an object a script can keep plain data on for the next run: a found element, the ids it created. Over MCP it lasts until `screenplay_stop`. `npx screenplay run` starts each run with an empty one.
+
+`name` matches anywhere in the name, ignoring case, or takes a RegExp. `within` keeps the elements inside another one, such as a row's buttons. `find` returns null when nothing matches. An element the script holds while the page moves (a scroll, a banner) is refused if others share its role and name, so find it again after the step that moved the page. `console.log(await s.look())` prints the same numbered view `look` does.
+
 ## Which command when
 
 | Situation | Use | Not |
@@ -110,6 +150,8 @@ Every line in the view is read from markup. screenplay never clicks anything to 
 | Something you can't see in the text: an icon, a layout, a chart, whether it looks right on camera | the screenshot (inline over MCP; the `view:` path with the CLI) | guessing from names |
 | Finding something off screen or on a long page | `look --filter <text>`, then `scroll-to <n>` | scrolling blindly and looking again |
 | Acting on something in the latest view | its number (`click 12`) | retyping its name |
+| Two or more steps whose targets you already know | one `run` script | a `do` and a model turn per step |
+| A target that depends on what the page shows: the Failed row, each tab | `s.find` / `s.findAll` in a `run` script | reading the view and copying numbers |
 | The page changed since the view you are reading, or you know the label | plain words (`click "new project"`) | a number from an older view |
 | Several controls share a name | its number, or `role:name` with `--nth`. The export addresses it by the text next to it when it can | a CSS selector |
 | Waiting for the app: a save, a deploy, provisioning | `wait-for "<text that appears>"` with a `--timeout` long enough for it | `wait <ms>`, which guesses |
@@ -138,7 +180,7 @@ Every line in the view is read from markup. screenplay never clicks anything to 
 
 1. **Click around freely before the video starts.** Steps that return the page to an earlier state are dropped from the export as detours. An example is opening a menu and then closing it.
 2. **Call `mark start` where the video should begin.** Everything before it counts as looking around. If the app needs preparation that shouldn't be filmed, call `mark setup` before `mark start`. Examples: open a project, or clear a form.
-3. **Check the journal before exporting.** The `journal` tool shows where each step landed. Use `keep` to rescue a step that was wrongly dropped, and `drop` to remove one.
+3. **Check the journal before exporting.** `journal.entries()` in a script (or `npx screenplay journal`) shows where each step landed. Use `keep` to rescue a step that was wrongly dropped, and `drop` to remove one.
 4. **Export.** It replays the kept steps in a fresh tab first. If the replay fails, the error names the step and shows what the page said.
    - The exported file uses role and name addresses, never view numbers.
    - Names that include a live count or badge are written as patterns. For example, `"Issues 157"` becomes `/^Issues(?![\w.])/`.

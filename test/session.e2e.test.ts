@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test, beforeAll, afterAll } from "vitest";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -11,14 +11,14 @@ const app = pathToFileURL(resolve("test/fixtures/app.html")).href;
 let browser: Browser | undefined;
 let skip: string | false = false;
 
-before(async () => {
+beforeAll(async () => {
   try {
     browser = await chromium.launch({ headless: true });
   } catch (e) {
     skip = `Chromium is not installed: ${(e as Error).message.split("\n")[0]}`;
   }
 });
-after(async () => browser?.close());
+afterAll(async () => browser?.close());
 
 async function session(fast: boolean, rehearsal = fast): Promise<{ s: Session; page: Page }> {
   const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 } });

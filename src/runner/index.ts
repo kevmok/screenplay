@@ -1,14 +1,18 @@
-import { mkdirSync, writeFileSync, unlinkSync, existsSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
-import type { Page } from "playwright";
-import type { FrameIndexEntry, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
+import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
+import { Cause, Effect, Exit, Scope } from "effect";
+import type { FrameIndexEntry, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig } from "../config.js";
-import { launchBrowser, openSessionTab, type LaunchedBrowser } from "../browser.js";
-import { readSession, sessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
-import { FrameCapture, SessionCapture, type Capture } from "./capture.js";
+import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
+import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
+import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
 import { Session } from "./session.js";
 import type { Scenario } from "../scenario.js";
-import { makeContactSheet } from "../contact-sheet.js";
+import { contactSheet as drawContactSheet } from "../contact-sheet.js";
+import { recordingSegments } from "../compositor/plan.js";
+import { BrowserError, CaptureError, ConfigError, RenderError, SessionError, StepError, messageOf } from "../errors.js";
+import { LastWords, PlaywrightSignals, StoppedBy, leaveLastWord, secondSignal, signalExitCode, type LastWord } from "../signals.js";
 
 export interface RecordOptions {
   /** Directory to write frames and manifest into. */
@@ -24,22 +28,47 @@ export interface RecordOptions {
   session?: boolean;
 }
 
+/** A browser to run in, with the tab to use, and the session it belongs to when it is a session tab. */
+type Target = OpenBrowser & { page: Page; session?: SessionInfo };
+
+const firstPage = (context: BrowserContext) => {
+  const pages = context.pages();
+  return pages[0] ? Effect.succeed(pages[0]) : tryBrowser(() => context.newPage());
+};
+
 /** Where the run happens: a tab of the live session when it fits, a fresh browser otherwise. */
-async function openBrowser(config: ScenarioConfig, viewport: ScenarioConfig["viewport"], useSession: boolean | undefined, capture: boolean, log: (s: string) => void): Promise<LaunchedBrowser & { session?: SessionInfo }> {
+const openTarget = Effect.fnUntraced(function* (
+  config: ScenarioConfig,
+  viewport: ScenarioConfig["viewport"],
+  useSession: boolean | undefined,
+  capture: boolean,
+  log: (s: string) => void,
+): Effect.fn.Return<Target, BrowserError | ConfigError, Scope.Scope> {
   if (useSession !== false) {
-    const info = readSession();
-    if (info && (await sessionAlive(info))) {
-      const why = sessionMismatch(info, config.browser, capture ? viewport.deviceScaleFactor : undefined);
+    const info = yield* currentSession();
+    if (info && (yield* isSessionAlive(info))) {
+      const why = yield* Effect.try({
+        try: () => sessionMismatch(info, config.browser, capture ? viewport.deviceScaleFactor : undefined),
+        catch: (cause) => (cause instanceof BrowserError ? cause : new BrowserError({ message: messageOf(cause), cause })),
+      });
       if (!why) {
         log(`Using a new tab of the session browser (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x). --no-session launches a fresh one.`);
-        return { ...(await openSessionTab(info.cdpUrl, config.browser, viewport)), session: info };
+        return { ...(yield* acquireSessionTab(info.cdpUrl, config.browser, viewport)), session: info };
       }
       log(`Not using the session browser: ${why}. Launching a fresh one.`);
     }
   }
   log(`Launching Chromium (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x)`);
-  return launchBrowser(config.browser, viewport, log);
-}
+  const open = yield* acquireBrowser(config.browser, viewport, log);
+  return { ...open, page: open.page ?? (yield* firstPage(open.context)) };
+});
+
+/** The scenario's own code. What it throws fails the run as a `StepError`, with the original as its cause. */
+const runScenarioCode = (run: () => Promise<unknown>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) => (cause instanceof StepError ? cause : new StepError({ step: "scenario", message: messageOf(cause), cause })),
+  });
 
 export interface RecordResult {
   outDir: string;
@@ -51,11 +80,42 @@ export interface RecordResult {
   stepSheet?: string;
 }
 
+export type RecordError = BrowserError | ConfigError | CaptureError | SessionError | StepError | RenderError;
+
+/** A take while it runs and once its scope has closed. */
+interface Take {
+  session: Session;
+  /** Each step's moment, so the take can be reviewed as one labelled sheet without a dry run. */
+  stepTimes: { t: number; name: string; detail?: string }[];
+  /** What the take showed that the author probably did not want on camera. */
+  review: string[];
+  pageProblems: Set<string>;
+  /** Why the scenario failed. The take is still saved. */
+  failure?: StepError;
+  /**
+   * When recording stopped: the take's length and its events then. The scenario's code runs on
+   * after an interrupt, until its tab closes, and the capture may take a moment more to stop.
+   */
+  ended?: { duration: number; events: RecordedEvent[] };
+  saved?: { manifest: RecordingManifest; manifestPath: string };
+  /** Why the capture could not be stopped or saved. */
+  lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
+}
+
+const keptNote = (kept: number, outDir: string, when: string) =>
+  kept ? ` The ${kept} frames captured ${when} were kept. \`screenplay render ${outDir}\` renders them as a partial video.` : "";
+
+/** What went wrong, as the sentence its error says. */
+const reason = (cause: Cause.Cause<unknown>) => messageOf(Cause.squash(cause));
+
 /**
  * Drive a scenario in a real browser and capture raw frames plus the event log.
  * Nothing here depends on the agent's speed: the scenario's own pacing is the clock.
+ *
+ * However the take ends, finished, failed or interrupted, its scope keeps what was captured:
+ * a finalizer stops the capture and writes the manifest before the tab or browser closes.
  */
-export async function recordScenario(scenario: Scenario, opts: RecordOptions): Promise<RecordResult> {
+export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, opts: RecordOptions): Effect.fn.Return<RecordResult, RecordError> {
   const log = opts.log ?? (() => {});
   const config = resolveConfig(scenario.config, opts.config);
   const outDir = resolve(opts.outDir);
@@ -63,27 +123,59 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
-  const launched = await openBrowser(config, config.viewport, opts.session, true, log);
-  const page = launched.page ?? (await getPage(launched.context));
-  const capture: Capture = launched.session
-    ? new SessionCapture(launched.session, page, framesDir, config.capture)
-    : new FrameCapture(page, framesDir, config.capture);
+  const take = yield* Effect.scoped(shootTake(scenario, config, opts, outDir, framesDir, log));
+  // A failed run keeps what it captured: minutes of footage should never vanish with the error.
+  const kept = take.saved?.manifest.frames.length ?? 0;
+  if (take.failure) {
+    const { step, message, cause } = take.failure;
+    const failed = new StepError({ step, cause, message: message + (kept ? `\n\n${keptNote(kept, opts.outDir, "before the failure").trimStart()}` : "") });
+    // The scenario's failure comes first; a capture that also failed to stop is kept beside it.
+    return yield* Effect.failCause(take.lost ? Cause.combine(Cause.fail(failed), take.lost) : Cause.fail(failed));
+  }
+  if (take.lost) return yield* Effect.failCause(take.lost);
+  const { manifest, manifestPath } = take.saved!;
 
+  const warnings = [...take.session.drainNotes(), ...take.review, ...[...take.pageProblems].slice(0, 6), ...(yield* stillStretches(manifest, outDir))];
+  for (const w of warnings) log(`! ${w}`);
+  const stepSheet = yield* takeSheet(manifest, take.stepTimes, outDir, config).pipe(
+    // The sheet is a review aid. The take is saved, and should not fail for want of one.
+    Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Step sheet failed: ${e.message}`))),
+  );
+  if (stepSheet) log(`Step sheet -> ${stepSheet}`);
+  return { outDir, manifestPath, manifest, warnings, stepSheet };
+});
+
+const shootTake = Effect.fnUntraced(function* (
+  scenario: Scenario,
+  config: ScenarioConfig,
+  opts: RecordOptions,
+  outDir: string,
+  framesDir: string,
+  log: (s: string) => void,
+): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
+  // Left first, so a second signal finds it until the browser has closed.
+  let lastWord: LastWord = () => "Nothing had been captured yet.";
+  yield* leaveLastWord(() => lastWord());
+  const target = yield* openTarget(config, config.viewport, opts.session, true, log);
+  const { page } = target;
   // The screencast runs for the whole scenario so the recording boundary can be placed anywhere.
-  await capture.start();
+  const capture: TakeCapture = target.session
+    ? yield* sessionScreencast(target.session, page, framesDir, config.capture)
+    : yield* screencast(page, framesDir, config.capture);
   const started = Date.now();
-  let error: unknown;
-  // Each step's moment, so the take can be reviewed as one labelled sheet without a dry run.
-  const stepTimes: { t: number; name: string; detail?: string }[] = [];
-  // What the take showed that the author probably did not want on camera.
-  const review: string[] = [];
+
   // A scenario that never calls startRecording() records the whole run, so all of it is on camera.
   const onCamera = () => session.isRecording || !session.events.some((e) => e.type === "recording");
-  const busyAt = async (when: string) => {
-    const busy = await page.evaluate(loadingIndicator).catch(() => null);
-    if (busy && review.filter((r) => r.includes("loading indicator")).length < 3)
-      review.push(`${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`);
-  };
+  const review: string[] = [];
+  const busyAt = (when: string) =>
+    tryBrowser(() => page.evaluate(loadingIndicator)).pipe(
+      // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
+      Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+      Effect.map((busy) => {
+        if (busy && review.filter((r) => r.includes("loading indicator")).length < 3)
+          review.push(`${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`);
+      }),
+    );
   const stamp = () => {
     const t = Math.max(0, capture.now() - (session.events.find((e) => e.type === "recording")?.t ?? 0));
     return `${Math.floor(t / 60000)}:${String(Math.floor((t / 1000) % 60)).padStart(2, "0")}`;
@@ -94,95 +186,163 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
     const type = r.request().resourceType();
     if (onCamera() && r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.add(`${stamp()} HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
   });
-  const session = new Session(page, config, () => capture.now(), { dry: false }, {
-    onStep: async (name, detail) => {
-      if (!onCamera() || name === "mark") return;
-      stepTimes.push({ t: capture.now(), name, detail });
-      if (!/^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name)) await busyAt(`step ${stepTimes.length} (${name}${detail ? ` ${detail.slice(0, 40)}` : ""})`);
-    },
+  const stepTimes: Take["stepTimes"] = [];
+  const session: Session = new Session(page, config, () => capture.now(), { dry: false }, {
+    onStep: (name, detail) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          if (!onCamera() || name === "mark") return;
+          stepTimes.push({ t: capture.now(), name, detail });
+          if (!/^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name)) yield* busyAt(`step ${stepTimes.length} (${name}${detail ? ` ${detail.slice(0, 40)}` : ""})`);
+        }),
+      ),
   }, async (state) => {
-    if (state === "start") setTimeout(() => void busyAt("the first frame"), 0);
+    if (state === "start") setTimeout(() => void Effect.runPromise(busyAt("the first frame")), 0);
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
   });
   // Don't write frames until the scenario opts in; if it never does we keep everything.
   capture.setWriting(true);
 
-  /** Trim the frames to the recording segments and write the manifest. Synchronous, so a signal handler can call it. */
-  const save = (frames: FrameIndexEntry[], duration: number) => {
-    // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
-    // screen as each segment starts: a page that is not repainting sends no new one.
-    const segments = recordingSegments(session.events, duration);
-    const opening = segments.map(([a]) => frames.filter((f) => f.t <= a).pop());
-    const kept = frames.filter((f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100));
-    for (const f of frames) if (!kept.includes(f)) safeUnlink(join(framesDir, f.file));
-
-    const manifest: RecordingManifest = {
-      version: 1,
-      createdAt: new Date().toISOString(),
-      config,
-      viewport: config.viewport,
-      frameSize: capture.frameSize ?? {
-        width: config.viewport.width * config.viewport.deviceScaleFactor,
-        height: config.viewport.height * config.viewport.deviceScaleFactor,
-      },
-      frames: kept,
-      events: session.events,
-      duration,
-    };
-    const manifestPath = join(outDir, "manifest.json");
-    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-    log(`Captured ${kept.length} frames over ${(duration / 1000).toFixed(1)}s -> ${manifestPath}`);
-    return { manifest, manifestPath };
+  const take: Take = { session, stepTimes, review, pageProblems };
+  // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
+  lastWord = () => {
+    if (take.saved) return "The take had been saved.";
+    take.ended ??= { duration: Date.now() - started, events: [...session.events] };
+    const frames = Effect.runSync(Effect.exit(capture.written));
+    if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
+    take.saved = save(take.ended, capture, config, outDir, framesDir, frames.value, () => {});
+    const kept = take.saved.manifest.frames.length;
+    return `The take was saved from the ${kept} frames already on disk; any still being written were left out.${kept ? ` \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`;
   };
+  // Added after the capture and the tab, so it runs before either is closed.
+  yield* Effect.addFinalizer((exit) => finishTake(take, capture, config, outDir, framesDir, started, exit, opts.outDir, log));
 
-  // Ctrl-C or a kill mid-take keeps what was captured, the way a failed run does. The
-  // manifest is written before exiting; Playwright's exit handler then kills the browser.
-  let interrupted = false;
+  log("Running scenario");
+  yield* runScenarioCode(async () => {
+    await scenario.run(session);
+    if (session.isRecording) await session.stopRecording();
+  }).pipe(
+    // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
+    Effect.catchTag("StepError", (e) => Effect.sync(() => void (take.failure = e))),
+  );
+  return take;
+});
+
+/**
+ * Stop the capture, trim the frames to the recording segments and write the manifest. Runs as the
+ * take's finalizer, so a failure or an interruption saves the take as a finished one does.
+ */
+const finishTake = (
+  take: Take,
+  capture: TakeCapture,
+  config: ScenarioConfig,
+  outDir: string,
+  framesDir: string,
+  started: number,
+  exit: Exit.Exit<unknown, unknown>,
+  shownOutDir: string,
+  log: (s: string) => void,
+) =>
+  Effect.gen(function* () {
+    // The take ends when recording stops, not once the capture has: a browser slow to stop would
+    // otherwise add its wait to the video, as a frozen last frame.
+    const ended = (take.ended ??= { duration: Date.now() - started, events: [...take.session.events] });
+    const stopped = yield* Effect.exit(capture.stop);
+    // A capture that will not stop still has the frames it wrote on disk.
+    const frames = Exit.isSuccess(stopped) ? stopped : yield* Effect.exit(capture.written);
+    if (Exit.isFailure(stopped)) take.lost = stopped.cause;
+    if (Exit.isSuccess(frames)) take.saved = save(ended, capture, config, outDir, framesDir, frames.value, log);
+    if (Exit.hasInterrupts(exit)) {
+      const by = (yield* StoppedBy)();
+      const stoppedBy = `Stopped${by ? ` by ${by}` : ""}.`;
+      if (!take.saved) log(`${stoppedBy} The take could not be saved: ${reason(take.lost!)}${Exit.isFailure(frames) ? ` ${reason(frames.cause)}` : ""}`);
+      else if (Exit.isFailure(stopped)) log(`${stoppedBy} ${reason(stopped.cause)} The take was saved from the frames already on disk.${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
+      else log(`${stoppedBy}${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
+    }
+  });
+
+/** Trim the frames to the recording segments and write the manifest. Synchronous, so a second signal can call it. */
+function save(
+  { duration, events }: NonNullable<Take["ended"]>,
+  capture: TakeCapture,
+  config: ScenarioConfig,
+  outDir: string,
+  framesDir: string,
+  frames: FrameIndexEntry[],
+  log: (s: string) => void,
+) {
+  // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
+  // screen as each segment starts: a page that is not repainting sends no new one.
+  const segments = recordingSegments(events, duration);
+  const opening = segments.map(([a]) => frames.filter((f) => f.t <= a).pop());
+  const kept = frames.filter((f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100));
+  for (const f of frames) if (!kept.includes(f)) rmSync(join(framesDir, f.file), { force: true });
+
+  const manifest: RecordingManifest = {
+    version: 1,
+    createdAt: new Date().toISOString(),
+    // A storage state given as an object holds the login's cookies, and a take folder gets shared.
+    config: typeof config.browser.storageState === "object" ? { ...config, browser: { ...config.browser, storageState: undefined } } : config,
+    viewport: config.viewport,
+    frameSize: capture.frameSize ?? {
+      width: config.viewport.width * config.viewport.deviceScaleFactor,
+      height: config.viewport.height * config.viewport.deviceScaleFactor,
+    },
+    frames: kept,
+    events,
+    duration,
+  };
+  const manifestPath = join(outDir, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  log(`Captured ${kept.length} frames over ${(duration / 1000).toFixed(1)}s -> ${manifestPath}`);
+  return { manifest, manifestPath };
+}
+
+/**
+ * {@link record} for code outside Effect.
+ *
+ * Ctrl-C or a kill mid-take keeps what was captured, the way a failed run does, as it does under
+ * the CLI. A library call has no `runMain` to turn the signal into interruption, so this does it
+ * for the length of the take: the signal interrupts the take, whose finalizer saves the manifest
+ * and closes the tab or browser, and the process then exits with the signal's code. Playwright's
+ * own Ctrl-C handling is off for the take's browser, since it would close the browser under that
+ * finalizer and exit first. A second signal exits at once, as the CLI does.
+ */
+export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise<RecordResult> {
+  let stoppedBy: NodeJS.Signals | undefined;
+  const lastWords = new Set<LastWord>();
+  const fiber = Effect.runFork(
+    record(scenario, opts).pipe(
+      Effect.provideService(StoppedBy, () => stoppedBy),
+      Effect.provideService(PlaywrightSignals, false),
+      Effect.provideService(LastWords, lastWords),
+    ),
+  );
   const interrupt = (signal: NodeJS.Signals) => {
-    interrupted = true;
-    const duration = Date.now() - started;
-    const exit = () => process.exit(signal === "SIGINT" ? 130 : 143);
-    // A session capture answers over HTTP; one that does not answer soon still lets the process go.
-    setTimeout(exit, 3000).unref();
-    void Promise.resolve(capture.written()).then((frames) => {
-      const kept = save(frames, duration).manifest.frames.length;
-      log(`Stopped by ${signal}.${kept ? ` The ${kept} frames captured so far were kept. \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`);
-    }).finally(() => void launched.close().finally(exit));
+    if (stoppedBy) {
+      // The first is still stopping the take, and a browser or session that stopped answering
+      // would hold it for seconds. The take keeps what it can without waiting, and the browser
+      // goes with the process. The process is ending, so the line is printed even without a log.
+      (opts.log ?? console.error)(secondSignal(signal, lastWords));
+      process.exit(signalExitCode(signal));
+    }
+    stoppedBy = signal;
+    fiber.addObserver(() => process.exit(signalExitCode(signal)));
+    fiber.interruptUnsafe();
   };
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
-
-  try {
-    log("Running scenario");
-    await scenario.run(session);
-    if (session.isRecording) await session.stopRecording();
-  } catch (e) {
-    error = e;
-  }
-  // Closing the tab on an interrupt fails the step in progress; the interrupt finishes the take.
-  if (interrupted) await new Promise(() => {});
-  const frames = await capture.stop();
-  const duration = Date.now() - started;
-  await launched.close();
-  const { manifest, manifestPath } = save(frames, duration);
-  const kept = manifest.frames;
-  process.off("SIGINT", interrupt);
-  process.off("SIGTERM", interrupt);
-  // A failed run keeps what it captured: minutes of footage should never vanish with the error.
-  if (error) {
-    const e = error instanceof Error ? error : new Error(String(error));
-    if (kept.length) e.message += `\n\nThe ${kept.length} frames captured before the failure were kept. \`screenplay render ${opts.outDir}\` renders them as a partial video.`;
-    throw e;
-  }
-  const warnings = [...session.drainNotes(), ...review, ...[...pageProblems].slice(0, 6), ...(await stillStretches(manifest))];
-  for (const w of warnings) log(`! ${w}`);
-  const stepSheet = await takeSheet(manifest, stepTimes, outDir, config).catch((e) => {
-    log(`Step sheet failed: ${(e as Error).message}`);
-    return undefined;
+  return new Promise((done, fail) => {
+    fiber.addObserver((exit) => {
+      // Interrupted by a signal, the process exits once the take is saved.
+      if (stoppedBy) return;
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
+      if (Exit.isSuccess(exit)) done(exit.value);
+      else fail(Cause.squash(exit.cause));
+    });
   });
-  if (stepSheet) log(`Step sheet -> ${stepSheet}`);
-  return { outDir, manifestPath, manifest, warnings, stepSheet };
 }
 
 /** Runs inside the page. A visible loading indicator's description, or null. */
@@ -203,16 +363,14 @@ const loadingIndicator = () => {
  * Stretches of the finished video where nothing moves: no repaint, cursor, camera or overlay
  * change. A long one reads as the video having frozen.
  */
-async function stillStretches(manifest: RecordingManifest): Promise<string[]> {
-  const { planRender } = await import("../compositor/render.js");
+const stillStretches = Effect.fnUntraced(function* (manifest: RecordingManifest, outDir: string): Effect.fn.Return<string[], RenderError> {
+  // No frames, no video, and nothing in it to stand still.
+  if (!manifest.frames.length) return [];
+  const { planRender } = yield* Effect.promise(() => import("../compositor/render.js"));
   const fps = 10;
   const cfg = resolveConfig(manifest.config, { output: { fps, motionBlur: { enabled: false } }, cards: { intro: false, outro: false } });
-  let plan;
-  try {
-    plan = planRender(manifest, cfg);
-  } catch {
-    return [];
-  }
+  // A take that cannot be planned will not render either, so it says so now.
+  const plan = yield* Effect.try({ try: () => planRender(manifest, cfg), catch: (cause) => new RenderError({ message: messageOf(cause), recording: outDir, cause }) });
   const key = (f: (typeof plan.instructions)[number]) =>
     JSON.stringify([f.file, Math.round(f.cam.px), Math.round(f.cam.py), f.cam.scale.toFixed(3), f.cursor && [Math.round(f.cursor.x), Math.round(f.cursor.y), f.cursor.pressed], f.caption?.text, f.hud?.groups, f.spotlight && Math.round(f.spotlight.x)]);
   const out: string[] = [];
@@ -227,57 +385,35 @@ async function stillStretches(manifest: RecordingManifest): Promise<string[]> {
     start = i;
   }
   return out.slice(0, 4);
-}
+});
 
 /**
  * One labelled frame per step, from the take itself: what a dry run's contact sheet shows, at no
  * extra cost. Each tile is the frame on screen a moment after its step, once the page repainted.
  */
-async function takeSheet(manifest: RecordingManifest, steps: { t: number; name: string; detail?: string }[], outDir: string, config: ScenarioConfig) {
+const takeSheet = Effect.fnUntraced(function* (
+  manifest: RecordingManifest,
+  steps: { t: number; name: string; detail?: string }[],
+  outDir: string,
+  config: ScenarioConfig,
+): Effect.fn.Return<string | undefined, RenderError> {
   if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
-  const { frameIndexAt } = await import("../compositor/plan.js");
+  const { frameIndexAt } = yield* Effect.promise(() => import("../compositor/plan.js"));
   const items = steps.map((st, i) => {
     const f = manifest.frames[frameIndexAt(manifest.frames, st.t + 150)];
     return { file: join(outDir, "frames", f.file), label: `${i + 1}. ${st.name}${st.detail ? " · " + st.detail : ""}` };
   });
   const sheet = join(outDir, "steps.jpg");
-  await makeContactSheet(items, sheet, {
+  yield* contactSheet(items, sheet, {
     columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * config.dryRun.scale),
-    aspect: config.viewport.width / config.viewport.height, browser: config.browser,
-  });
+    aspect: config.viewport.width / config.viewport.height,
+  }, outDir);
   return sheet;
-}
+});
 
-/** Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never opted in. */
-export function recordingSegments(events: RecordingManifest["events"], duration: number): [number, number][] {
-  const segs: [number, number][] = [];
-  let open: number | null = null;
-  let sawAny = false;
-  // In time order, so a pause and resume added to the end of a hand-edited manifest still apply.
-  for (const ev of [...events].sort((a, b) => a.t - b.t)) {
-    if (ev.type !== "recording") continue;
-    sawAny = true;
-    if ((ev.state === "start" || ev.state === "resume") && open === null) open = ev.t;
-    if ((ev.state === "pause" || ev.state === "stop") && open !== null) {
-      segs.push([open, ev.t]);
-      open = null;
-    }
-  }
-  if (open !== null) segs.push([open, duration]);
-  if (!sawAny) return [[0, duration]];
-  return segs;
-}
-
-async function getPage(context: import("playwright").BrowserContext): Promise<Page> {
-  const pages = context.pages();
-  return pages[0] ?? (await context.newPage());
-}
-
-function safeUnlink(p: string) {
-  try {
-    unlinkSync(p);
-  } catch {}
-}
+/** A contact sheet for the run in `outDir`. Failing to draw one fails as a `RenderError` about that run. */
+const contactSheet = (items: Parameters<typeof drawContactSheet>[0], file: string, opts: Parameters<typeof drawContactSheet>[2], outDir: string) =>
+  drawContactSheet(items, file, opts).pipe(Effect.mapError((cause) => new RenderError({ message: cause.message, recording: outDir, cause })));
 
 // ---------------------------------------------------------------------------
 // Dry run
@@ -301,13 +437,32 @@ export interface DryRunResult {
   warnings: string[];
 }
 
+/** A screenshot taken after a step that may have started a navigation, retried until the page holds still. */
+const stepShot = (page: Page, path: string, attempt = 0): Effect.Effect<void, BrowserError> =>
+  tryBrowser(() => page.screenshot({ path, type: "jpeg", quality: 80 })).pipe(
+    Effect.asVoid,
+    Effect.catchTag("BrowserError", (e) =>
+      attempt >= 5
+        ? Effect.fail(e)
+        : tryBrowser(() => page.waitForLoadState("load", { timeout: 3000 })).pipe(
+            // A page still loading after 3s gets its screenshot tried again all the same.
+            Effect.catchIf((w) => w.cause instanceof playwrightErrors.TimeoutError, () => Effect.void),
+            Effect.andThen(Effect.sleep(300)),
+            Effect.andThen(stepShot(page, path, attempt + 1)),
+          ),
+    ),
+  );
+
 /**
  * Execute the scenario exactly as a recording would (same typing cadence, waits, cursor
  * travel and click holds) but without capturing or rendering, taking a screenshot after
  * every action. Because the page sees the same input at the same pace, a dry run that
  * passes is a recording that will pass. `fast` trades that guarantee for speed.
  */
-export async function dryRunScenario(scenario: Scenario, opts: DryRunOptions): Promise<DryRunResult> {
+export const dryRun = Effect.fn("Runner.dryRun")(function* (
+  scenario: Scenario,
+  opts: DryRunOptions,
+): Effect.fn.Return<DryRunResult, BrowserError | ConfigError | RenderError> {
   const log = opts.log ?? (() => {});
   const config = resolveConfig(scenario.config, opts.config);
   const outDir = resolve(opts.outDir);
@@ -318,61 +473,108 @@ export async function dryRunScenario(scenario: Scenario, opts: DryRunOptions): P
   const scale = config.dryRun.scale;
   // Render at a lower device scale factor so screenshots are cheap.
   const viewport = { ...config.viewport, deviceScaleFactor: Math.max(0.25, config.viewport.deviceScaleFactor * scale) };
-  const launched = await openBrowser(config, viewport, opts.session, false, log);
-  const page = launched.page ?? (await getPage(launched.context));
+  // Kept outside the run's scope, so an interrupted run still writes the steps that ran.
   const steps: DryRunResult["steps"] = [];
-  let index = 0;
-  const start = Date.now();
-
-  const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast }, {
-    onStep: async (name, detail) => {
-      index++;
-      const file = `step-${String(index).padStart(3, "0")}.jpg`;
-      // A click can kick off a navigation; screenshots fail mid-navigation, so retry briefly.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await page.screenshot({ path: join(shotsDir, file), type: "jpeg", quality: 80 });
-          break;
-        } catch (e) {
-          if (attempt >= 5) throw e;
-          await page.waitForLoadState("load", { timeout: 3000 }).catch(() => {});
-          await new Promise((r) => setTimeout(r, 300));
-        }
-      }
-      steps.push({ index, name, detail, file });
-      log(`  ${index}. ${name}${detail ? ` ${detail}` : ""}`);
-    },
-  });
-
   let error: string | undefined;
-  try {
-    await scenario.run(session);
-  } catch (e) {
-    error = e instanceof Error ? e.message : String(e);
-    index++;
-    const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
-    await page.screenshot({ path: join(shotsDir, file), type: "jpeg", quality: 80 }).catch(() => {});
-    steps.push({ index, name: "error", detail: error, file });
-    log(`  ! ${error}`);
-  }
-  await launched.close();
-  const warnings = session.drainNotes();
+  const stepsFile = join(shotsDir, "steps.json");
+  let stepsWritten = false;
+  const writeSteps = (ran: DryRunResult["steps"], warnings: string[]) => {
+    writeFileSync(stepsFile, JSON.stringify({ steps: ran, error, warnings, config }, null, 2));
+    stepsWritten = true;
+  };
+  const drawSheet = Effect.fnUntraced(function* (ran: DryRunResult["steps"]) {
+    if (!config.dryRun.contactSheet || !ran.length) return undefined;
+    const sheetPath = join(shotsDir, "contact-sheet.jpg");
+    yield* contactSheet(
+      ran.map((s) => ({ file: join(shotsDir, s.file), label: `${s.index}. ${s.name}${s.detail ? " · " + s.detail : ""}` })),
+      sheetPath,
+      { columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * scale), aspect: config.viewport.width / config.viewport.height },
+      outDir,
+    );
+    log(`Contact sheet -> ${sheetPath}`);
+    return sheetPath;
+  });
+  const stoppedAfter = (by: string | undefined, ran: DryRunResult["steps"]) =>
+    `Stopped${by ? ` by ${by}` : ""} ${ran.length ? `after step ${ran.length}` : "before the first step"}; the steps after it did not run.`;
+
+  const warnings = yield* Effect.scoped(
+    Effect.gen(function* () {
+      // Left first, so a second signal finds it until the browser has closed.
+      yield* leaveLastWord(() => {
+        if (!stepsWritten) {
+          const ran = steps.slice();
+          error ??= stoppedAfter(undefined, ran);
+          writeSteps(ran, []);
+        }
+        return `The steps that ran are listed in ${stepsFile}.`;
+      });
+      const { page } = yield* openTarget(config, viewport, opts.session, false, log);
+      let index = 0;
+      const start = Date.now();
+
+      const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast }, {
+        onStep: (name, detail) =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              index++;
+              const file = `step-${String(index).padStart(3, "0")}.jpg`;
+              yield* stepShot(page, join(shotsDir, file));
+              steps.push({ index, name, detail, file });
+              log(`  ${index}. ${name}${detail ? ` ${detail}` : ""}`);
+            }),
+          ),
+      });
+
+      // An interrupted dry run is a result too: an agent that cancels one reads steps.json next.
+      // The scenario's code runs on until its tab closes, so the steps are the ones done by now.
+      yield* Effect.addFinalizer((exit) =>
+        Exit.hasInterrupts(exit)
+          ? Effect.gen(function* () {
+              const ran = steps.slice();
+              error ??= stoppedAfter((yield* StoppedBy)(), ran);
+              writeSteps(ran, session.drainNotes());
+              log(`${error} Steps -> ${stepsFile}`);
+              // Drawn from small screenshots already on disk, in well under a second.
+              yield* drawSheet(ran).pipe(
+                // The steps are written; a sheet that cannot be drawn only costs the overview.
+                Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Contact sheet failed: ${e.message}`))),
+              );
+            })
+          : Effect.void,
+      );
+
+      yield* runScenarioCode(() => scenario.run(session)).pipe(
+        // A failed dry run is a result: its steps up to the failure, and a screenshot of it.
+        Effect.catchTag("StepError", (e) =>
+          Effect.gen(function* () {
+            error = e.message;
+            index++;
+            const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
+            const shot = yield* Effect.exit(tryBrowser(() => page.screenshot({ path: join(shotsDir, file), type: "jpeg", quality: 80 })));
+            if (Exit.isSuccess(shot)) steps.push({ index, name: "error", detail: error, file });
+            else log(`  (no screenshot of the failure: ${Cause.pretty(shot.cause).split("\n")[0]})`);
+            log(`  ! ${error}`);
+          }),
+        ),
+      );
+      return session.drainNotes();
+    }),
+  );
   for (const w of warnings) log(`  ! ${w}`);
 
-  writeFileSync(join(shotsDir, "steps.json"), JSON.stringify({ steps, error, warnings, config }, null, 2));
-  let contactSheet: string | undefined;
-  if (config.dryRun.contactSheet && steps.length) {
-    const sheetPath = join(shotsDir, "contact-sheet.jpg");
-    contactSheet = sheetPath;
-    await makeContactSheet(
-      steps.map((s) => ({ file: join(shotsDir, s.file), label: `${s.index}. ${s.name}${s.detail ? " · " + s.detail : ""}` })),
-      sheetPath,
-      { columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * scale), aspect: config.viewport.width / config.viewport.height, browser: config.browser },
-    );
-    log(`Contact sheet -> ${contactSheet}`);
-  }
-  return { outDir, steps, contactSheet, error, warnings };
+  writeSteps(steps, warnings);
+  const contactSheetPath = yield* drawSheet(steps);
+  return { outDir, steps, contactSheet: contactSheetPath, error, warnings };
+});
+
+/** Where a run of `scenarioFile` goes when no folder is given: `recordings/<name>-<time>`. */
+export function defaultOutDir(scenarioFile: string, name?: string) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  return join("recordings", `${name ?? basename(scenarioFile).replace(/\.[^.]+$/, "")}-${stamp}`);
 }
+
+/** {@link dryRun} for code outside Effect. */
+export const dryRunScenario = (scenario: Scenario, opts: DryRunOptions): Promise<DryRunResult> => Effect.runPromise(dryRun(scenario, opts));
 
 export { Session } from "./session.js";
 export type { ScenarioConfig };
