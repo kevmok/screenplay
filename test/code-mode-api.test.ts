@@ -1,24 +1,29 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apiInterface, buildApi, requestFor, VERBS } from "../src/code-mode/api.js";
 import { DO_VERBS } from "../src/protocol.js";
 
+/** Elements the daemon really sent, which the interface's PageElement must describe field for field. */
+const REAL_ELEMENTS = (JSON.parse(readFileSync("test/fixtures/look-reply.json", "utf8")) as { page: { elements: unknown[] } }).page.elements;
+
 /**
  * For every verb, calls the interface allows and calls it does not. The same calls go through
  * TypeScript against the generated interface and through the runtime check, and both must agree.
  */
+const EL = '{ number: 4, role: "row", name: "Build 102 Failed", region: "main", box: { x: 40, y: 200, width: 600, height: 48 }, disabled: false }';
+
 const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   goto: { good: ['"https://acme.dev"'], bad: ["", "1"] },
-  click: { good: ['"new project"', "12", '"Delete", { nth: 2, role: "button" }'], bad: ["", "true", '"x", { nth: "2" }'] },
-  type: { good: ['"name", "acme"', '5, "acme"', 'null, "acme"'], bad: ['"name"', '"name", 5'] },
+  click: { good: ['"new project"', "12", '"Delete", { nth: 2, role: "button" }', EL], bad: ["", "true", '"x", { nth: "2" }', '{ role: "row", name: "x" }'] },
+  type: { good: ['"name", "acme"', '5, "acme"', 'null, "acme"', `${EL}, "acme"`], bad: ['"name"', '"name", 5'] },
   press: { good: ['"Enter"'], bad: ["13"] },
   hover: { good: ['"Projects"'], bad: [""] },
   scroll: { good: ["600", "-300"], bad: ['"600"'] },
-  scrollTo: { good: ["14", '"Pricing"'], bad: ["{}"] },
+  scrollTo: { good: ["14", '"Pricing"', EL], bad: ["{}"] },
   waitFor: { good: ['"Deployed"', '"Saving", { gone: true, timeout: 5000 }'], bad: ["3", '"x", { gone: "yes" }'] },
   waitUrl: { good: ['"/dashboard"', '"/done", { timeout: 1000 }'], bad: ["/x/"] },
   wait: { good: ["800"], bad: ['"800"'] },
@@ -30,10 +35,13 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   sound: { good: ['"click.wav"'], bad: [""] },
   mark: { good: ['"start"'], bad: [""] },
   look: { good: ["", '{ filter: "save", all: true }'], bad: ['"save"'] },
+  find: { good: ['"button", "retry"', '"row", /failed/i', `"button", "Retry", { within: ${EL} }`, '"link", "docs", { region: /nav/ }'], bad: ['"button"', '"button", 3', '"row", "x", { within: 3 }'] },
+  findAll: { good: ['"tab"', '"row", /failed/i', '"button", undefined, { region: "main" }'], bad: ["", '"row", "x", { region: 1 }'] },
 };
 
 test("the s interface lists exactly the methods s has", () => {
-  const declared = [...apiInterface().matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]);
+  const s = /^interface S \{\n([\s\S]*?)^\}/m.exec(apiInterface())![1];
+  const declared = [...s.matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]);
   const implemented = Object.keys(buildApi(async () => ""));
   assert.deepEqual(declared, implemented);
   assert.deepEqual(Object.keys(CALLS).sort(), [...implemented].sort());
@@ -72,7 +80,9 @@ test("TypeScript and the runtime check accept and refuse the same calls", () => 
   const dir = mkdtempSync(join(tmpdir(), "screenplay-api-"));
   try {
     writeFileSync(join(dir, "s.d.ts"), apiInterface());
-    writeFileSync(join(dir, "calls.ts"), [...good, ...bad].join("\n"));
+    // An object literal with a field the interface lacks does not compile, so neither can drift.
+    const real = `const real: PageElement[] = ${JSON.stringify(REAL_ELEMENTS)};\nvoid s.click(real[0]);`;
+    writeFileSync(join(dir, "calls.ts"), [...good, ...bad, real].join("\n"));
     writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "ES2022", lib: ["ES2022"], types: [] }, files: ["s.d.ts", "calls.ts"] }));
     try {
       execFileSync(process.execPath, [join("node_modules", "typescript", "bin", "tsc"), "-p", dir], { encoding: "utf8" });

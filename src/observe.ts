@@ -240,6 +240,12 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
   return out;
 }
 
+/** The numbered elements a look with this role and filter lists, on screen or off. */
+export function lookMatches(o: Observation, opts: { role?: string; filter?: string } = {}): InventoryElement[] {
+  const f = opts.filter?.toLowerCase();
+  return o.elements.filter((e) => e.label && (!opts.role || e.role === opts.role) && (!f || e.name.toLowerCase().includes(f) || (e.icon ?? "").includes(f)));
+}
+
 /**
  * The page as the agent reads it: every element numbered, grouped by the region it sits in,
  * with what the markup says each one does. The same numbers are drawn on the view's
@@ -250,7 +256,7 @@ export function formatObservation(o: Observation, opts: { role?: string; filter?
   if (o.dialog) out.push(`dialog open: ${JSON.stringify(o.dialog.name)}. Only what is inside it is listed (${o.behind} elements behind it).`);
   for (const al of o.alerts.slice(0, 3)) out.push(`alert: ${JSON.stringify(short(al, 140))}`);
   const f = opts.filter?.toLowerCase();
-  const matching = o.elements.filter((e) => e.label && (!opts.role || e.role === opts.role) && (!f || e.name.toLowerCase().includes(f) || (e.icon ?? "").includes(f)));
+  const matching = lookMatches(o, opts);
   // Like a person looking at the screen: what is visible, in full. What is scrolled away is
   // summarised, unless asked for or searched for.
   const all = opts.all || !!f || !!opts.role;

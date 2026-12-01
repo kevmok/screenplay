@@ -20,12 +20,13 @@ import { chromium, type BrowserContext, type Page, type Request } from "playwrig
 import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, StepError } from "../errors.js";
-import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportRequest, type JournalRequest, type LookRequest, type Reply } from "../protocol.js";
+import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportRequest, type ElementRef, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort } from "../protocol-server.js";
 import { decodeUserConfig } from "../schema/config.js";
 import type { ScenarioConfig } from "../types.js";
 import { clearSession, daemonBuild, loadSessionSetup, readSessionInfo, writeSession, type SessionInfo } from "./session-store.js";
 import { Session } from "./session.js";
+import { goneMessage, pageData, refind } from "../page-data.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
 import { Views } from "./view.js";
@@ -407,9 +408,7 @@ const CommandsLive = SessionRpcs.toLayer(
       const was = lastView.elements.find((e) => e.label === n);
       if (!was) return yield* misstep(String(n), `The last view has no number ${n} (it runs 1-${lastView.elements.length}). Run \`screenplay look\` for the current numbers.`);
       if (obs.fingerprint === lastView.fingerprint) return obs.elements.find((e) => e.label === n) ?? was;
-      const same = obs.elements
-        .filter((e) => e.role === was.role && e.name === was.name)
-        .sort((a, b) => Math.hypot(a.x - was.x, a.y - was.y) - Math.hypot(b.x - was.x, b.y - was.y));
+      const same = refind(obs, was);
       if (!same.length) return yield* misstep(String(n), `${n} was ${fmtLabeled(was, { number: false })} in the last view, and it is not on the page now. Run \`screenplay look\` for the current numbers.`);
       notes.push(`the page changed since the last view; found ${n} again by its name`);
       return same[0];
@@ -444,10 +443,22 @@ const CommandsLive = SessionRpcs.toLayer(
       return false;
     });
 
+    /**
+     * An element a script took from a look, found again on the page now. Like a number, it is
+     * journaled by the address it resolves to, never by where it was.
+     */
+    const byElement = Effect.fnUntraced(function* (obs: Observation, ref: ElementRef, verb: string, notes: string[]): Effect.fn.Return<InventoryElement, StepError> {
+      const [el] = refind(obs, ref);
+      if (!el) return yield* misstep(verb, goneMessage(obs, ref));
+      if (Math.hypot(el.x - ref.x, el.y - ref.y) > 3) notes.push("the element moved since the script found it; found it again by its name");
+      return el;
+    });
+
     const resolveQuery = Effect.fnUntraced(function* (obs: Observation, query: string, verb: Step["verb"], req: DoRequest, notes: string[]) {
-      // A bare number is a label from the last view.
-      if (/^\d+$/.test(query.trim())) {
-        const el = yield* byNumber(obs, Number(query), notes);
+      // A script's element, or a bare number (a label from the last view), is one element
+      // already chosen; it is not searched for by words.
+      if (req.element || /^\d+$/.test(query.trim())) {
+        const el = req.element ? yield* byElement(obs, req.element, req.verb, notes) : yield* byNumber(obs, Number(query), notes);
         const target = yield* addressFor(page, el);
         notes.unshift(`matched ${fmtLabeled(el)}`);
         if (el.disabled) notes.push("warning: this element is disabled");
@@ -618,8 +629,13 @@ const CommandsLive = SessionRpcs.toLayer(
 
     const lookCommand = Effect.fn("SessionDaemon.look")(function* (req: LookRequest) {
       const obs = yield* look(page);
+      if (req.view === false) {
+        // The numbers the caller now holds are this observation's, drawn or not.
+        lastView = obs;
+        return { ok: true, lines: formatObservation(obs, req), page: pageData(obs, req) } satisfies LookReply;
+      }
       const view = yield* showView(obs, "look");
-      return { ok: true, lines: [...formatObservation(obs, req), ...(view ? [viewLine(view)] : []), ...health.drain()], view } satisfies Reply;
+      return { ok: true, lines: [...formatObservation(obs, req), ...(view ? [viewLine(view)] : []), ...health.drain()], view, page: pageData(obs, req) } satisfies LookReply;
     });
 
     const journalCommand = Effect.fn("SessionDaemon.journal")(function* (req: JournalRequest) {
