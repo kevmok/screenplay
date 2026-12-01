@@ -79,20 +79,24 @@ sharedOpts(
     .argument("<scenario>", "scenario .ts/.js file")
     .option("-o, --out <dir>", "output directory")
     .option("--no-render", "only capture raw frames + manifest; render later with `screenplay render`")
-    .option("--no-contact-sheet", "skip the keyframe sheet"),
+    .option("--no-contact-sheet", "skip the keyframe sheet")
+    .option("--no-session", "launch a fresh browser instead of a tab of the running session"),
 ).action(async (file: string, o) => {
   const scenario = await loadScenario(file);
   const overrides = parseOverrides(o);
   const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-  const rec = await recordScenario(scenario, { outDir, config: overrides, log });
+  const rec = await recordScenario(scenario, { outDir, config: overrides, log, session: o.session });
   if (o.render) {
     // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
     const res = await renderRecording({ recordingDir: rec.outDir, contactSheet: o.contactSheet, log, onProgress: progress });
-    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
+    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
   } else {
-    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, frames: rec.manifest.frames.length }, null, 2));
+    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
   }
 });
+
+/** Warnings go in the JSON result only when there are some. */
+const warn = (w: string[]) => (w.length ? { warnings: w } : {});
 
 const sessionCmd = program
   .command("session")
@@ -172,7 +176,7 @@ function packageImport(fromFile: string): string {
 
 program
   .command("do")
-  .description("Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out")
+  .description("Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound")
   .argument("<verb>", "what to do")
   .argument("[args...]", 'the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y')
   .option("--role <role>", "only consider elements with this ARIA role")
@@ -281,7 +285,7 @@ program
     }
 
     const session = readSession();
-    const useSession = !o.noSession && session && (await sessionAlive(session));
+    const useSession = o.session !== false && session && (await sessionAlive(session));
     // A live session already knows its origin, so a path needs no --base.
     if (!base && useSession && session?.url) {
       try {
@@ -398,7 +402,8 @@ sharedOpts(
     .option("--scale <n>", "screenshot scale factor, e.g. 0.5")
     .option("--columns <n>", "contact sheet columns")
     .option("--fast", "skip pacing: instant typing, no waits. Quicker, but not the run the recording will be")
-    .option("--no-contact-sheet", "keep individual screenshots only"),
+    .option("--no-contact-sheet", "keep individual screenshots only")
+    .option("--no-session", "launch a fresh browser instead of a tab of the running session"),
 ).action(async (file: string, o) => {
   const scenario = await loadScenario(file);
   const overrides = parseOverrides(o);
@@ -407,8 +412,8 @@ sharedOpts(
   if (o.columns) overrides.dryRun.columns = Number(o.columns);
   if (o.contactSheet === false) overrides.dryRun.contactSheet = false;
   const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-  const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast });
-  console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error }, null, 2));
+  const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast, session: o.session });
+  console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
   if (res.error) process.exitCode = 1;
 });
 
@@ -537,6 +542,10 @@ program
     }
     const ff = ffmpegVersion();
     say("ffmpeg", !!ff, ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary");
+    // Not fatal: without it, rendering falls back to Chromium, only slower.
+    const { nativeRendererError } = await import("./compositor/render.js");
+    const nativeErr = await nativeRendererError();
+    say("native renderer", true, nativeErr ? `unavailable (${nativeErr.split("\n")[0]}); videos render in Chromium instead, more slowly` : "Skia canvas loads; videos render without a browser");
 
     // The real test: can a headless browser start and render a page here?
     try {
@@ -600,6 +609,8 @@ THE LOOP (no scenario file, no selectors, no probe scripts)
   screenplay do wait-for "Deployed" --timeout 120000       # slow server step
   screenplay do zoom 14                                    # camera only
   screenplay do zoom-out
+  screenplay do spotlight 14                               # dim everything else; spotlight-off ends it
+  screenplay do caption "Projects deploy in seconds"       # text over the video; caption with no text clears it
   screenplay session export demo.ts              # replays the path to prove it, then writes it
   screenplay record demo.ts                      # -> output.mp4
 
@@ -638,7 +649,8 @@ EXPORTING INTO AN EXISTING FILE
   scenario (one with your login), put those two lines in its body and export into it.
   Setup steps use their own pair before startRecording(): "// screenplay:setup-begin" / "// screenplay:setup-end".
   Refused: no markers, hand-edited block, or --force on the file the session logged in from.
-  screenplay dry-run paces the page exactly like screenplay record (pass there = pass in the recording); --fast does not.
+  screenplay record reviews each take: steps.jpg (one labelled frame per step), a keyframe sheet, and warnings.
+  screenplay dry-run paces the page exactly like a recording without capturing; worth it only when a take is costly to redo.
 
 WHEN SOMETHING FAILS
   The error shows the closest elements and what the page says (headings, alerts, text).

@@ -32,6 +32,49 @@ export interface SessionInfo {
   startError?: string;
   /** Build of the daemon that runs this session, to notice a session left over from an older screenplay. */
   build?: string;
+  /** What the session's browser was launched with, so `record` can tell whether a tab of it records the same way. */
+  browser?: SessionBrowser;
+}
+
+export interface SessionBrowser {
+  executablePath?: string;
+  headless: boolean;
+  args: string[];
+  /** Forced on the whole browser, so frames come at device pixels; a tab cannot change it. */
+  deviceScaleFactor: number;
+  locale?: string;
+  timezoneId?: string;
+  colorScheme?: "light" | "dark";
+  /** Absolute path of the storage state file loaded at start. */
+  storageState?: string;
+}
+
+/**
+ * Why a scenario with this browser config cannot record in a tab of the session's browser, or
+ * null when it can. The viewport is set per tab, so it never stops it; settings fixed when the
+ * browser or its context started do, device scale among them.
+ */
+export function sessionMismatch(info: SessionInfo, cfg: BrowserConfig, deviceScaleFactor?: number): string | null {
+  const b = info.browser;
+  if (!b) return "the session was started by an older screenplay";
+  // Screenshots follow the tab's own scale; only the screencast needs the browser's to match.
+  if (deviceScaleFactor !== undefined && b.deviceScaleFactor !== deviceScaleFactor) return `the scenario records at ${deviceScaleFactor}x and the session browser runs at ${b.deviceScaleFactor}x`;
+  if (!info.ready) return "the session is still logging in";
+  if (info.setupError) return `the session's login failed (${info.setupError})`;
+  if (cfg.userDataDir) return "the scenario uses its own browser profile";
+  const state = typeof cfg.storageState === "string" ? resolve(cfg.storageState) : cfg.storageState ? "an object" : undefined;
+  if (state && state !== b.storageState) return "the scenario loads a storage state the session did not";
+  const differs = (what: string, mine: string | undefined, theirs: string | undefined) =>
+    (mine ?? "") !== (theirs ?? "") ? `the scenario's ${what} is ${mine ?? "the default"}, the session's is ${theirs ?? "the default"}` : null;
+  const exe = resolveExecutablePath(cfg) ?? undefined;
+  return (
+    differs("locale", cfg.locale, b.locale) ??
+    differs("timezone", cfg.timezoneId, b.timezoneId) ??
+    differs("colour scheme", cfg.colorScheme, b.colorScheme) ??
+    (exe !== b.executablePath ? "the scenario uses a different Chromium" : null) ??
+    (JSON.stringify(cfg.args ?? []) !== JSON.stringify(b.args) ? "the scenario passes different Chromium args" : null) ??
+    (!cfg.headless && b.headless ? "the scenario asks for a visible browser and the session is headless" : null)
+  );
 }
 
 export const DEFAULT_SESSION_FILE = ".screenplay/session.json";

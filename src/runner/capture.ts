@@ -2,13 +2,24 @@ import type { CDPSession, Page } from "playwright";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CaptureConfig, FrameIndexEntry } from "../types.js";
+import { sendCommand, type SessionInfo } from "./session-store.js";
+
+/** What a take needs from its frame source: a local screencast, or one the session daemon runs. */
+export interface Capture {
+  readonly frameSize: { width: number; height: number } | null;
+  start(): Promise<void>;
+  now(): number;
+  setWriting(on: boolean): void;
+  written(): FrameIndexEntry[] | Promise<FrameIndexEntry[]>;
+  stop(): Promise<FrameIndexEntry[]>;
+}
 
 /**
  * Captures frames from a page using the DevTools screencast. Frames only arrive when
  * the page repaints, each tagged with a wall-clock timestamp, so the compositor can
  * reconstruct a constant frame rate without the runner having to hit a deadline.
  */
-export class FrameCapture {
+export class FrameCapture implements Capture {
   private cdp!: CDPSession;
   private frames: FrameIndexEntry[] = [];
   private index = 0;
@@ -107,4 +118,60 @@ function readImageSize(buf: Buffer, format: "jpeg" | "png"): { width: number; he
     i += 2 + len;
   }
   throw new Error("Could not read JPEG size");
+}
+
+/**
+ * The screencast of a tab in the session's browser, run by the session daemon. Its pipe to
+ * Chromium carries a 4K frame every 16ms; the WebSocket a second client attaches over does not
+ * keep up, and drops a 2x scroll to under 50 fps. The daemon writes the frames to `dir` and the
+ * take reads them from there, on the same clock (both are Date.now() on this machine).
+ */
+export class SessionCapture implements Capture {
+  private id = "";
+  private origin = 0;
+  frameSize: { width: number; height: number } | null = null;
+
+  constructor(
+    private info: SessionInfo,
+    private page: Page,
+    private dir: string,
+    private cfg: CaptureConfig,
+  ) {
+    mkdirSync(dir, { recursive: true });
+  }
+
+  private async send(body: Record<string, unknown>): Promise<any> {
+    const reply = (await sendCommand(this.info, "/capture", body)) as any;
+    if (!reply.ok) throw new Error(`Session capture failed: ${(reply.lines ?? []).join(" ")}`);
+    return reply;
+  }
+
+  async start() {
+    const cdp = await this.page.context().newCDPSession(this.page);
+    const { targetInfo } = await cdp.send("Target.getTargetInfo");
+    await cdp.detach().catch(() => {});
+    const r = await this.send({ action: "start", target: targetInfo.targetId, dir: this.dir, cfg: this.cfg });
+    this.id = r.id;
+    this.origin = r.origin;
+  }
+
+  now() {
+    return Date.now() - this.origin;
+  }
+
+  /**
+   * Every frame is written; the take trims to its recording segments when it saves, keeping the
+   * frame on screen as each one starts. Skipping the paused ones only saved disk writes.
+   */
+  setWriting() {}
+
+  async written(): Promise<FrameIndexEntry[]> {
+    return (await this.send({ action: "written", id: this.id })).frames;
+  }
+
+  async stop(): Promise<FrameIndexEntry[]> {
+    const r = await this.send({ action: "stop", id: this.id });
+    this.frameSize = r.frameSize;
+    return r.frames;
+  }
 }

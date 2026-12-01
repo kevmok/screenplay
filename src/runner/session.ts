@@ -111,6 +111,11 @@ export interface SessionMode {
    * the reverse). Used by the live session, where an agent is waiting on each step.
    */
   fast?: boolean;
+  /**
+   * An agent is rehearsing live: a step that would only warn in a recording (typing into
+   * something that is not a text field) fails, so it never reaches the exported scenario.
+   */
+  rehearsal?: boolean;
 }
 
 /**
@@ -127,6 +132,8 @@ export class Session {
   private index: AvrIndex | null = null;
   private indexLoaded = false;
   private waitEditStack: WaitEdit[][] = [];
+  /** Things a step did that the author should know about but that did not fail it. */
+  private notes: string[] = [];
 
   constructor(
     readonly page: Page,
@@ -138,6 +145,18 @@ export class Session {
   ) {
     this.cursor = { x: config.viewport.width / 2, y: config.viewport.height / 2 };
     this.rng = mulberry32(1337);
+    // The address the title bar shows. History API navigations count: they fire framenavigated too.
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) this.noteUrl(frame.url());
+    });
+  }
+
+  private lastUrl = "";
+
+  private noteUrl(url: string) {
+    if (!url || url === this.lastUrl || url === "about:blank") return;
+    this.lastUrl = url;
+    this.log({ type: "url", t: this.now(), url });
   }
 
   get viewport() {
@@ -149,6 +168,17 @@ export class Session {
     return { ...this.cursor };
   }
 
+  /** Warnings collected since the last call: a zoom that could not fit, typing that may have gone nowhere. */
+  drainNotes(): string[] {
+    const out = this.notes;
+    this.notes = [];
+    return out;
+  }
+
+  private note(msg: string) {
+    this.notes.push(msg);
+  }
+
   private log(ev: RecordedEvent) {
     this.events.push(ev);
   }
@@ -158,6 +188,7 @@ export class Session {
   }
 
   private async step(name: string, detail?: string) {
+    if (name !== "spotlight" && name !== "spotlightOff" && name !== "caption" && name !== "sound" && name !== "mark") await this.followSpotlight();
     this.log({ type: "step", t: this.now(), name, detail });
     await this.hooks.onStep?.(name, detail);
   }
@@ -173,6 +204,8 @@ export class Session {
     await this.onRecordingChange("start");
     this.log({ type: "recording", t: this.now(), state: "start" });
     this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
+    this.lastUrl = "";
+    this.noteUrl(this.page.url());
   }
 
   async pauseRecording() {
@@ -640,7 +673,21 @@ export class Session {
    * Type text with a natural cadence. Pass `null` as the target to type into whatever is focused.
    */
   async type(target: Target | null, text: string, opts: TypeOptions = {}) {
-    if (target && opts.click !== false) await this.click(target, { settle: 80 });
+    if (target && opts.click !== false) {
+      await this.click(target, { settle: 80 });
+      let focused = await this.page.evaluate(focusedEditable).catch(() => null);
+      // Focus can land a moment later, in a palette or editor the click opened.
+      if (focused && !focused.editable) {
+        await sleep(150);
+        focused = await this.page.evaluate(focusedEditable).catch(() => null);
+      }
+      if (focused && !focused.editable) {
+        const msg = `${describe(target)} is not a text field: after clicking it, ${focused.what} has focus, so the typing goes nowhere. Pick the input itself, or type with no target if the app reads keys directly.`;
+        // A rehearsal stops here so the step never reaches the scenario; an existing scenario keeps running.
+        if (this.mode.rehearsal) throw new Error(msg);
+        this.note(msg);
+      }
+    }
     const m = this.config.motion;
     const wpm = opts.wpm ?? m.wpm;
     const jitter = opts.jitter ?? m.typingJitter;
@@ -726,20 +773,28 @@ export class Session {
   /** Zoom the camera onto a target. Purely a post-processing instruction; the page is untouched. */
   async zoom(target: Target, opts: ZoomOptions = {}) {
     const z = this.config.zoom;
-    const rect = await this.resolveRect(target);
     const vp = this.config.viewport;
+    let rect = await this.resolveRect(target);
+    const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
+    // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
+    if (isElement && opts.scale === undefined) {
+      const loc = await this.toLocator(target);
+      rect = (await loc.evaluate(inkRect).catch(() => null)) ?? rect;
+    }
     const margin = opts.margin ?? z.margin;
     let scale = opts.scale;
     if (scale === undefined) {
-      if (rect.width > 0 && rect.height > 0) {
-        const fitW = vp.width / (rect.width * (1 + 2 * margin));
-        const fitH = vp.height / (rect.height * (1 + 2 * margin));
-        scale = Math.min(fitW, fitH);
-      } else {
+      scale = rect.width > 0 && rect.height > 0 ? fitScale(rect, vp, margin) : z.autoScale;
+      if (scale < MIN_USEFUL_ZOOM) {
+        // Fitting the whole target would barely move the camera. Zoom to the usual scale on its centre instead.
+        this.note(
+          `${describe(target)} is ${Math.round(rect.width)}x${Math.round(rect.height)}px, too big to zoom onto whole; zoomed x${z.autoScale} on its centre. Pass a scale, or zoom onto something smaller inside it.`,
+        );
         scale = z.autoScale;
       }
     }
     scale = clamp(scale, 1, z.maxScale);
+    if (scale < MIN_USEFUL_ZOOM) this.note(`zoom x${scale.toFixed(2)} barely moves the camera.`);
     const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
     const duration = opts.duration ?? z.duration;
     this.manualZoomActive = true;
@@ -760,6 +815,76 @@ export class Session {
   /** Turn automatic click zooming on or off from this point in the timeline. */
   autoZoom(on: boolean) {
     this.log({ type: on ? "autoZoomOn" : "autoZoomOff", t: this.now() });
+  }
+
+  // ----------------------------------------------------------------------
+  // Overlays: drawn in post, the page is untouched
+  // ----------------------------------------------------------------------
+
+  /**
+   * Dim everything but a target. It stays on through the steps that follow, until
+   * `spotlightOff()` or another `spotlight()`, which glides straight to the new target.
+   */
+  async spotlight(target: Target, opts: { wait?: number } = {}) {
+    let rect = await this.resolveRect(target);
+    if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
+      rect = (await (await this.toLocator(target)).evaluate(inkRect).catch(() => null)) ?? rect;
+    }
+    this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    this.spotTarget = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target) ? await this.toLocator(target) : null;
+    this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
+    if (!this.mode.fast) await sleep(opts.wait ?? 300);
+    await this.step("spotlight", describe(target));
+  }
+
+  /** Stop dimming. */
+  async spotlightOff() {
+    this.spotRect = null;
+    this.spotTarget = null;
+    this.log({ type: "spotlight", t: this.now(), rect: null });
+    await this.step("spotlightOff");
+  }
+
+  private spotRect: Rect | null = null;
+  private spotTarget: Locator | null = null;
+
+  /**
+   * After a step, keep the spotlight on its element: a scroll or a layout change moves it, and a
+   * hole left where it used to be would highlight whatever took its place.
+   */
+  private async followSpotlight() {
+    if (!this.spotRect || !this.spotTarget) return;
+    // Short: a gone element should end the spotlight now, not after the browser timeout.
+    const now = await this.spotTarget.evaluate(inkRect, undefined, { timeout: 500 }).catch(() => undefined);
+    if (now === undefined) {
+      this.spotRect = null;
+      this.spotTarget = null;
+      this.log({ type: "spotlight", t: this.now(), rect: null });
+      this.note("the spotlit element went away, so the spotlight ended with it");
+      return;
+    }
+    if (!now) return;
+    const r = this.spotRect;
+    if (Math.abs(now.x - r.x) + Math.abs(now.y - r.y) + Math.abs(now.width - r.width) + Math.abs(now.height - r.height) < 2) return;
+    this.spotRect = now;
+    this.log({ type: "spotlight", t: this.now(), rect: now });
+  }
+
+  /**
+   * Show a caption over the video. It stays until the next caption, or until it has been up long
+   * enough to read (about 300 ms a word), or for `hold` ms. `null` clears it. The page is not
+   * touched and the scenario does not wait: the following steps play under the caption.
+   */
+  async caption(text: string | null, opts: { hold?: number } = {}) {
+    this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
+    await this.step("caption", text ?? "(clear)");
+  }
+
+  /** Play a sound file (a click, a chime, a voiceover line) from this moment in the video. */
+  async sound(file: string, opts: { volume?: number } = {}) {
+    const { resolve } = await import("node:path");
+    this.log({ type: "sound", t: this.now(), file: resolve(file), volume: opts.volume });
+    await this.step("sound", file);
   }
 
   /** Add a named marker; shows up in dry-run sheets and the event log. */
@@ -815,6 +940,77 @@ function resolveCoord(v: number | string, size: number): number {
   if (s.endsWith("%")) return (parseFloat(s) / 100) * size;
   return parseFloat(s);
 }
+
+/** Runs inside the page. Whether keys typed now land in something editable, and what has focus if not. */
+const focusedEditable = () => {
+  let el: Element | null = document.activeElement;
+  for (;;) {
+    if (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    else if (el?.tagName === "IFRAME") {
+      // A cross-origin frame (a payment field) cannot be read, so it is not known to be wrong.
+      const inner = (el as HTMLIFrameElement).contentDocument;
+      if (!inner) return { editable: true, what: "iframe" };
+      if (!inner.activeElement || inner.activeElement === inner.body) break;
+      el = inner.activeElement;
+    } else break;
+  }
+  if (!el || el === document.body || el === document.documentElement) return { editable: false, what: "nothing" };
+  const tag = el.tagName.toLowerCase();
+  const type = (el as HTMLInputElement).type;
+  const editable =
+    tag === "textarea" || tag === "select" ||
+    (tag === "input" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(type)) ||
+    (el as HTMLElement).isContentEditable ||
+    /^(textbox|searchbox|combobox|spinbutton)$/.test(el.getAttribute("role") ?? "");
+  const label = (el.getAttribute("aria-label") ?? (el.textContent ?? "").trim()).slice(0, 40);
+  return { editable, what: `${tag}${label ? ` "${label}"` : ""}` };
+};
+
+/** A zoom below this scale reads as a wobble, not a zoom. */
+const MIN_USEFUL_ZOOM = 1.15;
+
+/** The scale at which a rectangle, with a margin around it, fills the viewport. */
+export function fitScale(rect: { width: number; height: number }, vp: { width: number; height: number }, margin: number): number {
+  const fitW = vp.width / (rect.width * (1 + 2 * margin));
+  const fitH = vp.height / (rect.height * (1 + 2 * margin));
+  return Math.min(fitW, fitH);
+}
+
+/**
+ * Runs inside the page. The part of an element that is actually drawn: its text, images and
+ * controls, clipped to the element. Falls back to the element's own box when it holds none.
+ */
+const inkRect = (el: Element) => {
+  const box = el.getBoundingClientRect();
+  // A control or a filled box (button, badge, card) is seen as its whole box, padding included.
+  const cs = getComputedStyle(el);
+  const filled = cs.backgroundImage !== "none" || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor);
+  const control = /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|IMG|VIDEO|CANVAS)$/.test(el.tagName) ||
+    /^(button|link|tab|menuitem|switch|checkbox|radio|option|textbox|searchbox|combobox|slider)$/.test(el.getAttribute("role") ?? "");
+  if (filled || control) return { x: box.x, y: box.y, width: box.width, height: box.height };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const add = (r: DOMRect) => {
+    if (r.width < 1 || r.height < 1) return;
+    const a = Math.max(r.left, box.left), b = Math.max(r.top, box.top);
+    const c = Math.min(r.right, box.right), d = Math.min(r.bottom, box.bottom);
+    if (c <= a || d <= b) return;
+    x0 = Math.min(x0, a); y0 = Math.min(y0, b); x1 = Math.max(x1, c); y1 = Math.max(y1, d);
+  };
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const range = document.createRange();
+  let n = 0;
+  for (let node: Node | null = walker.currentNode; node && n < 3000; node = walker.nextNode(), n++) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.textContent?.trim()) continue;
+      range.selectNodeContents(node);
+      for (const r of Array.from(range.getClientRects())) add(r);
+    } else if (node !== el && /^(IMG|SVG|VIDEO|CANVAS|INPUT|SELECT|TEXTAREA|BUTTON|PICTURE)$/i.test((node as Element).tagName)) {
+      add((node as Element).getBoundingClientRect());
+    }
+  }
+  if (!Number.isFinite(x0)) return null;
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+};
 
 export function describe(t: Target | null): string {
   if (t === null) return "focused";

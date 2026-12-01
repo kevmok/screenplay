@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Acme</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #111; }
+  nav { display: flex; gap: 16px; padding: 16px 40px; border-bottom: 1px solid #ddd; }
+  main { padding: 24px 40px; }
+  input { font-size: 16px; padding: 8px; }
+  button { font-size: 16px; padding: 8px 14px; }
+  .list li { padding: 14px 0; border-bottom: 1px solid #eee; }
+</style></head>
+<body>
+<nav><a href="#">Overview</a><a href="#projects">Projects</a></nav>
+<main>
+  <h1>Create a project</h1>
+  <label>Project name <input id="name"></label>
+  <button id="create">Create project</button>
+  <button id="deploy">Deploy</button>
+  <div id="out"></div>
+  <ul class="list" id="list"></ul>
+</main>
+<script>
+  const list = document.getElementById("list");
+  for (let i = 1; i <= 40; i++) { const li = document.createElement("li"); li.textContent = "Project " + i; list.append(li); }
+  document.getElementById("create").onclick = () => setTimeout(() => {
+    const p = document.createElement("p");
+    p.setAttribute("role", "status");
+    p.textContent = "Created " + document.getElementById("name").value;
+    document.getElementById("out").append(p);
+  }, 300);
+  document.getElementById("deploy").onclick = () => {
+    const bar = document.createElement("div");
+    bar.setAttribute("role", "progressbar");
+    bar.style.cssText = "width:200px;height:8px;background:#36f";
+    document.getElementById("out").append(bar);
+    fetch("missing.json").catch(() => {});
+    setTimeout(() => { bar.remove(); const p = document.createElement("p"); p.setAttribute("role", "status"); p.textContent = "Deployed"; document.getElementById("out").append(p); }, 1500);
+  };
+</script>
+</body></html>

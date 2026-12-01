@@ -185,6 +185,19 @@ export function outToSource(ranges: KeptRange[], tOut: number): number {
 }
 
 /**
+ * Output time at which a source moment plays. A moment inside a cut plays where the cut lands;
+ * one outside every recorded stretch never plays (null).
+ */
+export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
+  if (!ranges.length || tSrc < ranges[0].srcStart) return null;
+  for (const r of ranges) {
+    if (tSrc < r.srcStart) return r.outStart;
+    if (tSrc <= r.srcEnd) return r.outStart + (tSrc - r.srcStart) / r.rate;
+  }
+  return null;
+}
+
+/**
  * Did source time actually get dropped between two source times?
  *
  * Two adjacent ranges are not a cut: when range A ends exactly where range B starts, source

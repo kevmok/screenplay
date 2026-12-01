@@ -1,5 +1,6 @@
 import { chromium } from "playwright";
-import { readFileSync } from "node:fs";
+import { OVERLAY_FAMILY, overlayFontFiles } from "./compositor/fonts.js";
+import { readFileSync, writeFileSync } from "node:fs";
 import { extname } from "node:path";
 import type { BrowserConfig } from "./types.js";
 import { ensureChromium, resolveExecutablePath } from "./browser.js";
@@ -21,10 +22,18 @@ export interface SheetOptions {
 }
 
 /**
- * Tile images into one labelled JPEG using a throwaway Chromium page. One image
- * is far cheaper for an agent to look at than a dozen.
+ * Tile images into one labelled JPEG. One image is far cheaper for an agent to look at than a
+ * dozen. Drawn with the native canvas when it loads, otherwise in a throwaway Chromium page.
  */
 export async function makeContactSheet(items: SheetItem[], outPath: string, opts: SheetOptions) {
+  const native = await import("@napi-rs/canvas").catch(() => null);
+  if (native) {
+    try {
+      return sheetNative(native, items, outPath, opts);
+    } catch {
+      // A broken native install draws nothing; Chromium still can.
+    }
+  }
   ensureChromium(opts.browser);
   const browser = await chromium.launch({ headless: true, executablePath: resolveExecutablePath(opts.browser) });
   try {
@@ -54,6 +63,50 @@ export async function makeContactSheet(items: SheetItem[], outPath: string, opts
   } finally {
     await browser.close();
   }
+}
+
+function sheetNative(m: typeof import("@napi-rs/canvas"), items: SheetItem[], outPath: string, opts: SheetOptions) {
+  const gap = 12, labelH = 28;
+  const cols = Math.max(1, Math.min(opts.columns, items.length));
+  const rows = Math.ceil(items.length / cols);
+  const cellW = opts.cellWidth;
+  const imgH = Math.round(cellW / opts.aspect);
+  const width = cols * cellW + (cols + 1) * gap;
+  const height = rows * (imgH + labelH) + (rows + 1) * gap;
+  const canvas = m.createCanvas(width, height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#111";
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  for (const f of overlayFontFiles()) if (f.weight === 500) m.GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: "500" });
+  ctx.font = `500 13px "${OVERLAY_FAMILY}", "SF Pro Text", -apple-system, "Segoe UI", "Helvetica Neue", "DejaVu Sans", Arial, sans-serif`;
+  ctx.textBaseline = "middle";
+  items.forEach((it, i) => {
+    const x = gap + (i % cols) * (cellW + gap);
+    const y = gap + Math.floor(i / cols) * (imgH + labelH + gap);
+    const img = new m.Image();
+    img.src = readFileSync(it.file);
+    // object-fit: cover
+    const k = Math.max(cellW / img.width, imgH / img.height);
+    const sw = cellW / k, sh = imgH / k;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(x, y, cellW, imgH, 4);
+    ctx.clip();
+    ctx.fillStyle = "#000";
+    ctx.fillRect(x, y, cellW, imgH);
+    ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, cellW, imgH);
+    ctx.restore();
+    let label = it.label;
+    ctx.fillStyle = "#eee";
+    if (ctx.measureText(label).width > cellW) {
+      while (label.length > 1 && ctx.measureText(label + "…").width > cellW) label = label.slice(0, -1);
+      label += "…";
+    }
+    ctx.fillText(label, x, y + imgH + labelH / 2);
+  });
+  writeFileSync(outPath, canvas.toBuffer("image/jpeg", opts.quality ?? 80));
 }
 
 function escapeHtml(s: string) {
