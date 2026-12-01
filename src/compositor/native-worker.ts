@@ -6,9 +6,10 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createCanvas, Image, Path2D } from "@napi-rs/canvas";
+import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
 import { drawComposite, type CompositorSetup, type DrawEnv, type FrameInstruction } from "./draw.js";
 import { paintBackground, paintImage } from "./background.js";
+import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
 
 export type BackgroundSpec = { css: string } | { image: string; fit?: "cover" | "contain" };
 
@@ -46,6 +47,7 @@ export function rgbaToI420(src: Uint8Array, W: number, H: number, out: Uint8Arra
 }
 
 function start(init: NativeWorkerInit) {
+  for (const f of overlayFontFiles()) GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: String(f.weight) });
   const { width: W, height: H } = init.setup;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");
