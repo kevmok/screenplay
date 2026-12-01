@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiInterface, buildApi, requestFor, VERBS } from "../src/code-mode/api.js";
+import { apiInterface, requestFor, VERBS } from "../src/code-mode/api.js";
 import { DO_VERBS } from "../src/protocol.js";
 
 /** Elements the daemon really sent, which the interface's PageElement must describe field for field. */
@@ -42,7 +42,8 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
 test("the s interface lists exactly the methods s has", () => {
   const s = /^interface S \{\n([\s\S]*?)^\}/m.exec(apiInterface())![1];
   const declared = [...s.matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]);
-  const implemented = Object.keys(buildApi(async () => ""));
+  // The script's thread makes one method of s per verb (test/code-mode.test.ts runs Object.keys(s)).
+  const implemented = VERBS.map((v) => v.name);
   assert.deepEqual(declared, implemented);
   assert.deepEqual(Object.keys(CALLS).sort(), [...implemented].sort());
   // The plan's verbs, and nothing an agent would look for is missing.

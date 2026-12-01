@@ -305,11 +305,20 @@ const run = command(
   },
   (o) =>
     Effect.gen(function* () {
-      const code = o.file && o.file !== "-" ? readFileSync(resolve(o.file), "utf8") : yield* readStdin;
+      const { Rehearsal, runBudget, runCode } = yield* Effect.promise(() => import("./code-mode/run.js"));
+      const timeoutMs = yield* runBudget(o.timeout, "--timeout");
+      const file = o.file;
+      const code =
+        file && file !== "-"
+          ? yield* Effect.try({
+              try: () => readFileSync(resolve(file), "utf8"),
+              // A script that is not there is a slip in the command: one line, not a stack.
+              catch: (e) => new UsageError({ message: Predicate.hasProperty(e, "code") && e.code === "ENOENT" ? `No such file: ${file}` : `Cannot read ${file}: ${messageOf(e)}` }),
+            })
+          : yield* readStdin;
       const store = yield* Effect.promise(() => import("./runner/session-store.js"));
-      const { Rehearsal, runCode } = yield* Effect.promise(() => import("./code-mode/run.js"));
       const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
-      printReply(yield* runCode(code, { timeoutMs: Number(o.timeout) }).pipe(Effect.provide(Rehearsal.layer(info))));
+      printReply(yield* runCode(code, { timeoutMs }).pipe(Effect.provide(Rehearsal.layer(info))));
     }),
 );
 
