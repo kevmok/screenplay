@@ -1,8 +1,13 @@
 /**
  * `screenplay mcp`: a local MCP server over stdio. It launches Chrome itself (through the same
  * session process the CLI uses), so an agent can rehearse, export, dry-run and record a
- * scenario without touching the shell. Every step replies with the numbered outline and the
- * screenshot the numbers are drawn on, in one tool result: act and see in a single call.
+ * scenario without touching the shell.
+ *
+ * It is code first. The agent drives the page, reads it and edits the journal with one
+ * `screenplay_run` script per turn, and the reply shows what each step changed and ends with the
+ * numbered view and its screenshot. A few tools stay for what a script should not do: start a
+ * session, stop it, and the long runs that return images. `--tools all` adds the classic
+ * per-step tools, for a host that runs code mode itself and would only wrap it twice.
  *
  * The protocol is Effect's McpServer. Tools are added raw rather than as a Toolkit, because a
  * Toolkit's failures carry text only, and a failed step's screenshot is the most useful part of
@@ -33,8 +38,9 @@ import type { Ffmpeg } from "./ffmpeg.js";
 import { failureText } from "./errors.js";
 import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
+import { exportRequest } from "./package-import.js";
 import { apiInterface } from "./code-mode/api.js";
-import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, Rehearsal, runBudget, runCode } from "./code-mode/run.js";
+import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, REPLY_CAP, Rehearsal, lookReport, runBudget, runCode, type RunReport } from "./code-mode/run.js";
 
 const PackageJson = Schema.Struct({ name: Schema.String, version: Schema.String });
 const pkg = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")));
@@ -48,10 +54,29 @@ const strayOutput = new Set<(text: string) => void>();
 type Content = { type: "text"; text: string } | { type: "image"; data: Uint8Array; mimeType: string };
 interface ToolResult {
   content: Content[];
+  /** The reply in fields, for a tool that declares an outputSchema. */
+  structuredContent?: RunReport;
   isError?: boolean;
 }
 
+/** Which tools the server lists: code mode's five, or with them the classic per-step tools. */
+export type ToolSet = "code" | "all";
+
 export const INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser; the rehearsal becomes the scenario; the scenario is recorded on its own clock, so your latency never shows in the video.
+
+LOOP
+1. screenplay_run with no code shows the page: every element on screen numbered and grouped by region (header, nav, sidebar, main, dialog), with what the markup says it does (→ link destination, "opens menu", [on]/[selected]/[= value], [icon trash-2]), plus a screenshot with the same numbers drawn on it. The browser starts on the first call. For a logged-in app call screenplay_start {scenario:"<file with explore.setup>"} first; it logs in once.
+2. Act with a script: screenplay_run {code:'await s.goto("https://acme.dev"); await s.click("12");'}. Each await s.<verb> is one journaled step. The reply lists what each step changed (+ new elements, numbered; - removed; ~ state changes; alerts, dialogs, page errors !), what the script printed and returned, and ends with the page again. Look, then write the next script; send as many steps as you are sure of. When the target depends on what the page shows (the row whose status is Failed), let the script pick it with s.find or s.findAll and pass the element to the step. It is journaled by role and name, never by number.
+3. await s.mark("start") where the video begins (and s.mark("setup") before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours.
+4. journal.entries() shows where each step lands; journal.drop, keep and setup override it. journal.export("demo.ts") replays the kept steps to prove them, then writes the scenario. Numbers are never written: each becomes a role+name address.
+5. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat.
+
+TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., "x,y", or an element from s.find. A control literally named with digits: "button:2".
+Zooms are camera moves only: s.zoom(7), s.zoomOut(). Overlays are drawn in post too: s.spotlight(7) dims everything else until s.spotlightOff(); s.caption("Deploys in seconds") puts text over the video.
+state keeps plain data between runs, until screenplay_stop. Nothing hangs: every call gives up with an error instead.`;
+
+/** The instructions for a host that drives the classic per-step tools. */
+export const CLASSIC_INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser; the rehearsal becomes the scenario; the scenario is recorded on its own clock, so your latency never shows in the video.
 
 LOOP
 1. screenplay_do {verb:"goto", target:"<url>"} starts Chrome on the first call. For a logged-in app call screenplay_start {scenario:"<file with explore.setup>"} first; it logs in once.
@@ -71,9 +96,52 @@ const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain w
 
 const VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound"] as const;
 
-const RUN_DESCRIPTION = `Run several steps as one script, in JavaScript or TypeScript: the body of an async function, with \`s\`, \`console\`, \`sleep\`, \`setTimeout\` and plain web globals (URL, TextEncoder, structuredClone) in scope. Each \`await s.<verb>(...)\` is one journaled step, the same as screenplay_do, and resolves to what that step reported. The reply has one line per step with what changed, everything the script printed, and the time taken, then the numbered view and its screenshot. A failed step throws and stops the script; the reply names the line, and the steps before it stay in the journal. A step the script does not await is waited for at the end, and fails the run if it fails. The whole run gives up after timeout ms (default ${DEFAULT_TIMEOUT_MS}), wherever the script is. The script runs in a node:vm context in a thread of its own, which is not a sandbox.
+const RUN_DESCRIPTION = `Drive the live browser with a script, for every page interaction: the body of an async function, in JavaScript or TypeScript. With no code, only the numbered view of the page and its screenshot.
 
-${apiInterface()}`;
+- Each \`await s.<verb>(...)\` is one journaled step. journal calls are not steps.
+- A failed step throws; try/catch works. An uncaught failure stops the script: the reply names its line, and the steps before it stay journaled.
+- What the script returns comes back as JSON, with what it printed, each step and what it changed, then the view and its screenshot (screenshot:false leaves it out).
+- The reply is cut past ${REPLY_CAP / 1000}k characters: filter in the script.
+- The run gives up after timeout ms (default ${DEFAULT_TIMEOUT_MS}). It runs in a thread of its own, not a sandbox.
+
+${apiInterface()}
+
+// Click Retry in the row whose status is Failed
+const row = await s.find("row", /failed/i);
+if (!row) return (await s.findAll("row")).map((r) => r.name);
+await s.click(await s.find("button", "Retry", { within: row }));
+
+// Wait for a status, and return what changed
+const before = (await s.findAll("row")).map((r) => r.name);
+for (let i = 0; i < 20 && !(await s.find("status", "passed")); i++) await sleep(500);
+return (await s.findAll("row")).map((r) => r.name).filter((n) => !before.includes(n));
+
+// Leave out a step, then export; screenplay_record takes the file
+const off = (await journal.entries()).filter((e) => e.code.includes("Settings"));
+await journal.drop(off.map((e) => e.id));
+return journal.export("demo.ts");`;
+
+/** The reply in fields, as screenplay_run declares it: the type of RunReport in run.ts. */
+const RUN_OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    steps: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { n: { type: "integer" }, id: { type: "integer" }, call: { type: "string" }, line: { type: "integer" }, ok: { type: "boolean" }, changed: { type: "array", items: { type: "string" } } },
+        required: ["n", "call", "ok", "changed"],
+      },
+    },
+    output: { type: "array", items: { type: "string" } },
+    returned: {},
+    error: { type: "object", properties: { line: { type: "integer" }, message: { type: "string" } }, required: ["message"] },
+    view: { type: "object", properties: { url: { type: "string" }, title: { type: "string" } }, required: ["url", "title"] },
+    truncated: { type: "boolean" },
+  },
+  required: ["ok", "steps", "output"],
+} as const;
 
 /** An optional key. */
 const opt = Schema.optional;
@@ -93,8 +161,50 @@ const Millis = Num.check(Schema.isGreaterThanOrEqualTo(0, { expected: "0 or more
 const Nth = Num.check(Schema.isInt({ expected: "a whole number" }), Schema.isGreaterThanOrEqualTo(1, { expected: "1 or more" }));
 
 // Each tool's inputSchema, as the client sees it, next to the schema its arguments are decoded
-// with. Unknown keys are ignored, as they always were.
+// with. Unknown keys are ignored, as they always were. Code mode's five come first; the classic
+// per-step tools after them are listed only with `--tools all`.
 export const TOOLS = [
+  {
+    name: "screenplay_run",
+    description: RUN_DESCRIPTION,
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "The script. Omit it to only look." },
+        timeout: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, description: "Milliseconds the run may take" },
+        screenshot: { type: "boolean", description: "Include the screenshot (default true)" },
+      },
+    },
+    outputSchema: RUN_OUTPUT_SCHEMA,
+    input: Schema.Struct({ code: opt(Schema.String), screenshot: opt(Schema.Boolean), timeout: opt(Schema.Finite) }),
+  },
+  {
+    name: "screenplay_dry_run",
+    description: "Run a scenario at recording pace without capturing, and return the contact sheet of every step. A dry run that passes is a recording that will pass. screenplay_record reviews a take the same way, so use this only when a take is expensive to repeat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file: { type: "string" },
+        fast: { type: "boolean", description: "Skip pacing. Quicker, but not the run the recording will be" },
+        scale: { type: "number", description: "Screenshot scale for the sheet, e.g. 0.35 (cheaper to look at)" },
+      },
+      required: ["file"],
+    },
+    input: Schema.Struct({ file: Text, fast: opt(Schema.Boolean), scale: opt(Num) }),
+  },
+  {
+    name: "screenplay_record",
+    description: "Record a scenario, render the video and review the take. Returns the video path, warnings about what the take showed, a sheet with one labelled frame per step, and a keyframe sheet of the finished video. Takes as long as the scenario plus a few seconds of rendering.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file: { type: "string" },
+        render: { type: "boolean", description: "Render after capture (default true). false: capture only, render later with `screenplay render`" },
+      },
+      required: ["file"],
+    },
+    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean) }),
+  },
   {
     name: "screenplay_start",
     description: "Start (or restart) the browser session. Optional: screenplay_do starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, or to watch the browser (headed).",
@@ -110,18 +220,10 @@ export const TOOLS = [
     input: Schema.Struct({ scenario: opt(Text), url: opt(Text), headed: opt(Schema.Boolean), viewport: opt(Text) }),
   },
   {
-    name: "screenplay_look",
-    description: "Show the current page: every on-screen element numbered and grouped by region, what each does, and a screenshot with the same numbers. Off-screen content is summarised as its headings.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        filter: { type: "string", description: "Only elements whose name contains this text (searches off-screen too)" },
-        role: { type: "string", description: "Only this ARIA role" },
-        all: { type: "boolean", description: "List off-screen elements too" },
-        screenshot: { type: "boolean", description: "Include the numbered screenshot (default true)" },
-      },
-    },
-    input: Schema.Struct({ filter: opt(Text), role: opt(Text), all: opt(Schema.Boolean), screenshot: opt(Schema.Boolean) }),
+    name: "screenplay_stop",
+    description: "Close the browser session.",
+    inputSchema: { type: "object", properties: {} },
+    input: Schema.Struct({}),
   },
   {
     name: "screenplay_do",
@@ -152,18 +254,18 @@ export const TOOLS = [
     }),
   },
   {
-    name: "screenplay_run",
-    description: RUN_DESCRIPTION,
+    name: "screenplay_look",
+    description: "Show the current page: every on-screen element numbered and grouped by region, what each does, and a screenshot with the same numbers. Off-screen content is summarised as its headings.",
     inputSchema: {
       type: "object",
       properties: {
-        code: { type: "string", description: "The script: statements like `await s.click(\"create project\");`" },
-        screenshot: { type: "boolean", description: "Include the screenshot of the final view (default true)" },
-        timeout: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, description: `Milliseconds the whole run may take (default ${DEFAULT_TIMEOUT_MS})` },
+        filter: { type: "string", description: "Only elements whose name contains this text (searches off-screen too)" },
+        role: { type: "string", description: "Only this ARIA role" },
+        all: { type: "boolean", description: "List off-screen elements too" },
+        screenshot: { type: "boolean", description: "Include the numbered screenshot (default true)" },
       },
-      required: ["code"],
     },
-    input: Schema.Struct({ code: Schema.String, screenshot: opt(Schema.Boolean), timeout: opt(Schema.Finite) }),
+    input: Schema.Struct({ filter: opt(Text), role: opt(Text), all: opt(Schema.Boolean), screenshot: opt(Schema.Boolean) }),
   },
   {
     name: "screenplay_mark",
@@ -199,49 +301,25 @@ export const TOOLS = [
     },
     input: Schema.Struct({ file: Text, name: opt(Text), from: opt(Text), verify: opt(Schema.Boolean), force: opt(Schema.Boolean) }),
   },
-  {
-    name: "screenplay_dry_run",
-    description: "Run a scenario at recording pace without capturing, and return the contact sheet of every step. A dry run that passes is a recording that will pass. screenplay_record reviews a take the same way, so use this only when a take is expensive to repeat.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        file: { type: "string" },
-        fast: { type: "boolean", description: "Skip pacing. Quicker, but not the run the recording will be" },
-        scale: { type: "number", description: "Screenshot scale for the sheet, e.g. 0.35 (cheaper to look at)" },
-      },
-      required: ["file"],
-    },
-    input: Schema.Struct({ file: Text, fast: opt(Schema.Boolean), scale: opt(Num) }),
-  },
-  {
-    name: "screenplay_record",
-    description: "Record a scenario, render the video and review the take. Returns the video path, warnings about what the take showed, a sheet with one labelled frame per step, and a keyframe sheet of the finished video. Takes as long as the scenario plus a few seconds of rendering.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        file: { type: "string" },
-        render: { type: "boolean", description: "Render after capture (default true). false: capture only, render later with `screenplay render`" },
-      },
-      required: ["file"],
-    },
-    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean) }),
-  },
-  {
-    name: "screenplay_stop",
-    description: "Close the browser session.",
-    inputSchema: { type: "object", properties: {} },
-    input: Schema.Struct({}),
-  },
 ] as const;
 
-/** The tools as `tools/list` shows them. */
-export const toolDefinitions = TOOLS.map(({ input: _input, ...tool }) => tool);
-
 type Tool = (typeof TOOLS)[number];
+
+/** The per-step tools, for a host that scripts MCP itself. A script does all of it through `s` and `journal`. */
+const CLASSIC: ReadonlySet<Tool["name"]> = new Set(["screenplay_do", "screenplay_look", "screenplay_mark", "screenplay_journal", "screenplay_export"]);
+
+/** The tools a server with this set lists. */
+export const toolsFor = (set: ToolSet): ReadonlyArray<Tool> => TOOLS.filter((t) => set === "all" || !CLASSIC.has(t.name));
+
+/** The tools as `tools/list` shows them. */
+export const toolDefinitions = (set: ToolSet) => toolsFor(set).map(({ input: _input, ...tool }) => tool);
 type Args<N extends Tool["name"]> = Extract<Tool, { name: N }>["input"]["Type"];
 
 /** Sessions this server started, so it can close them when the client goes away. */
 let startedPid: number | undefined;
+
+/** What scripts leave on `state`, kept between runs until screenplay_stop. One per server. */
+let scriptState: unknown = {};
 
 const session = Effect.fnUntraced(function* (opts: { scenario?: string; url?: string; config?: UserScenarioConfig } = {}) {
   const before = yield* currentSession();
@@ -373,7 +451,14 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
     Effect.gen(function* () {
       const timeoutMs = yield* runBudget(a.timeout, "timeout");
       const info = yield* session();
-      return reply(yield* runCode(a.code, { timeoutMs }).pipe(Effect.provide(Rehearsal.layer(info))), a.screenshot !== false);
+      // No code: only the view, as screenplay_look shows it.
+      if (!a.code?.trim()) {
+        const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));
+        return { ...reply(r, a.screenshot !== false), structuredContent: lookReport(r) };
+      }
+      const ran = yield* runCode(a.code, { timeoutMs, state: scriptState }).pipe(Effect.provide(Rehearsal.layer(info)));
+      scriptState = ran.state;
+      return { ...reply(ran, a.screenshot !== false), structuredContent: ran.report };
     }),
   screenplay_mark: (a) =>
     Effect.gen(function* () {
@@ -388,13 +473,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
   screenplay_export: (a) =>
     Effect.gen(function* () {
       const info = yield* session();
-      const file = resolve(a.file);
-      const r = yield* sessionCommand(info, (daemon) =>
-        daemon.Export({
-          file, name: a.name ?? basename(file).replace(/\.[^.]+$/, ""), from: a.from ? resolve(a.from) : undefined,
-          verify: a.verify, force: a.force, pkg: packageImport(file), budget: 180000,
-        }),
-      );
+      const r = yield* sessionCommand(info, (daemon) => daemon.Export(exportRequest(a)));
       // The CLI's next-step hint, in tool terms.
       r.lines = r.lines.map((l) => (l.startsWith("Next: screenplay record") ? `Next: screenplay_record {file: ${JSON.stringify(a.file)}}, then read its warnings and step sheet.` : l));
       return reply(r, false);
@@ -431,21 +510,12 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: the step sheet (one labelled frame per step), then the keyframe sheet of the finished video.`;
       return { content: [{ type: "text", text: summary }, ...image(result.steps), ...image("keyframes" in result ? result.keyframes : undefined)] } satisfies ToolResult;
     }),
-  screenplay_stop: () => Effect.map(stopSession, (stopped) => ({ content: [{ type: "text", text: stopped ? "Session stopped." : "No session was running." }] }) satisfies ToolResult),
+  screenplay_stop: () =>
+    Effect.map(stopSession, (stopped) => {
+      scriptState = {};
+      return { content: [{ type: "text", text: stopped ? "Session stopped." : "No session was running." }] } satisfies ToolResult;
+    }),
 };
-
-/** What an exported scenario should import: the package, or this repo's source when run from inside it. */
-function packageImport(fromFile: string): string {
-  const file = resolve("package.json");
-  if (!existsSync(file)) return pkg.name;
-  // A folder whose package.json does not read is simply not this repo.
-  const cwdPkg = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }))(Result.getOrUndefined(Result.try(() => JSON.parse(readFileSync(file, "utf8")))));
-  if (cwdPkg._tag === "Some" && cwdPkg.value.name === pkg.name && existsSync(resolve("src/index.ts"))) {
-    const rel = relative(dirname(resolve(fromFile)), resolve("src/index.js"));
-    return rel.startsWith(".") ? rel : `./${rel}`;
-  }
-  return pkg.name;
-}
 
 const text = (t: string, isError = true): ToolResult => ({ content: [{ type: "text", text: t }], isError });
 
@@ -455,35 +525,49 @@ const text = (t: string, isError = true): ToolResult => ({ content: [{ type: "te
  */
 export const callTool = Effect.fn("Mcp.callTool")(function* (tool: Tool, args: unknown) {
   const decoded = SchemaParser.decodeUnknownResult(tool.input as Schema.Codec<unknown, unknown>)(args ?? {}, { errors: "all", reportInput: true });
-  if (Result.isFailure(decoded)) return text(`✗ ${tool.name}: ${describeIssue(decoded.failure).text}.`);
   const run = handlers[tool.name] as Handler<Tool["name"]>;
-  return yield* run(decoded.success as never).pipe(
-    // Every failure is reported to the agent as the tool's result: that is how MCP says a call
-    // failed. A handler that throws is reported the same way. An interruption is not a result:
-    // the server is stopping, and the call's finalizers do the rest.
-    Effect.catch((e) => Effect.succeed(text(`✗ ${e.message}`))),
-    Effect.catchDefect((defect) => Effect.succeed(text(`✗ ${failureText(defect)}`))),
-  );
+  const result = Result.isFailure(decoded)
+    ? text(`✗ ${tool.name}: ${describeIssue(decoded.failure).text}.`)
+    : yield* run(decoded.success as never).pipe(
+        // Every failure is reported to the agent as the tool's result: that is how MCP says a call
+        // failed. A handler that throws is reported the same way. An interruption is not a result:
+        // the server is stopping, and the call's finalizers do the rest.
+        Effect.catch((e) => Effect.succeed(text(`✗ ${e.message}`))),
+        Effect.catchDefect((defect) => Effect.succeed(text(`✗ ${failureText(defect)}`))),
+      );
+  // A tool that declares its output gives it on every reply, a refused call included.
+  if ("outputSchema" in tool && !result.structuredContent) {
+    const message = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+    return { ...result, structuredContent: { ok: false, steps: [], output: [], error: { message } } } satisfies ToolResult;
+  }
+  return result;
 });
 
-/** Registers every tool with the McpServer. */
-export const McpTools = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    // What the tools run with (the renderer's services), from the CLI's `runMain`. A call runs in
-    // the server's own context, so each is given it.
-    const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform>();
-    for (const tool of TOOLS) {
-      const { input: _input, ...definition } = tool;
-      yield* server.addTool({
-        tool: new McpSchema.Tool(definition as ConstructorParameters<typeof McpSchema.Tool>[0]),
-        annotations: Context.empty(),
-        handle: (payload: unknown) =>
-          callTool(tool, payload).pipe(Effect.provide(services), Effect.map((r) => new McpSchema.CallToolResult({ content: r.content as McpSchema.CallToolResult["content"], isError: r.isError }))),
-      });
-    }
-  }),
-);
+/** Registers the set's tools with the McpServer. */
+export const McpTools = (set: ToolSet) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      // What the tools run with (the renderer's services), from the CLI's `runMain`. A call runs in
+      // the server's own context, so each is given it.
+      const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform>();
+      for (const tool of toolsFor(set)) {
+        const { input: _input, ...definition } = tool;
+        yield* server.addTool({
+          tool: new McpSchema.Tool(definition as ConstructorParameters<typeof McpSchema.Tool>[0]),
+          annotations: Context.empty(),
+          handle: (payload: unknown) =>
+            callTool(tool, payload).pipe(
+              Effect.provide(services),
+              Effect.map(
+                (r) =>
+                  new McpSchema.CallToolResult({ content: r.content as McpSchema.CallToolResult["content"], structuredContent: r.structuredContent, isError: r.isError }),
+              ),
+            ),
+        });
+      }
+    }),
+  );
 
 /**
  * The process's stdio, with stdout kept for the protocol. Scenarios run in this process, so their
@@ -530,13 +614,14 @@ const ProtocolStdio = Layer.effect(
 ).pipe(Layer.provide(NodeStdio.layer));
 
 /** The server over stdio, until the client closes it. */
-export const McpServerLayer = McpServer.layerStdio({
-  name: "screenplay",
-  version: pkg.version,
-  instructions: INSTRUCTIONS,
-  protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26, McpProtocol.v2024_11_05],
-  registrations: McpTools,
-}).pipe(Layer.provide(ProtocolStdio), Layer.provide(Layer.succeed(Logger.LogToStderr, true)));
+export const McpServerLayer = (set: ToolSet) =>
+  McpServer.layerStdio({
+    name: "screenplay",
+    version: pkg.version,
+    instructions: set === "all" ? CLASSIC_INSTRUCTIONS : INSTRUCTIONS,
+    protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26, McpProtocol.v2024_11_05],
+    registrations: McpTools(set),
+  }).pipe(Layer.provide(ProtocolStdio), Layer.provide(Layer.succeed(Logger.LogToStderr, true)));
 
 /** When the client goes away, close the browser this server opened. */
 const closeStartedSession = Effect.gen(function* () {
@@ -557,4 +642,4 @@ const clientGone = Effect.callback<void>((resume) => {
 });
 
 /** Serve until stdin closes or the process is told to stop. */
-export const mcpServer = Effect.raceFirst(Layer.launch(McpServerLayer), clientGone).pipe(Effect.ensuring(closeStartedSession));
+export const mcpServer = (set: ToolSet) => Effect.raceFirst(Layer.launch(McpServerLayer(set)), clientGone).pipe(Effect.ensuring(closeStartedSession));

@@ -9,6 +9,7 @@ import type { Locator, Page } from "playwright";
 import { StepError, type BrowserError } from "../errors.js";
 import type { InventoryElement } from "../inventory.js";
 import type { Observation } from "../observe.js";
+import type { JournalLine } from "../protocol.js";
 import type { Session } from "./session.js";
 import { distinguish } from "../resolver.js";
 import { browserCall, messageOf } from "./browser-call.js";
@@ -435,15 +436,21 @@ export function keptEntries(journal: JournalEntry[]): { setup: JournalEntry[]; r
   return { setup, record };
 }
 
-export function formatJournal(journal: JournalEntry[]): string[] {
+/** Each step, and where it lands in the export. */
+export function journalLines(journal: JournalEntry[]): JournalLine[] {
   const kept = keptEntries(journal);
   const setup = new Set(kept.setup.map((e) => e.id));
   const record = new Set(kept.record.map((e) => e.id));
   const phase = phases(journal);
-  return journal.map((e, i) => {
-    const why = setup.has(e.id) ? "setup" : record.has(e.id) ? "record" : e.drop ? "drop" : !e.ok ? "failed" : e.detour ? "detour" : phase[i] === "explore" ? "explore" : "mark";
-    return `#${String(e.id).padEnd(3)} ${why.padEnd(8)} ${e.code}`;
-  });
+  return journal.map((e, i) => ({
+    id: e.id,
+    code: e.code,
+    lands: setup.has(e.id) ? "setup" : record.has(e.id) ? "record" : e.drop ? "drop" : !e.ok ? "failed" : e.detour ? "detour" : phase[i] === "explore" ? "explore" : "mark",
+  }));
+}
+
+export function formatJournal(journal: JournalEntry[]): string[] {
+  return journalLines(journal).map((e) => `#${String(e.id).padEnd(3)} ${e.lands.padEnd(8)} ${e.code}`);
 }
 
 export const STEPS_BEGIN = "// screenplay:steps-begin";
