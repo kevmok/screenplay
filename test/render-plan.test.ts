@@ -121,3 +121,47 @@ test("the title bar shows the address without the scheme", () => {
   assert.equal(plan.instructions[frameAt(60, 1000)].url, "localhost:3000/a");
   assert.equal(plan.instructions[frameAt(60, 3000)].url, "localhost:3000/b");
 });
+
+test("a caption holds for video time inside a time-lapse", () => {
+  const cfg = resolveConfig({ output: { motionBlur: { enabled: false } } });
+  const text = "A 20 second build, as an 8x time-lapse";
+  const m = manifest([
+    { type: "caption", t: 500, text, hold: 4200 },
+    { type: "idle", t: 1000, end: 21000, reason: "wait", edit: 8 },
+    { type: "caption", t: 25000, text: "Deployed" },
+  ], { duration: 30000, config: cfg });
+  const plan = planRender(m, cfg);
+  const at = (ms: number) => plan.instructions[frameAt(60, ms)].caption;
+  // The lapse starts 500 ms in and plays 20 s in 2.5 s; the caption is still up 4 s in.
+  assert.equal(at(4500)?.text, text);
+  assert.equal(at(4500)?.alpha, 1);
+  assert.equal(at(500 + 4200 + 300), null);
+  // The next caption's reading time counts video time too: it comes up after the lapse.
+  const next = 1000 + 20000 / 8 + 4000;
+  assert.equal(at(next + readingTime("Deployed") - 300)?.alpha, 1);
+});
+
+test("a caption holds for video time across a trimmed wait", () => {
+  const cfg = resolveConfig({ output: { motionBlur: { enabled: false } } });
+  const m = manifest([
+    { type: "caption", t: 500, text: "The same build, trimmed", hold: 4200 },
+    { type: "idle", t: 1000, end: 21000, reason: "wait", edit: "trim" },
+  ], { duration: 30000, config: cfg });
+  const plan = planRender(m, cfg);
+  const at = (ms: number) => plan.instructions[frameAt(60, ms)].caption;
+  // The cut lands 1100 ms into the video; the caption stays up across it for its whole hold.
+  assert.equal(at(1000)?.alpha, 1);
+  assert.equal(at(4500)?.alpha, 1);
+  assert.equal(at(500 + 4200 + 300), null);
+});
+
+test("a caption set before the recording starts shows from the first frame", () => {
+  const cfg = resolveConfig({ output: { motionBlur: { enabled: false } } });
+  const m = manifest([{ type: "caption", t: 500, text: "Before", hold: 3000 }, { type: "caption", t: 6000, text: "After" }], { duration: 8000, config: cfg });
+  m.events = m.events.map((e) => (e.type === "recording" && e.state === "start" ? { ...e, t: 1000 } : e));
+  const plan = planRender(m, cfg);
+  const at = (ms: number) => plan.instructions[frameAt(60, ms)].caption;
+  assert.equal(at(2800)?.text, "Before");
+  assert.equal(at(3000 + 300), null);
+  assert.equal(at(5100)?.text, "After");
+});
