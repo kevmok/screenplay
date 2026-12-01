@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Worker as NodeWorker } from "node:worker_threads";
 import { createCanvas } from "@napi-rs/canvas";
-import { Deferred, Effect, Exit, Fiber, Stream } from "effect";
+import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
+import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { render, RenderLayer } from "../src/compositor/render.js";
-import { Ffmpeg } from "../src/ffmpeg.js";
+import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
 // Every render worker the render starts, to check that none outlives it.
@@ -105,6 +106,29 @@ describe("render", () => {
       assert.ok(existsSync(join(dir, "output.mp4")));
       assert.ok(existsSync(join(dir, ".segments")));
     }).pipe(Effect.provide(RenderLayer)));
+
+  for (const format of ["mp4", "webm"] as const) {
+    it.live(`output.lossless encodes the ${format} without changing a pixel`, () => {
+      // The frames the compositor pipes into the encoder, to check the video against.
+      const piped: Uint8Array[] = [];
+      const tapped = Layer.effect(
+        Ffmpeg,
+        Effect.gen(function* () {
+          const real = yield* Ffmpeg;
+          return Ffmpeg.of({
+            run: (args, input) => real.run(args, input?.pipe(Stream.tap((chunk) => Effect.sync(() => void piped.push(chunk))))),
+          });
+        }),
+      ).pipe(Layer.provide(Ffmpeg.layer));
+      return Effect.gen(function* () {
+        const dir = recording(`lossless-${format}`, 1);
+        const res = yield* render({ recordingDir: dir, config: { output: { lossless: true, format } }, contactSheet: false, log: () => {} });
+        const decoded = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", res.outFile, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 1 << 28 });
+        assert.strictEqual(decoded.length, 30 * 320 * 180 * 1.5);
+        assert.ok(decoded.equals(Buffer.concat(piped)), "the decoded video is the frames the compositor drew");
+      }).pipe(Effect.provide(Layer.mergeAll(tapped, NodeWorkerPlatform.layerPlatform)));
+    });
+  }
 
   it.live("a manifest that does not decode fails with a RenderError naming the key", () =>
     Effect.gen(function* () {
