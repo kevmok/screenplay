@@ -11,7 +11,7 @@
  * commands stop, the browser closes (which is when Chromium writes cookies to disk) and the
  * session file is cleared.
  */
-import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { NodeRuntime } from "@effect/platform-node";
 import { Context, Effect, Layer, Result, Schema } from "effect";
@@ -70,6 +70,10 @@ const journalPath = join(stateDir, "journal.json");
 // Session cookies (no expiry) end with the browser, and many apps keep their login in one.
 // Closing the browser saves them in the profile, so the next session on it is still logged in.
 const sessionCookies = join(userDataDir, "screenplay-session-cookies.json");
+// A daemon that could not save them leaves the reason here, because it is exiting: the next
+// session on the profile is the first that can tell anyone.
+const cookiesNotSaved = join(userDataDir, "screenplay-session-cookies-not-saved.txt");
+const startedAt = new Date().toISOString();
 
 /** The `--config` the CLI resolved, checked like any config from outside. */
 const readConfig = Effect.gen(function* () {
@@ -100,8 +104,17 @@ const SavedCookies = Schema.Array(
   }),
 );
 
-/** The session's browser, its one page, and the config it was launched with. */
-class DaemonBrowser extends Context.Service<DaemonBrowser, { readonly cfg: ScenarioConfig; readonly context: BrowserContext; readonly page: Page }>()(
+const LOST_LOGIN = "a login kept in a session cookie is gone, so log in again if the app asks";
+
+/**
+ * The session's browser, its one page, and the config it was launched with. `warnings` are the
+ * session cookies that did not carry over, for the session file and the next reply: the daemon's
+ * own output goes nowhere.
+ */
+class DaemonBrowser extends Context.Service<
+  DaemonBrowser,
+  { readonly cfg: ScenarioConfig; readonly context: BrowserContext; readonly page: Page; readonly warnings: ReadonlyArray<string> }
+>()(
   "screenplay/runner/session-daemon/DaemonBrowser",
 ) {
   static readonly layer = Layer.effect(
@@ -151,7 +164,7 @@ class DaemonBrowser extends Context.Service<DaemonBrowser, { readonly cfg: Scena
               // Nobody sees this process's output, so the command waiting for the session reads the
               // reason from the session file. A profile another browser has open is the usual one.
               const reason = e.message.split("\n")[0].replace(/^[\w.]+: /, "");
-              writeSession({ pid: process.pid, port, cdpUrl: `http://127.0.0.1:${port}`, userDataDir, startedAt: new Date().toISOString(), startError: reason }, sessionPath);
+              writeSession({ pid: process.pid, port, cdpUrl: `http://127.0.0.1:${port}`, userDataDir, startedAt, startError: reason }, sessionPath);
             }),
           ),
         ),
@@ -160,11 +173,26 @@ class DaemonBrowser extends Context.Service<DaemonBrowser, { readonly cfg: Scena
         (context) =>
           Effect.gen(function* () {
             const cookies = yield* browserCall(() => context.cookies());
-            writeFileSync(sessionCookies, JSON.stringify(cookies.filter((c) => c.expires === -1)), { mode: 0o600 });
+            yield* Effect.try({
+              try: () => writeFileSync(sessionCookies, JSON.stringify(cookies.filter((c) => c.expires === -1)), { mode: 0o600 }),
+              catch: (cause) => new BrowserError({ message: `could not write ${sessionCookies}: ${messageOf(cause)}`, cause }),
+            });
           }).pipe(
             // A browser that died on its own has no cookies left to read; the profile keeps the ones
-            // Chromium wrote before it went.
-            Effect.catchTag("BrowserError", (e) => Effect.logWarning(`could not save the session cookies: ${e.message}`)),
+            // Chromium wrote before it went. The browser still has to close, and the next session
+            // reports what was lost.
+            Effect.catchTag("BrowserError", (e) =>
+              Effect.logWarning(`could not save the session cookies: ${e.message}`).pipe(
+                Effect.andThen(
+                  Effect.try({
+                    try: () => writeFileSync(cookiesNotSaved, e.message.split("\n")[0]),
+                    catch: (cause) => `could not leave the reason in ${cookiesNotSaved}: ${messageOf(cause)}`,
+                  }),
+                ),
+                // Exiting, the daemon has nowhere else to say it.
+                Effect.catch((why) => Effect.logWarning(why)),
+              ),
+            ),
             Effect.andThen(
               browserCall(() => context.close()).pipe(
                 // Closing a browser that is already gone leaves nothing to do.
@@ -177,20 +205,39 @@ class DaemonBrowser extends Context.Service<DaemonBrowser, { readonly cfg: Scena
       context.setDefaultTimeout(cfg.browser.timeout);
       yield* browserCall(() => context.addInitScript(NAME_HELPER_SCRIPT));
       if (cfg.browser.sameTabLinks) yield* browserCall(() => context.addInitScript(SAME_TAB_SCRIPT));
+      const warnings: string[] = [];
+      if (existsSync(cookiesNotSaved)) {
+        const why = yield* Effect.try({
+          try: () => {
+            const why = readFileSync(cookiesNotSaved, "utf8").trim();
+            rmSync(cookiesNotSaved, { force: true });
+            return why;
+          },
+          catch: (cause) => `and ${cookiesNotSaved} does not read: ${messageOf(cause)}`,
+        }).pipe(
+          // The warning matters more than its reason; the session starts either way.
+          Effect.catch((unread) => Effect.succeed(unread)),
+        );
+        warnings.push(`the last session on this profile could not save its session cookies (${why}); ${LOST_LOGIN}.`);
+      }
       if (existsSync(sessionCookies)) {
+        const notRestored = (message: string) =>
+          Effect.logWarning(`could not restore the session cookies: ${message}`).pipe(
+            Effect.andThen(Effect.sync(() => void warnings.push(`the saved session cookies did not load (${message.split("\n")[0]}); ${LOST_LOGIN}.`))),
+          );
         yield* Effect.try({ try: () => JSON.parse(readFileSync(sessionCookies, "utf8")) as unknown, catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) }).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(SavedCookies)),
           Effect.flatMap((cookies) => browserCall(() => context.addCookies([...cookies]))),
           // Saved cookies that do not load only lose the saved login: the session starts logged out,
           // as a new profile would.
           Effect.catchTags({
-            BrowserError: (e) => Effect.logWarning(`could not restore the session cookies: ${e.message}`),
-            SchemaError: (e) => Effect.logWarning(`could not restore the session cookies: ${e.message}`),
+            BrowserError: (e) => notRestored(e.message),
+            SchemaError: (e) => notRestored(e.message),
           }),
         );
       }
       const page = context.pages()[0] ?? (yield* browserCall(() => context.newPage()));
-      return DaemonBrowser.of({ cfg, context, page });
+      return DaemonBrowser.of({ cfg, context, page, warnings });
     }),
   );
 }
@@ -214,8 +261,9 @@ class PageHealth extends Context.Service<
   static readonly layer = Layer.effect(
     PageHealth,
     Effect.gen(function* () {
-      const { page } = yield* DaemonBrowser;
-      let problems: string[] = [];
+      const { page, warnings } = yield* DaemonBrowser;
+      // The first reply, whichever command it answers, says what the session lost on the way in.
+      let problems: string[] = [...warnings];
       let crashed = false;
       /** Requests in flight on the session page, with when they started. */
       const inflight = new Map<Request, number>();
@@ -285,7 +333,7 @@ class SessionFile extends Context.Service<SessionFile, { readonly publish: (read
   static readonly layer = Layer.effect(
     SessionFile,
     Effect.gen(function* () {
-      const { cfg, page } = yield* DaemonBrowser;
+      const { cfg, page, warnings } = yield* DaemonBrowser;
       const controlPort = yield* serverPort;
       const build = daemonBuild();
       // Kept from one publish to the next: a step rewrites the file for its URL, and a file
@@ -297,7 +345,8 @@ class SessionFile extends Context.Service<SessionFile, { readonly publish: (read
           writeSession(
             {
               pid: process.pid, port, controlPort, cdpUrl: `http://127.0.0.1:${port}`, userDataDir,
-              startedAt: new Date().toISOString(), scenario: setupFile, url: readiness.ready ? page.url() : undefined, build,
+              startedAt, scenario: setupFile, url: readiness.ready ? page.url() : undefined, build,
+              ...(warnings.length ? { warnings: [...warnings] } : {}),
               browser: {
                 executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
                 deviceScaleFactor: cfg.viewport.deviceScaleFactor,
