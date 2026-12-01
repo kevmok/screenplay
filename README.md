@@ -92,6 +92,8 @@ npx screenplay record demo.ts            # recordings/demo-<time>/output.mp4, pl
 
 Steps that bring the page back to an earlier state, like opening a menu and closing it again, are dropped from the export automatically. `npx screenplay journal` shows where every step landed and lets you keep or drop any of them.
 
+With a session running, `record` and `dry-run` use a new tab of the session's browser: the same login and warm cache the rehearsal had, and no browser to start. The tab gets the scenario's own viewport and device scale. A scenario whose browser settings differ from the session's (locale, timezone, colour scheme, Chromium args, a profile or storage state of its own) gets a fresh browser, and the log says why. `--no-session` always launches a fresh one.
+
 Every take reviews itself. Next to the video, `record` writes `steps.jpg`, one labelled frame per step, and a keyframe sheet of the finished video. Its result lists warnings in plain text: a zoom that could not fit, typing that went nowhere, a loading spinner or a failed request on camera, a long stretch where nothing moves. Rendering takes seconds, so recording again is the quickest fix. `npx screenplay dry-run` still paces the page like a recording without capturing it, for takes that are costly to repeat.
 
 ## Scenarios
@@ -180,17 +182,17 @@ The session, `record` and `dry-run` load the file before any setup runs, so a sc
 
 ## How it works
 
-Playwright drives headless Chromium. Frames come from the DevTools screencast at full resolution, and every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
+Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
 The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. Rendering launches no browser. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. On a machine where the native canvas can't load, the same drawing code runs in headless Chromium instead (`output.renderer: "chromium"` forces it).
 
-The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709.
+The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 
 ## Limitations
 
 - Web apps only. Native desktop apps aren't supported.
 - Pages that repaint faster than the screencast can encode may drop frames. The cursor and camera are unaffected.
-- Headless Chromium has no GPU, so heavy WebGL pages render slowly.
+- Off macOS, headless Chromium composites in software: a 2x capture of a scrolling page drops to about 40 fps. Capture at `--dpr 1.5` to keep 60, or pass your GPU's flags in `browser.args`. Heavy WebGL pages render slowly there too.
 - The view doesn't list the hidden text boxes behind code editors and terminals. To type into one, click the editor first, then type with no target.
 
 ## Credits
