@@ -1,8 +1,8 @@
 import type { Page } from "playwright";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Cause, Effect, Exit, Fiber, Queue, Scope, Stream } from "effect";
+import { Cause, Effect, Exit, Fiber, Option, Queue, Scope, Stream } from "effect";
 import type { CaptureConfig, FrameIndexEntry } from "../types.js";
 import { BrowserError, CaptureError, SessionError, messageOf } from "../errors.js";
 import { tryBrowser } from "../browser.js";
@@ -28,9 +28,15 @@ export interface TakeCapture {
   now(): number;
   /** Skip writing frames to disk (used while recording is paused). */
   setWriting(on: boolean): void;
-  /** Frames on disk so far, in time order, without stopping the capture. */
-  readonly written: Effect.Effect<FrameIndexEntry[], CaptureError | SessionError>;
-  /** Stop capturing and wait for the frames still being written. Later calls return the same frames. */
+  /**
+   * Frames on disk so far, in time order, without stopping the capture or waiting on anyone: what
+   * a take saves when the capture will not stop cleanly, or a second Ctrl-C will not wait for it.
+   */
+  readonly written: Effect.Effect<FrameIndexEntry[], CaptureError>;
+  /**
+   * Stop capturing and wait for the frames still being written, for a few seconds at most: a
+   * browser or session that stopped answering fails it. Later calls return the same result.
+   */
   readonly stop: Effect.Effect<FrameIndexEntry[], BrowserError | CaptureError | SessionError>;
 }
 
@@ -47,6 +53,21 @@ interface PendingFrame {
 }
 
 const byTime = (frames: FrameIndexEntry[]) => [...frames].sort((a, b) => a.t - b.t);
+
+/**
+ * A frame's file: its place in the order and its time, so the folder alone can be read back as
+ * the index ({@link framesOnDisk}) when the capture that wrote it cannot be asked.
+ */
+const frameFile = (index: number, t: number, ext: string) => `f${String(index).padStart(6, "0")}-t${t}.${ext}`;
+const FRAME_FILE = /^f(\d+)-t(-?\d+)\.(?:jpg|png)$/;
+
+/**
+ * How long Chromium has to stop a screencast, and the writer to finish the frames still queued.
+ * Each takes milliseconds. A Chromium that has not answered in 1.5s has stopped answering, and a
+ * take that waited on it could not end, Ctrl-C included: the take is saved from the frames
+ * already on disk instead.
+ */
+export const STOP_MS = 1_500;
 
 /**
  * Captures frames from a page using the DevTools screencast. Frames only arrive when the page
@@ -82,7 +103,8 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
     // A writer that failed takes no more frames, and stop() fails with why. Queued, they would
     // only fill memory until then.
     if (writer.pollUnsafe()) return;
-    const entry = { t: Math.round(t), file: `f${String(index++).padStart(6, "0")}.${ext}` };
+    const at = Math.round(t);
+    const entry = { t: at, file: frameFile(index++, at, ext) };
     Queue.offerUnsafe(pending, { entry, data });
   };
   const write = Effect.fnUntraced(function* ({ entry, data }: PendingFrame) {
@@ -117,11 +139,16 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
   const stop = yield* Effect.cached(
     Effect.gen(function* () {
       stopping = true;
-      yield* unlessClosed(tryBrowser(() => cdp.send("Page.stopScreencast")));
-      yield* unlessClosed(tryBrowser(() => cdp.detach()));
-      // Detached, the session delivers no more frames, so the writer can finish the ones queued.
+      const answered = yield* unlessClosed(tryBrowser(() => cdp.send("Page.stopScreencast"))).pipe(
+        Effect.andThen(unlessClosed(tryBrowser(() => cdp.detach()))),
+        Effect.timeoutOption(STOP_MS),
+      );
+      // Detached, the session delivers no more frames, so the writer can finish the ones queued. A
+      // screencast that would not stop may still send some, after the take ended; the queue takes no more.
       Queue.endUnsafe(pending);
-      yield* Fiber.join(writer);
+      const drained = yield* Fiber.join(writer).pipe(Effect.timeoutOption(STOP_MS));
+      if (Option.isNone(answered)) return yield* new BrowserError({ message: `Chromium did not answer the screencast's stop within ${STOP_MS / 1000}s.` });
+      if (Option.isNone(drained)) return yield* new CaptureError({ message: `The frames still queued were not written to ${dir} within ${STOP_MS / 1000}s.` });
       if (lost !== undefined) return yield* new BrowserError({ message: `The screencast stopped delivering frames: ${messageOf(lost)}`, cause: lost });
       return byTime(frames);
     }),
@@ -174,6 +201,35 @@ function readImageSize(buf: Buffer, format: "jpeg" | "png"): { width: number; he
   }
   throw new Error("Could not read JPEG size");
 }
+
+/** Whether an image was written to its end: a JPEG closes with its EOI marker, a PNG with its IEND chunk. */
+const imageEnds = (buf: Buffer, format: "jpeg" | "png") =>
+  format === "png" ? buf.subarray(-8, -4).toString("latin1") === "IEND" : buf.length > 2 && buf[buf.length - 2] === 0xff && buf[buf.length - 1] === 0xd9;
+
+/**
+ * The frames in `dir`, read back from their names, for a capture that cannot be asked for its
+ * index: a session daemon that stopped answering. Frames are written one at a time in order, so
+ * only the newest can have been cut short; it is left out unless its image ends.
+ */
+export const framesOnDisk = (dir: string, format: "jpeg" | "png") =>
+  Effect.try({
+    try: () => {
+      const named = readdirSync(dir)
+        .flatMap((file) => {
+          const m = FRAME_FILE.exec(file);
+          return m ? [{ index: Number(m[1]), entry: { t: Number(m[2]), file } }] : [];
+        })
+        .sort((a, b) => a.index - b.index);
+      const newest = named.at(-1);
+      if (newest && !imageEnds(readFileSync(join(dir, newest.entry.file)), format)) named.pop();
+      const first = named[0];
+      return {
+        frames: byTime(named.map((f) => f.entry)),
+        frameSize: first ? readImageSize(readFileSync(join(dir, first.entry.file)), format) : null,
+      };
+    },
+    catch: (cause) => new CaptureError({ message: `Could not read back the frames in ${dir}: ${messageOf(cause)}`, cause }),
+  });
 
 /** {@link screencast} for code outside Effect, such as the session daemon's capture command. */
 export class FrameCapture implements Capture {
@@ -231,8 +287,14 @@ export class FrameCapture implements Capture {
   }
 }
 
-/** How long the daemon has to answer a capture call. One that has stopped answering cannot hold a take, or a Ctrl-C, open. */
+/** How long the daemon has to answer a capture call. One that has stopped answering cannot hold a take open. */
 const CAPTURE_CALL_MS = 15_000;
+/**
+ * How long the daemon has to stop a capture: its own stop of the screencast, bounded by
+ * {@link STOP_MS}, and a moment more. One that has not answered by then has stopped answering, and
+ * the take, or the Ctrl-C ending it, is saved from the frames it wrote instead.
+ */
+const CAPTURE_STOP_MS = STOP_MS + 1_000;
 
 /**
  * The screencast of a tab in the session's browser, run by the session daemon. Its pipe to
@@ -255,20 +317,20 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
   });
   const client = yield* sessionClient(info);
   /** One capture call. The daemon refusing it (its tab or capture is gone) fails the capture. */
-  const call = <A>(what: string, rpc: Effect.Effect<A, BrowserError | RpcClientError>) =>
+  const call = <A>(what: string, rpc: Effect.Effect<A, BrowserError | RpcClientError>, within = CAPTURE_CALL_MS) =>
     rpc.pipe(
       reaching(info),
       Effect.catchTag("BrowserError", (e) => Effect.fail(new CaptureError({ message: `Session capture failed: ${e.message}`, cause: e }))),
       Effect.timeoutOrElse({
-        duration: CAPTURE_CALL_MS,
-        orElse: () => Effect.fail(new CaptureError({ message: `Session capture failed: the session did not answer the capture's ${what} within ${CAPTURE_CALL_MS / 1000}s.` })),
+        duration: within,
+        orElse: () => Effect.fail(new CaptureError({ message: `Session capture failed: the session did not answer the capture's ${what} within ${within / 1000}s.` })),
       }),
     );
   const { id, origin } = yield* call("start", client.CaptureStart({ target, dir, cfg }));
   let frameSize: { width: number; height: number } | null = null;
 
   const stop = yield* Effect.cached(
-    call("stop", client.CaptureStop({ id })).pipe(
+    call("stop", client.CaptureStop({ id }), CAPTURE_STOP_MS).pipe(
       Effect.map((r) => {
         frameSize = r.frameSize;
         return r.frames;
@@ -299,7 +361,14 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
      * frame on screen as each one starts. Skipping the paused ones only saved disk writes.
      */
     setWriting() {},
-    written: call("written", client.CaptureWritten({ id })).pipe(Effect.map((r) => r.frames)),
+    // Read from the folder rather than asked of the daemon: a take wants it when the daemon would
+    // not stop the capture, and so may not answer at all.
+    written: framesOnDisk(dir, cfg.format).pipe(
+      Effect.map((disk) => {
+        frameSize ??= disk.frameSize;
+        return disk.frames;
+      }),
+    ),
     stop: stopOnce,
   };
 });

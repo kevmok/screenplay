@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { Effect, Scope } from "effect";
+import { Effect, Option, Scope } from "effect";
 import { BrowserError, ConfigError, messageOf } from "./errors.js";
 import { PlaywrightSignals } from "./signals.js";
 import type { BrowserConfig, ViewportConfig } from "./types.js";
@@ -109,6 +109,17 @@ export const resolveStorageState = Effect.fnUntraced(function* (cfg: BrowserConf
   return file;
 });
 
+/**
+ * How long a browser, context or tab has to close. Closing takes well under a second; one that has
+ * not closed in 2s has stopped answering, and the run waiting on it could not end, Ctrl-C included.
+ * A browser we launched is then left to the process's exit, where Playwright kills the browsers it
+ * launched. The session's browser is the daemon's, and stays.
+ */
+const RELEASE_MS = 2_000;
+
+/** A close that gives up after {@link RELEASE_MS}. Succeeds with whether it closed in time. */
+const closeWithin = (close: () => Promise<void>) => Effect.promise(close).pipe(Effect.timeoutOption(RELEASE_MS), Effect.map(Option.isSome));
+
 const prepareContext = (context: BrowserContext, cfg: BrowserConfig) =>
   tryBrowser(async () => {
     context.setDefaultTimeout(cfg.timeout);
@@ -151,7 +162,7 @@ export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
   if (userDataDir) {
     const context = yield* Effect.acquireRelease(
       tryBrowser(() => chromium.launchPersistentContext(userDataDir, { ...launchOptions, ...contextOptions })),
-      (context) => Effect.promise(() => context.close()),
+      (context) => closeWithin(() => context.close()),
     );
     // A persistent context takes no storageState option, so the file is loaded after launch.
     // Playwright replaces the profile's cookies, and the storage of each origin in the file.
@@ -160,11 +171,9 @@ export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
     return { context };
   }
 
-  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.launch(launchOptions)), (browser) => Effect.promise(() => browser.close()));
-  const context = yield* Effect.acquireRelease(
-    tryBrowser(() => browser.newContext({ ...contextOptions, storageState })),
-    (context) => Effect.promise(() => context.close()),
-  );
+  // Closing the browser closes its context too, so one close, within one time limit, does both.
+  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.launch(launchOptions)), (browser) => closeWithin(() => browser.close()));
+  const context = yield* tryBrowser(() => browser.newContext({ ...contextOptions, storageState }));
   yield* prepareContext(context, cfg);
   return { browser, context };
 });
@@ -177,7 +186,7 @@ export const acquireSessionBrowser = Effect.fn("Browser.acquireSessionBrowser")(
   port: number,
   cfg: BrowserConfig,
 ): Effect.fn.Return<OpenBrowser, BrowserError, Scope.Scope> {
-  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`)), (browser) => Effect.promise(() => browser.close()));
+  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`)), (browser) => closeWithin(() => browser.close()));
   const context = browser.contexts()[0];
   if (!context) return yield* new BrowserError({ message: `Session on port ${port} has no browser context.` });
   context.setDefaultTimeout(cfg.timeout);
@@ -193,11 +202,18 @@ export const acquireSessionTab = Effect.fn("Browser.acquireSessionTab")(function
   cfg: BrowserConfig,
   viewport: ViewportConfig,
 ): Effect.fn.Return<OpenBrowser & { page: Page }, BrowserError, Scope.Scope> {
-  // Released last, this disconnects; the session daemon owns the browser.
-  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(cdpUrl)), (browser) => Effect.promise(() => browser.close()));
+  let answering = true;
+  // Released last, this disconnects; the session daemon owns the browser. A browser that did not
+  // close the tab in time will not answer the disconnect either: it is sent, and nothing waits on
+  // it, or on its failure, which could only say the connection is gone.
+  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(cdpUrl)), (browser) =>
+    answering ? closeWithin(() => browser.close()) : Effect.sync(() => void browser.close().catch(() => {})),
+  );
   const context = browser.contexts()[0];
   if (!context) return yield* new BrowserError({ message: `The session browser at ${cdpUrl} has no context.` });
-  const page = yield* Effect.acquireRelease(tryBrowser(() => context.newPage()), (page) => Effect.promise(() => page.close()));
+  const page = yield* Effect.acquireRelease(tryBrowser(() => context.newPage()), (page) =>
+    closeWithin(() => page.close()).pipe(Effect.map((closed) => void (answering = closed))),
+  );
   yield* tryBrowser(async () => {
     // The tab starts at the session's size; viewport and device scale are per tab, so set this one's.
     const cdp = await context.newCDPSession(page);

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
 import { Cause, Effect, Exit, Scope } from "effect";
-import type { FrameIndexEntry, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
+import type { FrameIndexEntry, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
@@ -12,7 +12,7 @@ import type { Scenario } from "../scenario.js";
 import { contactSheet as drawContactSheet } from "../contact-sheet.js";
 import { recordingSegments } from "../compositor/plan.js";
 import { BrowserError, CaptureError, ConfigError, RenderError, SessionError, StepError, messageOf } from "../errors.js";
-import { PlaywrightSignals, StoppedBy } from "../signals.js";
+import { LastWords, PlaywrightSignals, StoppedBy, leaveLastWord, secondSignal, signalExitCode, type LastWord } from "../signals.js";
 
 export interface RecordOptions {
   /** Directory to write frames and manifest into. */
@@ -92,6 +92,11 @@ interface Take {
   pageProblems: Set<string>;
   /** Why the scenario failed. The take is still saved. */
   failure?: StepError;
+  /**
+   * When recording stopped: the take's length and its events then. The scenario's code runs on
+   * after an interrupt, until its tab closes, and the capture may take a moment more to stop.
+   */
+  ended?: { duration: number; events: RecordedEvent[] };
   saved?: { manifest: RecordingManifest; manifestPath: string };
   /** Why the capture could not be stopped or saved. */
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
@@ -99,6 +104,9 @@ interface Take {
 
 const keptNote = (kept: number, outDir: string, when: string) =>
   kept ? ` The ${kept} frames captured ${when} were kept. \`screenplay render ${outDir}\` renders them as a partial video.` : "";
+
+/** What went wrong, as the sentence its error says. */
+const reason = (cause: Cause.Cause<unknown>) => messageOf(Cause.squash(cause));
 
 /**
  * Drive a scenario in a real browser and capture raw frames plus the event log.
@@ -145,6 +153,9 @@ const shootTake = Effect.fnUntraced(function* (
   framesDir: string,
   log: (s: string) => void,
 ): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
+  // Left first, so a second signal finds it until the browser has closed.
+  let lastWord: LastWord = () => "Nothing had been captured yet.";
+  yield* leaveLastWord(() => lastWord());
   const target = yield* openTarget(config, config.viewport, opts.session, true, log);
   const { page } = target;
   // The screencast runs for the whole scenario so the recording boundary can be placed anywhere.
@@ -194,6 +205,16 @@ const shootTake = Effect.fnUntraced(function* (
   capture.setWriting(true);
 
   const take: Take = { session, stepTimes, review, pageProblems };
+  // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
+  lastWord = () => {
+    if (take.saved) return "The take had been saved.";
+    take.ended ??= { duration: Date.now() - started, events: [...session.events] };
+    const frames = Effect.runSync(Effect.exit(capture.written));
+    if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
+    take.saved = save(take.ended, capture, config, outDir, framesDir, frames.value, () => {});
+    const kept = take.saved.manifest.frames.length;
+    return `The take was saved from the ${kept} frames already on disk; any still being written were left out.${kept ? ` \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`;
+  };
   // Added after the capture and the tab, so it runs before either is closed.
   yield* Effect.addFinalizer((exit) => finishTake(take, capture, config, outDir, framesDir, started, exit, opts.outDir, log));
 
@@ -224,33 +245,36 @@ const finishTake = (
   log: (s: string) => void,
 ) =>
   Effect.gen(function* () {
+    // The take ends when recording stops, not once the capture has: a browser slow to stop would
+    // otherwise add its wait to the video, as a frozen last frame.
+    const ended = (take.ended ??= { duration: Date.now() - started, events: [...take.session.events] });
     const stopped = yield* Effect.exit(capture.stop);
-    const duration = Date.now() - started;
-    // A capture that will not stop may still list what it wrote.
+    // A capture that will not stop still has the frames it wrote on disk.
     const frames = Exit.isSuccess(stopped) ? stopped : yield* Effect.exit(capture.written);
     if (Exit.isFailure(stopped)) take.lost = stopped.cause;
-    if (Exit.isSuccess(frames)) take.saved = save(take.session, capture, config, outDir, framesDir, frames.value, duration, log);
+    if (Exit.isSuccess(frames)) take.saved = save(ended, capture, config, outDir, framesDir, frames.value, log);
     if (Exit.hasInterrupts(exit)) {
       const by = (yield* StoppedBy)();
-      if (take.saved) log(`Stopped${by ? ` by ${by}` : ""}.${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
-      else log(`Stopped${by ? ` by ${by}` : ""}. The take could not be saved: ${Cause.pretty(take.lost!).split("\n")[0]}`);
+      const stoppedBy = `Stopped${by ? ` by ${by}` : ""}.`;
+      if (!take.saved) log(`${stoppedBy} The take could not be saved: ${reason(take.lost!)}${Exit.isFailure(frames) ? ` ${reason(frames.cause)}` : ""}`);
+      else if (Exit.isFailure(stopped)) log(`${stoppedBy} ${reason(stopped.cause)} The take was saved from the frames already on disk.${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
+      else log(`${stoppedBy}${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
     }
   });
 
-/** Trim the frames to the recording segments and write the manifest. */
+/** Trim the frames to the recording segments and write the manifest. Synchronous, so a second signal can call it. */
 function save(
-  session: Session,
+  { duration, events }: NonNullable<Take["ended"]>,
   capture: TakeCapture,
   config: ScenarioConfig,
   outDir: string,
   framesDir: string,
   frames: FrameIndexEntry[],
-  duration: number,
   log: (s: string) => void,
 ) {
   // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
   // screen as each segment starts: a page that is not repainting sends no new one.
-  const segments = recordingSegments(session.events, duration);
+  const segments = recordingSegments(events, duration);
   const opening = segments.map(([a]) => frames.filter((f) => f.t <= a).pop());
   const kept = frames.filter((f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100));
   for (const f of frames) if (!kept.includes(f)) rmSync(join(framesDir, f.file), { force: true });
@@ -266,7 +290,7 @@ function save(
       height: config.viewport.height * config.viewport.deviceScaleFactor,
     },
     frames: kept,
-    events: session.events,
+    events,
     duration,
   };
   const manifestPath = join(outDir, "manifest.json");
@@ -283,22 +307,28 @@ function save(
  * for the length of the take: the signal interrupts the take, whose finalizer saves the manifest
  * and closes the tab or browser, and the process then exits with the signal's code. Playwright's
  * own Ctrl-C handling is off for the take's browser, since it would close the browser under that
- * finalizer and exit first.
+ * finalizer and exit first. A second signal exits at once, as the CLI does.
  */
 export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise<RecordResult> {
   let stoppedBy: NodeJS.Signals | undefined;
+  const lastWords = new Set<LastWord>();
   const fiber = Effect.runFork(
     record(scenario, opts).pipe(
       Effect.provideService(StoppedBy, () => stoppedBy),
       Effect.provideService(PlaywrightSignals, false),
+      Effect.provideService(LastWords, lastWords),
     ),
   );
   const interrupt = (signal: NodeJS.Signals) => {
-    // A second Ctrl-C waits for the first to finish saving. A session that has stopped answering
-    // cannot hold it: the take's capture calls give up after 15s.
-    if (stoppedBy) return;
+    if (stoppedBy) {
+      // The first is still stopping the take, and a browser or session that stopped answering
+      // would hold it for seconds. The take keeps what it can without waiting, and the browser
+      // goes with the process. The process is ending, so the line is printed even without a log.
+      (opts.log ?? console.error)(secondSignal(signal, lastWords));
+      process.exit(signalExitCode(signal));
+    }
     stoppedBy = signal;
-    fiber.addObserver(() => process.exit(signal === "SIGINT" ? 130 : 143));
+    fiber.addObserver(() => process.exit(signalExitCode(signal)));
     fiber.interruptUnsafe();
   };
   process.on("SIGINT", interrupt);
@@ -443,10 +473,42 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
   const scale = config.dryRun.scale;
   // Render at a lower device scale factor so screenshots are cheap.
   const viewport = { ...config.viewport, deviceScaleFactor: Math.max(0.25, config.viewport.deviceScaleFactor * scale) };
-  const { steps, error, warnings } = yield* Effect.scoped(
+  // Kept outside the run's scope, so an interrupted run still writes the steps that ran.
+  const steps: DryRunResult["steps"] = [];
+  let error: string | undefined;
+  const stepsFile = join(shotsDir, "steps.json");
+  let stepsWritten = false;
+  const writeSteps = (ran: DryRunResult["steps"], warnings: string[]) => {
+    writeFileSync(stepsFile, JSON.stringify({ steps: ran, error, warnings, config }, null, 2));
+    stepsWritten = true;
+  };
+  const drawSheet = Effect.fnUntraced(function* (ran: DryRunResult["steps"]) {
+    if (!config.dryRun.contactSheet || !ran.length) return undefined;
+    const sheetPath = join(shotsDir, "contact-sheet.jpg");
+    yield* contactSheet(
+      ran.map((s) => ({ file: join(shotsDir, s.file), label: `${s.index}. ${s.name}${s.detail ? " · " + s.detail : ""}` })),
+      sheetPath,
+      { columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * scale), aspect: config.viewport.width / config.viewport.height },
+      outDir,
+    );
+    log(`Contact sheet -> ${sheetPath}`);
+    return sheetPath;
+  });
+  const stoppedAfter = (by: string | undefined, ran: DryRunResult["steps"]) =>
+    `Stopped${by ? ` by ${by}` : ""} ${ran.length ? `after step ${ran.length}` : "before the first step"}; the steps after it did not run.`;
+
+  const warnings = yield* Effect.scoped(
     Effect.gen(function* () {
+      // Left first, so a second signal finds it until the browser has closed.
+      yield* leaveLastWord(() => {
+        if (!stepsWritten) {
+          const ran = steps.slice();
+          error ??= stoppedAfter(undefined, ran);
+          writeSteps(ran, []);
+        }
+        return `The steps that ran are listed in ${stepsFile}.`;
+      });
       const { page } = yield* openTarget(config, viewport, opts.session, false, log);
-      const steps: DryRunResult["steps"] = [];
       let index = 0;
       const start = Date.now();
 
@@ -463,7 +525,24 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
           ),
       });
 
-      let error: string | undefined;
+      // An interrupted dry run is a result too: an agent that cancels one reads steps.json next.
+      // The scenario's code runs on until its tab closes, so the steps are the ones done by now.
+      yield* Effect.addFinalizer((exit) =>
+        Exit.hasInterrupts(exit)
+          ? Effect.gen(function* () {
+              const ran = steps.slice();
+              error ??= stoppedAfter((yield* StoppedBy)(), ran);
+              writeSteps(ran, session.drainNotes());
+              log(`${error} Steps -> ${stepsFile}`);
+              // Drawn from small screenshots already on disk, in well under a second.
+              yield* drawSheet(ran).pipe(
+                // The steps are written; a sheet that cannot be drawn only costs the overview.
+                Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Contact sheet failed: ${e.message}`))),
+              );
+            })
+          : Effect.void,
+      );
+
       yield* runScenarioCode(() => scenario.run(session)).pipe(
         // A failed dry run is a result: its steps up to the failure, and a screenshot of it.
         Effect.catchTag("StepError", (e) =>
@@ -478,24 +557,13 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
           }),
         ),
       );
-      return { steps, error, warnings: session.drainNotes() };
+      return session.drainNotes();
     }),
   );
   for (const w of warnings) log(`  ! ${w}`);
 
-  writeFileSync(join(shotsDir, "steps.json"), JSON.stringify({ steps, error, warnings, config }, null, 2));
-  let contactSheetPath: string | undefined;
-  if (config.dryRun.contactSheet && steps.length) {
-    const sheetPath = join(shotsDir, "contact-sheet.jpg");
-    contactSheetPath = sheetPath;
-    yield* contactSheet(
-      steps.map((s) => ({ file: join(shotsDir, s.file), label: `${s.index}. ${s.name}${s.detail ? " · " + s.detail : ""}` })),
-      sheetPath,
-      { columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * scale), aspect: config.viewport.width / config.viewport.height },
-      outDir,
-    );
-    log(`Contact sheet -> ${contactSheetPath}`);
-  }
+  writeSteps(steps, warnings);
+  const contactSheetPath = yield* drawSheet(steps);
   return { outDir, steps, contactSheet: contactSheetPath, error, warnings };
 });
 

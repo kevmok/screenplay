@@ -25,7 +25,7 @@ Requires Node 22.19 or later (0.2.0 ran on Node 20).
 
 ### Under the hood
 
-- Most of screenplay now runs on [Effect](https://effect.website) 4. Errors are typed, and browsers, tabs, ffmpeg and workers are released on every path. Ctrl-C (exit 130) and SIGTERM (exit 143) keep the take and close the browser. The scenario API is still Promise-based.
+- Most of screenplay now runs on [Effect](https://effect.website) 4. Errors are typed, and browsers, tabs, ffmpeg and workers are released on every path. Ctrl-C (exit 130) and SIGTERM (exit 143) keep the take and close the browser, within a few seconds even when the browser or the session has stopped answering: the take is then saved from the frames on disk, whose file names now carry their times. A second Ctrl-C exits at once. An interrupted dry run writes `steps.json` and the contact sheet for the steps that ran. The scenario API is still Promise-based.
 - The session daemon speaks Effect RPC on a loopback port. A session started by 0.2.0 is reported as older: run `screenplay session stop`, then start a new one.
 - A `.ts` scenario now loads in a project whose package.json has no `"type": "module"`.
 - `commander` is no longer a dependency.
