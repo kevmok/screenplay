@@ -4,6 +4,7 @@
 
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
 - A caption's `hold`, and its reading time, count time in the video. A caption with `{ hold: 4200 }` inside `s.lapse(8, …)` used to vanish partway through the time-lapse, because the hold counted recorded time, which the lapse plays 8x faster. One before an `s.trim()` ended at the cut.
+- A spotlight or zoom on a group of cards takes in the cards edge to edge: a box inside the target with a background, a shadow or a border all the way round counts as drawn. It used to frame only the cards' text and controls, so their edges stayed dimmed or cut off. A paragraph in a wide column, or a row with a divider, still frames only its text.
 
 ## 0.3.0
 
