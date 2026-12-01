@@ -9,7 +9,7 @@ import { TestClock } from "effect/testing";
 import { chromium, type Browser } from "playwright";
 import { resolveConfig } from "../src/config.js";
 import { StepError } from "../src/errors.js";
-import { Session } from "../src/runner/session.js";
+import { Session, type Target } from "../src/runner/session.js";
 
 const app = pathToFileURL(resolve("test/fixtures/app.html")).href;
 const noChromium = !existsSync(chromium.executablePath());
@@ -87,5 +87,18 @@ describe.skipIf(noChromium)("a step that cannot go ahead", () => {
       const error = yield* Effect.promise(() => s.waitFor({ text: "Deployed" }, { timeout: 300 }).then(() => undefined, (e: unknown) => e));
       assert.instanceOf(error, StepError);
       assert.match((error as StepError).message, /^waitFor text="Deployed" failed: No visible element matched/);
+    }));
+
+  it.effect("a role target with no name fails the step and says to add one", () =>
+    Effect.gen(function* () {
+      const s = yield* session();
+      const nameless = { role: "list" } as unknown as Target;
+      const said = '{ role: "list" } has no name, so there is nothing to find it by. Add the name the view shows ({ role: "list", name: "…" }), or use a CSS selector for an element without one.';
+      const zoom = yield* Effect.flip(s.zoomEffect(nameless));
+      assert.instanceOf(zoom, StepError);
+      assert.strictEqual(zoom.step, 'zoom {"role":"list"}');
+      assert.strictEqual(zoom.message, said);
+      const wait = yield* Effect.flip(s.waitForEffect(nameless));
+      assert.strictEqual(wait.message, `waitFor {"role":"list"} failed: ${said}`);
     }));
 });
