@@ -141,7 +141,7 @@ export type PageElement = typeof PageElement.Type;
 export const LookPage = Schema.Struct({
   url: Schema.String,
   title: Schema.String,
-  /** The open dialog's name. Only what is inside it is in `elements`. */
+  /** The open dialog's name. What is behind it is left out of `elements`. */
   dialog: Schema.optional(Schema.String),
   elements: Schema.mutable(Schema.Array(PageElement)),
 });
