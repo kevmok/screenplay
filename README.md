@@ -47,7 +47,7 @@ npx skills add kevmok/screenplay
 
 Then ask your agent for a video:
 
-> Record a 30 second demo of creating a project on localhost:3000, and zoom in on the new project's ID at the end.
+> Record a 20 second demo of promoting a preview deployment to production on localhost:3000. Speed up the build, and zoom in on the live URL once it's deployed.
 
 That installs three skills. Each works on its own, so you can install only the ones you want (`npx skills add kevmok/screenplay --skill screenplay`):
 
