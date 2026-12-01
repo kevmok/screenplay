@@ -910,30 +910,40 @@ const SetupLive = Layer.effectDiscard(
     const { cfg, context, page } = yield* DaemonBrowser;
     const sessionFile = yield* SessionFile;
     yield* sessionFile.publish();
-    const setupError = yield* Effect.gen(function* () {
+    const reason = (e: { readonly message: string }) => Effect.succeed(e.message.split("\n")[0]);
+    const loginError = yield* Effect.gen(function* () {
       // A persistent context takes no storageState option, so the file is loaded before the login
       // setup. Playwright replaces the profile's cookies, and the storage of each origin in the file.
       const state = cfg.browser.storageState;
       if (state) yield* browserCall(() => context.setStorageState(state as PlaywrightStorageState));
       if (setupFile) {
-        // A scenario that logs in with its storage state needs no explore.setup.
-        const setup = yield* loadSessionSetup(setupFile, !state);
-        if (setup) yield* Effect.tryPromise({ try: () => setup(page), catch: (cause) => new StepError({ step: "explore.setup", message: messageOf(cause), cause }) });
+        // A scenario with no explore.setup gives the session its browser config and nothing to log in with.
+        const setup = yield* loadSessionSetup(setupFile);
+        if (setup)
+          yield* Effect.tryPromise({
+            try: () => setup(page),
+            catch: (cause) => new StepError({ step: "explore.setup", message: `explore.setup in ${relative(process.cwd(), setupFile)} threw: ${messageOf(cause)}`, cause }),
+          });
       }
-      if (startUrl) yield* browserCall(() => page.goto(startUrl, { waitUntil: "domcontentloaded" }));
-      process.stdout.write(`session ready on ${page.url()}\n`);
-      return undefined;
     }).pipe(
+      Effect.as(undefined),
       // A failed login still leaves a usable browser. The session file says why, and `record`
       // declines the session for it.
-      Effect.catch((e) =>
-        Effect.sync(() => {
-          const reason = e.message.split("\n")[0];
-          process.stderr.write(`session setup failed: ${reason}\n`);
-          return reason;
-        }),
-      ),
+      Effect.catch(reason),
     );
+    // Opened after a failed login too. The start already says the login failed, and the page the
+    // setup stopped on, often about:blank, is not the one anybody asked for.
+    const urlError = startUrl
+      ? yield* browserCall(() => page.goto(startUrl, { waitUntil: "domcontentloaded" })).pipe(
+          Effect.as(undefined),
+          // A page that does not open fails the start the way a failed login does, as it always has,
+          // so a session never looks started on a page it did not open.
+          Effect.catch(reason),
+        )
+      : undefined;
+    const setupError = loginError ?? urlError;
+    if (setupError) process.stderr.write(`session setup failed: ${setupError}\n`);
+    else process.stdout.write(`session ready on ${page.url()}\n`);
     yield* sessionFile.publish({ ready: true, setupError });
   }),
 );
