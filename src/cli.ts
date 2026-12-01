@@ -540,6 +540,10 @@ program
     }
     const ff = ffmpegVersion();
     say("ffmpeg", !!ff, ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary");
+    // Not fatal: without it, rendering falls back to Chromium, only slower.
+    const { nativeRendererError } = await import("./compositor/render.js");
+    const nativeErr = await nativeRendererError();
+    say("native renderer", true, nativeErr ? `unavailable (${nativeErr.split("\n")[0]}); videos render in Chromium instead, more slowly` : "Skia canvas loads; videos render without a browser");
 
     // The real test: can a headless browser start and render a page here?
     try {

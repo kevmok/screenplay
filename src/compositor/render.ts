@@ -522,11 +522,16 @@ async function nativeBackground(cfg: ScenarioConfig, segDir: string): Promise<Ba
   return { image: png, fit: "cover" };
 }
 
-/** The worker script next to this file, in source (run through tsx) or built form. */
-function workerUrl(): { url: URL; execArgv?: string[] } {
+/**
+ * A render worker. Built, it is the script next to this file. Run from source through tsx (inside
+ * this repo), the worker registers tsx itself first: a worker does not inherit the loader.
+ */
+function spawnWorker(init: NativeWorkerInit): Worker {
   const here = fileURLToPath(import.meta.url);
-  if (here.endsWith(".ts")) return { url: new URL("./native-worker.ts", import.meta.url), execArgv: ["--import", "tsx"] };
-  return { url: new URL("./native-worker.js", import.meta.url) };
+  if (!here.endsWith(".ts")) return new Worker(new URL("./native-worker.js", import.meta.url), { workerData: init });
+  const target = new URL("./native-worker.ts", import.meta.url).href;
+  const boot = `import("tsx/esm/api").then((m) => { m.register(); return import(${JSON.stringify(target)}); });`;
+  return new Worker(boot, { eval: true, workerData: init });
 }
 
 /**
@@ -535,11 +540,10 @@ function workerUrl(): { url: URL; execArgv?: string[] } {
  * bounded number of frames is ever waiting to be written.
  */
 async function renderNative(plan: RenderPlan, init: NativeWorkerInit, workers: number, write: (frame: Buffer) => Promise<void>) {
-  const { url, execArgv } = workerUrl();
   const BATCH = 4;
   const batches: FrameInstruction[][] = [];
   for (let i = 0; i < plan.instructions.length; i += BATCH) batches.push(plan.instructions.slice(i, i + BATCH));
-  const pool = Array.from({ length: Math.min(workers, batches.length) }, () => new Worker(url, { workerData: init, execArgv }));
+  const pool = Array.from({ length: Math.min(workers, batches.length) }, () => spawnWorker(init));
   const ready = new Map<number, ArrayBuffer[]>();
   let next = 0; // next batch to hand out
   let written = 0; // next batch to write
