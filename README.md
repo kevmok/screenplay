@@ -14,13 +14,13 @@ Then ask your agent for a video:
 
 > Record a 30 second demo of creating a project on localhost:3000, and zoom in on the new project's ID at the end.
 
-The skill teaches the agent the whole job:
+That installs three skills. Each works on its own, so you can install only the ones you want (`npx skills add kevmok/screenplay --skill screenplay`):
 
-1. Install the package.
-2. Set up Chromium.
-3. Rehearse the path and export it as a scenario.
-4. Dry-run the scenario to check it.
-5. Render `output.mp4`.
+| Skill | What it teaches the agent |
+|---|---|
+| `screenplay` | The whole job: install and set up, choose the MCP server or the CLI, rehearse the path with code-mode scripts, export it as a scenario, record the take and review its warnings. Start here. |
+| `screenplay-scenarios` | Edit an exported scenario or write one by hand: pacing, zooms, spotlights, captions, sound, time-lapses, logins, dry runs, the SDK and every config key. |
+| `screenplay-look` | Restyle a take without recording it again: background, browser window, cursor, title cards, music, vertical and square cuts, 4K capture and lossless masters. |
 
 It works with Claude Code, Codex, Cursor and the other agents the [skills CLI](https://skills.sh) supports.
 
@@ -158,7 +158,7 @@ Anything before `startRecording()` stays out of the video. Targets name what an 
 
 Re-exporting into the same file only replaces the steps between the `// screenplay:steps-begin` and `// screenplay:steps-end` markers. Your config, helpers and edits outside those markers are kept.
 
-The full API, with every method, option and config key, is in [`skills/screenplay/references/scenario-api.md`](skills/screenplay/references/scenario-api.md).
+The full API, with every method, option and config key, is in [`skills/screenplay-scenarios/references/scenario-api.md`](skills/screenplay-scenarios/references/scenario-api.md). Every look key is in [`skills/screenplay-look/references/look-config.md`](skills/screenplay-look/references/look-config.md).
 
 ## The look
 

@@ -1,0 +1,174 @@
+# screenplay scenario API
+
+Every method, target form and config key a scenario file can use in screenplay 0.3.0, checked against `src/runner/session.ts`, `src/resolver.ts` and `src/config.ts`. A rehearsal script's `s` is a smaller interface; this file is about scenario files.
+
+## Contents
+
+- [Scenario file](#scenario-file)
+- [Targets](#targets)
+- [Session methods](#session-methods)
+- [How waits appear in the video](#how-waits-appear-in-the-video)
+- [Config](#config)
+- [record and dry-run flags](#record-and-dry-run-flags)
+
+## Scenario file
+
+```ts
+import { defineScenario } from "screenplay-video";
+
+export default defineScenario(
+  {
+    name: "create-project",                                   // the recordings/<name>-<time> folder
+    viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
+    output: { width: 1920, height: 1080, fps: 60 },
+  },
+  async (s) => {
+    await s.goto("http://localhost:3000/projects");           // before startRecording(): not in the video
+    await s.ready();
+
+    await s.startRecording();
+    await s.wait(800);
+    await s.type({ role: "textbox", name: "Project name" }, "acme-prod");
+    await s.click({ role: "button", name: "Create project" });
+    await s.waitFor({ role: "status", name: /ready/i }, { timeout: 120000 });
+    await s.zoom({ role: "status", name: /ready/i });
+    await s.wait(1500);
+    await s.zoomOut();
+    await s.stopRecording();
+  },
+);
+```
+
+`defineScenario(run)` without a config uses every default. A login lives in `withExplore(scenario, { pages: [], setup: async (page) => { … } })`, where `setup` gets a Playwright `Page`. `explore.baseUrl` and the `pages` list serve the older `screenplay explore` command and can stay empty.
+
+## Targets
+
+| Form | Example | Use for |
+|---|---|---|
+| role + name | `{ role: "button", name: "New project" }` | Almost everything. Survives markup changes. `name` is required |
+| RegExp name | `{ role: "link", name: /^Issues(?![\w.])/ }` | Names with live counts or badges, or a whole group |
+| `near` | `{ role: "button", name: "Delete", near: "walter@example.com" }` | One of several identical controls, by the text next to it |
+| `nth` | `{ role: "button", name: "Delete", nth: 2 }` | One of several, by position (1-based). Breaks when the order changes |
+| `within` | `{ role: "button", name: "Save", within: "#settings" }` | Scoping the search to a container (a selector or a Locator) |
+| `exact` | `{ role: "tab", name: "All", exact: true }` | A string name matched whole and case-sensitive |
+| text | `{ text: "Deployed" }`, `{ text: /saved/i }` | Status and alert text. Takes `nth`, `exact`, `within`, `near` |
+| selector | `".monaco-editor"`, `'[data-testid="row"] >> nth=0'` | Elements with no accessible name |
+| Locator | `s.page.getByTestId("chart")` | Anything Playwright can find |
+| point | `{ x: "50%", y: 200 }` | Canvas and video |
+| rect | `{ x, y, width, height }` | Zooming or spotlighting an area |
+
+A named target waits up to `browser.timeout` for the element to appear. If a name matches several elements, the error lists what sets each apart and suggests `near`. A string text target prefers an element with exactly that text, and otherwise matches any element containing it, ignoring case: `{ text: "Deployed" }` also matches "Not deployed yet". For exact status text, add `exact: true` or use an anchored RegExp such as `/^Deployed$/`.
+
+## Session methods
+
+Every action and wait returns a Promise. Defaults in parentheses.
+
+| Method | Options and notes |
+|---|---|
+| `goto(url, { waitUntil, edit })` | `waitUntil`: `load` (default), `domcontentloaded`, `networkidle`, `commit`. Follow it with `ready()` |
+| `ready({ timeout, settle, edit })` | Waits for the network to go quiet and the count of interactive elements to settle. `readyForInteraction` is the same |
+| `wait(ms)` | A pause that stays in the video. Skipped by `dry-run --fast` |
+| `waitFor(target, { state, timeout, edit })` | `state`: `visible` (default), `attached`, `hidden`, `detached`. Use `hidden` to wait for something to go |
+| `waitForURL(urlOrRegExp, { timeout, edit })` | |
+| `waitForNetworkIdle({ timeout, edit })` | |
+| `click(target, { button, hold, clickCount, offset, settle, duration, easing })` | Scrolls the target into view first when needed. `settle` (150) is the pause after. `offset` is px, or a fraction -0.5..0.5 of the element's size |
+| `dblclick(target, opts)` | As `click` |
+| `move(target, { duration, easing, offset })`, `hover(…)` | Eased cursor travel on a slight curve. Hover states show |
+| `drag(from, to, opts)` | |
+| `type(target, text, { wpm, jitter, mistakes, instant, click, settle, showKeys })` | `target: null` types into whatever has focus (editors, terminals). `click` (true with a target) clicks first. `mistakes: 0.03` adds corrected typos. `settle` (200) is the pause after |
+| `press(key, { settle, showKeys })` | `"Enter"`, `"Control+K"`, `"Meta+Shift+P"` |
+| `scroll({ dy, dx, duration, easing, within })` | Scrolls the page, or the container given by `within` |
+| `scrollTo(target, { block, margin, duration, easing })` | `block`: `start`, `center` (default), `end`. `margin` (40) px from that edge |
+| `zoom(target, { scale, duration, easing, margin, follow, wait })` | Without `scale`, fits what the target draws. `wait` (true) waits for the move to finish. Camera only |
+| `zoomOut({ duration, easing, wait })` | |
+| `autoZoom(on)` | Automatic zoom toward clicks and typing, from here on. Not awaited |
+| `spotlight(target, { wait })` | Dims everything but the target until `spotlightOff()`, and follows it when the page moves. `wait` (300) ms after. A second `spotlight()` glides to the new target |
+| `spotlightOff()` | |
+| `caption(text, { hold })` | Text over the video until the next caption, or its reading time (about 300 ms a word), or `hold` ms. `caption(null)` clears it. Does not wait |
+| `sound(file, { volume })` | Plays an audio file from this moment. A relative path is read from the folder screenplay runs in |
+| `keep(fn)`, `lapse(n, fn)`, `trim(fn)`, `hold(edit, fn)` | How the waits inside `fn` play in the video. `hold` takes `"keep"`, `"trim"` or a speed-up number |
+| `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()` | The video's boundaries. Without `startRecording()`, the whole run is recorded |
+| `mark(name)` | A labelled beat in the dry-run sheet and `manifest.json` |
+| `run(page => …, label)` | Raw Playwright. Its time counts as idle setup time |
+| `find(roleTarget)`, `findAll(role, name, { within })` | Every match, as `{ nth, role, name, x, y, width, height }`, for surveying a group |
+| `inventory()` | A fresh element inventory of the current page |
+| `page` | The Playwright `Page` |
+| `viewport`, `cursorPosition`, `isRecording` | Read-only |
+
+Easings: `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or a cubic bezier `[x1, y1, x2, y2]`.
+
+## How waits appear in the video
+
+By default a wait plays in full, in real time, because a slow step such as a deploy is part of the story.
+
+```ts
+await s.waitFor({ text: "Deployed" }, { timeout: 300000 });  // shown in full
+await s.lapse(8, () => s.waitFor({ text: "Deployed" }));     // 8x time-lapse
+await s.trim(() => s.waitFor({ text: "Deployed" }));         // cut down to idleTrim.keep (600 ms)
+await s.waitFor({ text: "Deployed" }, { edit: "trim" });     // the same, as an option
+```
+
+A wait that times out or throws is edited the same way as one that passes. When `fn` contains no wait of its own, such as `s.wait(ms)` or a loop that polls `s.page`, all of `fn` counts as the wait. A cut never lands inside a zoom: the wait plays through the camera move, and only the dead time around it is dropped. A time-lapse also slows to normal speed for a zoom.
+
+## Config
+
+Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`) can also change at render time without recording again: the screenplay-look skill covers them.
+
+```ts
+{
+  viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },        // capture: 2x records 3840x2160 frames
+  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm" */, crf: 18,
+              lossless: false, workers: /* CPU count - 2, at most 6 */ undefined,
+              motionBlur: { enabled: true, samples: 16, shutter: 0.35 } },
+  frame:    { padding: 96, background: "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)",
+              borderRadius: 16, shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" } /* or false */,
+              window: false /* "macos" | "minimal" | { style, dark, url } */, fit: "contain" /* or "fill" */ },
+  cursor:   { enabled: true, size: "default" /* small 24 | default 36 | large 48 | xl 64, or px */,
+              style: "arrow" /* or "dot" */, clickRipple: true, clickScale: true, color: "#ffffff" },
+  zoom:     { auto: true, autoScale: 1.6, autoHold: 1500, autoLead: 600, duration: 700, easing: "smooth",
+              maxScale: 3, margin: 0.12, followCursor: true },
+  motion:   { cursorSpeed: "normal" /* slow | normal | fast, or px per ms */, minMoveDuration: 350,
+              maxMoveDuration: 1600, easing: "smooth", clickHold: 90, wpm: 220, typingJitter: 0.35,
+              scrollDuration: 600 },
+  idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
+  browser:  { headless: true, timeout: 15000, sameTabLinks: true,
+              storageState /* "state.json" or the state object */, userDataDir, executablePath, args,
+              locale, timezoneId, colorScheme /* "light" | "dark" */ },
+  capture:  { format: "jpeg" /* or "png" */, quality: 92 },
+  keys:     { mode: "shortcuts" /* shortcuts | all | manual | off */, hold: 1200, gap: 900,
+              platform: "mac" /* or "windows" */, position: "bottom", offset: 0.1, fontSize: 34 },
+  captions: { fontSize: 36, position: "bottom" /* or "top" */, offset: 0.06, maxWidth: 0.72 },
+  cards:    { intro: { title, subtitle, duration: 2400 } /* or false */, outro: { title } },
+  audio:    { music /* "bed.mp3" */, musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
+  dryRun:   { scale: 0.5, contactSheet: true, columns: 3 },
+  explore:  { index: ".screenplay/inventory.json", max: 250, scroll: true },
+}
+```
+
+Notes on the keys a scenario author changes most:
+
+- `zoom.auto` zooms toward clicks and typing at `autoScale`, starting `autoLead` ms before the click and holding `autoHold` ms after the last one.
+- `zoom.maxScale` caps every zoom, fitted or given.
+- `motion.wpm` and `typingJitter` are the defaults a `type` step's `wpm` and `jitter` override.
+- `idleTrim` governs only waits wrapped in `trim()` or given `edit: "trim"`. Waits play in full otherwise.
+- `browser.timeout` is how long a named target waits to appear, and the default navigation timeout.
+- `browser.sameTabLinks` rewrites `target=_blank` links so navigation stays in the recorded tab.
+- `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.
+- Unknown keys are dropped, and a wrong type fails with the key's path.
+
+## record and dry-run flags
+
+Both take:
+
+- `--config '{"frame":{"padding":64}}'`, `-c`
+- `--viewport 1920x1080`, `--dpr 2`
+- `--width 1920 --height 1080`, `--fps 60`
+- `--state state.json`, `--profile <dir>`, `--chromium <path>`, `--headed`
+- `--out <dir>`, `-o`: the take folder, instead of `recordings/<name>-<time>`
+- `--no-session`: a fresh browser instead of a tab of the running session
+
+`record` also takes `--no-render` (capture only; `screenplay render <dir>` renders it later) and `--no-contact-sheet` (no keyframe sheet). Its JSON result has `outDir`, `video`, `steps`, `keyframes`, `durationMs` and, when there are any, `warnings`.
+
+`dry-run` also takes `--scale 0.35` (a cheaper contact sheet), `--columns n`, `--no-contact-sheet`, and `--fast`, which skips pacing: quicker, but not the run the recording will be.
+
+A number flag given a non-number is refused, with the flag and the value. `--state` and `browser.storageState` load before any setup runs. A relative path is read from the folder screenplay runs in. With `--profile`, the file replaces the profile's cookies and the storage of each site in the file.
