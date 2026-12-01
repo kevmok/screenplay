@@ -242,8 +242,3 @@ export function requestFor(verb: Verb, args: unknown[]): { request: Request } | 
 }
 
 const signature = (v: Verb) => `${v.name}(${v.params.map((x) => `${x.name}${x.optional ? "?" : ""}: ${x.kind.ts}`).join(", ")})`;
-
-/** The `s` object: one method per verb, each handing its verb and arguments to `invoke`. */
-export function buildApi(invoke: (verb: Verb, args: unknown[]) => Promise<unknown>): Record<string, (...args: unknown[]) => Promise<unknown>> {
-  return Object.freeze(Object.fromEntries(VERBS.map((v) => [v.name, (...args: unknown[]) => invoke(v, args)])));
-}

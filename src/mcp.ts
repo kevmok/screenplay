@@ -33,7 +33,7 @@ import { failureText } from "./errors.js";
 import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { apiInterface } from "./code-mode/api.js";
-import { DEFAULT_TIMEOUT_MS, Rehearsal, runCode } from "./code-mode/run.js";
+import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, Rehearsal, runBudget, runCode } from "./code-mode/run.js";
 
 const PackageJson = Schema.Struct({ name: Schema.String, version: Schema.String });
 const pkg = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")));
@@ -67,7 +67,7 @@ const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain w
 
 const VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound"] as const;
 
-const RUN_DESCRIPTION = `Run several steps as one script, in JavaScript or TypeScript: the body of an async function, with \`s\`, \`console\` and \`sleep\` in scope. Each \`await s.<verb>(...)\` is one journaled step, the same as screenplay_do, and resolves to what that step reported. The reply has one line per step with what changed, everything the script printed, and the time taken, then the numbered view and its screenshot. A failed step throws and stops the script; the reply names the line, and the steps before it stay in the journal. The whole run gives up after timeout ms (default ${DEFAULT_TIMEOUT_MS}). The script runs in a plain node:vm context, which is not a sandbox.
+const RUN_DESCRIPTION = `Run several steps as one script, in JavaScript or TypeScript: the body of an async function, with \`s\`, \`console\`, \`sleep\`, \`setTimeout\` and plain web globals (URL, TextEncoder, structuredClone) in scope. Each \`await s.<verb>(...)\` is one journaled step, the same as screenplay_do, and resolves to what that step reported. The reply has one line per step with what changed, everything the script printed, and the time taken, then the numbered view and its screenshot. A failed step throws and stops the script; the reply names the line, and the steps before it stay in the journal. A step the script does not await is waited for at the end, and fails the run if it fails. The whole run gives up after timeout ms (default ${DEFAULT_TIMEOUT_MS}), wherever the script is. The script runs in a node:vm context in a thread of its own, which is not a sandbox.
 
 ${apiInterface()}`;
 
@@ -142,7 +142,7 @@ export const TOOLS = [
       properties: {
         code: { type: "string", description: "The script: statements like `await s.click(\"create project\");`" },
         screenshot: { type: "boolean", description: "Include the screenshot of the final view (default true)" },
-        timeout: { type: "number", description: `Milliseconds the whole run may take (default ${DEFAULT_TIMEOUT_MS})` },
+        timeout: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, description: `Milliseconds the whole run may take (default ${DEFAULT_TIMEOUT_MS})` },
       },
       required: ["code"],
     },
@@ -332,8 +332,9 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
     }),
   screenplay_run: (a) =>
     Effect.gen(function* () {
+      const timeoutMs = yield* runBudget(a.timeout, "timeout");
       const info = yield* session();
-      return reply(yield* runCode(a.code, { timeoutMs: a.timeout }).pipe(Effect.provide(Rehearsal.layer(info))), a.screenshot !== false);
+      return reply(yield* runCode(a.code, { timeoutMs }).pipe(Effect.provide(Rehearsal.layer(info))), a.screenshot !== false);
     }),
   screenplay_mark: (a) =>
     Effect.gen(function* () {
