@@ -67,6 +67,6 @@ describe.skipIf(noChromium)("a structured look on a real page", () => {
       const message = goneMessage(after, gone);
       assert.match(message, /^The row "Build 104 Failed Retry" the script found is not on the page now\.\n {2}Closest:\n/);
       assert.include(message, '    row "Build 104 Passed Retry"');
-      assert.include(message, "  `screenplay look` lists everything on the page.");
+      assert.include(message, "  `screenplay look`, or `s.look()` in a script, lists everything on the page.");
     }));
 });

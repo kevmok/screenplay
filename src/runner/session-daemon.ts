@@ -526,7 +526,7 @@ const CommandsLive = SessionRpcs.toLayer(
             `Nothing on the page matches ${JSON.stringify(query)}${req.role ?? explicit.role ? ` with role ${req.role ?? explicit.role}` : ""}.`,
             ...(near.length ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)] : []),
             formatGist(obs.url, obs),
-            "  `screenplay look` lists everything on the page.",
+            "  `screenplay look`, or `s.look()` in a script, lists everything on the page.",
           ]
             .filter(Boolean)
             .join("\n"),
