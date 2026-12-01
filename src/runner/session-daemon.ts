@@ -26,7 +26,7 @@ import { decodeUserConfig } from "../schema/config.js";
 import type { ScenarioConfig } from "../types.js";
 import { clearSession, daemonBuild, loadSessionSetup, readSessionInfo, writeSession, type SessionInfo } from "./session-store.js";
 import { Session } from "./session.js";
-import { goneMessage, pageData, refind } from "../page-data.js";
+import { pageData, refind, refindElement } from "../page-data.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
 import { Views } from "./view.js";
@@ -448,10 +448,10 @@ const CommandsLive = SessionRpcs.toLayer(
      * journaled by the address it resolves to, never by where it was.
      */
     const byElement = Effect.fnUntraced(function* (obs: Observation, ref: ElementRef, verb: string, notes: string[]): Effect.fn.Return<InventoryElement, StepError> {
-      const [el] = refind(obs, ref);
-      if (!el) return yield* misstep(verb, goneMessage(obs, ref));
-      if (Math.hypot(el.x - ref.x, el.y - ref.y) > 3) notes.push("the element moved since the script found it; found it again by its name");
-      return el;
+      const now = refindElement(obs, ref);
+      if ("missing" in now) return yield* misstep(verb, now.missing);
+      if (now.moved) notes.push("the element moved since the script found it; found it again by its name");
+      return now.found;
     });
 
     const resolveQuery = Effect.fnUntraced(function* (obs: Observation, query: string, verb: Step["verb"], req: DoRequest, notes: string[]) {
