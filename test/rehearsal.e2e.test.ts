@@ -59,6 +59,27 @@ const returned = (stdout: string) => {
 
 const ready = built && hasChromium;
 
+test.skipIf(!ready)("plain words that match nothing well enough fail with the closest elements, and act on nothing", async () => {
+  // No "New project" button: the link "Projects" and the button "Create project" each lack a word of it.
+  const missed = await run(`await s.goto(${JSON.stringify(app)});\nawait s.click("new project");`);
+  assert.equal(missed.code, 1, missed.stderr);
+  assert.match(missed.stdout, /^✗ stopped at line 3: await s\.click\("new project"\);$/m);
+  assert.match(missed.stdout, /^✗ Nothing on the page matches "new project"\.\n {2}Closest:\n/m);
+  assert.match(missed.stdout, /^ {4}link "Projects"$/m);
+  assert.match(missed.stdout, /^ {4}button "Create project"$/m);
+  const after = await run("return (await s.look()).url;");
+  assert.equal(returned(after.stdout), app, "the miss followed the Projects link");
+
+  // A role word and an article are not part of the name.
+  const worded = await run('await s.type("project name", "acme");\nawait s.click("the create button");\nawait s.waitFor("Created acme");\nreturn (await journal.entries()).map((e) => e.code);');
+  assert.equal(worded.code, 0, worded.stdout);
+  assert.deepEqual(returned(worded.stdout), [
+    'await s.type({ role: "textbox", name: "Project name" }, "acme");',
+    'await s.click({ role: "button", name: "Create project" });',
+    'await s.waitFor({ text: "Created acme", exact: false }, { timeout: 30000 });',
+  ]);
+}, 120_000);
+
 test.skipIf(!ready)("a scenario's { role, name } and { text } targets work in a script, and are journaled as written", async () => {
   const ran = await run(`await s.goto(${JSON.stringify(app)});
 await s.mark("start");
