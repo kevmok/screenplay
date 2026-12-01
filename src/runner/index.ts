@@ -21,6 +21,8 @@ export interface RecordResult {
   outDir: string;
   manifestPath: string;
   manifest: RecordingManifest;
+  /** Steps that ran but probably did not do what was meant: a zoom that could not fit, typing into nothing. */
+  warnings: string[];
 }
 
 /**
@@ -109,7 +111,9 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
     if (kept.length) e.message += `\n\nThe ${kept.length} frames captured before the failure were kept. \`screenplay render ${opts.outDir}\` renders them as a partial video.`;
     throw e;
   }
-  return { outDir, manifestPath, manifest };
+  const warnings = session.drainNotes();
+  for (const w of warnings) log(`! ${w}`);
+  return { outDir, manifestPath, manifest, warnings };
 }
 
 /** Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never opted in. */
@@ -160,6 +164,7 @@ export interface DryRunResult {
   steps: { index: number; name: string; detail?: string; file: string }[];
   contactSheet?: string;
   error?: string;
+  warnings: string[];
 }
 
 /**
@@ -217,8 +222,10 @@ export async function dryRunScenario(scenario: Scenario, opts: DryRunOptions): P
     log(`  ! ${error}`);
   }
   await launched.close();
+  const warnings = session.drainNotes();
+  for (const w of warnings) log(`  ! ${w}`);
 
-  writeFileSync(join(shotsDir, "steps.json"), JSON.stringify({ steps, error, config }, null, 2));
+  writeFileSync(join(shotsDir, "steps.json"), JSON.stringify({ steps, error, warnings, config }, null, 2));
   let contactSheet: string | undefined;
   if (config.dryRun.contactSheet && steps.length) {
     const sheetPath = join(shotsDir, "contact-sheet.jpg");
@@ -230,7 +237,7 @@ export async function dryRunScenario(scenario: Scenario, opts: DryRunOptions): P
     );
     log(`Contact sheet -> ${contactSheet}`);
   }
-  return { outDir, steps, contactSheet, error };
+  return { outDir, steps, contactSheet, error, warnings };
 }
 
 export { Session } from "./session.js";

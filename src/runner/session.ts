@@ -127,6 +127,8 @@ export class Session {
   private index: AvrIndex | null = null;
   private indexLoaded = false;
   private waitEditStack: WaitEdit[][] = [];
+  /** Things a step did that the author should know about but that did not fail it. */
+  private notes: string[] = [];
 
   constructor(
     readonly page: Page,
@@ -147,6 +149,17 @@ export class Session {
   /** Current cursor position in CSS px. */
   get cursorPosition(): Point {
     return { ...this.cursor };
+  }
+
+  /** Warnings collected since the last call: a zoom that could not fit, typing that may have gone nowhere. */
+  drainNotes(): string[] {
+    const out = this.notes;
+    this.notes = [];
+    return out;
+  }
+
+  private note(msg: string) {
+    this.notes.push(msg);
   }
 
   private log(ev: RecordedEvent) {
@@ -640,7 +653,16 @@ export class Session {
    * Type text with a natural cadence. Pass `null` as the target to type into whatever is focused.
    */
   async type(target: Target | null, text: string, opts: TypeOptions = {}) {
-    if (target && opts.click !== false) await this.click(target, { settle: 80 });
+    if (target && opts.click !== false) {
+      await this.click(target, { settle: 80 });
+      const focused = await this.page.evaluate(focusedEditable).catch(() => null);
+      if (focused && !focused.editable) {
+        const msg = `${describe(target)} is not a text field: after clicking it, ${focused.what} has focus, so the typing goes nowhere. Pick the input itself, or type with no target if the app reads keys directly.`;
+        // A rehearsal stops here so the step never reaches the scenario; an existing scenario keeps running.
+        if (this.mode.fast) throw new Error(msg);
+        this.note(msg);
+      }
+    }
     const m = this.config.motion;
     const wpm = opts.wpm ?? m.wpm;
     const jitter = opts.jitter ?? m.typingJitter;
@@ -726,20 +748,28 @@ export class Session {
   /** Zoom the camera onto a target. Purely a post-processing instruction; the page is untouched. */
   async zoom(target: Target, opts: ZoomOptions = {}) {
     const z = this.config.zoom;
-    const rect = await this.resolveRect(target);
     const vp = this.config.viewport;
+    let rect = await this.resolveRect(target);
+    const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
+    // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
+    if (isElement && opts.scale === undefined) {
+      const loc = await this.toLocator(target);
+      rect = (await loc.evaluate(inkRect).catch(() => null)) ?? rect;
+    }
     const margin = opts.margin ?? z.margin;
     let scale = opts.scale;
     if (scale === undefined) {
-      if (rect.width > 0 && rect.height > 0) {
-        const fitW = vp.width / (rect.width * (1 + 2 * margin));
-        const fitH = vp.height / (rect.height * (1 + 2 * margin));
-        scale = Math.min(fitW, fitH);
-      } else {
+      scale = rect.width > 0 && rect.height > 0 ? fitScale(rect, vp, margin) : z.autoScale;
+      if (scale < MIN_USEFUL_ZOOM) {
+        // Fitting the whole target would barely move the camera. Zoom to the usual scale on its centre instead.
+        this.note(
+          `${describe(target)} is ${Math.round(rect.width)}x${Math.round(rect.height)}px, too big to zoom onto whole; zoomed x${z.autoScale} on its centre. Pass a scale, or zoom onto something smaller inside it.`,
+        );
         scale = z.autoScale;
       }
     }
     scale = clamp(scale, 1, z.maxScale);
+    if (scale < MIN_USEFUL_ZOOM) this.note(`zoom x${scale.toFixed(2)} barely moves the camera.`);
     const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
     const duration = opts.duration ?? z.duration;
     this.manualZoomActive = true;
@@ -815,6 +845,62 @@ function resolveCoord(v: number | string, size: number): number {
   if (s.endsWith("%")) return (parseFloat(s) / 100) * size;
   return parseFloat(s);
 }
+
+/** Runs inside the page. Whether keys typed now land in something editable, and what has focus if not. */
+const focusedEditable = () => {
+  let el: Element | null = document.activeElement;
+  while (el && (el as HTMLIFrameElement).contentDocument?.activeElement) el = (el as HTMLIFrameElement).contentDocument!.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return { editable: false, what: "nothing" };
+  const tag = el.tagName.toLowerCase();
+  const type = (el as HTMLInputElement).type;
+  const editable =
+    tag === "textarea" || tag === "select" ||
+    (tag === "input" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(type)) ||
+    (el as HTMLElement).isContentEditable ||
+    /^(textbox|searchbox|combobox|spinbutton)$/.test(el.getAttribute("role") ?? "");
+  const label = (el.getAttribute("aria-label") ?? (el.textContent ?? "").trim()).slice(0, 40);
+  return { editable, what: `${tag}${label ? ` "${label}"` : ""}` };
+};
+
+/** A zoom below this scale reads as a wobble, not a zoom. */
+const MIN_USEFUL_ZOOM = 1.15;
+
+/** The scale at which a rectangle, with a margin around it, fills the viewport. */
+export function fitScale(rect: { width: number; height: number }, vp: { width: number; height: number }, margin: number): number {
+  const fitW = vp.width / (rect.width * (1 + 2 * margin));
+  const fitH = vp.height / (rect.height * (1 + 2 * margin));
+  return Math.min(fitW, fitH);
+}
+
+/**
+ * Runs inside the page. The part of an element that is actually drawn: its text, images and
+ * controls, clipped to the element. Falls back to the element's own box when it holds none.
+ */
+const inkRect = (el: Element) => {
+  const box = el.getBoundingClientRect();
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const add = (r: DOMRect) => {
+    if (r.width < 1 || r.height < 1) return;
+    const a = Math.max(r.left, box.left), b = Math.max(r.top, box.top);
+    const c = Math.min(r.right, box.right), d = Math.min(r.bottom, box.bottom);
+    if (c <= a || d <= b) return;
+    x0 = Math.min(x0, a); y0 = Math.min(y0, b); x1 = Math.max(x1, c); y1 = Math.max(y1, d);
+  };
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const range = document.createRange();
+  let n = 0;
+  for (let node: Node | null = walker.currentNode; node && n < 3000; node = walker.nextNode(), n++) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.textContent?.trim()) continue;
+      range.selectNodeContents(node);
+      for (const r of Array.from(range.getClientRects())) add(r);
+    } else if (node !== el && /^(IMG|SVG|VIDEO|CANVAS|INPUT|SELECT|TEXTAREA|BUTTON|PICTURE)$/i.test((node as Element).tagName)) {
+      add((node as Element).getBoundingClientRect());
+    }
+  }
+  if (!Number.isFinite(x0)) return null;
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+};
 
 export function describe(t: Target | null): string {
   if (t === null) return "focused";
