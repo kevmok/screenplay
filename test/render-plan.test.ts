@@ -2,6 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { planRender, layout, displayUrl, readingTime } from "../src/compositor/render.js";
 import { resolveConfig } from "../src/config.js";
+import { planCamera } from "../src/compositor/plan.js";
 import { manifest } from "./helpers.js";
 
 const frameAt = (fps: number, ms: number) => Math.round((ms * fps) / 1000);
@@ -120,6 +121,52 @@ test("the title bar shows the address without the scheme", () => {
   const plan = planRender(m, cfg);
   assert.equal(plan.instructions[frameAt(60, 1000)].url, "localhost:3000/a");
   assert.equal(plan.instructions[frameAt(60, 3000)].url, "localhost:3000/b");
+});
+
+test("a fill crop keeps a zoom's target in frame, centred when it is wider than the crop", () => {
+  const cfg = resolveConfig({ output: { width: 1080, height: 1920, motionBlur: { enabled: false } }, frame: { fit: "fill" } });
+  const zoom = { type: "zoom", t: 500, target: { cx: 600, cy: 400, scale: 1.8 }, duration: 700, easing: "smooth", source: "manual" } as const;
+  // The cursor parks far to the right of the target. 0.3.0 logged every zoom with follow on.
+  for (const follow of [true, false, undefined]) {
+    const m = manifest([{ type: "mouse", t: 0, x: 1800, y: 540 }, { ...zoom, follow }], { config: cfg });
+    const plan = planRender(m, cfg);
+    const { content, uiBase } = plan.setup;
+    const at = (ms: number) => plan.instructions[frameAt(60, ms)].cam;
+    assert.ok(at(400).px > content.x + 960 * uiBase, "before the zoom the crop pans after the cursor");
+    const cx = content.x + 600 * uiBase;
+    for (const ms of [2000, 3000, 3900]) assert.ok(Math.abs(at(ms).px - cx) < 1, `follow ${follow}: crop centred at x=${at(ms).px}, the target at ${cx}`);
+  }
+});
+
+test("a manual zoom keeps its target in frame while the cursor wanders off", () => {
+  const cfg = resolveConfig({ output: { motionBlur: { enabled: false } } });
+  const events = [
+    { type: "mouse", t: 0, x: 960, y: 540 },
+    { type: "mouse", t: 1500, x: 960, y: 540 },
+    { type: "mouse", t: 1900, x: 1850, y: 1000 },
+  ] as const;
+  const zoom = { type: "zoom", t: 500, target: { cx: 960, cy: 540, scale: 2 }, duration: 700, easing: "smooth", source: "manual" } as const;
+  for (const follow of [true, undefined]) {
+    const plan = planRender(manifest([...events, { ...zoom, follow }], { config: cfg }), cfg);
+    const { content, uiBase } = plan.setup;
+    // The zoom's frame: what it fitted inside its margin.
+    const keepW = content.w / 2 / (1 + 2 * cfg.zoom.margin), keepH = content.h / 2 / (1 + 2 * cfg.zoom.margin);
+    const tx = content.x + 960 * uiBase, ty = content.y + 540 * uiBase;
+    for (let ms = 1300; ms < 4000; ms += 100) {
+      const { px, py, scale } = plan.instructions[frameAt(60, ms)].cam;
+      const visW = 1920 / scale, visH = 1080 / scale;
+      assert.ok(px - visW / 2 <= tx - keepW / 2 + 0.5 && px + visW / 2 >= tx + keepW / 2 - 0.5, `follow ${follow}: at ${ms}ms the target left the frame sideways`);
+      assert.ok(py - visH / 2 <= ty - keepH / 2 + 0.5 && py + visH / 2 >= ty + keepH / 2 - 0.5, `follow ${follow}: at ${ms}ms the target left the frame`);
+      if (follow === undefined) assert.ok(Math.abs(px - tx) < 0.5 && Math.abs(py - ty) < 0.5, `at ${ms}ms a zoom that does not ask to follow moved`);
+    }
+  }
+});
+
+test("a manual zoom follows the cursor only when it asks to", () => {
+  const cfg = resolveConfig();
+  const zoom = { type: "zoom", t: 500, target: { cx: 960, cy: 540, scale: 2 }, duration: 700, easing: "smooth", source: "manual" } as const;
+  assert.equal(planCamera(manifest([zoom], { config: cfg }), cfg)[0].follow, false);
+  assert.equal(planCamera(manifest([{ ...zoom, follow: true }], { config: cfg }), cfg)[0].follow, true);
 });
 
 test("a caption holds for video time inside a time-lapse", () => {

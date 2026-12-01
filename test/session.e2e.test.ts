@@ -163,3 +163,13 @@ test("a divider, an accent bar or a clear background does not widen what is fram
   }
   await page.close();
 });
+
+test("a manual zoom follows the cursor only when asked to", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true);
+  await s.zoom({ role: "button", name: "Create project" });
+  assert.equal(last(s.events, "zoom")!.follow, false);
+  await s.zoom({ role: "button", name: "Deploy" }, { follow: true });
+  assert.equal(last(s.events, "zoom")!.follow, true);
+  await page.close();
+});
