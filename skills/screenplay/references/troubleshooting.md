@@ -40,6 +40,9 @@ Does the error say "This looks like a login page"?
 └── Does it say "This looks like an error page"?
     ├── Yes → the URL or an id in it is wrong, not the element's name.
     └── "Nothing on the page matches …"
+        ├── A closest element is the one you meant → use its name or number. Every word
+        │   of plain words has to be in the element's name, except "the" or "a" and a
+        │   word for its role ("button"). 0.3.0 clicked the best partial match instead.
         ├── The element is off screen or on a long page → look --filter <text>
         │   (s.look({ filter })), then scrollTo it.
         ├── The page changed since the view you read → look again; numbers are stale.

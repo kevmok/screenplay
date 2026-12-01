@@ -13,6 +13,10 @@
 - Roles in the view are the ones `getByRole` matches. A search field was listed as `textbox`, so `do type 2` on it was journaled as a CSS selector. A search field is now a `searchbox` and a number field a `spinbutton`, and both are journaled by role and name.
 - A checkbox or radio styled through its label, with the input itself transparent or a pixel wide, used to be missing from the view. It is now listed, as `radio "Astro" [off]`, and a click on it lands on the label, where the viewer sees it.
 - With a dialog open, the view said "Only what is inside it is listed" and then listed elements behind the dialog whose centre fell inside the dialog's box. It now lists what is in the dialog or on top of it, such as a listbox the dialog opened, and says "What is behind it is left out (23 elements)".
+- A take of only `caption`, `spotlight`, `zoom` and `wait` steps after `mark start` exports, starting on the page they were drawn over. It used to say "Nothing to export: no recorded steps" although `screenplay journal` listed them as `record`.
+- A rehearsal script takes a scenario's own targets: `s.zoom({ role: "group", name: "Live deployment" })`, `s.click({ text: "Deploy" })` and `s.waitFor({ text: "Deployed in" })` act on them and journal them as written, and `s.caption(null)` clears the caption. They used to fail with "target.number is missing" and "text must be string". A RegExp name is refused with the form to use, since it cannot reach the session.
+- Plain words act only on an element whose name has every word of them, apart from "the" and a word for its role ("the create button"). Otherwise the step fails and lists the closest elements. `do click "new project"`, sent before a New project button existed, used to click the link "Projects".
+- The `screenplay_start` description no longer says `screenplay_do` starts a session, since code mode does not list `screenplay_do`.
 
 ## 0.3.0
 

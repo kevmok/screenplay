@@ -81,14 +81,41 @@ export interface Pick {
   alternatives: InventoryElement[];
 }
 
+/** Words that only point at an element ("the create button") and say nothing about which one. */
+const ARTICLES = new Set(["the", "a", "an"]);
+
+/** Words people use for a role that are not its name. */
+const ROLE_WORDS: Record<string, readonly string[]> = {
+  field: [...TYPEY],
+  input: [...TYPEY],
+  box: ["textbox", "searchbox", "combobox", "checkbox"],
+  dropdown: ["combobox", "listbox"],
+  select: ["combobox", "listbox"],
+  toggle: ["switch", "checkbox"],
+  btn: ["button"],
+  title: ["heading"],
+  image: ["img"],
+  item: ["menuitem", "listitem", "option", "treeitem"],
+};
+
+/** Does a word of the query say what kind of element this is: "button", "menu" for a menuitem, "field" for a textbox? */
+const namesRole = (word: string, role: string) => word === role || (word.length >= 4 && role.startsWith(word)) || !!ROLE_WORDS[word]?.includes(role);
+
 /**
  * Choose the element an agent means by a phrase like "new project". Exact names beat
  * prefixes beat substrings, and roles that suit the verb win ties, so "Deploy" picks
  * the button rather than a label that happens to contain the word.
+ *
+ * Every word of the phrase has to be in the name, or name the role ("the create button"), or be
+ * an article. A word the name lacks is another element: with no New project button yet, "new
+ * project" scored link "Projects" higher than "the create button" scored button "Create project",
+ * so no threshold on a share of the words could tell a near miss from a match. An element that
+ * misses a word is no match at all, and the step fails with the closest ones instead.
  */
 export function pickElement(obs: Observation, query: string, verb: Step["verb"], opts: { role?: string; nth?: number } = {}): Pick | null {
   const q = norm(query);
   const qTokens = q.split(" ").filter(Boolean);
+  const words = qTokens.filter((t) => !ARTICLES.has(t));
   const scored = obs.elements
     .filter((e) => !opts.role || e.role === opts.role)
     .map((el) => {
@@ -100,10 +127,8 @@ export function pickElement(obs: Observation, query: string, verb: Step["verb"],
       else if (new RegExp(`\\b${escapeRe(q)}\\b`).test(n)) score = 66;
       else if (n.includes(q)) score = 56;
       else if (qTokens.length > 1 && qTokens.every((t) => n.includes(t))) score = 46;
-      else {
-        const hit = qTokens.filter((t) => t.length > 2 && n.includes(t)).length;
-        score = qTokens.length ? (hit / qTokens.length) * 30 : 0;
-      }
+      // The rest of the words say what kind of element it is; one at least has to be in the name.
+      else if (words.some((t) => n.includes(t)) && words.every((t) => n.includes(t) || namesRole(t, el.role))) score = 40;
       if (score > 0) {
         if (verb === "type") score += TYPEY.has(el.role) ? 30 : -40;
         else if (verb === "click") score += CLICKY.has(el.role) ? 10 : el.role === "heading" ? -20 : 0;
@@ -113,6 +138,8 @@ export function pickElement(obs: Observation, query: string, verb: Step["verb"],
       }
       return { el, score };
     })
+    // Every match scores 40 or more before the verb and the element's state count, so this only
+    // drops what they count against, such as typing into something that is not a field.
     .filter((s) => s.score >= 20)
     .sort((a, b) => b.score - a.score);
   if (!scored.length) return null;

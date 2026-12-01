@@ -18,20 +18,26 @@ const EL = '{ number: 4, role: "row", name: "Build 102 Failed", region: "main", 
 
 const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   goto: { good: ['"https://acme.dev"'], bad: ["", "1"] },
-  click: { good: ['"new project"', "12", '"Delete", { nth: 2, role: "button" }', EL], bad: ["", "true", '"x", { nth: "2" }', '{ role: "row", name: "x" }'] },
-  type: { good: ['"name", "acme"', '5, "acme"', 'null, "acme"', `${EL}, "acme"`], bad: ['"name"', '"name", 5'] },
+  click: {
+    good: ['"new project"', "12", '"Delete", { nth: 2, role: "button" }', EL, '{ role: "row", name: "x" }', '{ role: "button", name: "Delete", nth: 2, near: "acme", exact: true }', '{ text: "Deployed" }'],
+    bad: ["", "true", '"x", { nth: "2" }', '{ role: "row" }', '{ role: "row", name: /x/ }', '{ text: /Deployed/i }', '{ role: "button", name: "Save", within: "#settings" }', '{ role: "button", name: "Delete" }, { nth: 2 }', '{ role: "button", name: "Delete", nth: 0 }'],
+  },
+  type: { good: ['"name", "acme"', '5, "acme"', 'null, "acme"', `${EL}, "acme"`, '{ role: "textbox", name: "Project name" }, "acme"'], bad: ['"name"', '"name", 5'] },
   press: { good: ['"Enter"'], bad: ["13"] },
-  hover: { good: ['"Projects"'], bad: [""] },
+  hover: { good: ['"Projects"', '{ text: "Projects", exact: true }'], bad: [""] },
   scroll: { good: ["600", "-300"], bad: ['"600"'] },
-  scrollTo: { good: ["14", '"Pricing"', EL], bad: ["{}"] },
-  waitFor: { good: ['"Deployed"', '"Saving", { gone: true, timeout: 5000 }'], bad: ["3", '"x", { gone: "yes" }'] },
+  scrollTo: { good: ["14", '"Pricing"', EL, '{ role: "heading", name: "Pricing" }'], bad: ["{}"] },
+  waitFor: {
+    good: ['"Deployed"', '"Saving", { gone: true, timeout: 5000 }', '{ text: "Deployed in", exact: false }, { timeout: 60000 }', '{ role: "status", name: "Ready" }, { gone: true }'],
+    bad: ["3", '"x", { gone: "yes" }', '{ role: "status", name: /ready/i }'],
+  },
   waitUrl: { good: ['"/dashboard"', '"/done", { timeout: 1000 }'], bad: ["/x/"] },
   wait: { good: ["800"], bad: ['"800"'] },
-  zoom: { good: ['"chart"'], bad: [""] },
+  zoom: { good: ['"chart"', '{ role: "group", name: "Live deployment" }'], bad: [""] },
   zoomOut: { good: [""], bad: ["1"] },
-  spotlight: { good: ["7"], bad: ["null"] },
+  spotlight: { good: ["7", '{ role: "region", name: "Preview deployments" }'], bad: ["null"] },
   spotlightOff: { good: [""], bad: ['"x"'] },
-  caption: { good: ['"Deploys in seconds"', ""], bad: ["1"] },
+  caption: { good: ['"Deploys in seconds"', "", "null"], bad: ["1"] },
   sound: { good: ['"click.wav"'], bad: [""] },
   mark: { good: ['"start"'], bad: [""] },
   look: { good: ["", '{ filter: "save", all: true }'], bad: ['"save"'] },
@@ -84,6 +90,42 @@ test("each step is a verb the daemon knows", () => {
   }
 });
 
+test("a scenario's { role, name } or { text } target goes to the session as itself, and what cannot go is refused with the form to use", () => {
+  const verb = (name: string) => VERBS.find((v) => v.name === name)!;
+  const sent = (name: string, ...args: unknown[]) => {
+    const checked = requestFor(verb(name), args);
+    assert.ok("request" in checked, "error" in checked ? checked.error : "");
+    return checked.request.body;
+  };
+  // The args only name the target for a reader of the request, as an element's do.
+  assert.deepEqual(sent("zoom", { role: "group", name: "Live deployment" }), { verb: "zoom", args: ["group:Live deployment"], target: { role: "group", name: "Live deployment" } });
+  assert.deepEqual(sent("click", { role: "button", name: "Retry", near: "Build 102" }), { verb: "click", args: ["button:Retry"], target: { role: "button", name: "Retry", near: "Build 102" } });
+  assert.deepEqual(sent("type", { role: "textbox", name: "Project name" }, "acme"), { verb: "type", args: ["textbox:Project name", "acme"], target: { role: "textbox", name: "Project name" } });
+  assert.deepEqual(sent("spotlight", { text: "Deployed", exact: true }), { verb: "spotlight", args: ["text=Deployed"], target: { text: "Deployed", exact: true } });
+  assert.deepEqual(sent("waitFor", { text: "Deployed in", exact: false }, { timeout: 60000 }), { verb: "wait-for", args: ["text=Deployed in"], target: { text: "Deployed in", exact: false }, gone: undefined, timeout: 60000 });
+  // caption(null) clears the caption, as in a scenario.
+  assert.deepEqual(sent("caption", null), { verb: "caption", args: [] });
+
+  const refused = (name: string, ...args: unknown[]) => {
+    const checked = requestFor(verb(name), args);
+    assert.ok("error" in checked, `s.${name} should be refused`);
+    return checked.error;
+  };
+  assert.equal(
+    refused("click", { role: "link", name: /^Issues/ }),
+    's.click was called wrong: a RegExp name cannot be sent to the session. Give the name as a string, { role: "link", name: "…" }, which also matches a longer name that contains it, or find the element and pass it: s.click(await s.find("link", /^Issues/)). It takes s.click(target: Target, opts?: Which)',
+  );
+  assert.equal(
+    refused("waitFor", { text: /deployed/i }),
+    's.waitFor was called wrong: a RegExp text cannot be sent to the session. Give the text as a string, { text: "…" }, which also matches a longer text that contains it. It takes s.waitFor(target: string | RoleTarget | TextTarget, opts?: { gone?: boolean; timeout?: number })',
+  );
+  assert.equal(
+    refused("click", { role: "button", name: "Save", within: "#settings" }),
+    's.click was called wrong: within cannot be sent to the session. Find the container with s.find, then the element inside it, and pass that: s.click(await s.find("button", "Save", { within: container })). It takes s.click(target: Target, opts?: Which)',
+  );
+  assert.match(refused("click", { role: "button", name: "Delete" }, { nth: 2 }), /^s\.click was called wrong: role and nth pick among plain-word matches; a \{ role, name \} or \{ text \} target takes its own nth\./);
+});
+
 test("TypeScript and the runtime check accept and refuse the same calls", () => {
   const good: string[] = [];
   const bad: string[] = [];
@@ -96,7 +138,9 @@ test("TypeScript and the runtime check accept and refuse the same calls", () => 
     for (const args of CALLS[verb.name].bad) {
       const checked = requestFor(verb, args ? (Function(`return [${args}]`)() as unknown[]) : []);
       assert.ok("error" in checked, `s.${verb.name}(${args}) should be refused`);
-      bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
+      // The runtime check is stricter in two places TypeScript has no word for: an nth of 0 is a
+      // number all the same, and Which is typed for every target, though it only picks among words.
+      if (!/nth: 0\b|\}, \{ nth/.test(args)) bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
     }
   }
   for (const verb of JOURNAL) {
