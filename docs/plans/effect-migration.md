@@ -182,3 +182,28 @@ From H (merged after aa5f17b):
 - At the merge, all four saved recordings render frame for frame (framemd5) the same as the old build.
 - `failureText` trimming is still open (cli.ts, F's).
 - `tsconfig` does not cover `test/`, so the tests are only checked by running them.
+
+From F (merged after 3dfb1e6):
+- The CLI and the MCP server run as Effect programs under `runMain`, which owns SIGINT and SIGTERM (exit 130 and 143, with "Stopped by SIGINT/SIGTERM" naming the real signal). MCP `record` and `dry_run` run in-process; closing stdin stops calls in flight, as the MCP spec treats it as shutdown. A capture call gives up after 15s, so a silent daemon cannot hang a Ctrl-C.
+- A `do` step runs in the daemon's fiber, so a step that runs out of budget stops in the page (`test/step-timeout.e2e.test.ts`).
+- The internal Promise facades are gone: `sessionCommand(info, (daemon) => daemon.Do(…))` replaces `sendCommand`, on `sessionClient`, `reaching` and `answered`.
+- A failure created inside the fiber after an await, such as target-not-found, has no scenario frame in its stack. Session's facade would have to capture the caller's stack to bring it back.
+- Two of Effect's promise-resume frames are anonymous in the bundle and still print.
+- At the merge: a `.ts` scenario in a package without `{"type":"module"}` loads now (tsx loads it as CommonJS), and a failure no longer prints Node's or tsx's loader frames.
+
+## Gates at 636f84c
+
+Alternated runs against the pre-Effect build, at the machine's resting load of about 4.6:
+
+| Gate | Old | New |
+|---|---|---|
+| Render, short take with motion blur (5 runs, median wall) | 4.39s | 4.47s |
+| Render, long take with blur / without (3 runs each) | 9.85s / 4.29s | 9.99s / 4.23s |
+| Frames, four saved takes (framemd5, audio included) | | identical |
+| Capture cadence, p95 gap of a 4K scroll take (4 runs) | 19, 21, 19, 19ms | 19, 20, 20, 19ms |
+| Pacing, recording mode (`test/pacing.ts ab`, 7 runs) | | every step within a few ms |
+| `--version` (15 runs) | 188ms | 57ms |
+| `do type` / `do click` (F, 30 runs, against 5fee999) | 509 / 828ms | 515 / 847ms |
+| Library import (`dist/index.js`) | 149ms | 255ms |
+
+The library's extra 100ms is Effect itself (about 85ms) and its RPC client (about 30ms); Playwright costs both builds 147ms. It is paid once per process.
