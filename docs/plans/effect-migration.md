@@ -140,3 +140,10 @@ From C (merged after 8a3ea81):
 - `ensureChromium` downloads with a blocking `spawnSync`, because it has synchronous callers.
 - `StoppedBy` names the signal in "Stopped by SIGINT…"; provide it from `runMain`.
 - Re-measure capture cadence (p95 frame gap ≤ ~18ms) on a quiet machine. Under load 12–20 the old and new builds both measured 34–50ms.
+
+From B (merged after a379d12):
+- Measured on the merged bundled CLI (load 5–9): `do wait 1` median 221ms against 227ms for the old build, `--version` 50ms against 178ms. The RPC client's cost does not show once bundled.
+- The daemon rewrites `startedAt` on every publish, as it always has.
+- Cookie save and restore failures go to the daemon's stderr, which nobody reads. Surface them in `session status` or the next reply.
+- `docs/effect.md` does not cover the protocol yet (`protocol.ts` for the group and client, `protocol-server.ts` for the server, kept apart so the CLI never loads an HTTP server).
+- Checked end to end at this merge: `screenplay run` (TypeScript, 7 steps) against the new daemon, `session export` with replay, `record` in a session tab (3840×2160 frames) and the Skia render, and `session stop` removing session.json.
