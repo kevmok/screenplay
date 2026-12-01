@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { chromium, type Page, type Request } from "playwright";
-import { resolveExecutablePath, ensureChromium, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
+import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import type { ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { writeSession, daemonBuild } from "./session-store.js";
@@ -17,6 +17,7 @@ import { Session } from "./session.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
 import { ViewWriter } from "./view.js";
+import { FrameCapture } from "./capture.js";
 import {
   addressFor,
   coveredBy,
@@ -70,6 +71,7 @@ const context = await chromium.launchPersistentContext(userDataDir, {
     `--remote-debugging-port=${port}`,
     "--hide-scrollbars",
     "--disable-smooth-scrolling",
+    ...captureArgs(cfg.viewport.deviceScaleFactor, cfg.browser.args),
     ...(cfg.browser.args ?? []),
   ],
 }).catch((e: Error) => {
@@ -152,7 +154,14 @@ const publish = (extra: Record<string, unknown> = {}) =>
   writeSession(
     {
       pid: process.pid, port, controlPort, cdpUrl: `http://127.0.0.1:${port}`, userDataDir,
-      startedAt: new Date().toISOString(), scenario: setupFile, url: page.url(), build, ...extra,
+      startedAt: new Date().toISOString(), scenario: setupFile, url: page.url(), build,
+      browser: {
+        executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
+        deviceScaleFactor: cfg.viewport.deviceScaleFactor,
+        locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
+        storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
+      },
+      ...extra,
     },
     sessionPath,
   );
@@ -566,12 +575,60 @@ async function exportCommand(req: { file: string; name?: string; from?: string; 
   return { ok, lines };
 }
 
+/**
+ * Screencasts of record tabs, by id. `screenplay record` drives a tab of this browser over its
+ * own connection and asks for the capture here, where frames come over the pipe.
+ */
+const captures = new Map<string, FrameCapture>();
+let captureIds = 0;
+
+async function pageForTarget(targetId: string): Promise<Page | undefined> {
+  for (const p of context.pages()) {
+    const cdp = await context.newCDPSession(p).catch(() => null);
+    if (!cdp) continue;
+    const info = await cdp.send("Target.getTargetInfo").catch(() => null);
+    await cdp.detach().catch(() => {});
+    if (info?.targetInfo.targetId === targetId) return p;
+  }
+  return undefined;
+}
+
+async function captureCommand(req: { action: "start" | "written" | "stop"; id?: string; target?: string; dir?: string; cfg?: ScenarioConfig["capture"] }): Promise<Reply & Record<string, unknown>> {
+  if (req.action === "start") {
+    const tab = await pageForTarget(req.target ?? "");
+    if (!tab) return { ok: false, lines: [`No tab ${req.target} in the session browser.`] };
+    const cap = new FrameCapture(tab, req.dir!, req.cfg ?? cfg.capture);
+    await cap.start();
+    const id = String(++captureIds);
+    captures.set(id, cap);
+    // A take that dies without stopping still closes its tab, which ends the capture.
+    tab.once("close", () => { void cap.stop().catch(() => {}); captures.delete(id); });
+    return { ok: true, lines: [], id, origin: cap.originTime };
+  }
+  const cap = captures.get(req.id ?? "");
+  if (!cap) return { ok: false, lines: [`No capture ${req.id}.`] };
+  if (req.action === "written") return { ok: true, lines: [], frames: cap.written() };
+  captures.delete(req.id!);
+  const frames = await cap.stop();
+  return { ok: true, lines: [], frames, frameSize: cap.frameSize };
+}
+
 // One command at a time: they share a page.
 let queue: Promise<unknown> = Promise.resolve();
 const server = createServer((req, res) => {
   let raw = "";
   req.on("data", (c) => (raw += c));
   req.on("end", () => {
+    // Capture runs beside commands: a take records while `do` and `look` stay usable.
+    if (req.url === "/capture") {
+      captureCommand(raw ? JSON.parse(raw) : {})
+        .catch((e): Reply => ({ ok: false, lines: [(e as Error).message] }))
+        .then((reply) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(reply));
+        });
+      return;
+    }
     const run = async (): Promise<Reply> => {
       const body = raw ? JSON.parse(raw) : {};
       const budget = (body.timeout ?? 0) + (body.budget ?? 45000);

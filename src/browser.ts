@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { BrowserConfig, ViewportConfig } from "./types.js";
@@ -35,6 +35,25 @@ export function playwrightCli(): string {
   return joinPath(dirOf(require.resolve("playwright/package.json")), "cli.js");
 }
 
+/**
+ * Chromium flags for capture at full resolution and frame rate.
+ *
+ * Emulating a device scale factor changes what the page sees (devicePixelRatio), but the
+ * headless screencast still arrives at CSS-pixel size: a 2x recording was captured at 1x and
+ * upscaled when zoomed. Forcing the scale on the browser makes the frames real device pixels.
+ *
+ * Four times the pixels is too much for headless Chromium's software compositor, which drops a
+ * 1080p@2x scroll to about 40 fps. On macOS the GPU (Metal, through ANGLE) holds it at 60.
+ * Elsewhere there may be no GPU, so software stays; a Linux box with one can pass its own flags.
+ */
+export function captureArgs(deviceScaleFactor: number, extra: string[] = []): string[] {
+  const has = (flag: string) => extra.some((a) => a.startsWith(flag));
+  const out: string[] = [];
+  if (!has("--force-device-scale-factor")) out.push(`--force-device-scale-factor=${deviceScaleFactor}`);
+  if (process.platform === "darwin" && !has("--use-angle") && !has("--use-gl") && !has("--disable-gpu")) out.push("--use-angle=metal", "--enable-gpu");
+  return out;
+}
+
 /** Keeps target=_blank links and window.open in the recorded tab. */
 export const SAME_TAB_SCRIPT = `document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
@@ -51,6 +70,8 @@ export const NAME_HELPER_SCRIPT = `globalThis.__name ??= (fn) => fn;`;
 export interface LaunchedBrowser {
   browser?: Browser;
   context: BrowserContext;
+  /** The tab to use, when it is not simply the context's first page. */
+  page?: Page;
   close: () => Promise<void>;
 }
 
@@ -80,6 +101,7 @@ export async function launchBrowser(cfg: BrowserConfig, viewport: ViewportConfig
     "--disable-smooth-scrolling",
     "--font-render-hinting=none",
     "--autoplay-policy=no-user-gesture-required",
+    ...captureArgs(viewport.deviceScaleFactor, cfg.args),
     ...(cfg.args ?? []),
   ];
   const contextOptions = {
@@ -137,6 +159,42 @@ export async function connectToSession(port: number, cfg: BrowserConfig): Promis
   if (!context) throw new Error(`Session on port ${port} has no browser context.`);
   context.setDefaultTimeout(cfg.timeout);
   return { browser, context, close: async () => { await browser.close().catch(() => {}); } };
+}
+
+/**
+ * A new tab in the session's browser, sized for this scenario: same login, same warm cache as
+ * the rehearsal, no browser to start. Closing it closes only the tab.
+ */
+export async function openSessionTab(cdpUrl: string, cfg: BrowserConfig, viewport: ViewportConfig): Promise<LaunchedBrowser & { page: Page }> {
+  const browser = await chromium.connectOverCDP(cdpUrl);
+  const context = browser.contexts()[0];
+  if (!context) throw new Error(`The session browser at ${cdpUrl} has no context.`);
+  const page = await context.newPage();
+  try {
+    // The tab starts at the session's size; viewport and device scale are per tab, so set this one's.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor, mobile: false,
+      screenWidth: viewport.width, screenHeight: viewport.height,
+    });
+    page.setDefaultTimeout(cfg.timeout);
+    page.setDefaultNavigationTimeout(cfg.timeout);
+    await page.addInitScript(NAME_HELPER_SCRIPT);
+    if (cfg.sameTabLinks) await page.addInitScript(SAME_TAB_SCRIPT);
+    await page.bringToFront().catch(() => {});
+  } catch (e) {
+    await page.close().catch(() => {});
+    await browser.close().catch(() => {});
+    throw e;
+  }
+  return {
+    browser, context, page,
+    close: async () => {
+      await page.close().catch(() => {});
+      // Disconnects; the session daemon owns the browser.
+      await browser.close().catch(() => {});
+    },
+  };
 }
 
 export function chromiumInfo(cfg: BrowserConfig): { path: string; version?: string } {

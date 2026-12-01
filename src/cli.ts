@@ -79,12 +79,13 @@ sharedOpts(
     .argument("<scenario>", "scenario .ts/.js file")
     .option("-o, --out <dir>", "output directory")
     .option("--no-render", "only capture raw frames + manifest; render later with `screenplay render`")
-    .option("--no-contact-sheet", "skip the keyframe sheet"),
+    .option("--no-contact-sheet", "skip the keyframe sheet")
+    .option("--no-session", "launch a fresh browser instead of a tab of the running session"),
 ).action(async (file: string, o) => {
   const scenario = await loadScenario(file);
   const overrides = parseOverrides(o);
   const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-  const rec = await recordScenario(scenario, { outDir, config: overrides, log });
+  const rec = await recordScenario(scenario, { outDir, config: overrides, log, session: o.session });
   if (o.render) {
     // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
     const res = await renderRecording({ recordingDir: rec.outDir, contactSheet: o.contactSheet, log, onProgress: progress });
@@ -284,7 +285,7 @@ program
     }
 
     const session = readSession();
-    const useSession = !o.noSession && session && (await sessionAlive(session));
+    const useSession = o.session !== false && session && (await sessionAlive(session));
     // A live session already knows its origin, so a path needs no --base.
     if (!base && useSession && session?.url) {
       try {
@@ -401,7 +402,8 @@ sharedOpts(
     .option("--scale <n>", "screenshot scale factor, e.g. 0.5")
     .option("--columns <n>", "contact sheet columns")
     .option("--fast", "skip pacing: instant typing, no waits. Quicker, but not the run the recording will be")
-    .option("--no-contact-sheet", "keep individual screenshots only"),
+    .option("--no-contact-sheet", "keep individual screenshots only")
+    .option("--no-session", "launch a fresh browser instead of a tab of the running session"),
 ).action(async (file: string, o) => {
   const scenario = await loadScenario(file);
   const overrides = parseOverrides(o);
@@ -410,7 +412,7 @@ sharedOpts(
   if (o.columns) overrides.dryRun.columns = Number(o.columns);
   if (o.contactSheet === false) overrides.dryRun.contactSheet = false;
   const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-  const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast });
+  const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast, session: o.session });
   console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
   if (res.error) process.exitCode = 1;
 });
