@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
+- A take of only `caption`, `spotlight`, `zoom` and `wait` steps after `mark start` exports, starting on the page they were drawn over. It used to say "Nothing to export: no recorded steps" although `screenplay journal` listed them as `record`.
 
 ## 0.3.0
 
