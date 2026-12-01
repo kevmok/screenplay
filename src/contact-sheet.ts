@@ -31,11 +31,6 @@ export const contactSheet = Effect.fn("contact-sheet.contactSheet")(function* (i
   });
 });
 
-/** {@link contactSheet} as a Promise. It rejects with the `RenderError`. */
-export function makeContactSheet(items: SheetItem[], outPath: string, opts: SheetOptions): Promise<void> {
-  return Effect.runPromise(contactSheet(items, outPath, opts));
-}
-
 function sheetNative(m: typeof import("@napi-rs/canvas"), items: SheetItem[], outPath: string, opts: SheetOptions) {
   const gap = 12, labelH = 28;
   const cols = Math.max(1, Math.min(opts.columns, items.length));

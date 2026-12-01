@@ -2,16 +2,16 @@
  * `screenplay explore`: visit pages once, inventory every interactive element, and write an
  * index that scenarios can point at by handle. One browser launch instead of one per probe.
  */
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type Page } from "playwright";
 import { Effect, type Scope } from "effect";
 import { collectInventory, type InventoryBundle, type InventoryPage } from "../inventory.js";
-import { indexFromPages, normalizeIndex, type AvrIndex } from "../resolver.js";
+import { indexFromPages, readIndex, type AvrIndex } from "../resolver.js";
 import { acquireBrowser, acquireSessionBrowser, tryBrowser, type OpenBrowser } from "../browser.js";
-import { readSession, sessionAlive } from "./session-store.js";
+import { currentSession, isSessionAlive } from "./session-store.js";
 import { resolveConfig } from "../config.js";
-import { makeContactSheet } from "../contact-sheet.js";
+import { contactSheet } from "../contact-sheet.js";
 import { BrowserError, ConfigError, RenderError, StepError, messageOf } from "../errors.js";
 import type { ScenarioConfig, UserScenarioConfig } from "../types.js";
 
@@ -69,8 +69,8 @@ const walk = Effect.fnUntraced(function* (
 ): Effect.fn.Return<{ pages: InventoryPage[]; rawShots: { file: string; label: string }[] }, BrowserError | ConfigError | StepError, Scope.Scope> {
   // Attach to a live `screenplay session` when there is one: the login already happened, so the
   // walk costs nothing per page.
-  const session = readSession();
-  const useSession = !opts.noSession && session !== null && (yield* Effect.promise(() => sessionAlive(session)));
+  const session = yield* currentSession();
+  const useSession = !opts.noSession && session !== null && (yield* isSessionAlive(session));
   let open: OpenBrowser;
   if (useSession) {
     log(`Attaching to session ${session!.cdpUrl} (already logged in)`);
@@ -158,7 +158,7 @@ export const explore = Effect.fn("Explore.explore")(function* (
   // did not visit this run so their handles stay resolvable.
   const indexPath = resolve(config.explore.index);
   mkdirSync(dirname(indexPath), { recursive: true });
-  const merged = mergeIndex(indexPath, index, log);
+  const merged = yield* mergeIndex(indexPath, index, log);
   writeFileSync(indexPath, JSON.stringify(merged, null, 2));
   writeFileSync(join(outDir, "inventory.json"), JSON.stringify(bundle, null, 2));
   log(`Index -> ${indexPath}`);
@@ -167,15 +167,11 @@ export const explore = Effect.fn("Explore.explore")(function* (
   if (rawShots.length) {
     const file = join(outDir, "pages.jpg");
     sheetPath = file;
-    yield* Effect.tryPromise({
-      try: () =>
-        makeContactSheet(rawShots, file, {
-          columns: 2,
-          cellWidth: Math.round(config.viewport.width * 0.42),
-          aspect: config.viewport.width / config.viewport.height,
-        }),
-      catch: (cause) => new RenderError({ message: messageOf(cause), cause }),
-    });
+    yield* contactSheet(rawShots, file, {
+      columns: 2,
+      cellWidth: Math.round(config.viewport.width * 0.42),
+      aspect: config.viewport.width / config.viewport.height,
+    }).pipe(Effect.mapError((cause) => new RenderError({ message: cause.message, cause })));
     log(`Page sheet -> ${sheetPath}`);
   }
 
@@ -242,21 +238,23 @@ const waitForStableInventory = Effect.fnUntraced(function* (
 });
 
 /** Keep handles resolvable for pages that were inventoried in an earlier run. */
-function mergeIndex(indexPath: string, fresh: AvrIndex, log: (msg: string) => void): AvrIndex {
-  if (!existsSync(indexPath)) return fresh;
-  let prev: AvrIndex;
-  try {
-    prev = normalizeIndex(JSON.parse(readFileSync(indexPath, "utf8")) as AvrIndex);
-  } catch (e) {
-    // A corrupt index is not fatal: the fresh one replaces it.
-    log(`  (the index at ${indexPath} could not be read, so this run's replaces it: ${messageOf(e)})`);
-    return fresh;
-  }
-  const freshUrls = new Set(fresh.pages.map((p) => p.url));
-  const kept = prev.pages.filter((p) => !freshUrls.has(p.url));
-  if (!kept.length) return fresh;
-  return { version: 1, createdAt: new Date().toISOString(), pages: [...kept, ...fresh.pages] };
-}
+const mergeIndex = (indexPath: string, fresh: AvrIndex, log: (msg: string) => void): Effect.Effect<AvrIndex> =>
+  readIndex(indexPath).pipe(
+    Effect.map((prev) => {
+      if (!prev) return fresh;
+      const freshUrls = new Set(fresh.pages.map((p) => p.url));
+      const kept = prev.pages.filter((p) => !freshUrls.has(p.url));
+      if (!kept.length) return fresh;
+      return { version: 1 as const, createdAt: new Date().toISOString(), pages: [...kept, ...fresh.pages] };
+    }),
+    // A corrupt index is not fatal: the fresh one replaces it, and the log says so.
+    Effect.catchTag("InventoryError", (e) =>
+      Effect.sync(() => {
+        log(`  (the index at ${indexPath} could not be read, so this run's replaces it: ${e.message})`);
+        return fresh;
+      }),
+    ),
+  );
 
 function renderHtml(bundle: InventoryBundle, index: AvrIndex, outDir: string, shots: { file: string; label: string }[]): string {
   const sections = bundle.pages
