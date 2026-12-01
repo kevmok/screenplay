@@ -189,6 +189,7 @@ export function outToSource(ranges: KeptRange[], tOut: number): number {
  * one outside every recorded stretch never plays (null).
  */
 export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
+  if (!ranges.length || tSrc < ranges[0].srcStart) return null;
   for (const r of ranges) {
     if (tSrc < r.srcStart) return r.outStart;
     if (tSrc <= r.srcEnd) return r.outStart + (tSrc - r.srcStart) / r.rate;

@@ -12,6 +12,8 @@ export const compositorHtml = `<!doctype html>
   canvas{display:block;position:absolute;left:0;top:0}
 </style></head><body><canvas id="c"></canvas><script>
 (() => {
+  // Run from source, tsx wraps named functions in __name(); the page needs it defined.
+  globalThis.__name ??= (f) => f;
   const drawComposite = ${drawComposite.toString()};
   const canvas = document.getElementById('c');
   let env = null, imgFile = null;

@@ -20,13 +20,13 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function session(fast: boolean): Promise<{ s: Session; page: Page }> {
+async function session(fast: boolean, rehearsal = fast): Promise<{ s: Session; page: Page }> {
   const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 } });
   const page = await browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
   // tsx wraps named functions in a __name() helper, which the page does not have. The built package is plain tsc output.
   await page.addInitScript("globalThis.__name = (f) => f");
   const t0 = Date.now();
-  const s = new Session(page, cfg, () => Date.now() - t0, { dry: true, fast });
+  const s = new Session(page, cfg, () => Date.now() - t0, { dry: true, fast, rehearsal });
   await page.goto(app);
   return { s, page };
 }
@@ -70,6 +70,35 @@ test("a recording keeps going and warns instead", async (t) => {
   const { s, page } = await session(false);
   await s.type({ role: "heading", name: "Create a project" }, "x", { wpm: 2000 });
   assert.match(s.drainNotes().join("\n"), /is not a text field/);
+  await page.close();
+});
+
+test("a fast dry run keeps going like a recording", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true, false);
+  await s.type({ role: "heading", name: "Create a project" }, "x");
+  assert.match(s.drainNotes().join("\n"), /is not a text field/);
+  await page.close();
+});
+
+test("a spotlight follows its element when the page scrolls", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true);
+  await s.spotlight({ text: "Project 12" });
+  const before = last(s.events, "spotlight")!.rect!;
+  await s.scroll({ dy: 300 });
+  const after = last(s.events, "spotlight")!.rect!;
+  assert.ok(Math.abs(before.y - after.y - 300) < 2, `moved from ${before.y} to ${after.y}`);
+  await page.close();
+});
+
+test("a spotlight on a button covers the whole button", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true);
+  await s.spotlight({ role: "button", name: "Create project" });
+  const box = await page.getByRole("button", { name: "Create project" }).boundingBox();
+  const r = last(s.events, "spotlight")!.rect!;
+  assert.ok(Math.abs(r.width - box!.width) < 1 && Math.abs(r.height - box!.height) < 1);
   await page.close();
 });
 

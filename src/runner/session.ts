@@ -111,6 +111,11 @@ export interface SessionMode {
    * the reverse). Used by the live session, where an agent is waiting on each step.
    */
   fast?: boolean;
+  /**
+   * An agent is rehearsing live: a step that would only warn in a recording (typing into
+   * something that is not a text field) fails, so it never reaches the exported scenario.
+   */
+  rehearsal?: boolean;
 }
 
 /**
@@ -183,6 +188,7 @@ export class Session {
   }
 
   private async step(name: string, detail?: string) {
+    if (name !== "spotlight" && name !== "spotlightOff" && name !== "caption" && name !== "sound" && name !== "mark") await this.followSpotlight();
     this.log({ type: "step", t: this.now(), name, detail });
     await this.hooks.onStep?.(name, detail);
   }
@@ -669,11 +675,16 @@ export class Session {
   async type(target: Target | null, text: string, opts: TypeOptions = {}) {
     if (target && opts.click !== false) {
       await this.click(target, { settle: 80 });
-      const focused = await this.page.evaluate(focusedEditable).catch(() => null);
+      let focused = await this.page.evaluate(focusedEditable).catch(() => null);
+      // Focus can land a moment later, in a palette or editor the click opened.
+      if (focused && !focused.editable) {
+        await sleep(150);
+        focused = await this.page.evaluate(focusedEditable).catch(() => null);
+      }
       if (focused && !focused.editable) {
         const msg = `${describe(target)} is not a text field: after clicking it, ${focused.what} has focus, so the typing goes nowhere. Pick the input itself, or type with no target if the app reads keys directly.`;
         // A rehearsal stops here so the step never reaches the scenario; an existing scenario keeps running.
-        if (this.mode.fast) throw new Error(msg);
+        if (this.mode.rehearsal) throw new Error(msg);
         this.note(msg);
       }
     }
@@ -819,15 +830,44 @@ export class Session {
     if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
       rect = (await (await this.toLocator(target)).evaluate(inkRect).catch(() => null)) ?? rect;
     }
-    this.log({ type: "spotlight", t: this.now(), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
+    this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    this.spotTarget = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target) ? await this.toLocator(target) : null;
+    this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
     if (!this.mode.fast) await sleep(opts.wait ?? 300);
     await this.step("spotlight", describe(target));
   }
 
   /** Stop dimming. */
   async spotlightOff() {
+    this.spotRect = null;
+    this.spotTarget = null;
     this.log({ type: "spotlight", t: this.now(), rect: null });
     await this.step("spotlightOff");
+  }
+
+  private spotRect: Rect | null = null;
+  private spotTarget: Locator | null = null;
+
+  /**
+   * After a step, keep the spotlight on its element: a scroll or a layout change moves it, and a
+   * hole left where it used to be would highlight whatever took its place.
+   */
+  private async followSpotlight() {
+    if (!this.spotRect || !this.spotTarget) return;
+    // Short: a gone element should end the spotlight now, not after the browser timeout.
+    const now = await this.spotTarget.evaluate(inkRect, undefined, { timeout: 500 }).catch(() => undefined);
+    if (now === undefined) {
+      this.spotRect = null;
+      this.spotTarget = null;
+      this.log({ type: "spotlight", t: this.now(), rect: null });
+      this.note("the spotlit element went away, so the spotlight ended with it");
+      return;
+    }
+    if (!now) return;
+    const r = this.spotRect;
+    if (Math.abs(now.x - r.x) + Math.abs(now.y - r.y) + Math.abs(now.width - r.width) + Math.abs(now.height - r.height) < 2) return;
+    this.spotRect = now;
+    this.log({ type: "spotlight", t: this.now(), rect: now });
   }
 
   /**
@@ -904,7 +944,16 @@ function resolveCoord(v: number | string, size: number): number {
 /** Runs inside the page. Whether keys typed now land in something editable, and what has focus if not. */
 const focusedEditable = () => {
   let el: Element | null = document.activeElement;
-  while (el && (el as HTMLIFrameElement).contentDocument?.activeElement) el = (el as HTMLIFrameElement).contentDocument!.activeElement;
+  for (;;) {
+    if (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    else if (el?.tagName === "IFRAME") {
+      // A cross-origin frame (a payment field) cannot be read, so it is not known to be wrong.
+      const inner = (el as HTMLIFrameElement).contentDocument;
+      if (!inner) return { editable: true, what: "iframe" };
+      if (!inner.activeElement || inner.activeElement === inner.body) break;
+      el = inner.activeElement;
+    } else break;
+  }
   if (!el || el === document.body || el === document.documentElement) return { editable: false, what: "nothing" };
   const tag = el.tagName.toLowerCase();
   const type = (el as HTMLInputElement).type;
@@ -933,6 +982,12 @@ export function fitScale(rect: { width: number; height: number }, vp: { width: n
  */
 const inkRect = (el: Element) => {
   const box = el.getBoundingClientRect();
+  // A control or a filled box (button, badge, card) is seen as its whole box, padding included.
+  const cs = getComputedStyle(el);
+  const filled = cs.backgroundImage !== "none" || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor);
+  const control = /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|IMG|VIDEO|CANVAS)$/.test(el.tagName) ||
+    /^(button|link|tab|menuitem|switch|checkbox|radio|option|textbox|searchbox|combobox|slider)$/.test(el.getAttribute("role") ?? "");
+  if (filled || control) return { x: box.x, y: box.y, width: box.width, height: box.height };
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const add = (r: DOMRect) => {
     if (r.width < 1 || r.height < 1) return;
