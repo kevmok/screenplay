@@ -1,10 +1,11 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apiInterface, buildApi, requestFor, VERBS } from "../src/code-mode/api.js";
+import { DO_VERBS } from "../src/protocol.js";
 
 /**
  * For every verb, calls the interface allows and calls it does not. The same calls go through
@@ -42,10 +43,8 @@ test("the s interface lists exactly the methods s has", () => {
 });
 
 test("each step is a verb the daemon knows", () => {
-  // The verbs `screenplay do` passes through, as the daemon's buildStep switches on them.
-  const daemon = readFileSync("src/runner/session-daemon.ts", "utf8");
-  const build = daemon.slice(daemon.indexOf("async function buildStep"), daemon.indexOf("async function doCommand"));
-  const known = new Set([...build.matchAll(/case "([\w-]+)":/g)].map((m) => m[1]));
+  // The verbs `screenplay do` passes through. The daemon's buildStep has a case for each, or it does not compile.
+  const known = new Set<string>(DO_VERBS);
   for (const verb of VERBS) {
     const sample = CALLS[verb.name].good[0];
     const args = sample ? (Function(`return [${sample}]`)() as unknown[]) : [];

@@ -36,6 +36,11 @@ export type Reply = typeof Reply.Type;
 /** Milliseconds the command may take, on top of its own wait. */
 const budget = Schema.optional(Schema.Number);
 
+/** The verbs `screenplay do` takes, in the order its "Unknown verb" message lists them. */
+export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "mark"] as const;
+export type DoVerb = (typeof DO_VERBS)[number];
+export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly string[]).includes(verb);
+
 /** `screenplay do <verb> [args...]`. */
 export const DoRequest = Schema.Struct({
   verb: Schema.String,
