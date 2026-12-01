@@ -88,11 +88,14 @@ sharedOpts(
   if (o.render) {
     // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
     const res = await renderRecording({ recordingDir: rec.outDir, contactSheet: o.contactSheet, log, onProgress: progress });
-    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
+    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
   } else {
-    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, frames: rec.manifest.frames.length }, null, 2));
+    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
   }
 });
+
+/** Warnings go in the JSON result only when there are some. */
+const warn = (w: string[]) => (w.length ? { warnings: w } : {});
 
 const sessionCmd = program
   .command("session")
@@ -408,7 +411,7 @@ sharedOpts(
   if (o.contactSheet === false) overrides.dryRun.contactSheet = false;
   const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
   const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast });
-  console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error }, null, 2));
+  console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
   if (res.error) process.exitCode = 1;
 });
 

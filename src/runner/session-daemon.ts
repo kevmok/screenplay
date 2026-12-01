@@ -327,6 +327,9 @@ async function doCommand(req: DoRequest, signal: AbortSignal): Promise<Reply> {
   } catch (e) {
     failure = (e as Error).message;
   }
+  for (const n of live.drainNotes()) notes.push(`warning: ${n}`);
+  const zoomed = step.verb === "zoom" && !failure ? [...live.events].reverse().find((e) => e.type === "zoom") : undefined;
+  if (zoomed?.type === "zoom") notes.push(`camera: x${zoomed.target.scale.toFixed(2)} centred on ${Math.round(zoomed.target.cx)},${Math.round(zoomed.target.cy)}`);
   signal.throwIfAborted();
   const camera = isCameraStep(step);
   let settled = camera ? true : await settle();
