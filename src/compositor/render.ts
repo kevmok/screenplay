@@ -152,7 +152,8 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
     if (cut) followOffset = { x: 0, y: 0 };
     cuts.push(cut);
     const visW = W / s, visH = H / s;
-    if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || fill) {
+    // Filling, the crop pans after the cursor, except while a manual zoom frames its target.
+    if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || (fill && !cam.framed)) {
       const cx = target.x + followOffset.x, cy = target.y + followOffset.y;
       const inX = visW * 0.35, inY = visH * 0.35;
       let tx = followOffset.x, ty = followOffset.y;
@@ -160,6 +161,14 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
       if (cur.x < cx - inX) tx -= cx - inX - cur.x;
       if (cur.y > cy + inY) ty += cur.y - (cy + inY);
       if (cur.y < cy - inY) ty -= cy - inY - cur.y;
+      if (cam.framed) {
+        // What the zoom fitted, inside its margin, stays in view: the pan stops where its edge
+        // would leave the frame, and where it is wider than the frame the camera stays centred on it.
+        const fit = cam.scale * (1 + 2 * cfg.zoom.margin);
+        const slackX = Math.max(0, (visW - content.w / fit) / 2), slackY = Math.max(0, (visH - content.h / fit) / 2);
+        tx = clamp(tx, -slackX, slackX);
+        ty = clamp(ty, -slackY, slackY);
+      }
       followOffset = { x: lerp(followOffset.x, tx, k), y: lerp(followOffset.y, ty, k) };
     } else {
       followOffset = { x: lerp(followOffset.x, 0, k), y: lerp(followOffset.y, 0, k) };

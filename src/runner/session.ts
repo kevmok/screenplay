@@ -94,7 +94,7 @@ export interface ZoomOptions {
   easing?: Easing;
   /** Margin fraction around the fitted target. */
   margin?: number;
-  /** Keep the cursor in frame by panning while zoomed. */
+  /** Pan after the cursor while zoomed, as far as keeps the target in frame. Default false. */
   follow?: boolean;
   /** Wait for the zoom animation to complete before continuing. Default true. */
   wait?: boolean;
@@ -974,7 +974,8 @@ export class Session {
       const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
       const duration = opts.duration ?? z.duration;
       this.manualZoomActive = true;
-      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? z.followCursor, source: "manual" });
+      // A zoom frames its target; panning after the cursor would only move the target off its framing.
+      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? false, source: "manual" });
       if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
       yield* this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
     },

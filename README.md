@@ -239,7 +239,7 @@ export default defineScenario(
 
     await s.startRecording();
     await s.click({ role: "button", name: "Promote dark-mode" });
-    await s.zoom({ role: "dialog", name: "Promote dark-mode to production?" }, { follow: false });
+    await s.zoom({ role: "dialog", name: "Promote dark-mode to production?" });
     await s.click({ role: "button", name: "Promote to production" });
     await s.zoomOut();
     await s.lapse(8, () => s.waitFor({ text: "Deployed in", exact: false }, { timeout: 60000 }));
@@ -279,7 +279,7 @@ On top of that:
 - **Captions.** `s.caption("Deploys in seconds")` puts a line of text over the video, for as long as it takes to read.
 - **Title cards.** `cards: { intro: { title, subtitle }, outro: { title } }` fades in and out of the recording.
 - **Sound.** `audio: { music: "bed.mp3" }` lays a looped, faded music bed under the video. `s.sound("chime.wav")` plays a cue at a step.
-- **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor.
+- **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor. During a zoom it holds on the zoom's target instead.
 
 A recording keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
 
