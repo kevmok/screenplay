@@ -1,0 +1,127 @@
+# Code-mode API
+
+What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, or a file (or stdin) given to `npx screenplay run`. This is the interface screenplay 0.3.0 prints from `apiInterface()` in `src/code-mode/api.ts`, the same text the `screenplay_run` tool description shows.
+
+Read it when a script needs a method or option the skill does not show. Two things trip scripts up:
+
+- This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.lapse` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
+- `s.waitFor` takes text, not a role target. `{ gone: true }` waits for the text to disappear.
+
+```ts
+/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". */
+type Target = string | number | PageElement;
+/** One numbered element of the page, as s.look(), s.find() and s.findAll() return it. State fields are there when the page says. */
+interface PageElement {
+  /** The number on the view. It changes from view to view; pass the element itself to a step instead. */
+  number: number;
+  role: string;
+  /** The accessible name. */
+  name: string;
+  /** Where it sits, as the view groups it: `nav "Project"`, "main", `dialog "Create"`, "page". */
+  region: string;
+  /** In viewport pixels. */
+  box: { x: number; y: number; width: number; height: number };
+  disabled: boolean;
+  /** A field's value or a select's choice, cut to 30 characters. */
+  value?: string;
+  checked?: boolean | "mixed";
+  expanded?: boolean;
+  selected?: boolean;
+  pressed?: boolean;
+  /** aria-current: the page or tab you are on. */
+  current?: boolean;
+  /** Where a link goes. */
+  href?: string;
+  /** What sits on top of it and would take a click. */
+  covered?: string;
+  /** Scrolled out of view; scrollTo(element) brings it back. */
+  offscreen?: "above" | "below" | "left" | "right";
+}
+/** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */
+interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }
+/** role and nth pick among plain-word matches. */
+type Which = { role?: string; nth?: number };
+/** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */
+type Within = { region?: string | RegExp; within?: PageElement };
+/** Each step resolves to what it reported. look, find and findAll only read the page. */
+interface S {
+  /** Open a URL, or a path on the current site. */
+  goto(url: string): Promise<string>;
+  /** Click an element. */
+  click(target: Target, opts?: Which): Promise<string>;
+  /** Type text into an element, or into the focused one when target is null. */
+  type(target: Target | null, text: string, opts?: Which): Promise<string>;
+  /** Press a key or chord: "Enter", "Control+K". */
+  press(key: string): Promise<string>;
+  /** Move the cursor onto an element. */
+  hover(target: Target, opts?: Which): Promise<string>;
+  /** Scroll the page by this many pixels (negative scrolls up). */
+  scroll(dy: number): Promise<string>;
+  /** Scroll an element into view. */
+  scrollTo(target: Target, opts?: Which): Promise<string>;
+  /** Wait until text (or a target) shows, or is gone. Default timeout 30000ms. */
+  waitFor(target: string, opts?: { gone?: boolean; timeout?: number }): Promise<string>;
+  /** Wait until the URL matches this regular expression. Default timeout 30000ms. */
+  waitUrl(pattern: string, opts?: { timeout?: number }): Promise<string>;
+  /** Hold for this many milliseconds. It plays in the video. */
+  wait(ms: number): Promise<string>;
+  /** Zoom the camera onto an element. Camera only. */
+  zoom(target: Target, opts?: Which): Promise<string>;
+  /** Zoom the camera back out. */
+  zoomOut(): Promise<string>;
+  /** Dim everything but an element, until spotlightOff(). */
+  spotlight(target: Target, opts?: Which): Promise<string>;
+  /** End the spotlight. */
+  spotlightOff(): Promise<string>;
+  /** Put text over the video. No text clears it. */
+  caption(text?: string): Promise<string>;
+  /** Play a sound file at this point. */
+  sound(file: string): Promise<string>;
+  /** "start": the recording begins here. "setup": unrecorded preparation begins. Any other name is a beat. */
+  mark(name: string): Promise<string>;
+  /** The page: its numbered elements as data, and the view as text. Prints as the text. Not journaled. */
+  look(opts?: { filter?: string; role?: string; all?: boolean }): Promise<Look>;
+  /** The first element with this role whose name matches, or null. name: a string found anywhere in it, any case, or a RegExp. Reads the page now; not journaled. */
+  find(role: string, name: string | RegExp, opts?: Within): Promise<PageElement | null>;
+  /** Every element with this role, and this name if given, in the order of their numbers, off screen too. Reads the page now; not journaled. */
+  findAll(role: string, name?: string | RegExp, opts?: Within): Promise<PageElement[]>;
+}
+/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. */
+interface JournalEntry { id: number; code: string; lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark" }
+/** The file written, its setup and recorded step counts, whether the replay proved it, and what the export said. */
+interface Exported { file: string; setup: number; steps: number; verified: boolean; notes: string[] }
+/** The journal and its export. These calls are not steps and are not journaled. */
+interface Journal {
+  /** Every step taken, oldest first, and where each lands in the export. */
+  entries(): Promise<JournalEntry[]>;
+  /** Leave these steps out of the export. Resolves to the journal after. */
+  drop(ids: number | number[]): Promise<JournalEntry[]>;
+  /** Export these steps though they look like a detour. Before the marks, keep means setup. */
+  keep(ids: number | number[]): Promise<JournalEntry[]>;
+  /** Replay these before the recording starts, unrecorded (a login, test data). */
+  setup(ids: number | number[]): Promise<JournalEntry[]>;
+  /** Empty the journal. */
+  clear(): Promise<JournalEntry[]>;
+  /** Replay the kept steps in a fresh tab to prove them (a failed replay throws), then write the scenario. In an existing file only the steps block is replaced, unless force. from: a scenario whose config and login to inherit. */
+  export(file?: string, opts?: { name?: string; verify?: boolean; from?: string; force?: boolean }): Promise<Exported>;
+}
+declare const s: S;
+declare const journal: Journal;
+/** Plain data kept for the next run, until screenplay_stop. `screenplay run` starts each run with {}. */
+declare let state: Record<string, any>;
+declare function sleep(ms: number): Promise<void>;
+```
+
+`console` works in a script, and what it prints comes back in the reply. `console.log(await s.look())` prints the same numbered view `screenplay look` prints.
+
+`JournalEntry.lands`:
+
+| Value | In the export |
+|---|---|
+| `explore` | Left out: looking around before the first mark. The export opens the page `start` was marked on |
+| `setup` | Replayed before the recording starts, unrecorded |
+| `record` | A recorded step |
+| `detour` | Left out: it brought the page back to an earlier state. `journal.keep(id)` puts it back |
+| `drop` | Left out by `journal.drop` |
+| `failed` | Left out: the step failed |
+| `mark` | The `start` or `setup` mark, or a named beat |
