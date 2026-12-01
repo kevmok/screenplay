@@ -81,6 +81,19 @@ screenplay reads each element's purpose from the page's markup. It never clicks 
 
 You can also name targets in plain words (`click "create project"`), as `role:name` (`button:Create`), with `text=…` or `css=…`, or as a point (`640,360`).
 
+### Several steps at once
+
+Once the next few targets are known, an agent sends them as one script: `npx screenplay run script.ts`, or `screenplay_run` over MCP. Each `s` call is the same journaled step as `do`, so one call replaces a model turn per step. `s.find`, `s.findAll` and `s.look` return the page's elements as data, so a script can pick its own targets:
+
+```ts
+for (const row of await s.findAll("row", /failed/i)) {
+  await s.click(await s.find("button", "Retry", { within: row }));
+  await s.waitFor(`${row.name.split(" ").slice(0, 2).join(" ")} passed`);
+}
+```
+
+A found element is journaled by role and name, never by number, so the export reads like any other.
+
 ### Mark, export, record
 
 ```bash

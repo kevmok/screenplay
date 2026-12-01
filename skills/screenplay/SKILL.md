@@ -52,6 +52,7 @@ To update later, run `npm i -D screenplay-video@latest`, then `npx screenplay se
 |---|---|---|
 | Start, optionally with login | `screenplay_start {scenario, url, headed, viewport}` | first command with `--scenario login.ts` |
 | Act | `screenplay_do {verb, target, text}` | `npx screenplay do <verb> <target> [text]` |
+| Several steps at once | `screenplay_run {code}` | `npx screenplay run script.ts`, or the script on stdin |
 | Look at the page | `screenplay_look {filter, role, all}` | `npx screenplay look` |
 | Mark | `screenplay_mark {name: "start"}` | `npx screenplay mark start` |
 | Journal | `screenplay_journal {action, ids}` | `npx screenplay journal [drop\|keep\|setup] 3-5` |
@@ -60,7 +61,7 @@ To update later, run `npm i -D screenplay-video@latest`, then `npx screenplay se
 | Dry run (optional) | `screenplay_dry_run {file}` | `npx screenplay dry-run demo.ts` |
 | Stop the browser | `screenplay_stop` | `npx screenplay session stop` |
 
-Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`, `spotlight`, `spotlight-off`, `caption`, `sound`.
+Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`, `spotlight`, `spotlight-off`, `caption`, `sound`, `mark`.
 
 ## Plan the video before opening the browser
 
@@ -101,6 +102,30 @@ Targets can also be plain words (`"new project"`), `role:name` (`button:Create`)
 
 Every line in the view is read from markup. screenplay never clicks anything to find out what it does. That is deliberate: a Delete or Create button tried in the background would really run.
 
+## Several steps at once
+
+Once you know the next few targets, from a view you have read or plain words you are sure of, send them as one script instead of one `do` each. The script is the body of an async function, in TypeScript or JavaScript. Each `await s.<verb>(…)` is the same journaled step as `do` (`s.scrollTo`, `s.waitFor`, `s.zoomOut` and so on in camelCase):
+
+```ts
+await s.type("project name", "acme-prod");
+await s.click("create project");
+await s.waitFor("Created", { timeout: 60000 });
+await s.zoom("acme-prod");
+```
+
+The reply has one line per step with what changed, then the page. A failed step stops the script, names its line, and keeps the steps before it in the journal. One call replaces a model turn per step, which is where most of a rehearsal's time goes.
+
+When the target depends on what the page shows, such as the row whose status is Failed or each tab in turn, let the script pick it. `s.look()`, `s.find(role, name)` and `s.findAll(role, name?)` return the page's numbered elements as data: role, name, region, box, and state such as `disabled`, `checked` or `value`. Pass a found element to any step. It is journaled by role and name, never by its number:
+
+```ts
+for (const row of await s.findAll("row", /failed/i)) {
+  await s.click(await s.find("button", "Retry", { within: row }));
+  await s.waitFor(`${row.name.split(" ").slice(0, 2).join(" ")} passed`);
+}
+```
+
+`name` matches anywhere in the name, ignoring case, or takes a RegExp. `within` keeps the elements inside another one, such as a row's buttons. `find` returns null when nothing matches. An element the script holds while the page moves (a scroll, a banner) is refused if others share its role and name, so find it again after the step that moved the page. `console.log(await s.look())` prints the same numbered view `look` does.
+
 ## Which command when
 
 | Situation | Use | Not |
@@ -110,6 +135,8 @@ Every line in the view is read from markup. screenplay never clicks anything to 
 | Something you can't see in the text: an icon, a layout, a chart, whether it looks right on camera | the screenshot (inline over MCP; the `view:` path with the CLI) | guessing from names |
 | Finding something off screen or on a long page | `look --filter <text>`, then `scroll-to <n>` | scrolling blindly and looking again |
 | Acting on something in the latest view | its number (`click 12`) | retyping its name |
+| Two or more steps whose targets you already know | one `run` script | a `do` and a model turn per step |
+| A target that depends on what the page shows: the Failed row, each tab | `s.find` / `s.findAll` in a `run` script | reading the view and copying numbers |
 | The page changed since the view you are reading, or you know the label | plain words (`click "new project"`) | a number from an older view |
 | Several controls share a name | its number, or `role:name` with `--nth`. The export addresses it by the text next to it when it can | a CSS selector |
 | Waiting for the app: a save, a deploy, provisioning | `wait-for "<text that appears>"` with a `--timeout` long enough for it | `wait <ms>`, which guesses |
