@@ -1,4 +1,4 @@
-import { describe, test } from "vitest";
+import { beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -13,83 +13,118 @@ import { chromium } from "playwright";
  * starting a browser.
  */
 const env = { ...process.env, SCREENPLAY_SESSION_PORT: "9399", SCREENPLAY_SESSION_FILE: join(mkdtempSync(join(tmpdir(), "screenplay-cli-")), "session.json") };
+type Run = { code: number; stdout: string; stderr: string };
 const cli = (...args: string[]) =>
-  new Promise<{ code: number; stdout: string; stderr: string }>((done) =>
+  new Promise<Run>((done) =>
     execFile(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { env }, (error, stdout, stderr) =>
       done({ code: typeof error?.code === "number" ? error.code : error ? 1 : 0, stdout, stderr }),
     ),
   );
 const missing = ["--scenario", "test/fixtures/does-not-exist.ts"];
 
+/** Every run at once: each starts a Node process and loads the CLI, which is the slow part. */
+const runAll = async <K extends string>(runs: Record<K, string[]>): Promise<Record<K, Run>> =>
+  Object.fromEntries(await Promise.all(Object.entries<string[]>(runs).map(async ([name, args]) => [name, await cli(...args)]))) as Record<K, Run>;
+
 /** A usage mistake: what was wrong and where the usage is, on stderr. stdout, which callers parse, stays empty. */
-const usage = async (args: string[], error: string, command: string) => {
-  const r = await cli(...args);
-  assert.deepEqual(r, { code: 1, stdout: "", stderr: `${error}\nRun \`${command} --help\` for usage.\n` });
-};
+const usage = (r: Run, error: string, command: string) => assert.deepEqual(r, { code: 1, stdout: "", stderr: `${error}\nRun \`${command} --help\` for usage.\n` });
 
-describe.concurrent("the CLI's arguments", () => {
+describe("the CLI's arguments", () => {
+  let r: Record<string, Run>;
+  beforeAll(async () => {
+    r = await runAll({
+      unknownFlag: ["do", "click", "Retry", "--frobnicate", ...missing],
+      misspeltFlag: ["do", "click", "--rol", "button", ...missing],
+      misspeltCommand: ["recrod", "demo.ts"],
+      noScenario: ["record"],
+      timeoutWord: ["do", "wait-for", "Builds", "--timeout", "abc", ...missing],
+      nthZero: ["do", "click", "Retry", "--nth", "0", ...missing],
+      nthFraction: ["do", "click", "Retry", "--nth", "2.5", ...missing],
+      portTooHigh: ["session", "start", "--port", "99999"],
+      viewportWidthOnly: ["record", "demo.ts", "--viewport", "1920"],
+      scaleNegative: ["dry-run", "demo.ts", "--scale", "-1"],
+      loginTimeoutZero: ["login", "--url", "http://x", "--timeout", "0"],
+      fineNumbers: ["do", "wait-for", "Builds", "--timeout", "5000", "--nth", "2", ...missing],
+      listOne: ["explore", "--list", "1"],
+      listNo: ["explore", "--list", "no"],
+      listFalse: ["explore", "page", "--list=false"],
+      listMaybe: ["explore", "page", "--list=maybe"],
+      asked: ["do", "--help"],
+      viaHelp: ["help", "do"],
+      bare: [],
+      bareSession: ["session"],
+    });
+  }, 60_000);
+
   test("an unknown flag is one line on stderr, then where to read the usage", () =>
-    usage(["do", "click", "Retry", "--frobnicate", ...missing], "Unrecognized flag: --frobnicate in command screenplay do", "screenplay do"));
+    usage(r.unknownFlag, "Unrecognized flag: --frobnicate in command screenplay do", "screenplay do"));
 
-  test("a misspelt flag or command says what was meant on the same line", () =>
-    Promise.all([
-      usage(["do", "click", "--rol", "button", ...missing], "Unrecognized flag: --rol in command screenplay do. Did you mean --role?", "screenplay do"),
-      usage(["recrod", "demo.ts"], 'Unknown subcommand "recrod" for "screenplay". Did you mean record?', "screenplay"),
-      usage(["record"], "Missing required argument: scenario", "screenplay record"),
-    ]));
-
-  test("a numeric flag refuses a value that is not a number it takes, naming the flag and the value", () =>
-    Promise.all([
-      usage(["do", "wait-for", "Builds", "--timeout", "abc", ...missing], 'Invalid value for flag --timeout: "abc". Expected: a number of milliseconds, 0 or more', "screenplay do"),
-      usage(["do", "click", "Retry", "--nth", "0", ...missing], 'Invalid value for flag --nth: "0". Expected: a whole number, 1 or more', "screenplay do"),
-      usage(["do", "click", "Retry", "--nth", "2.5", ...missing], 'Invalid value for flag --nth: "2.5". Expected: a whole number, 1 or more', "screenplay do"),
-      usage(["session", "start", "--port", "99999"], 'Invalid value for flag --port: "99999". Expected: a port number from 1 to 65535', "screenplay session start"),
-      usage(["record", "demo.ts", "--viewport", "1920"], 'Invalid value for flag --viewport: "1920". Expected: a width and a height in pixels, e.g. 1920x1080', "screenplay record"),
-      usage(["dry-run", "demo.ts", "--scale", "-1"], 'Invalid value for flag --scale: "-1". Expected: a number above 0', "screenplay dry-run"),
-      usage(["login", "--url", "http://x", "--timeout", "0"], 'Invalid value for flag --timeout: "0". Expected: a number of seconds above 0', "screenplay login"),
-    ]));
-
-  test("a number that is fine gets past the parser", async () => {
-    const r = await cli("do", "wait-for", "Builds", "--timeout", "5000", "--nth", "2", ...missing);
-    assert.equal(r.code, 1);
-    assert.equal(r.stdout, "");
-    assert.match(r.stderr, /does-not-exist\.ts/);
+  test("a misspelt flag or command says what was meant on the same line", () => {
+    usage(r.misspeltFlag, "Unrecognized flag: --rol in command screenplay do. Did you mean --role?", "screenplay do");
+    usage(r.misspeltCommand, 'Unknown subcommand "recrod" for "screenplay". Did you mean record?', "screenplay");
+    usage(r.noScenario, "Missing required argument: scenario", "screenplay record");
   });
 
-  test("a switch never takes the next word as its value", async () => {
+  test("a numeric flag refuses a value that is not a number it takes, naming the flag and the value", () => {
+    usage(r.timeoutWord, 'Invalid value for flag --timeout: "abc". Expected: a number of milliseconds, 0 or more', "screenplay do");
+    usage(r.nthZero, 'Invalid value for flag --nth: "0". Expected: a whole number, 1 or more', "screenplay do");
+    usage(r.nthFraction, 'Invalid value for flag --nth: "2.5". Expected: a whole number, 1 or more', "screenplay do");
+    usage(r.portTooHigh, 'Invalid value for flag --port: "99999". Expected: a port number from 1 to 65535', "screenplay session start");
+    usage(r.viewportWidthOnly, 'Invalid value for flag --viewport: "1920". Expected: a width and a height in pixels, e.g. 1920x1080', "screenplay record");
+    usage(r.scaleNegative, 'Invalid value for flag --scale: "-1". Expected: a number above 0', "screenplay dry-run");
+    usage(r.loginTimeoutZero, 'Invalid value for flag --timeout: "0". Expected: a number of seconds above 0', "screenplay login");
+  });
+
+  test("a number that is fine gets past the parser", () => {
+    assert.equal(r.fineNumbers.code, 1);
+    assert.equal(r.fineNumbers.stdout, "");
+    assert.match(r.fineNumbers.stderr, /does-not-exist\.ts/);
+  });
+
+  test("a switch never takes the next word as its value", () => {
     // The 1 and the no are the target, so explore gets that far and asks for a base URL.
     const noBase = { code: 1, stdout: "", stderr: "Pass --base <url> when inventorying a URL directly, or use a scenario file.\n" };
-    const runs = await Promise.all([cli("explore", "--list", "1"), cli("explore", "--list", "no"), cli("explore", "page", "--list=false")]);
-    for (const r of runs) assert.deepEqual(r, noBase);
-    await usage(["explore", "page", "--list=maybe"], 'Invalid value for flag --list: "maybe". Expected "true" | "yes" | "on" | "1" | "y" | "false" | "no" | "off" | "0" | "n"', "screenplay explore");
+    for (const run of [r.listOne, r.listNo, r.listFalse]) assert.deepEqual(run, noBase);
+    usage(r.listMaybe, 'Invalid value for flag --list: "maybe". Expected "true" | "yes" | "on" | "1" | "y" | "false" | "no" | "off" | "0" | "n"', "screenplay explore");
   });
 
-  test("help asked for goes to stdout; a command that needs a subcommand prints its help on stderr and exits 1", async () => {
-    const [asked, viaHelp, ...bare] = await Promise.all([cli("do", "--help"), cli("help", "do"), cli(), cli("session")]);
+  test("help asked for goes to stdout; a command that needs a subcommand prints its help on stderr and exits 1", () => {
+    const { asked, viaHelp } = r;
     assert.equal(asked.code, 0);
     assert.match(asked.stdout, /USAGE\n {2}screenplay do \[flags\] <verb> \[<args\.\.\.>\]/);
     // Switches read as they always have, without the `[=boolean]` of their optional value.
     assert.match(asked.stdout, /\n {2}--gone {13}wait-for: wait until it disappears\n/);
     assert.equal(asked.stderr, "");
     assert.deepEqual(viaHelp, asked);
-    for (const r of bare) {
-      assert.equal(r.code, 1);
-      assert.equal(r.stdout, "");
-      assert.match(r.stderr, /USAGE\n {2}screenplay (session )?<subcommand> \[flags\]/);
+    for (const bare of [r.bare, r.bareSession]) {
+      assert.equal(bare.code, 1);
+      assert.equal(bare.stdout, "");
+      assert.match(bare.stderr, /USAGE\n {2}screenplay (session )?<subcommand> \[flags\]/);
     }
   });
+});
 
-  test("explore takes the extra paths after one --path, or one per --path", async (t) => {
-    if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-    const base = pathToFileURL(resolve("test/fixtures")).href;
-    const pages = async (...paths: string[]) => {
-      const r = await cli("explore", "/builds.html", "--base", base, ...paths, "--no-session", "--no-html", "-o", mkdtempSync(join(tmpdir(), "screenplay-explore-")));
-      assert.equal(r.code, 0, r.stderr);
-      return (JSON.parse(r.stdout) as { pages: { url: string }[] }).pages.map((p) => p.url.slice(base.length));
+describe("the CLI's explore", () => {
+  const chromiumInstalled = existsSync(chromium.executablePath());
+  const base = pathToFileURL(resolve("test/fixtures")).href;
+  const explore = (...paths: string[]) => ["explore", "/builds.html", "--base", base, ...paths, "--no-session", "--no-html", "-o", mkdtempSync(join(tmpdir(), "screenplay-explore-"))];
+  let r: Record<"spaced" | "repeated", Run>;
+  beforeAll(async () => {
+    if (!chromiumInstalled) return;
+    r = await runAll({
+      spaced: explore("--path", "/app.html", "/builds.html#settings"),
+      repeated: explore("--path", "/app.html", "--path", "/builds.html#settings"),
+    });
+  }, 60_000);
+
+  test("explore takes the extra paths after one --path, or one per --path", (t) => {
+    if (!chromiumInstalled) return t.skip("Chromium is not installed");
+    const pages = (run: Run) => {
+      assert.equal(run.code, 0, run.stderr);
+      return (JSON.parse(run.stdout) as { pages: { url: string }[] }).pages.map((p) => p.url.slice(base.length));
     };
     const visited = ["/builds.html", "/app.html", "/builds.html#settings"];
-    const [spaced, repeated] = await Promise.all([pages("--path", "/app.html", "/builds.html#settings"), pages("--path", "/app.html", "--path", "/builds.html#settings")]);
-    assert.deepEqual(spaced, visited);
-    assert.deepEqual(repeated, visited);
+    assert.deepEqual(pages(r.spaced), visited);
+    assert.deepEqual(pages(r.repeated), visited);
   });
 });

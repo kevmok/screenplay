@@ -33,9 +33,7 @@ export class CommandQueue extends Context.Service<
               Effect.timeoutOrElse({
                 duration: budgetMs,
                 orElse: () =>
-                  Effect.suspend(() =>
-                    Effect.fail(new SessionError({ reason: new SessionTimeout({ message: timedOut(what, budgetMs), timeoutMs: budgetMs }) })),
-                  ),
+                  Effect.failSync(() => new SessionError({ reason: new SessionTimeout({ message: timedOut(what, budgetMs), timeoutMs: budgetMs }) })),
               }),
               permit.withPermit,
               // A command runs on when its caller goes away (a Ctrl-C'd CLI): stopped halfway, it

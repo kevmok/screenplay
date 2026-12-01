@@ -213,7 +213,7 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
   const onceBefore = new Map([...before].filter(([, n]) => n === 1).map(([k]) => [k, a.elements.find((e) => key(e) === k)!]));
   for (const e of b.elements) {
     const was = after.get(key(e)) === 1 ? onceBefore.get(key(e)) : undefined;
-    if (was && (was.state ?? "") !== (e.state ?? "") && !/^= /.test(e.state ?? "")) out.push(`~ ${e.label ?? ""} ${e.role} ${JSON.stringify(short(e.name))} now [${e.state ?? "no state"}]`.replace("~  ", "~ "));
+    if (was && (was.state ?? "") !== (e.state ?? "") && !(e.state ?? "").startsWith("= ")) out.push(`~ ${e.label ?? ""} ${e.role} ${JSON.stringify(short(e.name))} now [${e.state ?? "no state"}]`.replace("~  ", "~ "));
   }
 
   const newHeadings = b.headings.filter((h) => !a.headings.includes(h));

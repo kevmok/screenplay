@@ -4,7 +4,7 @@
  * stopped: a wait still polling the page behind the next command would act on a page the next
  * command is changing, and its late result would land in the journal out of order.
  */
-import { assert, describe, it } from "@effect/vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,29 +43,40 @@ const rehearsal = Effect.gen(function* () {
 
 const queue = CommandQueue.layer((what, budgetMs) => `✗ ${what} ran out of time after ${budgetMs}ms and was stopped.`);
 
-describe("a step that runs out of its budget", () => {
-  it.live.skipIf(!hasChromium)("stops polling, and the next command runs after it, alone", () =>
-    Effect.gen(function* () {
-      const { s, looks } = yield* rehearsal;
-      const commands = yield* CommandQueue;
-      const never: Step = { verb: "waitFor", target: { text: "Nothing on the page says this", exact: false }, timeout: 30_000 };
+/**
+ * A wait that never finds its text, run with a 600 ms budget, then a 1 s step after it, then a
+ * little longer than one round of the wait, in case one was still due: what each moment saw.
+ */
+const overrun = Effect.gen(function* () {
+  const { s, looks } = yield* rehearsal;
+  const commands = yield* CommandQueue;
+  const never: Step = { verb: "waitFor", target: { text: "Nothing on the page says this", exact: false }, timeout: 30_000 };
 
-      const error = yield* Effect.flip(commands.run("wait-for", 600, runStep(s, never)));
-      const stoppedAt = Date.now();
-      assert.strictEqual(error._tag, "SessionError");
-      if (error._tag !== "SessionError") return;
-      assert.strictEqual(error.reason._tag, "SessionTimeout");
-      assert.isAbove(looks.length, 0, "the wait never looked at the page");
-      const looked = looks.length;
+  const error = yield* Effect.flip(commands.run("wait-for", 600, runStep(s, never)));
+  const stoppedAt = Date.now();
+  const looked = looks.length;
 
-      // The next command: a step that takes a while, during which the stopped wait must not look again.
-      let nextStarted = 0;
-      yield* commands.run("wait", 5_000, Effect.suspend(() => ((nextStarted = Date.now()), runStep(s, { verb: "wait", ms: 1_000 }))));
-      assert.isAtLeast(nextStarted, stoppedAt);
-      // A little longer than one round of the wait, in case one was still due.
-      yield* Effect.sleep(700);
-      assert.strictEqual(looks.length, looked, `the wait looked ${looks.length - looked} more times after it was stopped`);
-      assert.isTrue(looks.every((t) => t <= stoppedAt));
-    }).pipe(Effect.provide(queue), Effect.scoped),
-  );
+  // The next command: a step that takes a while, during which the stopped wait must not look again.
+  let nextStarted = 0;
+  yield* commands.run("wait", 5_000, Effect.suspend(() => ((nextStarted = Date.now()), runStep(s, { verb: "wait", ms: 1_000 }))));
+  yield* Effect.sleep(700);
+  return { error, stoppedAt, looked, nextStarted, looks: [...looks] };
+}).pipe(Effect.provide(queue), Effect.scoped);
+
+describe.skipIf(!hasChromium)("a step that runs out of its budget", () => {
+  let seen: Effect.Success<typeof overrun>;
+  beforeAll(async () => {
+    seen = await Effect.runPromise(overrun);
+  }, 60_000);
+
+  it("stops polling, and the next command runs after it, alone", () => {
+    const { error, stoppedAt, looked, nextStarted, looks } = seen;
+    assert.strictEqual(error._tag, "SessionError");
+    if (error._tag !== "SessionError") return;
+    assert.strictEqual(error.reason._tag, "SessionTimeout");
+    assert.isAbove(looked, 0, "the wait never looked at the page");
+    assert.isAtLeast(nextStarted, stoppedAt);
+    assert.strictEqual(looks.length, looked, `the wait looked ${looks.length - looked} more times after it was stopped`);
+    assert.isTrue(looks.every((t) => t <= stoppedAt));
+  });
 });

@@ -1062,7 +1062,7 @@ export class Session {
     if (!this.spotRect || !spotTarget) return;
     const now = yield* tryPage(() => spotTarget.evaluate(inkRect, undefined, { timeout: 500 })).pipe(
       // Short: a gone element should end the spotlight now, not after the browser timeout.
-      Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+      Effect.catchTag("BrowserError", () => Effect.undefined),
     );
     if (now === undefined) {
       this.spotRect = null;

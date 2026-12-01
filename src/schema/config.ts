@@ -10,17 +10,17 @@ import { describeIssue } from "./issue.js";
 export const EasingName = Schema.Literals(["linear", "smooth", "snappy", "spring", "easeOut", "easeIn"]);
 export type EasingName = typeof EasingName.Type;
 /** A named curve, or a cubic bezier's four control values. */
-export const Easing = Schema.Union([EasingName, Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number, Schema.Number, Schema.Number]))]);
+export const Easing = Schema.Union([EasingName, Schema.mutable(Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]))]);
 export type Easing = Types.DeepMutable<typeof Easing.Type>;
 export const isEasing = Schema.is(Easing);
 
 export const ViewportConfig = Schema.Struct({
   /** CSS pixel width of the browser viewport. Default 1920. */
-  width: Schema.Number,
+  width: Schema.Finite,
   /** CSS pixel height of the browser viewport. Default 1080. */
-  height: Schema.Number,
+  height: Schema.Finite,
   /** Device scale factor. 2 gives a crisp "retina" capture and headroom for zoom. Default 2. */
-  deviceScaleFactor: Schema.Number,
+  deviceScaleFactor: Schema.Finite,
 });
 export interface ViewportConfig extends Types.DeepMutable<typeof ViewportConfig.Type> {}
 
@@ -28,23 +28,23 @@ export const MotionBlurConfig = Schema.Struct({
   /** Default true. */
   enabled: Schema.Boolean,
   /** Most sub-frames averaged per output frame. Slow moves use fewer. Default 16. */
-  samples: Schema.Number,
+  samples: Schema.Finite,
   /** Fraction of a frame the shutter is open, 0 to 1. 0.5 is a film camera's 180 degrees. Default 0.35. */
-  shutter: Schema.Number,
+  shutter: Schema.Finite,
 });
 export interface MotionBlurConfig extends Types.DeepMutable<typeof MotionBlurConfig.Type> {}
 
 export const OutputConfig = Schema.Struct({
   /** Output video width in pixels. Default 1920. */
-  width: Schema.Number,
+  width: Schema.Finite,
   /** Output video height in pixels. Default 1080. */
-  height: Schema.Number,
+  height: Schema.Finite,
   /** Output frames per second. Default 60. */
-  fps: Schema.Number,
+  fps: Schema.Finite,
   /** Container/codec. Default mp4 (H.264). */
   format: Schema.Literals(["mp4", "webm"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. */
-  crf: Schema.Number,
+  crf: Schema.Finite,
   /**
    * Encode without loss: x264 at `-qp 0`, or lossless VP9, so the video holds exactly the frames
    * the compositor drew (BT.709 4:2:0, as always). `crf` is ignored. Files are many times larger,
@@ -53,7 +53,7 @@ export const OutputConfig = Schema.Struct({
    */
   lossless: Schema.Boolean,
   /** Parallel render workers. Default: CPU count minus 2, capped at 6. */
-  workers: Schema.optional(Schema.Number),
+  workers: Schema.optional(Schema.Finite),
   /** Blur fast camera and cursor moves the way a real camera's shutter would. */
   motionBlur: MotionBlurConfig,
 });
@@ -72,8 +72,8 @@ export const WindowConfig = Schema.Struct({
 export interface WindowConfig extends Types.DeepMutable<typeof WindowConfig.Type> {}
 
 export const ShadowConfig = Schema.Struct({
-  blur: Schema.Number,
-  offsetY: Schema.Number,
+  blur: Schema.Finite,
+  offsetY: Schema.Finite,
   color: Schema.String,
 });
 export interface ShadowConfig extends Types.DeepMutable<typeof ShadowConfig.Type> {}
@@ -82,14 +82,14 @@ const FrameShadow = Schema.Union([ShadowConfig, Schema.Literal(false)]);
 
 export const FrameConfig = Schema.Struct({
   /** Padding around the browser content, in output pixels. Default 96. */
-  padding: Schema.Number,
+  padding: Schema.Finite,
   /** CSS color, gradient, or `{ image: "path" }`. Default a soft gradient. */
   background: Schema.Union([
     Schema.String,
     Schema.Struct({ image: Schema.String, fit: Schema.optional(Schema.Literals(["cover", "contain"])) }),
   ]),
   /** Corner radius of the browser content, in output pixels. Default 16. */
-  borderRadius: Schema.Number,
+  borderRadius: Schema.Finite,
   /** Drop shadow behind the content. `false` disables. */
   shadow: FrameShadow,
   /**
@@ -112,13 +112,13 @@ export interface FrameConfig extends Types.DeepMutable<typeof FrameConfig.Type> 
 
 export const CaptionsConfig = Schema.Struct({
   /** Font size in output px at 1080p. Default 36. */
-  fontSize: Schema.Number,
+  fontSize: Schema.Finite,
   /** Default bottom. */
   position: Schema.Literals(["bottom", "top"]),
   /** Distance from the frame edge as a fraction of output height. Default 0.06. */
-  offset: Schema.Number,
+  offset: Schema.Finite,
   /** Widest a caption gets, as a fraction of output width, before it wraps. Default 0.72. */
-  maxWidth: Schema.Number,
+  maxWidth: Schema.Finite,
 });
 export interface CaptionsConfig extends Types.DeepMutable<typeof CaptionsConfig.Type> {}
 
@@ -126,7 +126,7 @@ export const TitleCard = Schema.Struct({
   title: Schema.String,
   subtitle: Schema.optional(Schema.String),
   /** How long the card is on screen, including its fade, ms. Default 2400. */
-  duration: Schema.optional(Schema.Number),
+  duration: Schema.optional(Schema.Finite),
 });
 export interface TitleCard extends Types.DeepMutable<typeof TitleCard.Type> {}
 
@@ -142,11 +142,11 @@ export const AudioConfig = Schema.Struct({
   /** Background music file, looped to the video's length and faded out at the end. */
   music: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
   /** Music volume, 0 to 1. Default 0.35. */
-  musicVolume: Schema.Number,
+  musicVolume: Schema.Finite,
   /** Fade the music in over this many ms. Default 600. */
-  fadeIn: Schema.Number,
+  fadeIn: Schema.Finite,
   /** Fade the music out over the last this many ms. Default 1800. */
-  fadeOut: Schema.Number,
+  fadeOut: Schema.Finite,
 });
 export interface AudioConfig extends Types.DeepMutable<typeof AudioConfig.Type> {}
 
@@ -162,7 +162,7 @@ export const CursorConfig = Schema.Struct({
    * Cursor size. A preset (`small` 24, `default` 36, `large` 48, `xl` 64) or an explicit height in
    * output pixels at 1080p; scales with the output resolution. Default "default".
    */
-  size: Schema.Union([CursorSizePreset, Schema.Number]),
+  size: Schema.Union([CursorSizePreset, Schema.Finite]),
   /** Cursor style. */
   style: Schema.Literals(["arrow", "dot"]),
   /** Draw an expanding ring on clicks. Default true. */
@@ -178,19 +178,19 @@ export const ZoomConfig = Schema.Struct({
   /** Zoom automatically toward clicks and typing targets. Default true. */
   auto: Schema.Boolean,
   /** Scale used by automatic zooms. Default 1.6. */
-  autoScale: Schema.Number,
+  autoScale: Schema.Finite,
   /** How long an automatic zoom stays after the last interaction before easing out, in ms. Default 1500. */
-  autoHold: Schema.Number,
+  autoHold: Schema.Finite,
   /** How far ahead of a click the automatic zoom starts, in ms, so the camera is already in when the click lands. Default 600. */
-  autoLead: Schema.Number,
+  autoLead: Schema.Finite,
   /** Default transition duration for zoom moves, in ms. Default 700. */
-  duration: Schema.Number,
+  duration: Schema.Finite,
   /** Default easing for zoom moves. */
   easing: Easing,
   /** Maximum allowed scale. Default 3. */
-  maxScale: Schema.Number,
+  maxScale: Schema.Finite,
   /** Margin, as a fraction of the viewport, kept around an element when zooming onto it. Default 0.12. */
-  margin: Schema.Number,
+  margin: Schema.Finite,
   /** Keep the cursor in view by panning while an automatic zoom is on. Default true. A zoom from `s.zoom()` pans only with `{ follow: true }`. */
   followCursor: Schema.Boolean,
 });
@@ -198,21 +198,21 @@ export interface ZoomConfig extends Types.DeepMutable<typeof ZoomConfig.Type> {}
 
 export const MotionConfig = Schema.Struct({
   /** Cursor travel speed: a preset (`slow` 0.6, `normal` 0.9, `fast` 1.6 CSS px per ms) or a number. Default "normal". */
-  cursorSpeed: Schema.Union([CursorSpeedPreset, Schema.Number]),
+  cursorSpeed: Schema.Union([CursorSpeedPreset, Schema.Finite]),
   /** Minimum cursor travel duration in ms. Default 350. */
-  minMoveDuration: Schema.Number,
+  minMoveDuration: Schema.Finite,
   /** Maximum cursor travel duration in ms. Default 1600. */
-  maxMoveDuration: Schema.Number,
+  maxMoveDuration: Schema.Finite,
   /** Cursor path easing. */
   easing: Easing,
   /** How long the mouse button is held on a click, in ms. Default 90. */
-  clickHold: Schema.Number,
+  clickHold: Schema.Finite,
   /** Default typing speed in words per minute. Default 220. */
-  wpm: Schema.Number,
+  wpm: Schema.Finite,
   /** Random variation of per-key delay, 0 to 1. Default 0.35. */
-  typingJitter: Schema.Number,
+  typingJitter: Schema.Finite,
   /** Default scroll duration in ms. Default 600. */
-  scrollDuration: Schema.Number,
+  scrollDuration: Schema.Finite,
 });
 export interface MotionConfig extends Types.DeepMutable<typeof MotionConfig.Type> {}
 
@@ -226,7 +226,7 @@ export interface MotionConfig extends Types.DeepMutable<typeof MotionConfig.Type
 export const WaitEdit = Schema.Union([
   // A string is checked against the names only, so this is all a bad one is told.
   Schema.Literals(["trim", "keep"]).annotate({ expected: '"trim", "keep" or a number' }),
-  Schema.Number,
+  Schema.Finite,
 ]);
 export type WaitEdit = typeof WaitEdit.Type;
 
@@ -237,9 +237,9 @@ export const IdleTrimConfig = Schema.Struct({
    */
   enabled: Schema.Boolean,
   /** Idle stretches longer than this (ms) are shortened. Default 1500. */
-  threshold: Schema.Number,
+  threshold: Schema.Finite,
   /** What an idle stretch is shortened to, in ms. Default 600. */
-  keep: Schema.Number,
+  keep: Schema.Finite,
   /**
    * Never cut inside a camera animation, or speed one up in a time-lapse. A cut that overlaps
    * a zoom would otherwise jump the camera mid-move, which reads as a broken zoom. Default true.
@@ -278,7 +278,7 @@ export const BrowserConfig = Schema.Struct({
   timezoneId: Schema.optional(Schema.String),
   colorScheme: Schema.optional(ColorScheme),
   /** Default timeout for locators and navigation in ms. Default 15000. */
-  timeout: Schema.Number,
+  timeout: Schema.Finite,
   /** Rewrite target=_blank links so navigation stays in the recorded tab. Default true. */
   sameTabLinks: Schema.Boolean,
 });
@@ -288,7 +288,7 @@ export const CaptureConfig = Schema.Struct({
   /** Image format for raw captured frames. jpeg is much faster at high resolutions. Default jpeg. */
   format: Schema.Literals(["jpeg", "png"]),
   /** JPEG quality 0-100. Default 92. */
-  quality: Schema.Number,
+  quality: Schema.Finite,
 });
 export interface CaptureConfig extends Types.DeepMutable<typeof CaptureConfig.Type> {}
 
@@ -300,17 +300,17 @@ export const KeysConfig = Schema.Struct({
    */
   mode: Schema.Literals(["shortcuts", "all", "manual", "off"]),
   /** How long a shortcut stays visible after the last key, ms. Default 1200. */
-  hold: Schema.Number,
+  hold: Schema.Finite,
   /** Typed characters closer together than this join one pill, ms. Default 900. */
-  gap: Schema.Number,
+  gap: Schema.Finite,
   /** Glyph style: ⌘ ⌥ ⌃ ⇧ for mac, Ctrl/Alt/Win for windows. Default mac. */
   platform: Schema.Literals(["mac", "windows"]),
   /** Vertical placement. Default bottom. */
   position: Schema.Literals(["bottom", "top"]),
   /** Distance from the frame edge as a fraction of output height. Default 0.1. */
-  offset: Schema.Number,
+  offset: Schema.Finite,
   /** Font size in output px at 1080p. Default 34. */
-  fontSize: Schema.Number,
+  fontSize: Schema.Finite,
 });
 export interface KeysConfig extends Types.DeepMutable<typeof KeysConfig.Type> {}
 
@@ -318,7 +318,7 @@ export const ExploreConfig = Schema.Struct({
   /** Where `screenplay explore` writes the inventory index. Default ".screenplay/inventory.json". */
   index: Schema.String,
   /** Max elements to inventory per page. Default 250. */
-  max: Schema.Number,
+  max: Schema.Finite,
   /** Scroll the page while inventorying so off-screen elements are included. Default true. */
   scroll: Schema.Boolean,
 });
@@ -326,11 +326,11 @@ export interface ExploreConfig extends Types.DeepMutable<typeof ExploreConfig.Ty
 
 export const DryRunConfig = Schema.Struct({
   /** Scale screenshots down by this factor for cheaper contact sheets. Default 0.5. */
-  scale: Schema.Number,
+  scale: Schema.Finite,
   /** Emit a single contact sheet image. Default true. */
   contactSheet: Schema.Boolean,
   /** Columns in the contact sheet. Default 3. */
-  columns: Schema.Number,
+  columns: Schema.Finite,
 });
 export interface DryRunConfig extends Types.DeepMutable<typeof DryRunConfig.Type> {}
 

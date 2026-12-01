@@ -12,6 +12,7 @@
 
 ### For agents
 
+- A scenario `config` number that is `NaN` or `Infinity` is refused by name, as in `zoom.maxScale must be a finite number, not Infinity.` It used to get through, then break the take later, because the manifest wrote it as `null` and failed to read back.
 - A session started with a scenario that has no `explore.setup`, such as one that only sets the viewport, takes that scenario's browser settings, and takes record in its tab. It used to report "Login setup failed", so `record` launched a fresh browser, and a `--url` (or `screenplay_start {url}`) was never opened. A login that throws now says `explore.setup in <file> threw: …`, and the session still opens the URL.
 - Element names in the view leave out hidden text, as Playwright's `getByRole` does. A project card read `link "A docs acme/docs …"`, with the letter of an `aria-hidden` avatar, so the card picked with `s.find` was journaled as `{ text }` instead of by role and name. It now reads `link "docs acme/docs …"`, and is journaled by role and name.
 - Roles in the view are the ones `getByRole` matches. A search field was listed as `textbox`, so `do type 2` on it was journaled as a CSS selector. A search field is now a `searchbox` and a number field a `spinbutton`, and both are journaled by role and name.
