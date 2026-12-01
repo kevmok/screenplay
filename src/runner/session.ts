@@ -5,6 +5,7 @@ import type { CameraTarget, Easing, Point, Rect, RecordedEvent, ScenarioConfig, 
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
 import { clamp, curvedPath, mulberry32, resolveEasing } from "../motion.js";
 import { resolveCursorSpeed } from "../config.js";
+import { isEasing } from "../schema/config.js";
 import type { InventoryPage } from "../inventory.js";
 import {
   DEFAULT_INDEX_PATH,
@@ -209,6 +210,13 @@ export class Session {
     const out = this.notes;
     this.notes = [];
     return out;
+  }
+
+  /** An easing the list lacks is drawn as `smooth`, as it always was; the note says so. */
+  private easingOf(given: Easing | undefined, fallback: Easing): Easing {
+    if (given === undefined || isEasing(given)) return given ?? fallback;
+    this.note(`easing ${JSON.stringify(given)} is not linear, smooth, snappy, spring, easeOut, easeIn or four bezier numbers; used smooth.`);
+    return "smooth";
   }
 
   private note(msg: string) {
@@ -963,7 +971,7 @@ export class Session {
       const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
       const duration = opts.duration ?? z.duration;
       this.manualZoomActive = true;
-      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: opts.easing ?? z.easing, follow: opts.follow ?? z.followCursor, source: "manual" });
+      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? z.followCursor, source: "manual" });
       if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
       yield* this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
     },
@@ -978,7 +986,7 @@ export class Session {
   readonly zoomOutEffect = Effect.fn("Session.zoomOut")({ self: this }, function* (opts: { duration?: number; easing?: Easing; wait?: boolean } = {}) {
     const duration = opts.duration ?? this.config.zoom.duration;
     this.manualZoomActive = false;
-    this.log({ type: "zoomOut", t: this.now(), duration, easing: opts.easing ?? this.config.zoom.easing, source: "manual" });
+    this.log({ type: "zoomOut", t: this.now(), duration, easing: this.easingOf(opts.easing, this.config.zoom.easing), source: "manual" });
     if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
     yield* this.step("zoomOut");
   });

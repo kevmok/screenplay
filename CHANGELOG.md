@@ -10,7 +10,7 @@ Requires Node 22.19 or later (0.2.0 ran on Node 20).
 - Capture runs at the device scale: a 1920x1080 viewport at 2x records 3840x2160, so a zoom has real pixels to show.
 - With a session running, `record` and `dry-run` use a tab of the session's browser, with the same login and no browser to start. `--no-session` launches a fresh one.
 - New steps: `s.spotlight(target)` and `s.spotlightOff()`, `s.caption(text)` and `s.sound(file)`, and the same verbs for `screenplay do`.
-- A zoom fits what is drawn on screen, and typing that lands nowhere fails instead of going unnoticed.
+- A zoom fits what is drawn on screen. Typing that lands in no text field stops a rehearsal, and a recording lists it as a warning.
 - Every take reviews itself. `record` writes `steps.jpg` with one labelled frame per step, plus a keyframe sheet of the video, and lists warnings in plain text: a zoom that could not fit, a loading spinner or a failed request on camera, a long stretch where nothing moves.
 - Captions and title cards use Inter, which ships with the package, so they look the same on every machine.
 - `output.lossless` encodes without loss, as x264 at `-qp 0` or lossless VP9, for a master you hand to an editor.

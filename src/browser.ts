@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -87,13 +87,19 @@ export interface OpenBrowser {
   page?: Page;
 }
 
+/** What Playwright takes as a storage state: a file's path or the state itself. */
+export type PlaywrightStorageState = NonNullable<BrowserContextOptions["storageState"]>;
+
 /**
- * The storage state file, resolved from the folder screenplay was run in. A missing file stops
- * the run: going on without it would rehearse or record the app logged out.
+ * The storage state to load: a file, resolved from the folder screenplay was run in, or the state
+ * given as an object. A missing file stops the run: going on without it would rehearse or record
+ * the app logged out.
  */
-export const storageStateFile = Effect.fnUntraced(function* (cfg: BrowserConfig): Effect.fn.Return<string | undefined, ConfigError> {
+export const resolveStorageState = Effect.fnUntraced(function* (cfg: BrowserConfig): Effect.fn.Return<PlaywrightStorageState | undefined, ConfigError> {
   const state = cfg.storageState;
   if (!state) return undefined;
+  // Its cookies and origins were not checked; Playwright says what is wrong with them.
+  if (typeof state !== "string") return state as PlaywrightStorageState;
   const file = resolve(state);
   if (!existsSync(file))
     return yield* new ConfigError({
@@ -118,7 +124,7 @@ export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
 ): Effect.fn.Return<OpenBrowser, BrowserError | ConfigError, Scope.Scope> {
   yield* installChromium(cfg, log);
   const exe = yield* executablePath(cfg);
-  const storageState = yield* storageStateFile(cfg);
+  const storageState = yield* resolveStorageState(cfg);
   const signals = yield* PlaywrightSignals;
   // No --disable-features here: Chromium keeps only the last one, so it would replace
   // Playwright's own list (which already includes Translate) instead of adding to it.

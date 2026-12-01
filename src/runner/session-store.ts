@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { Effect, Predicate } from "effect";
 import type { Scope } from "effect";
 import { chromium } from "playwright";
-import { resolveExecutablePath, installChromium, storageStateFile } from "../browser.js";
+import { resolveExecutablePath, installChromium, resolveStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, ScenarioLoadError, SessionError, SessionFileInvalid, SessionNotRunning, SessionOlderBuild, SessionTimeout } from "../errors.js";
 import { distFile } from "../paths.js";
@@ -35,7 +35,8 @@ export function sessionMismatch(info: SessionInfo, cfg: BrowserConfig, deviceSca
   if (!info.ready) return "the session is still logging in";
   if (info.setupError) return `the session's login failed (${info.setupError})`;
   if (cfg.userDataDir) return "the scenario uses its own browser profile";
-  const state = cfg.storageState ? resolve(cfg.storageState) : undefined;
+  // The session file records a file's path only, so a state given as an object never matches.
+  const state = typeof cfg.storageState === "string" ? resolve(cfg.storageState) : cfg.storageState ? "an object" : undefined;
   if (state && state !== b.storageState) return "the scenario loads a storage state the session did not";
   const differs = (what: string, mine: string | undefined, theirs: string | undefined) =>
     (mine ?? "") !== (theirs ?? "") ? `the scenario's ${what} is ${mine ?? "the default"}, the session's is ${theirs ?? "the default"}` : null;
@@ -144,7 +145,7 @@ export const startDaemon = Effect.fn("SessionStore.startDaemon")(function* (opts
   const cfg = resolveConfig(opts.config);
   yield* installChromium(cfg.browser);
   // Made absolute so a relative path always means the folder screenplay was run in.
-  const storageState = yield* storageStateFile(cfg.browser);
+  const storageState = yield* resolveStorageState(cfg.browser);
   const args = [
     daemonEntry(),
     "--port", String(opts.port),

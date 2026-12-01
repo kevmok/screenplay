@@ -6,7 +6,7 @@ import { Effect, Schema, SchemaTransformation } from "effect";
 import type { Types } from "effect";
 import { resolveConfig } from "../config.js";
 import { RenderError } from "../errors.js";
-import { Easing, ScenarioConfig, UserScenarioConfig, ViewportConfig, WaitEdit } from "./config.js";
+import { Easing, isEasing, ScenarioConfig, UserScenarioConfig, ViewportConfig, WaitEdit } from "./config.js";
 import { describeIssue } from "./issue.js";
 
 export const Point = Schema.Struct({ x: Schema.Number, y: Schema.Number });
@@ -24,6 +24,14 @@ export const CameraTarget = Schema.Struct({
 export interface CameraTarget extends Types.DeepMutable<typeof CameraTarget.Type> {}
 
 const ZoomSource = Schema.Literals(["manual", "auto"]);
+
+/**
+ * A camera move's easing. Before 0.3.0 a name the list lacks was recorded as given and drawn as
+ * `smooth`, so such a take still renders the way it did.
+ */
+const RecordedEasing = Schema.Union([Easing, Schema.String]).pipe(
+  Schema.decodeTo(Easing, SchemaTransformation.transform({ decode: (e) => (isEasing(e) ? e : "smooth"), encode: (e) => e })),
+);
 
 const event = <Type extends string, Fields extends Schema.Struct.Fields>(type: Type, fields: Fields) =>
   Schema.Struct({ type: Schema.Literal(type), t: Schema.Number, ...fields });
@@ -43,11 +51,11 @@ export const RecordedEvent = Schema.Union([
   event("zoom", {
     target: CameraTarget,
     duration: Schema.Number,
-    easing: Easing,
+    easing: RecordedEasing,
     follow: Schema.optional(Schema.Boolean),
     source: ZoomSource,
   }),
-  event("zoomOut", { duration: Schema.Number, easing: Easing, source: ZoomSource }),
+  event("zoomOut", { duration: Schema.Number, easing: RecordedEasing, source: ZoomSource }),
   event("autoZoomOff", {}),
   event("autoZoomOn", {}),
   event("idle", { end: Schema.Number, reason: Schema.String, edit: Schema.optional(WaitEdit) }),

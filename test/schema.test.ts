@@ -47,6 +47,24 @@ describe("config", () => {
         `--config is not valid: output.fps must be number, not "60"; frame.window.style must be "macos" or "minimal", not "linux".`,
       );
     }));
+
+  it.effect("a shadow given in part keeps the rest of the default shadow, even over shadow: false", () =>
+    Effect.gen(function* () {
+      const look = yield* decodeUserConfig({ frame: { shadow: { blur: 10 } } });
+      assert.deepStrictEqual(look, { frame: { shadow: { blur: 10 } } });
+      assert.deepStrictEqual(resolveConfig(look).frame.shadow, { ...defaultConfig.frame.shadow, blur: 10 });
+      assert.deepStrictEqual(resolveConfig({ frame: { shadow: false } }, look).frame.shadow, { ...defaultConfig.frame.shadow, blur: 10 });
+      assert.isFalse(resolveConfig(look, { frame: { shadow: false } }).frame.shadow);
+    }));
+
+  it.effect("a storage state given as an object is kept, and a bad value is cut short in the message", () =>
+    Effect.gen(function* () {
+      const state = { cookies: [{ name: "sid", value: "abc", domain: "localhost", path: "/" }], origins: [] };
+      assert.deepStrictEqual(yield* decodeUserConfig({ browser: { storageState: state } }), { browser: { storageState: state } });
+      const error = yield* Effect.flip(decodeUserConfig({ browser: { storageState: 5, args: "x".repeat(200) } }));
+      assert.include(error.message, "browser.storageState must be string or ");
+      assert.notInclude(error.message, "x".repeat(60));
+    }));
 });
 
 describe("manifest", () => {
@@ -69,6 +87,12 @@ describe("manifest", () => {
     assert.deepStrictEqual(decoded.config.captions, defaultConfig.captions);
     assert.strictEqual(decoded.config.output.fps, 30);
     assert.strictEqual(decoded.config.output.width, defaultConfig.output.width);
+  });
+
+  it("an easing name the list lacks, recorded before 0.3.0, renders as smooth", () => {
+    const m = JSON.parse(JSON.stringify(manifest([{ type: "zoomOut", t: 100, duration: 700, easing: "smooth", source: "manual" }])));
+    m.events[1].easing = "easeInOut";
+    assert.strictEqual(decodeManifestSync(m).events[1].type === "zoomOut" && decodeManifestSync(m).events[1].easing, "smooth");
   });
 
   it.effect("a hand edit that breaks an event is named by its index", () =>

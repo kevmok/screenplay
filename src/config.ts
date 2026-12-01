@@ -92,5 +92,8 @@ export function deepMerge<T>(base: T, patch: unknown): T {
 export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): ScenarioConfig {
   // A copy, because deepMerge shares every branch a patch leaves alone, and a caller that edits
   // the result would otherwise edit the defaults.
-  return patches.reduce<ScenarioConfig>((acc, p) => deepMerge(acc, p), structuredClone(defaultConfig));
+  const cfg = patches.reduce<ScenarioConfig>((acc, p) => deepMerge(acc, p), structuredClone(defaultConfig));
+  // A shadow given in part over `shadow: false` has nothing below it to merge into.
+  if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
+  return cfg;
 }
