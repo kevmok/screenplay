@@ -237,52 +237,58 @@ export function parseExplicit(query: string): { target?: PlainTarget; role?: str
 /** A plain target as the session takes it: a pattern becomes a RegExp name. */
 const live = (t: PlainTarget): any => (typeof t === "object" && "pattern" in t ? { role: t.role, name: new RegExp(t.pattern), nth: t.nth, near: t.near } : t);
 
-/** Run a step in a session. Its failure is a `StepError` in the session's own words. */
-export const runStep = (s: Session, step: Step): Effect.Effect<void, StepError> =>
-  Effect.tryPromise({
-    try: () => runStepPromise(s, step),
-    catch: (cause) => new StepError({ step: stepToCode(step), message: messageOf(cause), cause }),
-  });
-
-async function runStepPromise(s: Session, step: Step): Promise<void> {
+/** A step as the session's own program. */
+const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | BrowserError> => {
   switch (step.verb) {
     case "goto":
-      await s.goto(step.url, { waitUntil: "domcontentloaded" });
-      return;
+      return s.gotoEffect(step.url, { waitUntil: "domcontentloaded" });
     case "click":
-      return s.click(live(step.target));
+      return s.clickEffect(live(step.target));
     case "hover":
-      return s.move(live(step.target));
+      return s.moveEffect(live(step.target));
     case "scrollTo":
-      return s.scrollTo(live(step.target));
+      return s.scrollToEffect(live(step.target));
     case "zoom":
-      return s.zoom(live(step.target));
+      return s.zoomEffect(live(step.target));
     case "zoomOut":
-      return s.zoomOut();
+      return s.zoomOutEffect();
     case "type":
-      return s.type(step.target && live(step.target), step.text);
+      return s.typeEffect(step.target && live(step.target), step.text);
     case "press":
-      return s.press(step.key);
+      return s.pressEffect(step.key);
     case "scroll":
-      return s.scroll({ dy: step.dy });
+      return s.scrollEffect({ dy: step.dy });
     case "waitFor":
-      return s.waitFor(live(step.target), { state: step.gone ? "hidden" : "visible", timeout: step.timeout });
+      return s.waitForEffect(live(step.target), { state: step.gone ? "hidden" : "visible", timeout: step.timeout });
     case "waitUrl":
-      return s.waitForURL(new RegExp(step.pattern), { timeout: step.timeout });
+      return s.waitForURLEffect(new RegExp(step.pattern), { timeout: step.timeout });
     case "wait":
-      return s.wait(step.ms);
+      return s.waitEffect(step.ms);
     case "mark":
-      return s.mark(step.name);
+      return s.markEffect(step.name);
     case "spotlight":
-      return s.spotlight(live(step.target));
+      return s.spotlightEffect(live(step.target));
     case "spotlightOff":
-      return s.spotlightOff();
+      return s.spotlightOffEffect();
     case "caption":
-      return s.caption(step.text);
+      return s.captionEffect(step.text);
     case "sound":
-      return s.sound(step.file);
+      return s.soundEffect(step.file);
   }
-}
+};
+
+/**
+ * Run a step in a session. Its failure is a `StepError` in the session's own words. It runs in the
+ * caller's fiber, so interrupting the caller (the daemon's budget running out) stops the step
+ * where it is: a wait stops polling, and a click goes no further.
+ */
+export const runStep = (s: Session, step: Step): Effect.Effect<void, StepError> =>
+  stepProgram(s, step).pipe(
+    // A step that throws is a failed step all the same, journaled and reported as one, as it was
+    // when the session's methods ran as Promises.
+    Effect.catchDefect(Effect.fail),
+    Effect.mapError((cause) => new StepError({ step: stepToCode(step), message: messageOf(cause), cause })),
+  );
 
 const lit = (t: PlainTarget | null): string => {
   if (t && typeof t === "object" && "pattern" in t) {
