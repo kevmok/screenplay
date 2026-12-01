@@ -10,7 +10,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent } from "../types.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveWindow } from "../config.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
-import { BrowserError, RenderError, type FfmpegError } from "../errors.js";
+import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
 import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
@@ -468,7 +468,7 @@ export function renderRecording(opts: RenderOptions): Promise<RenderResult> {
 const readManifestJson = (file: string) =>
   Effect.try({
     try: (): unknown => JSON.parse(readFileSync(file, "utf8")),
-    catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${cause instanceof Error ? cause.message : String(cause)}`, recording: dirname(file), cause }),
+    catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${messageOf(cause)}`, recording: dirname(file), cause }),
   });
 
 /** The manifest, checked: one that does not decode fails with a `RenderError` that names the key. */
@@ -493,7 +493,7 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
             ensureChromium(cfg.browser);
             return chromium.launch({ headless: true, executablePath: resolveExecutablePath(cfg.browser) });
           },
-          catch: (cause) => new BrowserError({ message: `Could not start Chromium to draw the background: ${cause instanceof Error ? cause.message : String(cause)}`, cause }),
+          catch: (cause) => new BrowserError({ message: `Could not start Chromium to draw the background: ${messageOf(cause)}`, cause }),
         }),
         // Closing a browser that already went away has nothing left to close.
         (b) => Effect.promise(() => b.close().catch(() => {})),
@@ -504,7 +504,7 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
           await page.setContent(`<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:${bg.replace(/"/g, "&quot;")}"></body></html>`);
           await page.screenshot({ path: png, type: "png" });
         },
-        catch: (cause) => new BrowserError({ message: `Could not draw the background ${bg}: ${cause instanceof Error ? cause.message : String(cause)}`, cause }),
+        catch: (cause) => new BrowserError({ message: `Could not draw the background ${bg}: ${messageOf(cause)}`, cause }),
       });
     }),
   );

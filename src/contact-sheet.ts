@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { OVERLAY_FAMILY, overlayFontFiles } from "./compositor/fonts.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { nativeCanvas } from "./compositor/canvas.js";
-import { RenderError } from "./errors.js";
+import { RenderError, messageOf } from "./errors.js";
 
 export interface SheetItem {
   file: string;
@@ -19,8 +19,6 @@ export interface SheetOptions {
   quality?: number;
 }
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
 /**
  * Tile images into one labelled JPEG. One image is far cheaper for an agent to look at than a
  * dozen.
@@ -29,7 +27,7 @@ export const contactSheet = Effect.fn("contact-sheet.contactSheet")(function* (i
   const native = yield* nativeCanvas;
   return yield* Effect.try({
     try: () => sheetNative(native, items, outPath, opts),
-    catch: (cause) => new RenderError({ message: `Could not draw the contact sheet ${outPath}: ${message(cause)}`, cause }),
+    catch: (cause) => new RenderError({ message: `Could not draw the contact sheet ${outPath}: ${messageOf(cause)}`, cause }),
   });
 });
 
