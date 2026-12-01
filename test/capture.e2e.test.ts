@@ -36,9 +36,11 @@ it.live.skipIf(!hasChromium)("the screencast writes frames in arrival order, and
     const frames = yield* cast.stop;
 
     assert.isAbove(frames.length, 10);
-    // Named in the order they arrived, with no gaps, and that is time order.
-    frames.forEach((f, i) => assert.strictEqual(f.file, `f${String(i).padStart(6, "0")}-t${f.t}.jpg`));
+    // Listed in time order. Named in the order they arrived, with no gaps, and their time. Under
+    // load a frame can arrive a little after one stamped later than it, so the two orders may differ.
     for (let i = 1; i < frames.length; i++) assert.isAtLeast(frames[i].t, frames[i - 1].t);
+    const arrived = [...frames].sort((a, b) => a.file.localeCompare(b.file));
+    arrived.forEach((f, i) => assert.strictEqual(f.file, `f${String(i).padStart(6, "0")}-t${f.t}.jpg`));
     // Every frame listed is on disk, and nothing else is.
     assert.deepStrictEqual(readdirSync(dir).sort(), frames.map((f) => f.file));
     // The folder alone reads back as the same index, as a take reads a session daemon's that stopped answering.
