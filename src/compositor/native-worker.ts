@@ -4,10 +4,8 @@
  * one encoder, which uses every core far better than one encoder per worker.
  */
 import { parentPort, workerData } from "node:worker_threads";
-// Subpaths, not the "effect" index: every worker loads these before it draws, and the index loads all of Effect.
-import * as Effect from "effect/Effect";
-import { WorkerRunnerPlatform } from "effect/workers/WorkerRunner";
-import * as NodeWorkerRunner from "@effect/platform-node/NodeWorkerRunner";
+import type { PlatformMessage as ToMain } from "effect/workers/Worker";
+import type { PlatformMessage as FromMain } from "effect/workers/WorkerRunner";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
@@ -115,21 +113,25 @@ if (parentPort && workerData) {
   } catch (e) {
     setupError = message(e);
   }
-  const serve = Effect.gen(function* () {
-    const runner = yield* (yield* WorkerRunnerPlatform).start<NativeReply, NativeBatch>();
-    // Drawn right in the message handler: a batch is plain synchronous work, and the frames go
-    // back transferred, not copied.
-    yield* runner.run<void, never, never>((port, msg) => {
-      if (!draw) return runner.sendUnsafe(port, { error: setupError });
-      let frames: ArrayBuffer[];
-      try {
-        frames = draw(msg.instructions);
-      } catch (e) {
-        return runner.sendUnsafe(port, { error: message(e) });
-      }
-      runner.sendUnsafe(port, { batch: msg.batch, frames }, frames);
-    });
+  // The render's effect/workers pool talks to this worker in its runner protocol, spoken here by
+  // hand: loading Effect's runner in each of six workers held up the first frame by about 0.1s.
+  // The protocol's types come from effect/workers, so a change to it fails to build.
+  const port = parentPort;
+  const send = (m: ToMain, transfer: ArrayBuffer[] = []) => port.postMessage(m, transfer);
+  const reply = (m: NativeReply, transfer?: ArrayBuffer[]) => send([1, m], transfer);
+  port.on("message", (m: FromMain<NativeBatch>) => {
+    // Closing: the port goes, and with nothing else to do the worker exits.
+    if (m[0] === 1) return port.close();
+    const batch = m[1];
+    if (!draw) return reply({ error: setupError });
+    let frames: ArrayBuffer[];
+    try {
+      frames = draw(batch.instructions);
+    } catch (e) {
+      return reply({ error: message(e) });
+    }
+    // Transferred, not copied.
+    reply({ batch: batch.batch, frames }, frames);
   });
-  // A runner that cannot start rejects here, which fails the worker and so the render.
-  void Effect.runPromise(serve.pipe(Effect.provide(NodeWorkerRunner.layer)));
+  send([0]);
 }
