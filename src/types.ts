@@ -27,8 +27,34 @@ export interface OutputConfig {
   crf: number;
   /** Use lossless PNG intermediates between compositor and encoder. Slower. Default false (JPEG q95). */
   lossless: boolean;
-  /** Parallel render workers (browser processes). Default: CPU count minus 2, capped at 6. */
+  /** Parallel render workers. Default: CPU count minus 2, capped at 6. */
   workers?: number;
+  /**
+   * What draws the frames. `native` draws with Skia in Node worker threads, `chromium` draws in
+   * headless Chromium pages (the original renderer, kept as a fallback). Default `auto`: native
+   * when its module loads on this machine, chromium otherwise.
+   */
+  renderer: "auto" | "native" | "chromium";
+  /** Blur fast camera and cursor moves the way a real camera's shutter would. */
+  motionBlur: MotionBlurConfig;
+}
+
+export interface MotionBlurConfig {
+  /** Default true. */
+  enabled: boolean;
+  /** Most sub-frames averaged per output frame. Slow moves use fewer. Default 8. */
+  samples: number;
+  /** Fraction of a frame the shutter is open, 0 to 1. 0.5 is a film camera's 180 degrees. Default 0.5. */
+  shutter: number;
+}
+
+export interface WindowConfig {
+  /** `macos` draws traffic lights; `minimal` a plain bar. */
+  style: "macos" | "minimal";
+  /** Dark title bar. Default false. */
+  dark: boolean;
+  /** Show the page's address in the bar. Default true. */
+  url: boolean;
 }
 
 export interface ShadowConfig {
@@ -46,6 +72,52 @@ export interface FrameConfig {
   borderRadius: number;
   /** Drop shadow behind the content. `false` disables. */
   shadow: ShadowConfig | false;
+  /**
+   * Draw the page inside a browser window with a title bar. `"macos"` or `"minimal"` for the
+   * defaults, an object to tune it, `false` for the bare page. Default false.
+   */
+  window: false | WindowConfig["style"] | Partial<WindowConfig>;
+  /**
+   * `contain` (default) shows the whole page inside the padded frame. `fill` crops the page to
+   * fill the output and pans to follow the action: use it for 9:16 and 1:1 cuts of a 16:9 capture.
+   */
+  fit: "contain" | "fill";
+}
+
+export interface CaptionsConfig {
+  /** Font size in output px at 1080p. Default 36. */
+  fontSize: number;
+  /** Default bottom. */
+  position: "bottom" | "top";
+  /** Distance from the frame edge as a fraction of output height. Default 0.06. */
+  offset: number;
+  /** Widest a caption gets, as a fraction of output width, before it wraps. Default 0.72. */
+  maxWidth: number;
+}
+
+export interface TitleCard {
+  title: string;
+  subtitle?: string;
+  /** How long the card is on screen, including its fade, ms. Default 2400. */
+  duration?: number;
+}
+
+export interface CardsConfig {
+  /** A title card before the first frame, fading into the video. */
+  intro?: TitleCard | false;
+  /** A card after the last frame, fading in over it. */
+  outro?: TitleCard | false;
+}
+
+export interface AudioConfig {
+  /** Background music file, looped to the video's length and faded out at the end. */
+  music?: string | false;
+  /** Music volume, 0 to 1. Default 0.35. */
+  musicVolume: number;
+  /** Fade the music in over this many ms. Default 600. */
+  fadeIn: number;
+  /** Fade the music out over the last this many ms. Default 1800. */
+  fadeOut: number;
 }
 
 export type CursorSizePreset = "small" | "default" | "large" | "xl";
@@ -215,6 +287,9 @@ export interface ScenarioConfig {
   browser: BrowserConfig;
   capture: CaptureConfig;
   keys: KeysConfig;
+  captions: CaptionsConfig;
+  cards: CardsConfig;
+  audio: AudioConfig;
   dryRun: DryRunConfig;
   explore: ExploreConfig;
   /** Path to the inventory index used to resolve @eNN handles. Default ".screenplay/inventory.json". */
@@ -260,7 +335,15 @@ export type RecordedEvent =
   | { type: "autoZoomOn"; t: number }
   | { type: "idle"; t: number; end: number; reason: string; edit?: WaitEdit }
   | { type: "step"; t: number; name: string; detail?: string }
-  | { type: "recording"; t: number; state: "start" | "pause" | "resume" | "stop" };
+  | { type: "recording"; t: number; state: "start" | "pause" | "resume" | "stop" }
+  /** The page's address changed. */
+  | { type: "url"; t: number; url: string }
+  /** Dim everything but this viewport rectangle, or (rect null) stop dimming. */
+  | { type: "spotlight"; t: number; rect: Rect | null }
+  /** Show a caption, or (text null) clear it. Without a hold it stays until the next caption or its reading time passes. */
+  | { type: "caption"; t: number; text: string | null; hold?: number }
+  /** Play a sound file from this moment. */
+  | { type: "sound"; t: number; file: string; volume?: number };
 
 export interface FrameIndexEntry {
   /** Time in ms relative to recording origin. */
