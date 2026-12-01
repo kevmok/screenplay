@@ -4,11 +4,14 @@
  * written out as scenario code.
  */
 import { createHash } from "node:crypto";
-import type { Page } from "playwright";
+import { Effect } from "effect";
+import type { Locator, Page } from "playwright";
+import { StepError, type BrowserError } from "../errors.js";
 import type { InventoryElement } from "../inventory.js";
 import type { Observation } from "../observe.js";
 import type { Session } from "./session.js";
 import { distinguish } from "../resolver.js";
+import { browserCall, messageOf } from "./browser-call.js";
 
 /** A target that survives JSON: what the journal stores and the exporter prints. */
 export type PlainTarget =
@@ -134,18 +137,26 @@ export function nearest(obs: Observation, query: string, limit = 6): InventoryEl
  * Playwright agrees it points at this exact element, then text, then a stable attribute,
  * and the point as a last resort. `nth` is set by matching boxes, not by guessing order.
  */
-export async function addressFor(page: Page, el: InventoryElement): Promise<PlainTarget> {
+export const addressFor = Effect.fnUntraced(function* (page: Page, el: InventoryElement): Effect.fn.Return<PlainTarget, BrowserError> {
   const sameBox = (b: { x: number; y: number } | null) => !!b && Math.abs(b.x - el.x) <= 3 && Math.abs(b.y - el.y) <= 3;
-  const nthOf = async (loc: import("playwright").Locator): Promise<{ count: number; nth: number; near?: string } | null> => {
-    const count = await loc.count().catch(() => 0);
+  const nthOf = Effect.fnUntraced(function* (loc: Locator): Effect.fn.Return<{ count: number; nth: number; near?: string } | null, BrowserError> {
+    const count = yield* browserCall(() => loc.count()).pipe(
+      // A locator that cannot be counted (the page navigated mid-way) matches nothing; the next
+      // kind of address is tried, down to the point itself.
+      Effect.catchTag("BrowserError", () => Effect.succeed(0)),
+    );
     for (let i = 0; i < Math.min(count, 25); i++) {
-      if (!sameBox(await loc.nth(i).boundingBox().catch(() => null))) continue;
+      const box = yield* browserCall(() => loc.nth(i).boundingBox()).pipe(
+        // An element detached since the count has no box, so it is not this one.
+        Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+      );
+      if (!sameBox(box)) continue;
       // A tie is better broken by what sits next to the element than by its position.
-      const near = count > 1 ? (await distinguish(loc))[i] : undefined;
+      const near = count > 1 ? (yield* browserCall(() => distinguish(loc)))[i] : undefined;
       return { count, nth: i + 1, near };
     }
     return null;
-  };
+  });
   const tie = (hit: { count: number; nth: number; near?: string }) => (hit.count <= 1 ? {} : hit.near ? { near: hit.near } : { nth: hit.nth });
 
   // "Issues 157" or "v1.64 Popular": the leading label is the element, the rest is a count or a
@@ -153,33 +164,33 @@ export async function addressFor(page: Page, el: InventoryElement): Promise<Plai
   const rest = el.lead ? el.name.slice(el.lead.length).trim() : "";
   if (el.lead && el.lead.length >= 2 && (/\d/.test(rest) || /^[\p{L}-]{2,12}$/u.test(rest))) {
     const pattern = `^${escapeRe(el.lead)}(?![\\w.])`;
-    const hit = await nthOf(page.getByRole(el.role as any, { name: new RegExp(pattern) }));
+    const hit = yield* nthOf(page.getByRole(el.role as any, { name: new RegExp(pattern) }));
     if (hit && hit.count === 1) return { role: el.role, pattern };
   }
   if (el.name && el.name.length <= 60) {
-    const hit = await nthOf(page.getByRole(el.role as any, { name: el.name, exact: true }));
+    const hit = yield* nthOf(page.getByRole(el.role as any, { name: el.name, exact: true }));
     if (hit) return { role: el.role, name: el.name, ...tie(hit) };
   }
   if (el.name) {
     // Long names are usually a card's whole text. A leading slice is a steadier address.
     const head = el.name.slice(0, 40).trim();
-    const hit = await nthOf(page.getByRole(el.role as any, { name: head, exact: false }));
+    const hit = yield* nthOf(page.getByRole(el.role as any, { name: head, exact: false }));
     if (hit) return { role: el.role, name: head, exact: false, ...tie(hit) };
-    const byText = await nthOf(page.getByText(el.name, { exact: true }));
+    const byText = yield* nthOf(page.getByText(el.name, { exact: true }));
     if (byText) return { text: el.name, ...tie(byText) };
   }
   if (el.stable) {
     const css = el.stable.kind === "id" ? `#${el.stable.value.replace(/([^\w-])/g, "\\$1")}` : `[${el.stable.kind}="${el.stable.value.replace(/"/g, '\\"')}"]`;
-    const hit = await nthOf(page.locator(css));
+    const hit = yield* nthOf(page.locator(css));
     if (hit && hit.count === 1) return css;
   }
   return { x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) };
-}
+});
 
 /** What sits on top of an element's centre, when it is not the element itself. */
-export async function coveredBy(page: Page, el: InventoryElement): Promise<string | null> {
-  return page
-    .evaluate(
+export const coveredBy = (page: Page, el: InventoryElement): Effect.Effect<string | null> =>
+  browserCall(() =>
+    page.evaluate(
       ({ x, y, ex, ey, ew, eh }) => {
         const top = document.elementFromPoint(x, y);
         if (!top) return null;
@@ -197,9 +208,11 @@ export async function coveredBy(page: Page, el: InventoryElement): Promise<strin
         return `<${top.tagName.toLowerCase()}${top.getAttribute("role") ? ` role=${top.getAttribute("role")}` : ""}> ${JSON.stringify(label)}`;
       },
       { x: el.x + el.width / 2, y: el.y + el.height / 2, ex: el.x, ey: el.y, ew: el.width, eh: el.height },
-    )
-    .catch(() => null);
-}
+    ),
+  ).pipe(
+    // Only a note on the reply. A page that navigated away mid-check has nothing on top to report.
+    Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+  );
 
 /**
  * Explicit address forms, for when the agent already knows what it wants:
@@ -224,7 +237,14 @@ export function parseExplicit(query: string): { target?: PlainTarget; role?: str
 /** A plain target as the session takes it: a pattern becomes a RegExp name. */
 const live = (t: PlainTarget): any => (typeof t === "object" && "pattern" in t ? { role: t.role, name: new RegExp(t.pattern), nth: t.nth, near: t.near } : t);
 
-export async function runStep(s: Session, step: Step): Promise<void> {
+/** Run a step in a session. Its failure is a `StepError` in the session's own words. */
+export const runStep = (s: Session, step: Step): Effect.Effect<void, StepError> =>
+  Effect.tryPromise({
+    try: () => runStepPromise(s, step),
+    catch: (cause) => new StepError({ step: stepToCode(step), message: messageOf(cause), cause }),
+  });
+
+async function runStepPromise(s: Session, step: Step): Promise<void> {
   switch (step.verb) {
     case "goto":
       await s.goto(step.url, { waitUntil: "domcontentloaded" });
