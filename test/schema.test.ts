@@ -24,8 +24,11 @@ describe("config", () => {
     assert.deepStrictEqual(cfg.browser.args, ["--b"]);
     assert.isFalse("executablePath" in cfg.browser);
     assert.deepStrictEqual(cfg.frame.window, { dark: true });
-    // With nothing to merge it hands back the defaults themselves, as it always has.
-    assert.strictEqual(resolveConfig(), defaultConfig);
+    // A fresh copy, so editing a resolved config never edits the defaults.
+    const fresh = resolveConfig();
+    assert.deepStrictEqual(fresh, defaultConfig);
+    fresh.frame.padding = 1;
+    assert.strictEqual(defaultConfig.frame.padding, 96);
   });
 
   it.effect("decoding drops unknown keys and keeps the rest", () =>

@@ -252,7 +252,7 @@ export const BrowserConfig = Schema.Struct({
   executablePath: Schema.optional(Schema.String),
   /** Run with a visible window (only useful on machines with a display). Default false. */
   headless: Schema.Boolean,
-  /** Playwright storage state (cookies, localStorage, IndexedDB) file or object. */
+  /** Path to a Playwright storage state file (cookies, localStorage, IndexedDB), as `screenplay login` saves it. */
   storageState: Schema.optional(Schema.String),
   /** Persistent user data directory. Enables a real profile with extensions and all storage. */
   userDataDir: Schema.optional(Schema.String),

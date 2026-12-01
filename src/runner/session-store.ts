@@ -28,7 +28,7 @@ export function sessionMismatch(info: SessionInfo, cfg: BrowserConfig, deviceSca
   if (!info.ready) return "the session is still logging in";
   if (info.setupError) return `the session's login failed (${info.setupError})`;
   if (cfg.userDataDir) return "the scenario uses its own browser profile";
-  const state = typeof cfg.storageState === "string" ? resolve(cfg.storageState) : cfg.storageState ? "an object" : undefined;
+  const state = cfg.storageState ? resolve(cfg.storageState) : undefined;
   if (state && state !== b.storageState) return "the scenario loads a storage state the session did not";
   const differs = (what: string, mine: string | undefined, theirs: string | undefined) =>
     (mine ?? "") !== (theirs ?? "") ? `the scenario's ${what} is ${mine ?? "the default"}, the session's is ${theirs ?? "the default"}` : null;
