@@ -6,7 +6,7 @@ import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from ".
 import { clamp, curvedPath, mulberry32, resolveEasing } from "../motion.js";
 import { resolveCursorSpeed } from "../config.js";
 import { isEasing } from "../schema/config.js";
-import type { InventoryPage } from "../inventory.js";
+import { labelBoxOffset, type InventoryPage } from "../inventory.js";
 import {
   DEFAULT_INDEX_PATH,
   targetOf,
@@ -657,13 +657,18 @@ export class Session {
     if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
-      let box = yield* tryPage(() => loc.boundingBox());
+      // A checkbox or radio its label draws is aimed at through the label, where the viewer sees it,
+      // as the view shows it. A page that navigated since the wait has no label to report, and the
+      // element's own box is read next, which says so.
+      const drawn = yield* tryPage(() => loc.evaluate(labelBoxOffset)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+      const shown = (b: Rect | null): Rect | null => (b && drawn ? { x: b.x + drawn.dx, y: b.y + drawn.dy, width: drawn.width, height: drawn.height } : b);
+      let box = shown(yield* tryPage(() => loc.boundingBox()));
       if (!box) return yield* new TargetNotFound({ message: `Target not visible: ${describe(target)}` });
       const vp = this.config.viewport;
       const outside = box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width;
       if (outside && opts.scrollIntoView !== false) {
         yield* this.scrollToEffect(loc);
-        box = (yield* tryPage(() => loc.boundingBox())) ?? box;
+        box = shown(yield* tryPage(() => loc.boundingBox())) ?? box;
       }
       return box;
     }
