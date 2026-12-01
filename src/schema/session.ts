@@ -40,6 +40,8 @@ export const SessionInfo = Schema.Struct({
   setupError: Schema.optional(Schema.String),
   /** Why the browser did not start, left by a daemon that exited during startup. */
   startError: Schema.optional(Schema.String),
+  /** What the session lost on the way in, such as session cookies that did not save or restore. Nothing failed for it. */
+  warnings: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
   /** Build of the daemon that runs this session, to notice a session left over from an older screenplay. */
   build: Schema.optional(Schema.String),
   /** What the session's browser was launched with, so `record` can tell whether a tab of it records the same way. */
