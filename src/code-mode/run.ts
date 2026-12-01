@@ -11,8 +11,10 @@
 import { SourceMap } from "node:module";
 import { format } from "node:util";
 import vm from "node:vm";
-import { Clock, Context, Effect, Layer, Predicate, Result } from "effect";
+import { Clock, Context, Effect, Layer, Predicate, Result, SchemaParser } from "effect";
 import { SessionError, SessionNotRunning } from "../errors.js";
+import { LookPage } from "../protocol.js";
+import { describeIssue } from "../schema/issue.js";
 import { sendCommand, type CommandReply, type SessionInfo } from "../runner/session-store.js";
 import { buildApi, requestFor, type Request, type Verb } from "./api.js";
 
@@ -83,7 +85,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
   };
   const overError = (what: string) => new Error(`The run is over (it went past its ${budget / 1000}s budget), so ${what} did not run.`);
 
-  const invoke = async (verb: Verb, args: unknown[]): Promise<string> => {
+  const invoke = async (verb: Verb, args: unknown[]): Promise<unknown> => {
     const site = siteOf(new Error().stack);
     if (over) throw overError(`s.${verb.name}`);
     const checked = requestFor(verb, args);
@@ -92,7 +94,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
     const reply = await Effect.runPromise(rehearsal.send(checked.request));
     inFlight = undefined;
     const text = reply.lines.filter((l) => l && !l.startsWith("view: ")).join("\n");
-    if (verb.name === "look") return text;
+    if (verb.read) return verb.read(pageOf(reply, verb), text, ...args);
     steps++;
     lines.push(compact(reply));
     if (reply.ok) return text;
@@ -177,6 +179,21 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
   lines.push(...view.lines);
   return { ok: outcome._tag === "Done", lines, view: view.view } satisfies CommandReply;
 });
+
+/**
+ * The page data of a look's reply. The reply arrives typed as the lines every command has, so the
+ * page is checked against its schema here. A look that failed, or a session too old to send the
+ * page, throws in the script like a failed step.
+ */
+function pageOf(reply: CommandReply, verb: Verb): LookPage {
+  if (!reply.ok) throw new Error(reply.lines.join("\n"));
+  const raw = (reply as { page?: unknown }).page;
+  if (raw === undefined)
+    throw new Error(`s.${verb.name} got no page data from the session, which a session started by an older screenplay does not send. Run \`screenplay session stop\` and start it again.`);
+  const page = SchemaParser.decodeUnknownResult(LookPage)(raw);
+  if (Result.isFailure(page)) throw new Error(`s.${verb.name} got page data it cannot read: ${describeIssue(page.failure).text}.`);
+  return page.success;
+}
 
 /** The run as a Promise, for callers outside Effect. */
 export const runCodePromise = (info: SessionInfo, code: string, options: { readonly timeoutMs?: number } = {}): Promise<CommandReply> =>

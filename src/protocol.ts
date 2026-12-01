@@ -41,12 +41,22 @@ export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "s
 export type DoVerb = (typeof DO_VERBS)[number];
 export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly string[]).includes(verb);
 
+/**
+ * An element a code-mode script took from a look, as a step's target. It is found again by role
+ * and name, nearest where it was, so it holds when the page has changed since. Its number is not
+ * sent: numbers change from view to view, and a step never journals one.
+ */
+export const ElementRef = Schema.Struct({ role: Schema.String, name: Schema.String, x: Schema.Number, y: Schema.Number });
+export type ElementRef = typeof ElementRef.Type;
+
 /** `screenplay do <verb> [args...]`. */
 export const DoRequest = Schema.Struct({
   verb: Schema.String,
   args: Schema.optional(Schema.Array(Schema.String)),
   role: Schema.optional(Schema.String),
   nth: Schema.optional(Schema.Number),
+  /** Takes the place of the target in `args`, which then only names it for a reader. */
+  element: Schema.optional(ElementRef),
   /** For wait-for and wait-url. It extends the budget by as much. */
   timeout: Schema.optional(Schema.Number),
   gone: Schema.optional(Schema.Boolean),
@@ -58,9 +68,52 @@ export const LookRequest = Schema.Struct({
   role: Schema.optional(Schema.String),
   filter: Schema.optional(Schema.String),
   all: Schema.optional(Schema.Boolean),
+  /**
+   * false: no numbered screenshot, and page errors stay queued for the next reply that shows
+   * them. For a caller that only reads the elements, as code mode's `s.find` does.
+   */
+  view: Schema.optional(Schema.Boolean),
   budget,
 });
 export type LookRequest = typeof LookRequest.Type;
+
+/** One numbered element of a look, as data. It is the line the view text prints for it, in fields. */
+export const PageElement = Schema.Struct({
+  /** The number drawn on the view. It changes from view to view; role and name are what last. */
+  number: Schema.Number,
+  role: Schema.String,
+  name: Schema.String,
+  /** The landmark it sits in, as the view groups it: `nav "Project"`, `main`, `dialog "Create"`, or `page`. */
+  region: Schema.String,
+  box: Schema.Struct({ x: Schema.Number, y: Schema.Number, width: Schema.Number, height: Schema.Number }),
+  disabled: Schema.Boolean,
+  /** A field's value or a select's choice, cut to 30 characters as the view shows it. A password reads "••••". */
+  value: Schema.optional(Schema.String),
+  checked: Schema.optional(Schema.Union([Schema.Boolean, Schema.Literal("mixed")])),
+  expanded: Schema.optional(Schema.Boolean),
+  selected: Schema.optional(Schema.Boolean),
+  pressed: Schema.optional(Schema.Boolean),
+  current: Schema.optional(Schema.Boolean),
+  href: Schema.optional(Schema.String),
+  /** What sits on top of its centre and would take a click there. */
+  covered: Schema.optional(Schema.String),
+  offscreen: Schema.optional(Schema.Literals(["above", "below", "left", "right"])),
+});
+export type PageElement = typeof PageElement.Type;
+
+/** The page a look read, as data, from the same observation as its lines. */
+export const LookPage = Schema.Struct({
+  url: Schema.String,
+  title: Schema.String,
+  /** The open dialog's name. Only what is inside it is in `elements`. */
+  dialog: Schema.optional(Schema.String),
+  elements: Schema.mutable(Schema.Array(PageElement)),
+});
+export type LookPage = typeof LookPage.Type;
+
+/** A look's reply: the lines it always had, and the page as data, which older clients do not read. */
+export const LookReply = Schema.Struct({ ...Reply.fields, page: Schema.optional(LookPage) });
+export type LookReply = typeof LookReply.Type;
 
 export const JournalRequest = Schema.Struct({
   action: Schema.optional(Schema.Literals(["drop", "keep", "setup", "clear"])),
@@ -109,7 +162,7 @@ export const CaptureStopped = Schema.Struct({
 // wrong is in the reply's lines. Capture fails when its tab or capture is gone.
 export class SessionRpcs extends RpcGroup.make(
   Rpc.make("Do", { payload: DoRequest, success: Reply, error: SessionError }),
-  Rpc.make("Look", { payload: LookRequest, success: Reply, error: SessionError }),
+  Rpc.make("Look", { payload: LookRequest, success: LookReply, error: SessionError }),
   Rpc.make("Journal", { payload: JournalRequest, success: Reply, error: SessionError }),
   Rpc.make("Export", { payload: ExportRequest, success: Reply, error: SessionError }),
   Rpc.make("Mark", { payload: MarkRequest, success: Reply, error: SessionError }),
