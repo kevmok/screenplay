@@ -36,6 +36,7 @@
   },
   "files": [
     "dist",
+    "assets/fonts",
     "!dist/**/*.map",
     "README.md",
     "LICENSE"

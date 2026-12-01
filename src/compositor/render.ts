@@ -10,6 +10,7 @@ import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { spawnFfmpeg, runFfmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { compositorHtml } from "./page.js";
+import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
 import type { BackgroundSpec, NativeBatch, NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
@@ -45,8 +46,8 @@ export interface RenderResult {
   renderer: "native" | "chromium";
 }
 
-/** The font every overlay uses: the system UI face, wherever it renders. */
-const OVERLAY_FONT = `"Inter", "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
+/** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
+const OVERLAY_FONT = `"${OVERLAY_FAMILY}", "Inter", "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
 
 /** Fade lengths for overlays, ms. */
 const CAPTION_IN = 180, CAPTION_OUT = 240, SPOT_FADE = 280, CARD_FADE = 600;
@@ -658,9 +659,19 @@ async function openCompositorPage(browser: Browser, dir: string, setup: Record<s
     }
     if (url.pathname === "/") return route.fulfill({ body: compositorHtml, contentType: "text/html" });
     if (url.pathname.startsWith("/bg/")) return route.fulfill({ body: readFileSync(decodeURIComponent(url.pathname.slice(4))) });
+    const font = fonts.find((f) => url.pathname === `/fonts/${f.weight}`);
+    if (font) return route.fulfill({ body: readFileSync(font.path), contentType: "font/woff2" });
     return route.abort();
   });
+  const fonts = overlayFontFiles();
   await page.goto("http://screenplay.local/");
+  // Canvas text only uses a web font once it has loaded; drawing first would fall back for good.
+  await page.evaluate(async ({ family, weights }) => {
+    for (const w of weights) {
+      const face = new FontFace(family, `url(/fonts/${w})`, { weight: String(w) });
+      document.fonts.add(await face.load());
+    }
+  }, { family: OVERLAY_FAMILY, weights: fonts.map((f) => f.weight) });
   await page.evaluate((c) => (window as any).__setup(c), setup);
   // Rasterise the CSS background (gradient or image) once and hand it to the canvas as a layer.
   await page.evaluate(() => (window as any).__showCanvas(false));

@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { OVERLAY_FAMILY, overlayFontFiles } from "./compositor/fonts.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { extname } from "node:path";
 import type { BrowserConfig } from "./types.js";
@@ -78,7 +79,8 @@ function sheetNative(m: typeof import("@napi-rs/canvas"), items: SheetItem[], ou
   ctx.fillRect(0, 0, width, height);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  ctx.font = `13px "SF Pro Text", -apple-system, "Segoe UI", "Helvetica Neue", "DejaVu Sans", Arial, sans-serif`;
+  for (const f of overlayFontFiles()) if (f.weight === 500) m.GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: "500" });
+  ctx.font = `500 13px "${OVERLAY_FAMILY}", "SF Pro Text", -apple-system, "Segoe UI", "Helvetica Neue", "DejaVu Sans", Arial, sans-serif`;
   ctx.textBaseline = "middle";
   items.forEach((it, i) => {
     const x = gap + (i % cols) * (cellW + gap);
