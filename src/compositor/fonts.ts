@@ -4,8 +4,8 @@ import { packageRoot } from "../paths.js";
 
 /**
  * The overlay typeface, shipped with the package so captions, key pills, title cards and the
- * window bar look the same on every machine and in both renderers. Inter, under the SIL Open
- * Font License (assets/fonts/Inter-LICENSE.txt).
+ * window bar look the same on every machine. Inter, under the SIL Open Font License
+ * (assets/fonts/Inter-LICENSE.txt).
  */
 export const OVERLAY_FAMILY = "Screenplay Inter";
 

@@ -588,23 +588,34 @@ export class Session {
 
     if (typeof target === "string") {
       if (!isHandle(target)) return this.page.locator(target).first();
+      const page = this.page;
+      const notInInventory = () =>
+        new TargetNotFound({
+          message: `${target} is not in the inventory for ${page.url()}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`,
+        });
       const entry = this.findByHandle(target);
       if (!entry) {
         const collisions = this.handleCollisions(target);
+        if (collisions.length <= 1) return yield* notInInventory();
         return yield* new TargetNotFound({
-          message:
-            collisions.length > 1
-              ? `${target} is defined on ${collisions.length} pages (${collisions.join(", ")}) and not on ${this.page.url()}. Handles are per page: run \`screenplay explore\` for this page, or address the element by role+name.`
-              : `${target} is not in the inventory for ${this.page.url()}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`,
+          message: `${target} is defined on ${collisions.length} pages (${collisions.join(", ")}) and not on ${page.url()}. Handles are per page: run \`screenplay explore\` for this page, or address the element by role+name.`,
         });
       }
-      for (const cand of candidateLocators(this.page, entry)) {
-        // A candidate the page cannot count (a selector built from an unusual id) is not a match.
-        const count = yield* tryPage(() => cand.locator.count()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(0)));
-        if (count >= 1) return cand.locator.first();
-      }
+      const firstMatch = Effect.gen(function* () {
+        for (const cand of candidateLocators(page, entry)) {
+          // A candidate the page cannot count (a selector built from an unusual id) is not a match.
+          const count = yield* tryPage(() => cand.locator.count()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(0)));
+          if (count >= 1) return cand.locator.first();
+        }
+        return yield* notInInventory();
+      });
+      const fallback = targetOf(entry);
+      // An element with no name (a live region not filled in yet) is addressed by its own handle,
+      // so there is no role+name to fall back to, and resolving the handle again would never end.
+      // Its candidates are looked for until the browser timeout, as a role+name target is.
+      if (isHandle(fallback)) return yield* untilPresent(firstMatch, this.config.browser.timeout);
       // Nothing matched: fall back to the recorded role+name so the caller gets a real error.
-      return yield* this.toLocator(targetOf(entry));
+      return yield* firstMatch.pipe(Effect.catchTag("TargetNotFound", () => this.toLocator(fallback)));
     }
 
     if (isRoleTarget(target)) {

@@ -1,8 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { afterAll, beforeAll } from "vitest";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { chromium, type Browser } from "playwright";
@@ -20,9 +21,9 @@ beforeAll(async () => {
 afterAll(async () => browser?.close());
 
 /** A rehearsal session on the fixture app, in a tab closed with the test's scope. */
-const session = (html?: string) =>
+const session = (html?: string, indexPath?: string) =>
   Effect.gen(function* () {
-    const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 } });
+    const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 }, indexPath });
     const page = yield* Effect.acquireRelease(
       Effect.promise(() => browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } })),
       (page) => Effect.promise(() => page.close()),
@@ -46,6 +47,20 @@ describe.skipIf(noChromium)("a step that cannot go ahead", () => {
       assert.match(error.message, /^No element matched getByRole\(button, \/Launch rocket\/i\)\.\n  Closest elements on file:\S+app\.html:\n/);
       assert.include(error.message, 'button "Create project"');
       assert.include(error.message, 'button "Deploy"');
+    }));
+
+  it.effect("a handle that is its own address and matches nothing fails once the timeout passes", () =>
+    Effect.gen(function* () {
+      // How explore files an element with no name: its handle is the only address it has.
+      const indexPath = join(mkdtempSync(join(tmpdir(), "screenplay-index-")), "index.json");
+      const meter = { handle: "@e90", url: app, role: "meter", name: "", nameFrom: "contents", nth: 1, target: "@e90", x: 0, y: 0, width: 10, height: 10 };
+      writeFileSync(indexPath, JSON.stringify({ version: 1, createdAt: "2026-12-01T00:00:00.000Z", pages: [{ url: app, title: "App", elements: [meter] }] }));
+      const s = yield* session(undefined, indexPath);
+      const fiber = yield* Effect.forkChild(Effect.flip(s.clickEffect("@e90")));
+      yield* TestClock.adjust(s.config.browser.timeout);
+      const error = yield* Fiber.join(fiber);
+      assert.instanceOf(error, StepError);
+      assert.strictEqual(error.message, `@e90 is not in the inventory for ${app}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`);
     }));
 
   it.live("a wait that runs out says what was on the page, and still counts as idle time", () =>
