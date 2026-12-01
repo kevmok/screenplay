@@ -21,8 +21,11 @@ function reword(message: string): string {
   if (!expected) return message;
   // An optional key also takes undefined, which no one writes on purpose.
   const options = expected[1].split(" | ").filter((o) => o !== "undefined");
-  return `must be ${listed(options)}${expected[2] ? `, not ${expected[2]}` : ""}`;
+  return `must be ${listed(options)}${expected[2] ? `, not ${shortened(expected[2])}` : ""}`;
 }
+
+/** The value a key had, cut short: it may be a whole storage state, cookies and all. */
+const shortened = (value: string) => (value.length > 60 ? `${value.slice(0, 57)}...` : value);
 
 /**
  * A schema failure in plain words: where each problem is and what was expected. The first few

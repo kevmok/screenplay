@@ -4,7 +4,7 @@ import { cpus } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Worker as NodeWorker } from "node:worker_threads";
 import { chromium } from "playwright";
-import { Deferred, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect";
+import { Deferred, Effect, Layer, ManagedRuntime, Predicate, Queue, Stream } from "effect";
 import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent } from "../types.js";
@@ -369,7 +369,7 @@ export const render = Effect.fn("render.render")(function* (
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
   if (!existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
-  const manifest = yield* readManifest(manifestPath);
+  const { manifest, dropped } = yield* readManifest(manifestPath, opts.resetLook);
   const saved = opts.resetLook ? undefined : manifest.renderConfig;
   if (saved) log("Using the look saved by earlier renders (renderConfig in manifest.json; --reset-look drops it)");
   const cfg: ScenarioConfig = resolveConfig(manifest.config, saved, opts.config);
@@ -428,7 +428,7 @@ export const render = Effect.fn("render.render")(function* (
 
   // Remember this look, so a later render without overrides still looks like this one.
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
-  if (JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
+  if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     yield* saveLook(manifestPath, look);
     log(Object.keys(look).length ? `Saved the look in ${manifestPath}; later renders start from it` : `Dropped the saved look from ${manifestPath}`);
   }
@@ -471,8 +471,20 @@ const readManifestJson = (file: string) =>
     catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${messageOf(cause)}`, recording: dirname(file), cause }),
   });
 
-/** The manifest, checked: one that does not decode fails with a `RenderError` that names the key. */
-const readManifest = (file: string) => Effect.flatMap(readManifestJson(file), (json) => decodeManifest(json, file));
+/**
+ * The manifest, checked: one that does not decode fails with a `RenderError` that names the key.
+ * `withoutLook` drops the saved look first, so `--reset-look` gets past one that no longer decodes.
+ */
+const readManifest = (file: string, withoutLook = false) =>
+  Effect.flatMap(readManifestJson(file), (json) => {
+    const hadLook = Predicate.isObject(json) && json.renderConfig !== undefined;
+    return Effect.map(decodeManifest(withoutLook ? dropLook(json) : json, file), (manifest) => ({ manifest, dropped: withoutLook && hadLook }));
+  });
+
+const dropLook = (json: unknown) => {
+  if (Predicate.isObject(json)) delete (json as { renderConfig?: unknown }).renderConfig;
+  return json;
+};
 
 /**
  * The background as the native workers should draw it. A CSS background they cannot draw
@@ -668,11 +680,11 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */
 const saveLook = (manifestPath: string, look: UserScenarioConfig) =>
   Effect.gen(function* () {
-    const json = yield* readManifestJson(manifestPath);
+    // The look in the file is about to be replaced, so it need not decode.
+    const json = dropLook(yield* readManifestJson(manifestPath));
     yield* decodeManifest(json, manifestPath);
     // Checked, but written back as read rather than as decoded, so keys this version does not know survive.
     const raw = json as RecordingManifest;
-    delete raw.renderConfig;
     const { version, createdAt, config, ...rest } = raw;
     // Next to `config`, where someone editing the manifest sees what overrides it.
     const next = Object.keys(look).length ? { version, createdAt, config, renderConfig: look, ...rest } : raw;

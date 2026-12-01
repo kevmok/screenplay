@@ -12,6 +12,7 @@ export type EasingName = typeof EasingName.Type;
 /** A named curve, or a cubic bezier's four control values. */
 export const Easing = Schema.Union([EasingName, Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number, Schema.Number, Schema.Number]))]);
 export type Easing = Types.DeepMutable<typeof Easing.Type>;
+export const isEasing = Schema.is(Easing);
 
 export const ViewportConfig = Schema.Struct({
   /** CSS pixel width of the browser viewport. Default 1920. */
@@ -77,6 +78,8 @@ export const ShadowConfig = Schema.Struct({
 });
 export interface ShadowConfig extends Types.DeepMutable<typeof ShadowConfig.Type> {}
 
+const FrameShadow = Schema.Union([ShadowConfig, Schema.Literal(false)]);
+
 export const FrameConfig = Schema.Struct({
   /** Padding around the browser content, in output pixels. Default 96. */
   padding: Schema.Number,
@@ -88,7 +91,7 @@ export const FrameConfig = Schema.Struct({
   /** Corner radius of the browser content, in output pixels. Default 16. */
   borderRadius: Schema.Number,
   /** Drop shadow behind the content. `false` disables. */
-  shadow: Schema.Union([ShadowConfig, Schema.Literal(false)]),
+  shadow: FrameShadow,
   /**
    * Draw the page inside a browser window with a title bar. `"macos"` or `"minimal"` for the
    * defaults, an object to tune it, `false` for the bare page. Default false.
@@ -246,13 +249,25 @@ export interface IdleTrimConfig extends Types.DeepMutable<typeof IdleTrimConfig.
 
 export const ColorScheme = Schema.Literals(["light", "dark"]);
 
+/**
+ * Playwright's storage state itself, as `context.storageState()` returns it. Its cookies and
+ * origins are passed to Playwright as they are, so they are not checked here.
+ */
+export const StorageState = Schema.Struct({
+  cookies: Schema.mutable(Schema.Array(Schema.Any)),
+  origins: Schema.mutable(Schema.Array(Schema.Any)),
+});
+
 export const BrowserConfig = Schema.Struct({
   /** Path to a Chromium/Chrome executable. Defaults to the Playwright-managed Chromium. */
   executablePath: Schema.optional(Schema.String),
   /** Run with a visible window (only useful on machines with a display). Default false. */
   headless: Schema.Boolean,
-  /** Path to a Playwright storage state file (cookies, localStorage, IndexedDB), as `screenplay login` saves it. */
-  storageState: Schema.optional(Schema.String),
+  /**
+   * Playwright storage state (cookies, localStorage, IndexedDB): the path of a file, as
+   * `screenplay login` saves it, or the state itself as an object.
+   */
+  storageState: Schema.optional(Schema.Union([Schema.String, StorageState])),
   /** Persistent user data directory. Enables a real profile with extensions and all storage. */
   userDataDir: Schema.optional(Schema.String),
   /** Extra Chromium args. */
@@ -362,18 +377,26 @@ type PartialFields<F extends Schema.Struct.Fields> = {
       : Schema.optional<F[K]>;
 };
 
+/**
+ * Unions with an object member that a layer may give in part, which is merged into the one below
+ * it: `{ frame: { shadow: { blur: 10 } } }` keeps the default shadow's offset and colour.
+ */
+const mergedUnions = new Map<Schema.Constraint, Schema.Constraint>([
+  [FrameShadow, Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+]);
+
 const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields> =>
   SchemaAST.isObjects(s.ast) && Predicate.hasProperty(s, "fields");
 
 /**
  * Every key optional, and plain nested objects partial in turn, the way `DeepPartial` types them.
- * A union such as `frame.shadow` stays whole, as its type does. Built from the full schema so a
+ * A union stays whole, as its type does, except the ones in `mergedUnions`. Built from the full schema so a
  * new field can never be missing here, where decoding would silently drop it.
  */
 function partialStruct<F extends Schema.Struct.Fields>(struct: Schema.Struct<F>): Schema.Struct<PartialFields<F>> {
   const fields: Record<string, Schema.Constraint> = {};
   for (const [key, field] of Object.entries(struct.fields)) {
-    fields[key] = SchemaAST.isOptional(field.ast) ? field : Schema.optional(isStruct(field) ? partialStruct(field) : field);
+    fields[key] = SchemaAST.isOptional(field.ast) ? field : Schema.optional(isStruct(field) ? partialStruct(field) : (mergedUnions.get(field) ?? field));
   }
   return Schema.Struct(fields) as unknown as Schema.Struct<PartialFields<F>>;
 }

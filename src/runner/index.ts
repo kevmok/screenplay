@@ -258,7 +258,8 @@ function save(
   const manifest: RecordingManifest = {
     version: 1,
     createdAt: new Date().toISOString(),
-    config,
+    // A storage state given as an object holds the login's cookies, and a take folder gets shared.
+    config: typeof config.browser.storageState === "object" ? { ...config, browser: { ...config.browser, storageState: undefined } } : config,
     viewport: config.viewport,
     frameSize: capture.frameSize ?? {
       width: config.viewport.width * config.viewport.deviceScaleFactor,

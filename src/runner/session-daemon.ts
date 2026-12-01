@@ -17,7 +17,7 @@ import { NodeRuntime } from "@effect/platform-node";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import { absurd } from "effect/Function";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright";
-import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
+import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT, type PlaywrightStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, StepError } from "../errors.js";
 import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportRequest, type ElementRef, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
@@ -352,7 +352,7 @@ class SessionFile extends Context.Service<SessionFile, { readonly publish: (read
                 executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
                 deviceScaleFactor: cfg.viewport.deviceScaleFactor,
                 locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
-                storageState: cfg.browser.storageState,
+                storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
               },
               ...readiness,
             },
@@ -913,7 +913,7 @@ const SetupLive = Layer.effectDiscard(
       // A persistent context takes no storageState option, so the file is loaded before the login
       // setup. Playwright replaces the profile's cookies, and the storage of each origin in the file.
       const state = cfg.browser.storageState;
-      if (state) yield* browserCall(() => context.setStorageState(state));
+      if (state) yield* browserCall(() => context.setStorageState(state as PlaywrightStorageState));
       if (setupFile) {
         // A scenario that logs in with its storage state needs no explore.setup.
         const setup = yield* loadSessionSetup(setupFile, !state);
