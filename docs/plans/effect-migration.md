@@ -117,3 +117,18 @@ Each worker:
 - **Bundled paths.** `session-store.ts` and `render.ts` find the daemon and the worker next to their own files. Bundling moves `import.meta.url`, so D resolves those from the package root.
 - **Pacing.** Session timing is what the video looks like. E keeps every sleep and wait the same length, and the baseline comparison proves it.
 - **Two clients on one browser.** Worker C keeps the session-tab capture in the daemon (B's capture RPC), because frames over a second client's WebSocket drop to under 50 fps.
+
+## Wave 2 follow-ups found in wave 1
+
+From D (merged at 100b22a):
+- Remove `commander` from dependencies; nothing imports it.
+- `test/code-mode-api.test.ts` reads the daemon's verbs from `session-daemon.ts` source text between `buildStep` and `doCommand`. Check the verbs against B's protocol schema instead.
+- MCP `record` and `dry_run` still spawn the CLI, because the runner's SIGINT handler calls `process.exit`. Run them in-process once `runMain` owns signals.
+
+From A (merged at d4179c4):
+- README (the renderer paragraph) still describes the Chromium fallback and `output.renderer: "chromium"`.
+- The headers of `compositor/draw.ts` and `compositor/fonts.ts` say "both renderers", and `draw.ts` keeps a no-imports rule that only existed so Chromium could load it.
+- `output.lossless` does nothing now; it only applied to the Chromium renderer. Map it to x264 lossless (`-qp 0`) or remove it.
+- `contact-sheet.ts` falls back to Chromium when Skia does not load. Skia is required to render at all now, so remove the fallback.
+- Importing `render.js` unbundled (library users) costs about 100ms more, from the `effect` index. Check whether deep imports (`effect/Stream` and so on) bring it back.
+- Re-measure render time on a quiet machine: wave 1 medians were within noise (−8% to +9%). Recordings and the old build are in `/tmp/screenplay-wave1-A/`. The merged bundled CLI renders frame-identical to the old build (checked at d4179c4).
