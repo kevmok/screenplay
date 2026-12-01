@@ -34,6 +34,7 @@ import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { apiInterface } from "./code-mode/api.js";
 import { DEFAULT_TIMEOUT_MS, Rehearsal, runCode } from "./code-mode/run.js";
+import { Millis, Nth } from "./protocol.js";
 
 const PackageJson = Schema.Struct({ name: Schema.String, version: Schema.String });
 const pkg = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")));
@@ -127,9 +128,9 @@ export const TOOLS = [
       verb: Schema.Literals(VERBS),
       target: opt(Schema.NullOr(StrOrNum)),
       text: opt(Schema.String),
-      nth: opt(Schema.Finite),
+      nth: opt(Nth),
       role: opt(Schema.String),
-      timeout: opt(Schema.Finite),
+      timeout: opt(Millis),
       gone: opt(Schema.Boolean),
       screenshot: opt(Schema.Boolean),
     }),

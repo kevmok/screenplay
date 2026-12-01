@@ -3,11 +3,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Fiber, Layer } from "effect";
+import { Effect, Fiber, Layer, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { makeSessionClient, SessionRpcs } from "../src/protocol.js";
+import { Rehearsal } from "../src/code-mode/run.js";
+import { DoRequest, makeSessionClient, SessionRpcs } from "../src/protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort as port } from "../src/protocol-server.js";
 import { awaitSession, currentSession, readSessionInfo, sessionCommand, type SessionInfo } from "../src/runner/session-store.js";
+import { describeIssue } from "../src/schema/issue.js";
 
 /** What each command did, in order, so a test can see whether two of them overlapped. */
 const trace: string[] = [];
@@ -121,6 +123,35 @@ describe("the session protocol", () => {
         ok: false,
         lines: ["This session was started by a newer screenplay. Run `screenplay session stop` and start it again."],
       });
+    }).pipe(Effect.provide(server), Effect.scoped));
+});
+
+describe("the protocol's numbers", () => {
+  it("refuses a wait, a budget or an nth the daemon cannot use", () => {
+    // A NaN timeout once became a NaN budget, and the step was stopped as soon as it started.
+    const refused = (fields: object) => {
+      const decoded = Schema.decodeUnknownResult(DoRequest)({ verb: "wait-for", args: ["Builds"], ...fields }, { errors: "all" });
+      return Result.isFailure(decoded) ? describeIssue(decoded.failure.issue).text : undefined;
+    };
+    assert.strictEqual(refused({ timeout: Number.NaN }), "timeout must be a finite number");
+    assert.strictEqual(refused({ timeout: -1 }), "timeout must be a value greater than or equal to 0");
+    assert.strictEqual(refused({ budget: 0 }), "budget must be a value greater than 0");
+    assert.strictEqual(refused({ budget: Number.POSITIVE_INFINITY }), "budget must be a finite number");
+    assert.strictEqual(refused({ nth: 0 }), "nth must be a value greater than or equal to 1");
+    assert.strictEqual(refused({ nth: 1.5 }), "nth must be an integer");
+    assert.strictEqual(refused({ timeout: 0, nth: 2, budget: 1000 }), undefined);
+  });
+
+  it.live("a script's step with a NaN timeout is a failed step that names it, and never reaches the daemon", () =>
+    Effect.gen(function* () {
+      const controlPort = yield* port;
+      trace.length = 0;
+      const reply = yield* Effect.gen(function* () {
+        const rehearsal = yield* Rehearsal;
+        return yield* rehearsal.send({ path: "/do", body: { verb: "wait-for", args: ["Builds"], timeout: Number.NaN } });
+      }).pipe(Effect.provide(Rehearsal.layer(session(controlPort))));
+      assert.deepStrictEqual(reply, { ok: false, lines: ["✗ The /do command is not valid: timeout must be a finite number."] });
+      assert.deepStrictEqual(trace, []);
     }).pipe(Effect.provide(server), Effect.scoped));
 });
 

@@ -30,5 +30,10 @@ describe("mcp tools", () => {
       assert.match((bad.content[0] as { text: string }).text, /^✗ screenplay_do: verb must be "goto", "click", .* or "sound", not "fly"\.$/);
       const missing = yield* callTool(tool("screenplay_run"), {});
       assert.deepStrictEqual(missing.content, [{ type: "text", text: "✗ screenplay_run: code is missing." }]);
+      // The daemon refuses an nth or a timeout it cannot use, so the tool does first.
+      const nth = yield* callTool(tool("screenplay_do"), { verb: "click", target: "Retry", nth: 0 });
+      assert.deepStrictEqual(nth.content, [{ type: "text", text: "✗ screenplay_do: nth must be a value greater than or equal to 1, not 0." }]);
+      const timeout = yield* callTool(tool("screenplay_do"), { verb: "wait-for", target: "Builds", timeout: -5 });
+      assert.deepStrictEqual(timeout.content, [{ type: "text", text: "✗ screenplay_do: timeout must be a value greater than or equal to 0, not -5." }]);
     }));
 });
