@@ -402,9 +402,12 @@ export const render = Effect.fn("render.render")(function* (
   const report = () => opts.onProgress?.(done, totalFrames);
   const background = yield* nativeBackground(cfg, segDir);
   // One encoder using every core: the frames are already BT.709 YUV, so it only encodes.
+  const quality = cfg.output.lossless
+    ? isWebm ? ["-lossless", "1"] : ["-qp", "0"]
+    : ["-crf", String(cfg.output.crf)];
   const encoder = isWebm
-    ? ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(cfg.output.crf), "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
-    : ["-c:v", "libx264", "-preset", "medium", "-crf", String(cfg.output.crf), "-pix_fmt", "yuv420p"];
+    ? ["-c:v", "libvpx-vp9", "-b:v", "0", ...quality, "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
+    : ["-c:v", "libx264", "-preset", "medium", ...quality, "-pix_fmt", "yuv420p"];
   const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: join(dir, "frames"), background }, workers).pipe(
     Stream.tap(() =>
       Effect.sync(() => {

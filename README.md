@@ -186,7 +186,7 @@ Playwright drives headless Chromium. Frames come from the DevTools screencast at
 
 The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
-The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
+The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 
 ## Limitations
 
