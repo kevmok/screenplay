@@ -39,3 +39,17 @@ test("screenplay's own sentence prints alone, and anything else as it was thrown
   assert.equal(failureText(thrown()), thrown().stack);
   assert.equal(failureText("plain"), "plain");
 });
+
+test("a scenario that fails to load prints no frames from Node's or tsx's loaders", () => {
+  const cause = new Error("Cannot find module 'left-pad'");
+  cause.stack = [
+    "Error: Cannot find module 'left-pad'",
+    "    at node:internal/modules/cjs/loader:1383:15",
+    "    at file:///repo/node_modules/tsx/dist/register-DHgpdRjs.mjs:10:908",
+    "    at Function._load (node:internal/modules/cjs/loader:1192:37)",
+    "    at TracingChannel.traceSync (node:diagnostics_channel:328:14)",
+    "    at Object.<anonymous> (/work/demo.ts:2:1)",
+  ].join("\n");
+  const failed = new StepError({ step: "load", message: "Cannot find module 'left-pad'", cause });
+  assert.equal(failureText(failed), ["Cannot find module 'left-pad'", "    at Object.<anonymous> (/work/demo.ts:2:1)"].join("\n"));
+});

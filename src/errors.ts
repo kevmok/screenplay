@@ -7,8 +7,11 @@ import { Predicate, Schema } from "effect";
 /** An error's own message, for a failure screenplay passes on under one of these tags. */
 export const messageOf = (cause: unknown): string => (Predicate.isError(cause) ? cause.message : String(cause));
 
-/** Frames of Effect's own run loop, which say nothing about where a failure came from. */
-const RUN_LOOP = /~effect\/|\bFiberImpl\b|\bMixedScheduler\b|\brunFiber\b|\brunPromise\b/;
+/**
+ * Frames that say nothing about where a failure came from: Effect's own run loop, Node's
+ * internals, and the TypeScript loader's, as a scenario that fails to load shows them.
+ */
+const RUN_LOOP = /~effect\/|\bFiberImpl\b|\bMixedScheduler\b|\brunFiber\b|\brunPromise\b|[( ]node:|\/node_modules\/tsx\//;
 
 /**
  * A failure as the CLI prints it: what went wrong, then where. A tagged error is made inside a
