@@ -184,7 +184,7 @@ The session, `record` and `dry-run` load the file before any setup runs, so a sc
 
 Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
-The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. Rendering launches no browser. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. On a machine where the native canvas can't load, the same drawing code runs in headless Chromium instead (`output.renderer: "chromium"` forces it).
+The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
 The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 

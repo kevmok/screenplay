@@ -379,7 +379,7 @@ const takeSheet = Effect.fnUntraced(function* (
   const sheet = join(outDir, "steps.jpg");
   yield* contactSheet(items, sheet, {
     columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * config.dryRun.scale),
-    aspect: config.viewport.width / config.viewport.height, browser: config.browser,
+    aspect: config.viewport.width / config.viewport.height,
   }, outDir);
   return sheet;
 });
@@ -513,7 +513,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
     yield* contactSheet(
       steps.map((s) => ({ file: join(shotsDir, s.file), label: `${s.index}. ${s.name}${s.detail ? " · " + s.detail : ""}` })),
       sheetPath,
-      { columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * scale), aspect: config.viewport.width / config.viewport.height, browser: config.browser },
+      { columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * scale), aspect: config.viewport.width / config.viewport.height },
       outDir,
     );
     log(`Contact sheet -> ${contactSheetPath}`);
