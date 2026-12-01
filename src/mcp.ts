@@ -17,7 +17,7 @@
  * finalizer saves what was captured.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { resolve, basename, dirname, relative, join } from "node:path";
+import { resolve, join } from "node:path";
 import { Writable } from "node:stream";
 import { NodeSink, NodeStdio } from "@effect/platform-node";
 import { Context, Effect, Layer, Logger, PlatformError, Schema, SchemaParser, SchemaTransformation, Result, Stdio } from "effect";
@@ -31,7 +31,6 @@ import {
   sessionCommand,
   stopDaemon,
   type CommandReply,
-  type SessionInfo,
 } from "./runner/session-store.js";
 import type { UserScenarioConfig } from "./types.js";
 import type { Ffmpeg } from "./ffmpeg.js";
@@ -525,7 +524,7 @@ const text = (t: string, isError = true): ToolResult => ({ content: [{ type: "te
  * throws becomes an error result with its message, so the agent reads what went wrong.
  */
 export const callTool = Effect.fn("Mcp.callTool")(function* (tool: Tool, args: unknown) {
-  const decoded = SchemaParser.decodeUnknownResult(tool.input as Schema.Codec<unknown, unknown>)(args ?? {}, { errors: "all", reportInput: true });
+  const decoded = SchemaParser.decodeResult(tool.input as Schema.Codec<unknown, unknown>)(args ?? {}, { errors: "all", reportInput: true });
   const run = handlers[tool.name] as Handler<Tool["name"]>;
   const result = Result.isFailure(decoded)
     ? text(`✗ ${tool.name}: ${describeIssue(decoded.failure).text}.`)

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, test } from "vitest";
+import { afterAll, beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createReadStream, existsSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -55,57 +55,85 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((done) => fixtures.close(() => done())));
 
-afterEach(async () => {
-  if (built) await cli("session", "stop");
-});
-
 const cannotStart = !built || !hasChromium;
+type Ran = Awaited<ReturnType<typeof cli>>;
+/** Each describe starts a session and its browser, from the CLI or the MCP tools. */
+const SESSION_MS = 120_000;
+/** Each describe leaves no session behind for the next. */
+const stopSession = async () => {
+  await cli("session", "stop");
+};
 
-test.skipIf(cannotStart)("a scenario with only browser config starts the session with that config, and a take records in its tab", async () => {
-  const goto = await cli("do", "goto", app, "--scenario", look);
-  assert.equal(goto.code, 0, goto.stderr);
-  assert.doesNotMatch(goto.stderr, /failed/i);
-  // The scenario's viewport, not the default 1920x1080.
-  assert.match(goto.stdout, /\(the 640x400 page/);
-  const recorded = await cli("record", take, "--no-render", "-o", join(dir, "take"));
-  assert.equal(recorded.code, 0, recorded.stderr);
-  assert.match(recorded.stderr, /Using a new tab of the session browser/);
-  assert.doesNotMatch(recorded.stderr, /Not using the session browser/);
+describe.skipIf(cannotStart)("a scenario with only browser config, through do and record", () => {
+  let goto: Ran;
+  let recorded: Ran;
+  beforeAll(async () => {
+    goto = await cli("do", "goto", app, "--scenario", look);
+    // The take records in a tab of the session the goto started.
+    recorded = await cli("record", take, "--no-render", "-o", join(dir, "take"));
+  }, SESSION_MS);
+  afterAll(stopSession);
+
+  test("a scenario with only browser config starts the session with that config, and a take records in its tab", () => {
+    assert.equal(goto.code, 0, goto.stderr);
+    assert.doesNotMatch(goto.stderr, /failed/i);
+    // The scenario's viewport, not the default 1920x1080.
+    assert.match(goto.stdout, /\(the 640x400 page/);
+    assert.equal(recorded.code, 0, recorded.stderr);
+    assert.match(recorded.stderr, /Using a new tab of the session browser/);
+    assert.doesNotMatch(recorded.stderr, /Not using the session browser/);
+  });
 });
 
-test.skipIf(cannotStart)("session start opens --url after a scenario with no login, and after a login that throws, which says what threw", async () => {
-  const started = await cli("session", "start", "--scenario", look, "--url", app);
-  assert.equal(started.code, 0, started.stderr);
-  const info = JSON.parse(started.stdout);
-  assert.equal(info.status, "started");
-  assert.equal(info.setupError, undefined);
-  assert.equal(info.url, app);
-  await cli("session", "stop");
+describe.skipIf(cannotStart)("session start", () => {
+  let started: Ran;
+  let failed: Ran;
+  beforeAll(async () => {
+    started = await cli("session", "start", "--scenario", look, "--url", app);
+    await stopSession();
+    failed = await cli("session", "start", "--scenario", login, "--url", app);
+  }, SESSION_MS);
+  afterAll(stopSession);
 
-  const failed = await cli("session", "start", "--scenario", login, "--url", app);
-  assert.equal(failed.code, 1, failed.stderr);
-  const after = JSON.parse(failed.stdout);
-  assert.equal(after.status, "started-but-login-failed");
-  assert.equal(after.setupError, threw);
-  assert.equal(after.url, app);
+  test("session start opens --url after a scenario with no login, and after a login that throws, which says what threw", () => {
+    assert.equal(started.code, 0, started.stderr);
+    const info = JSON.parse(started.stdout);
+    assert.equal(info.status, "started");
+    assert.equal(info.setupError, undefined);
+    assert.equal(info.url, app);
+
+    assert.equal(failed.code, 1, failed.stderr);
+    const after = JSON.parse(failed.stdout);
+    assert.equal(after.status, "started-but-login-failed");
+    assert.equal(after.setupError, threw);
+    assert.equal(after.url, app);
+  });
 });
 
 const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
 const start = (args: object) =>
   Effect.runPromise(callTool(tool("screenplay_start"), args) as Effect.Effect<{ content: { type: string; text?: string }[]; isError?: boolean }>);
 
-test.skipIf(cannotStart)("screenplay_start takes the same scenarios as the CLI", async () => {
-  const configOnly = await start({ scenario: look, url: app });
-  const said = configOnly.content[0].text!;
-  assert.ok(!configOnly.isError, said);
-  assert.equal(said.split("\n")[0], `Session started with ${look}.`);
-  assert.match(said, /app\.html\s+"Acme"/);
-  assert.match(said, /\(the 640x400 page/);
+describe.skipIf(cannotStart)("screenplay_start", () => {
+  let configOnly: Awaited<ReturnType<typeof start>>;
+  let failed: Awaited<ReturnType<typeof start>>;
+  beforeAll(async () => {
+    configOnly = await start({ scenario: look, url: app });
+    failed = await start({ scenario: login, url: app });
+    await Effect.runPromise(callTool(tool("screenplay_stop"), {}) as Effect.Effect<unknown>);
+  }, SESSION_MS);
+  afterAll(stopSession);
 
-  const failed = await start({ scenario: login, url: app });
-  const text = failed.content[0].text!;
-  assert.equal(failed.isError, true);
-  assert.equal(text.split("\n")[0], `Session started with ${login}. Login setup FAILED: ${threw}.`);
-  assert.match(text, /app\.html\s+"Acme"/);
-  await Effect.runPromise(callTool(tool("screenplay_stop"), {}) as Effect.Effect<unknown>);
+  test("screenplay_start takes the same scenarios as the CLI", () => {
+    const said = configOnly.content[0].text!;
+    assert.ok(!configOnly.isError, said);
+    assert.equal(said.split("\n")[0], `Session started with ${look}.`);
+    assert.match(said, /app\.html\s+"Acme"/);
+    assert.match(said, /\(the 640x400 page/);
+
+    const text = failed.content[0].text!;
+    assert.equal(failed.isError, true);
+    assert.equal(text.split("\n")[0], `Session started with ${login}. Login setup FAILED: ${threw}.`);
+    assert.match(text, /app\.html\s+"Acme"/);
+  });
 });

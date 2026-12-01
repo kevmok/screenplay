@@ -259,7 +259,7 @@ export class FrameCapture implements Capture {
 
   async start() {
     if (this.running) return;
-    const scope = Effect.runSync(Scope.make());
+    const scope = Scope.makeUnsafe();
     const capture = await Effect.runPromise(
       screencast(this.page, this.dir, this.cfg, { writing: this.writing }).pipe(
         Scope.provide(scope),

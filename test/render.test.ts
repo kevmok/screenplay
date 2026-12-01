@@ -1,10 +1,11 @@
-import { afterAll, beforeAll, vi } from "vitest";
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll } from "vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { execFileSync } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Worker as NodeWorker } from "node:worker_threads";
+import type { Worker } from "node:worker_threads";
 import { createCanvas } from "@napi-rs/canvas";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
@@ -12,19 +13,13 @@ import { render, RenderLayer } from "../src/compositor/render.js";
 import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
-// Every render worker the render starts, to check that none outlives it.
-const workers = vi.hoisted(() => [] as { exited: boolean }[]);
-vi.mock("node:worker_threads", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:worker_threads")>();
-  class Worker extends real.Worker {
-    constructor(...args: ConstructorParameters<typeof real.Worker>) {
-      super(...args);
-      const seen = { exited: false };
-      workers.push(seen);
-      (this as NodeWorker).on("exit", () => (seen.exited = true));
-    }
-  }
-  return { ...real, Worker, default: { ...real, Worker } };
+// Every render worker the render starts, to check that none outlives it. Node announces each
+// worker thread on this channel as it is created.
+const workers: { exited: boolean }[] = [];
+subscribe("worker_threads", (message) => {
+  const seen = { exited: false };
+  workers.push(seen);
+  (message as { worker: Worker }).worker.on("exit", () => (seen.exited = true));
 });
 
 /** ffmpeg processes this test process started and that are still running. */
@@ -82,53 +77,71 @@ describe("render", () => {
       assert.isFalse(existsSync(join(dir, ".segments")));
     }).pipe(Effect.provide(RenderLayer)));
 
-  it.live("interrupting a render stops ffmpeg and every worker", () =>
-    Effect.gen(function* () {
-      const dir = recording("long", 60);
-      workers.length = 0;
-      const drawing = yield* Deferred.make<void>();
-      let running: string[] = [];
-      const fiber = yield* render({
-        recordingDir: dir,
-        log: () => {},
-        onProgress: () => {
-          if (!running.length) running = ffmpegChildren();
-          Deferred.doneUnsafe(drawing, Exit.void);
-        },
-      }).pipe(Effect.forkChild);
-      yield* Deferred.await(drawing);
-      assert.strictEqual(running.length, 1, "ffmpeg runs while the frames are drawn");
-      assert.strictEqual(workers.length, 2);
-      yield* Fiber.interrupt(fiber);
-      assert.deepStrictEqual(ffmpegChildren(), []);
-      assert.deepStrictEqual(workers.map((w) => w.exited), [true, true]);
-      // As a failed render leaves it: the video so far, and the scratch folder.
-      assert.ok(existsSync(join(dir, "output.mp4")));
-      assert.ok(existsSync(join(dir, ".segments")));
-    }).pipe(Effect.provide(RenderLayer)));
+  describe("interrupting a render", () => {
+    /** What was running while the frames were drawn, what was left once the render was interrupted, and what it left on disk. */
+    let interrupted: { dir: string; running: string[]; started: number; left: string[]; exited: boolean[] };
+    beforeAll(() =>
+      Effect.gen(function* () {
+        const dir = recording("long", 60);
+        workers.length = 0;
+        const drawing = yield* Deferred.make<void>();
+        let running: string[] = [];
+        const fiber = yield* render({
+          recordingDir: dir,
+          log: () => {},
+          onProgress: () => {
+            if (!running.length) running = ffmpegChildren();
+            Deferred.doneUnsafe(drawing, Exit.void);
+          },
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(drawing);
+        const started = workers.length;
+        yield* Fiber.interrupt(fiber);
+        interrupted = { dir, running, started, left: ffmpegChildren(), exited: workers.map((w) => w.exited) };
+      }).pipe(Effect.provide(RenderLayer)), 30_000);
 
-  for (const format of ["mp4", "webm"] as const) {
-    it.live(`output.lossless encodes the ${format} without changing a pixel`, () => {
-      // The frames the compositor pipes into the encoder, to check the video against.
-      const piped: Uint8Array[] = [];
-      const tapped = Layer.effect(
-        Ffmpeg,
-        Effect.gen(function* () {
-          const real = yield* Ffmpeg;
-          return Ffmpeg.of({
-            run: (args, input) => real.run(args, input?.pipe(Stream.tap((chunk) => Effect.sync(() => void piped.push(chunk))))),
-          });
-        }),
-      ).pipe(Layer.provide(Ffmpeg.layer));
-      return Effect.gen(function* () {
-        const dir = recording(`lossless-${format}`, 1);
-        const res = yield* render({ recordingDir: dir, config: { output: { lossless: true, format } }, contactSheet: false, log: () => {} });
-        const decoded = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", res.outFile, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 1 << 28 });
-        assert.strictEqual(decoded.length, 30 * 320 * 180 * 1.5);
-        assert.ok(decoded.equals(Buffer.concat(piped)), "the decoded video is the frames the compositor drew");
-      }).pipe(Effect.provide(Layer.mergeAll(tapped, NodeWorkerPlatform.layerPlatform)));
+    it("stops ffmpeg and every worker", () => {
+      assert.strictEqual(interrupted.running.length, 1, "ffmpeg runs while the frames are drawn");
+      assert.strictEqual(interrupted.started, 2);
+      assert.deepStrictEqual(interrupted.left, []);
+      assert.deepStrictEqual(interrupted.exited, [true, true]);
+      // As a failed render leaves it: the video so far, and the scratch folder.
+      assert.ok(existsSync(join(interrupted.dir, "output.mp4")));
+      assert.ok(existsSync(join(interrupted.dir, ".segments")));
     });
-  }
+  });
+
+  describe("output.lossless", () => {
+    /** Per format, the frames the compositor piped into the encoder and the video decoded back to raw frames. */
+    const encoded = new Map<"mp4" | "webm", { piped: Buffer; decoded: Buffer }>();
+    for (const format of ["mp4", "webm"] as const) {
+      beforeAll(() => {
+        // The frames the compositor pipes into the encoder, to check the video against.
+        const piped: Uint8Array[] = [];
+        const tapped = Layer.effect(
+          Ffmpeg,
+          Effect.gen(function* () {
+            const real = yield* Ffmpeg;
+            return Ffmpeg.of({
+              run: (args, input) => real.run(args, input?.pipe(Stream.tap((chunk) => Effect.sync(() => void piped.push(chunk))))),
+            });
+          }),
+        ).pipe(Layer.provide(Ffmpeg.layer));
+        return Effect.gen(function* () {
+          const dir = recording(`lossless-${format}`, 1);
+          const res = yield* render({ recordingDir: dir, config: { output: { lossless: true, format } }, contactSheet: false, log: () => {} });
+          const decoded = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", res.outFile, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 1 << 28 });
+          encoded.set(format, { piped: Buffer.concat(piped), decoded });
+        }).pipe(Effect.provide(Layer.mergeAll(tapped, NodeWorkerPlatform.layerPlatform)));
+      }, 30_000);
+
+      it(`encodes the ${format} without changing a pixel`, () => {
+        const { piped, decoded } = encoded.get(format)!;
+        assert.strictEqual(decoded.length, 30 * 320 * 180 * 1.5);
+        assert.ok(decoded.equals(piped), "the decoded video is the frames the compositor drew");
+      });
+    }
+  });
 
   it.live("a manifest that does not decode fails with a RenderError naming the key", () =>
     Effect.gen(function* () {

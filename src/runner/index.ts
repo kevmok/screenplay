@@ -215,9 +215,11 @@ const shootTake = Effect.fnUntraced(function* (
     const type = r.request().resourceType();
     if (r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.push({ t: capture.now(), problem: `HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}` });
   });
+  // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
+  const services = yield* Effect.context();
   const session: Session = new Session(page, config, () => capture.now(), { dry: false }, {
     onStep: (name, detail) =>
-      Effect.runPromise(
+      Effect.runPromiseWith(services)(
         Effect.gen(function* () {
           if (name === "mark") return;
           const t = capture.now();
@@ -227,7 +229,7 @@ const shootTake = Effect.fnUntraced(function* (
         }),
       ),
   }, async (state) => {
-    if (state === "start") setTimeout(() => void Effect.runPromise(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push(busy)))), 0);
+    if (state === "start") setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push(busy)))), 0);
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
   });
@@ -239,7 +241,7 @@ const shootTake = Effect.fnUntraced(function* (
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
     take.ended ??= { duration: Date.now() - started, events: [...session.events] };
-    const frames = Effect.runSync(Effect.exit(capture.written));
+    const frames = Effect.runSyncWith(services)(Effect.exit(capture.written));
     if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
     take.saved = save(take.ended, capture, config, outDir, framesDir, frames.value, () => {});
     const kept = take.saved.manifest.frames.length;
@@ -554,10 +556,12 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
       const { page } = yield* openTarget(config, viewport, opts.session, false, log);
       let index = 0;
       const start = Date.now();
+      // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
+      const services = yield* Effect.context();
 
       const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast }, {
         onStep: (name, detail) =>
-          Effect.runPromise(
+          Effect.runPromiseWith(services)(
             Effect.gen(function* () {
               index++;
               const file = `step-${String(index).padStart(3, "0")}.jpg`;

@@ -2,7 +2,7 @@
  * Rehearsal scripts against a real session, through the built CLI: what a target finds, what the
  * journal keeps of it, and what the export writes. The session runs the build, so these test dist.
  */
-import { afterAll, beforeAll, test } from "vitest";
+import { afterAll, beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -58,30 +58,47 @@ const returned = (stdout: string) => {
 };
 
 const ready = built && hasChromium;
+type Ran = Awaited<ReturnType<typeof run>>;
+/** Each run spawns the CLI, and the first starts the session and its browser. */
+const SCRIPTS_MS = 120_000;
 
-test.skipIf(!ready)("plain words that match nothing well enough fail with the closest elements, and act on nothing", async () => {
-  // No "New project" button: the link "Projects" and the button "Create project" each lack a word of it.
-  const missed = await run(`await s.goto(${JSON.stringify(app)});\nawait s.click("new project");`);
-  assert.equal(missed.code, 1, missed.stderr);
-  assert.match(missed.stdout, /^✗ stopped at line 3: await s\.click\("new project"\);$/m);
-  assert.match(missed.stdout, /^✗ Nothing on the page matches "new project"\.\n {2}Closest:\n/m);
-  assert.match(missed.stdout, /^ {4}link "Projects"$/m);
-  assert.match(missed.stdout, /^ {4}button "Create project"$/m);
-  const after = await run("return (await s.look()).url;");
-  assert.equal(returned(after.stdout), app, "the miss followed the Projects link");
+// The tests share one session and run in file order: each describe's hook runs its scripts just
+// before its test, and the test asserts on what they printed.
+describe.skipIf(!ready)("plain-word targets", () => {
+  let missed: Ran;
+  let after: Ran;
+  let worded: Ran;
+  beforeAll(async () => {
+    // No "New project" button: the link "Projects" and the button "Create project" each lack a word of it.
+    missed = await run(`await s.goto(${JSON.stringify(app)});\nawait s.click("new project");`);
+    // Then on the page the miss left: where it is, and a type and a click in plain words.
+    after = await run("return (await s.look()).url;");
+    worded = await run('await s.type("project name", "acme");\nawait s.click("the create button");\nawait s.waitFor("Created acme");\nreturn (await journal.entries()).map((e) => e.code);');
+  }, SCRIPTS_MS);
 
-  // A role word and an article are not part of the name.
-  const worded = await run('await s.type("project name", "acme");\nawait s.click("the create button");\nawait s.waitFor("Created acme");\nreturn (await journal.entries()).map((e) => e.code);');
-  assert.equal(worded.code, 0, worded.stdout);
-  assert.deepEqual(returned(worded.stdout), [
-    'await s.type({ role: "textbox", name: "Project name" }, "acme");',
-    'await s.click({ role: "button", name: "Create project" });',
-    'await s.waitFor({ text: "Created acme", exact: false }, { timeout: 30000 });',
-  ]);
-}, 120_000);
+  test("plain words that match nothing well enough fail with the closest elements, and act on nothing", () => {
+    assert.equal(missed.code, 1, missed.stderr);
+    assert.match(missed.stdout, /^✗ stopped at line 3: await s\.click\("new project"\);$/m);
+    assert.match(missed.stdout, /^✗ Nothing on the page matches "new project"\.\n {2}Closest:\n/m);
+    assert.match(missed.stdout, /^ {4}link "Projects"$/m);
+    assert.match(missed.stdout, /^ {4}button "Create project"$/m);
+    assert.equal(returned(after.stdout), app, "the miss followed the Projects link");
 
-test.skipIf(!ready)("a scenario's { role, name } and { text } targets work in a script, and are journaled as written", async () => {
-  const ran = await run(`await s.goto(${JSON.stringify(app)});
+    // A role word and an article are not part of the name.
+    assert.equal(worded.code, 0, worded.stdout);
+    assert.deepEqual(returned(worded.stdout), [
+      'await s.type({ role: "textbox", name: "Project name" }, "acme");',
+      'await s.click({ role: "button", name: "Create project" });',
+      'await s.waitFor({ text: "Created acme", exact: false }, { timeout: 30000 });',
+    ]);
+  });
+});
+
+describe.skipIf(!ready)("scenario targets", () => {
+  let ran: Ran;
+  let regexp: Ran;
+  beforeAll(async () => {
+    ran = await run(`await s.goto(${JSON.stringify(app)});
 await s.mark("start");
 await s.zoom({ role: "button", name: "Create project" });
 await s.zoomOut();
@@ -93,28 +110,34 @@ await s.spotlightOff();
 await s.caption("Created");
 await s.caption(null);
 return (await journal.entries()).filter((e) => e.lands === "record").map((e) => e.code);`);
-  assert.equal(ran.code, 0, ran.stdout);
-  assert.deepEqual(returned(ran.stdout), [
-    'await s.zoom({ role: "button", name: "Create project" });',
-    "await s.zoomOut();",
-    'await s.type({ role: "textbox", name: "Project name" }, "acme-2");',
-    'await s.click({ text: "Create project" });',
-    'await s.waitFor({ text: "Created acme-2" }, { timeout: 5000 });',
-    // A name in another case still finds the element, as it does in the recording.
-    'await s.spotlight({ role: "button", name: "deploy" });',
-    "await s.spotlightOff();",
-    'await s.caption("Created");',
-    "await s.caption(null);",
-  ]);
+    // A RegExp made in the script crosses to the main thread, and is refused there by name.
+    regexp = await run('await s.click({ role: "button", name: /create/i });');
+  }, SCRIPTS_MS);
 
-  // A RegExp made in the script crosses to the main thread, and is refused there by name.
-  const regexp = await run('await s.click({ role: "button", name: /create/i });');
-  assert.equal(regexp.code, 1);
-  assert.match(regexp.stdout, /^ {2}s\.click was called wrong: a RegExp name cannot be sent to the session\. .*s\.click\(await s\.find\("button", \/create\/i\)\)\./m);
-}, 120_000);
+  test("a scenario's { role, name } and { text } targets work in a script, and are journaled as written", () => {
+    assert.equal(ran.code, 0, ran.stdout);
+    assert.deepEqual(returned(ran.stdout), [
+      'await s.zoom({ role: "button", name: "Create project" });',
+      "await s.zoomOut();",
+      'await s.type({ role: "textbox", name: "Project name" }, "acme-2");',
+      'await s.click({ text: "Create project" });',
+      'await s.waitFor({ text: "Created acme-2" }, { timeout: 5000 });',
+      // A name in another case still finds the element, as it does in the recording.
+      'await s.spotlight({ role: "button", name: "deploy" });',
+      "await s.spotlightOff();",
+      'await s.caption("Created");',
+      "await s.caption(null);",
+    ]);
 
-test.skipIf(!ready)("a take of only captions, a spotlight and waits exports, from the page it was drawn over", async () => {
-  const ran = await run(`await s.goto(${JSON.stringify(app)});
+    assert.equal(regexp.code, 1);
+    assert.match(regexp.stdout, /^ {2}s\.click was called wrong: a RegExp name cannot be sent to the session\. .*s\.click\(await s\.find\("button", \/create\/i\)\)\./m);
+  });
+});
+
+describe.skipIf(!ready)("an overlay-only take", () => {
+  let ran: Ran;
+  beforeAll(async () => {
+    ran = await run(`await s.goto(${JSON.stringify(app)});
 await s.mark("start");
 await s.caption("Deploy in one click");
 await s.spotlight("deploy");
@@ -122,11 +145,15 @@ await s.wait(400);
 await s.spotlightOff();
 await s.caption();
 return journal.export("overlay.ts");`);
-  assert.equal(ran.code, 0, ran.stdout);
-  const { notes: _, ...written } = returned(ran.stdout);
-  assert.deepEqual(written, { file: join(realpathSync(dir), "overlay.ts"), setup: 0, steps: 5, verified: true });
-  const scenario = readFileSync(join(dir, "overlay.ts"), "utf8");
-  assert.match(scenario, new RegExp(`await s\\.goto\\(${JSON.stringify(app).replace(/[.?]/g, "\\$&")}\\);\\n\\s+await s\\.ready\\(\\);`));
-  for (const line of ['await s.caption("Deploy in one click");', 'await s.spotlight({ role: "button", name: "Deploy" });', "await s.wait(400);", "await s.spotlightOff();", "await s.caption(null);"])
-    assert.ok(scenario.includes(line), `${line}\n${scenario}`);
-}, 120_000);
+  }, SCRIPTS_MS);
+
+  test("a take of only captions, a spotlight and waits exports, from the page it was drawn over", () => {
+    assert.equal(ran.code, 0, ran.stdout);
+    const { notes: _, ...written } = returned(ran.stdout);
+    assert.deepEqual(written, { file: join(realpathSync(dir), "overlay.ts"), setup: 0, steps: 5, verified: true });
+    const scenario = readFileSync(join(dir, "overlay.ts"), "utf8");
+    assert.match(scenario, new RegExp(`await s\\.goto\\(${JSON.stringify(app).replace(/[.?]/g, "\\$&")}\\);\\n\\s+await s\\.ready\\(\\);`));
+    for (const line of ['await s.caption("Deploy in one click");', 'await s.spotlight({ role: "button", name: "Deploy" });', "await s.wait(400);", "await s.spotlightOff();", "await s.caption(null);"])
+      assert.ok(scenario.includes(line), `${line}\n${scenario}`);
+  });
+});

@@ -24,7 +24,7 @@ import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, typ
 import { CommandQueue, layerHttp, layerServe, serverPort } from "../protocol-server.js";
 import { decodeUserConfig } from "../schema/config.js";
 import type { ScenarioConfig } from "../types.js";
-import { clearSession, daemonBuild, loadSessionSetup, readSessionInfo, writeSession, type SessionInfo } from "./session-store.js";
+import { clearSession, daemonBuild, loadSessionSetup, readSessionInfo, writeSession } from "./session-store.js";
 import { Session } from "./session.js";
 import { pageData, refind, refindElement } from "../page-data.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
@@ -98,7 +98,7 @@ const SavedCookies = Schema.Array(
     url: Schema.optional(Schema.String),
     domain: Schema.optional(Schema.String),
     path: Schema.optional(Schema.String),
-    expires: Schema.optional(Schema.Number),
+    expires: Schema.optional(Schema.Finite),
     httpOnly: Schema.optional(Schema.Boolean),
     secure: Schema.optional(Schema.Boolean),
     sameSite: Schema.optional(Schema.Literals(["Strict", "Lax", "None"])),
@@ -437,7 +437,7 @@ const CommandsLive = SessionRpcs.toLayer(
       return views.write(context, page, obs, name).pipe(
         // A view that could not be drawn (the page navigated mid-screenshot) only costs the
         // screenshot; the reply's lines still say what changed.
-        Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+        Effect.catchTag("BrowserError", () => Effect.undefined),
       );
     };
 
@@ -691,7 +691,7 @@ const CommandsLive = SessionRpcs.toLayer(
       return { ok: true, lines: [...formatObservation(obs, req), ...(view ? [viewLine(view)] : []), ...health.drain()], view, page: pageData(obs, req) } satisfies LookReply;
     });
 
-    const journalCommand = Effect.fn("SessionDaemon.journal")(function* (req: JournalRequest) {
+    const journalCommand = (req: JournalRequest) => Effect.sync(() => {
       if (req.action === "clear") journal = [];
       else if (req.action) {
         const ids = new Set(req.ids ?? []);
@@ -707,7 +707,7 @@ const CommandsLive = SessionRpcs.toLayer(
       saveJournal();
       const lines = formatJournal(journal);
       return { ok: true, lines: lines.length ? lines : ["The journal is empty. Steps taken with `screenplay do` land here."], entries: journalLines(journal) } satisfies JournalReply;
-    });
+    }).pipe(Effect.withSpan("SessionDaemon.journal"));
 
     /** Replay the kept steps in a fresh tab of the same logged-in browser. */
     const verify = Effect.fnUntraced(function* (startAt: string, entries: JournalEntry[]) {
@@ -883,10 +883,11 @@ const CommandsLive = SessionRpcs.toLayer(
         yield* browserCall(() => cap.start());
         const id = String(++captureIds);
         captures.set(id, cap);
+        const services = yield* Effect.context();
         // A take that dies without stopping still closes its tab, which ends the capture.
         tab.once("close", () => {
           captures.delete(id);
-          Effect.runFork(
+          Effect.runForkWith(services)(
             browserCall(() => cap.stop()).pipe(
               // Its tab is gone, and the screencast with it; there is nothing left to stop.
               Effect.catchTag("BrowserError", () => Effect.void),
