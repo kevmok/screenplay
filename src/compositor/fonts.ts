@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { packageRoot } from "../paths.js";
 
 /**
  * The overlay typeface, shipped with the package so captions, key pills, title cards and the
@@ -16,9 +16,8 @@ export const OVERLAY_FACES: { weight: number; file: string }[] = [
   { weight: 700, file: "Inter-Bold.woff2" },
 ];
 
-/** assets/fonts, from src/compositor or dist/compositor alike. */
 export function fontsDir(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "assets", "fonts");
+  return join(packageRoot, "assets", "fonts");
 }
 
 /** Font files that exist, with their weights. Empty when the package was installed without them. */

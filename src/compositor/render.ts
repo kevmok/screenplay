@@ -1,7 +1,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute } from "node:path";
 import { cpus } from "node:os";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { chromium, type Browser } from "playwright";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent } from "../types.js";
@@ -11,6 +11,7 @@ import { spawnFfmpeg, runFfmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { compositorHtml } from "./page.js";
 import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
+import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
 import type { BackgroundSpec, NativeBatch, NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
@@ -528,9 +529,8 @@ async function nativeBackground(cfg: ScenarioConfig, segDir: string): Promise<Ba
  * this repo), the worker registers tsx itself first: a worker does not inherit the loader.
  */
 function spawnWorker(init: NativeWorkerInit): Worker {
-  const here = fileURLToPath(import.meta.url);
-  if (!here.endsWith(".ts")) return new Worker(new URL("./native-worker.js", import.meta.url), { workerData: init });
-  const target = new URL("./native-worker.ts", import.meta.url).href;
+  if (!fromSource) return new Worker(distFile("compositor/native-worker.js"), { workerData: init });
+  const target = pathToFileURL(join(packageRoot, "src/compositor/native-worker.ts")).href;
   const boot = `import("tsx/esm/api").then((m) => { m.register(); return import(${JSON.stringify(target)}); });`;
   return new Worker(boot, { eval: true, workerData: init });
 }

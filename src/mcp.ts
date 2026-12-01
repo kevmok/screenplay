@@ -10,15 +10,14 @@ import { createInterface } from "node:readline";
 import { readFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { resolve, basename, dirname, relative, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { clearSession, ensureSession, readSession, sendCommand, sessionAlive, stopSessionDaemon, type CommandReply, type SessionInfo } from "./runner/session-store.js";
 import type { UserScenarioConfig } from "./types.js";
+import { distFile } from "./paths.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json");
-const here = dirname(fileURLToPath(import.meta.url));
-const cliPath = join(here, "cli.js");
+const cliPath = distFile("cli.js");
 
 // stdout is the protocol channel. Anything else goes to stderr.
 const log = (s: string) => process.stderr.write(`${s}\n`);
