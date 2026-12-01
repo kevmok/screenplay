@@ -29,10 +29,19 @@ export type Step =
   | { verb: "waitUrl"; pattern: string; timeout?: number }
   | { verb: "wait"; ms: number }
   | { verb: "zoomOut" }
-  | { verb: "mark"; name: string };
+  | { verb: "mark"; name: string }
+  | { verb: "spotlight"; target: PlainTarget }
+  | { verb: "spotlightOff" }
+  | { verb: "caption"; text: string | null }
+  | { verb: "sound"; file: string };
 
 /** Steps that only move the camera or the clock. They never change page state. */
-export const isCameraStep = (s: Step) => s.verb === "zoom" || s.verb === "zoomOut" || s.verb === "wait" || s.verb === "mark" || s.verb === "hover";
+export const isCameraStep = (s: Step) =>
+  s.verb === "zoom" || s.verb === "zoomOut" || s.verb === "wait" || s.verb === "mark" || s.verb === "hover" ||
+  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "sound";
+
+/** Steps that only add something drawn over the video, and need no beat of their own. */
+const isOverlayStep = (s: Step) => s.verb === "caption" || s.verb === "sound" || s.verb === "spotlightOff";
 
 export interface JournalEntry {
   id: number;
@@ -244,6 +253,14 @@ export async function runStep(s: Session, step: Step): Promise<void> {
       return s.wait(step.ms);
     case "mark":
       return s.mark(step.name);
+    case "spotlight":
+      return s.spotlight(live(step.target));
+    case "spotlightOff":
+      return s.spotlightOff();
+    case "caption":
+      return s.caption(step.text);
+    case "sound":
+      return s.sound(step.file);
   }
 }
 
@@ -285,6 +302,14 @@ export function stepToCode(step: Step): string {
       return `await s.wait(${step.ms});`;
     case "mark":
       return `// --- ${step.name} ---`;
+    case "spotlight":
+      return `await s.spotlight(${lit(step.target)});`;
+    case "spotlightOff":
+      return `await s.spotlightOff();`;
+    case "caption":
+      return `await s.caption(${JSON.stringify(step.text)});`;
+    case "sound":
+      return `await s.sound(${JSON.stringify(step.file)});`;
   }
 }
 
@@ -413,16 +438,19 @@ const blockHash = (lines: string) => createHash("sha1").update(lines.replace(/\s
 export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: BlockKind = "steps", indent = "    "): string {
   const body: string[] = [];
   let prevUrl = startUrl;
-  for (const e of entries) {
+  for (const [i, e] of entries.entries()) {
     body.push(e.code);
     if (e.step.verb === "mark") continue;
     // A navigation needs the new page to be usable; anything else needs a beat to read.
     if (e.urlAfter.split(/[?#]/)[0] !== prevUrl.split(/[?#]/)[0] || e.step.verb === "goto") body.push("await s.ready();");
     prevUrl = e.urlAfter;
     if (kind === "setup") continue;
-    // A zoom needs time on screen before anything else happens; other steps need a beat.
-    if (e.step.verb === "zoom") body.push("await s.wait(1400);");
-    else if (e.step.verb !== "wait" && e !== entries.at(-1)) body.push(`await s.wait(${e.step.verb === "type" ? 600 : 800});`);
+    // A zoom or spotlight needs time on screen before anything else happens; other steps need a
+    // beat. An explicit wait that follows is that time already, so none is added on top of it.
+    const next = entries.slice(i + 1).find((n) => n.step.verb !== "mark");
+    if (isOverlayStep(e.step) || e.step.verb === "wait" || next?.step.verb === "wait") continue;
+    if (e.step.verb === "zoom" || e.step.verb === "spotlight") body.push("await s.wait(1400);");
+    else if (next) body.push(`await s.wait(${e.step.verb === "type" ? 600 : 800});`);
   }
   const [begin, end] = markers(kind);
   const inner = body.map((l) => indent + l).join("\n");

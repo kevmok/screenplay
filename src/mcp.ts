@@ -40,10 +40,10 @@ LOOP
 6. screenplay_dry_run {file} paces the scenario exactly like the recording and returns a contact sheet. screenplay_record {file} captures and renders the video.
 
 TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., or "x,y". A control literally named with digits: "button:2".
-Zooms are camera moves only: screenplay_do {verb:"zoom", target:"7"} / {verb:"zoom-out"}.
+Zooms are camera moves only: screenplay_do {verb:"zoom", target:"7"} / {verb:"zoom-out"}. Overlays are drawn in post too: {verb:"spotlight", target:"7"} dims everything else until {verb:"spotlight-off"}; {verb:"caption", target:"Deploys in seconds"} puts text over the video.
 Nothing hangs: every call gives up with an error instead.`;
 
-const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex.';
+const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). sound: a sound file path.';
 
 const TOOLS = [
   {
@@ -78,7 +78,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        verb: { type: "string", enum: ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out"] },
+        verb: { type: "string", enum: ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound"] },
         target: { type: "string", description: TARGET_HELP },
         text: { type: "string", description: "type: the text to type. Omit target to type into the focused element." },
         nth: { type: "number", description: "Pick the n-th of several equally good plain-word matches" },
@@ -279,8 +279,11 @@ async function call(name: string, a: Record<string, any>): Promise<ToolResult> {
       if (a.render === false) args.push("--no-render");
       const r = await runCli(args);
       const keyframes = r.json?.keyframes as string | undefined;
-      const text = r.json ? `${JSON.stringify(r.json, null, 2)}\n${tail(r.stderr, 12)}` : `✗ record did not finish (exit ${r.code})\n${tail(r.stderr, 40)}`;
-      return { content: [{ type: "text", text }, ...image(keyframes)], isError: r.code !== 0 };
+      const steps = r.json?.steps as string | undefined;
+      const text = r.json
+        ? `${JSON.stringify(r.json, null, 2)}\n${tail(r.stderr, 12)}\nImages: the step sheet (one labelled frame per step), then the keyframe sheet of the finished video.`
+        : `✗ record did not finish (exit ${r.code})\n${tail(r.stderr, 40)}`;
+      return { content: [{ type: "text", text }, ...image(steps), ...image(keyframes)], isError: r.code !== 0 };
     }
     case "screenplay_stop":
       return { content: [{ type: "text", text: (await stopSession()) ? "Session stopped." : "No session was running." }] };

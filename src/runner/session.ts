@@ -140,6 +140,18 @@ export class Session {
   ) {
     this.cursor = { x: config.viewport.width / 2, y: config.viewport.height / 2 };
     this.rng = mulberry32(1337);
+    // The address the title bar shows. History API navigations count: they fire framenavigated too.
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) this.noteUrl(frame.url());
+    });
+  }
+
+  private lastUrl = "";
+
+  private noteUrl(url: string) {
+    if (!url || url === this.lastUrl || url === "about:blank") return;
+    this.lastUrl = url;
+    this.log({ type: "url", t: this.now(), url });
   }
 
   get viewport() {
@@ -186,6 +198,8 @@ export class Session {
     await this.onRecordingChange("start");
     this.log({ type: "recording", t: this.now(), state: "start" });
     this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
+    this.lastUrl = "";
+    this.noteUrl(this.page.url());
   }
 
   async pauseRecording() {
@@ -790,6 +804,47 @@ export class Session {
   /** Turn automatic click zooming on or off from this point in the timeline. */
   autoZoom(on: boolean) {
     this.log({ type: on ? "autoZoomOn" : "autoZoomOff", t: this.now() });
+  }
+
+  // ----------------------------------------------------------------------
+  // Overlays: drawn in post, the page is untouched
+  // ----------------------------------------------------------------------
+
+  /**
+   * Dim everything but a target. It stays on through the steps that follow, until
+   * `spotlightOff()` or another `spotlight()`, which glides straight to the new target.
+   */
+  async spotlight(target: Target, opts: { wait?: number } = {}) {
+    let rect = await this.resolveRect(target);
+    if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
+      rect = (await (await this.toLocator(target)).evaluate(inkRect).catch(() => null)) ?? rect;
+    }
+    this.log({ type: "spotlight", t: this.now(), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
+    if (!this.mode.fast) await sleep(opts.wait ?? 300);
+    await this.step("spotlight", describe(target));
+  }
+
+  /** Stop dimming. */
+  async spotlightOff() {
+    this.log({ type: "spotlight", t: this.now(), rect: null });
+    await this.step("spotlightOff");
+  }
+
+  /**
+   * Show a caption over the video. It stays until the next caption, or until it has been up long
+   * enough to read (about 300 ms a word), or for `hold` ms. `null` clears it. The page is not
+   * touched and the scenario does not wait: the following steps play under the caption.
+   */
+  async caption(text: string | null, opts: { hold?: number } = {}) {
+    this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
+    await this.step("caption", text ?? "(clear)");
+  }
+
+  /** Play a sound file (a click, a chime, a voiceover line) from this moment in the video. */
+  async sound(file: string, opts: { volume?: number } = {}) {
+    const { resolve } = await import("node:path");
+    this.log({ type: "sound", t: this.now(), file: resolve(file), volume: opts.volume });
+    await this.step("sound", file);
   }
 
   /** Add a named marker; shows up in dry-run sheets and the event log. */

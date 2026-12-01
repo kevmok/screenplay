@@ -23,6 +23,8 @@ export interface RecordResult {
   manifest: RecordingManifest;
   /** Steps that ran but probably did not do what was meant: a zoom that could not fit, typing into nothing. */
   warnings: string[];
+  /** One labelled frame per step of the take. */
+  stepSheet?: string;
 }
 
 /**
@@ -46,7 +48,13 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   await capture.start();
   const started = Date.now();
   let error: unknown;
-  const session = new Session(page, config, () => capture.now(), { dry: false }, {}, async (state) => {
+  // Each step's moment, so the take can be reviewed as one labelled sheet without a dry run.
+  const stepTimes: { t: number; name: string; detail?: string }[] = [];
+  const session = new Session(page, config, () => capture.now(), { dry: false }, {
+    onStep: async (name, detail) => {
+      if (session.isRecording && name !== "mark") stepTimes.push({ t: capture.now(), name, detail });
+    },
+  }, async (state) => {
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
   });
@@ -113,7 +121,31 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   }
   const warnings = session.drainNotes();
   for (const w of warnings) log(`! ${w}`);
-  return { outDir, manifestPath, manifest, warnings };
+  const stepSheet = await takeSheet(manifest, stepTimes, outDir, config).catch((e) => {
+    log(`Step sheet failed: ${(e as Error).message}`);
+    return undefined;
+  });
+  if (stepSheet) log(`Step sheet -> ${stepSheet}`);
+  return { outDir, manifestPath, manifest, warnings, stepSheet };
+}
+
+/**
+ * One labelled frame per step, from the take itself: what a dry run's contact sheet shows, at no
+ * extra cost. Each tile is the frame on screen a moment after its step, once the page repainted.
+ */
+async function takeSheet(manifest: RecordingManifest, steps: { t: number; name: string; detail?: string }[], outDir: string, config: ScenarioConfig) {
+  if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
+  const { frameIndexAt } = await import("../compositor/plan.js");
+  const items = steps.map((st, i) => {
+    const f = manifest.frames[frameIndexAt(manifest.frames, st.t + 150)];
+    return { file: join(outDir, "frames", f.file), label: `${i + 1}. ${st.name}${st.detail ? " · " + st.detail : ""}` };
+  });
+  const sheet = join(outDir, "steps.jpg");
+  await makeContactSheet(items, sheet, {
+    columns: config.dryRun.columns, cellWidth: Math.round(config.viewport.width * config.dryRun.scale),
+    aspect: config.viewport.width / config.viewport.height, browser: config.browser,
+  });
+  return sheet;
 }
 
 /** Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never opted in. */
