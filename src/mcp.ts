@@ -207,7 +207,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_start",
-    description: "Start (or restart) the browser session. Optional: screenplay_do starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, or to watch the browser (headed).",
+    description: "Start (or restart) the browser session. Optional: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, or to watch the browser (headed).",
     inputSchema: {
       type: "object",
       properties: {
