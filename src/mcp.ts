@@ -37,7 +37,7 @@ LOOP
 3. After a step the reply shows what changed: + new elements (numbered), - removed, ~ state changes, alerts, dialogs, page errors (!). A new page or dialog shows the whole numbered view again.
 4. screenplay_mark {name:"start"} where the video begins (and optionally {name:"setup"} before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours; screenplay_journal shows and overrides that.
 5. screenplay_export {file:"demo.ts"} replays the kept steps to prove them, then writes the scenario. Numbers are never written: each becomes a role+name address.
-6. screenplay_dry_run {file} paces the scenario exactly like the recording and returns a contact sheet. screenplay_record {file} captures and renders the video.
+6. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat.
 
 TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., or "x,y". A control literally named with digits: "button:2".
 Zooms are camera moves only: screenplay_do {verb:"zoom", target:"7"} / {verb:"zoom-out"}. Overlays are drawn in post too: {verb:"spotlight", target:"7"} dims everything else until {verb:"spotlight-off"}; {verb:"caption", target:"Deploys in seconds"} puts text over the video.
@@ -123,7 +123,7 @@ const TOOLS = [
   },
   {
     name: "screenplay_dry_run",
-    description: "Run a scenario at recording pace without capturing, and return the contact sheet of every step. A dry run that passes is a recording that will pass.",
+    description: "Run a scenario at recording pace without capturing, and return the contact sheet of every step. A dry run that passes is a recording that will pass. screenplay_record reviews a take the same way, so use this only when a take is expensive to repeat.",
     inputSchema: {
       type: "object",
       properties: {
@@ -136,7 +136,7 @@ const TOOLS = [
   },
   {
     name: "screenplay_record",
-    description: "Record a scenario and render the video. Returns the video path and a keyframe sheet. Takes as long as the scenario plus rendering.",
+    description: "Record a scenario, render the video and review the take. Returns the video path, warnings about what the take showed, a sheet with one labelled frame per step, and a keyframe sheet of the finished video. Takes as long as the scenario plus a few seconds of rendering.",
     inputSchema: {
       type: "object",
       properties: {
@@ -260,7 +260,7 @@ async function call(name: string, a: Record<string, any>): Promise<ToolResult> {
         verify: a.verify, force: a.force, pkg: packageImport(file), budget: 180000,
       });
       // The CLI's next-step hint, in tool terms.
-      r.lines = r.lines.map((l) => (l.startsWith("Next: screenplay record") ? `Next: screenplay_dry_run {file: ${JSON.stringify(a.file)}}, then screenplay_record.` : l));
+      r.lines = r.lines.map((l) => (l.startsWith("Next: screenplay record") ? `Next: screenplay_record {file: ${JSON.stringify(a.file)}}, then read its warnings and step sheet.` : l));
       return reply(r, false);
     }
     case "screenplay_dry_run": {

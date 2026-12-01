@@ -643,7 +643,8 @@ EXPORTING INTO AN EXISTING FILE
   scenario (one with your login), put those two lines in its body and export into it.
   Setup steps use their own pair before startRecording(): "// screenplay:setup-begin" / "// screenplay:setup-end".
   Refused: no markers, hand-edited block, or --force on the file the session logged in from.
-  screenplay dry-run paces the page exactly like screenplay record (pass there = pass in the recording); --fast does not.
+  screenplay record reviews each take: steps.jpg (one labelled frame per step), a keyframe sheet, and warnings.
+  screenplay dry-run paces the page exactly like a recording without capturing; worth it only when a take is costly to redo.
 
 WHEN SOMETHING FAILS
   The error shows the closest elements and what the page says (headings, alerts, text).
