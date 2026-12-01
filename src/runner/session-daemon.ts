@@ -750,9 +750,12 @@ const CommandsLive = SessionRpcs.toLayer(
     const exportCommand = Effect.fn("SessionDaemon.export")(function* (req: ExportRequest) {
       saveJournal();
       const kept = keptEntries(journal);
-      if (!kept.record.some((e) => !isCameraStep(e.step))) return { ok: false, lines: ["Nothing to export: no recorded steps. `screenplay journal` shows where each step landed."] } satisfies Reply;
+      // A take can be only captions, spotlights and waits over the page it starts on. A beat's
+      // mark on its own is only a comment in the file.
+      if (!kept.record.some((e) => e.step.verb !== "mark")) return { ok: false, lines: ["Nothing to export: no recorded steps. `screenplay journal` shows where each step landed."] } satisfies Reply;
       const all = [...kept.setup, ...kept.record];
-      const first = all.find((e) => !isCameraStep(e.step))!;
+      // With no step that acts on the page, the take starts where its first overlay was drawn.
+      const first = all.find((e) => !isCameraStep(e.step)) ?? all[0];
       // A leading goto is the start URL itself.
       const startAt = first.step.verb === "goto" ? first.step.url : first.urlBefore;
       const setupSteps = kept.setup.filter((e) => e !== first || first.step.verb !== "goto");

@@ -1,0 +1,78 @@
+/**
+ * Rehearsal scripts against a real session, through the built CLI: what a target finds, what the
+ * journal keeps of it, and what the export writes. The session runs the build, so these test dist.
+ */
+import { afterAll, beforeAll, test } from "vitest";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createReadStream, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
+
+const cli = resolve("dist/cli.js");
+const built = existsSync(cli) && existsSync(resolve("dist/runner/session-daemon.js")) && existsSync(resolve("dist/code-mode/worker.js"));
+const hasChromium = existsSync(chromium.executablePath());
+const dir = mkdtempSync(join(tmpdir(), "screenplay-rehearsal-"));
+// A session of its own, so the test never drives another one, and its files in a folder of its own.
+const env = { ...process.env, SCREENPLAY_SESSION_PORT: String(9500 + (process.pid % 90)) };
+
+/** The fixtures over HTTP, as an app would be: a session only opens a full URL. */
+let fixtures: Server;
+let app = "";
+beforeAll(async () => {
+  fixtures = createServer((req, res) => {
+    const file = resolve("test/fixtures", `.${new URL(req.url ?? "/", "http://x").pathname}`);
+    if (!existsSync(file)) return void res.writeHead(404).end();
+    res.writeHead(200, { "content-type": "text/html" });
+    createReadStream(file).pipe(res);
+  });
+  await new Promise<void>((done) => fixtures.listen(0, "127.0.0.1", done));
+  const address = fixtures.address();
+  app = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/app.html`;
+});
+
+afterAll(async () => {
+  if (built) execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
+  await new Promise<void>((done) => fixtures.close(() => done()));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** `screenplay run -` with the script on stdin, from an empty journal. */
+function run(code: string) {
+  const child = spawn(process.execPath, [cli, "run", "-"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+  child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+  child.stdin.end(`await journal.clear();\n${code}`);
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((done) => child.on("exit", (exit) => done({ code: exit, stdout, stderr })));
+}
+
+/** What the script returned, from its `returned` line. */
+const returned = (stdout: string) => {
+  const line = /^returned (.*)$/m.exec(stdout);
+  assert.ok(line, stdout);
+  return JSON.parse(line[1]);
+};
+
+const ready = built && hasChromium;
+
+test.skipIf(!ready)("a take of only captions, a spotlight and waits exports, from the page it was drawn over", async () => {
+  const ran = await run(`await s.goto(${JSON.stringify(app)});
+await s.mark("start");
+await s.caption("Deploy in one click");
+await s.spotlight("deploy");
+await s.wait(400);
+await s.spotlightOff();
+await s.caption();
+return journal.export("overlay.ts");`);
+  assert.equal(ran.code, 0, ran.stdout);
+  const { notes: _, ...written } = returned(ran.stdout);
+  assert.deepEqual(written, { file: join(realpathSync(dir), "overlay.ts"), setup: 0, steps: 5, verified: true });
+  const scenario = readFileSync(join(dir, "overlay.ts"), "utf8");
+  assert.match(scenario, new RegExp(`await s\\.goto\\(${JSON.stringify(app).replace(/[.?]/g, "\\$&")}\\);\\n\\s+await s\\.ready\\(\\);`));
+  for (const line of ['await s.caption("Deploy in one click");', 'await s.spotlight({ role: "button", name: "Deploy" });', "await s.wait(400);", "await s.spotlightOff();", "await s.caption(null);"])
+    assert.ok(scenario.includes(line), `${line}\n${scenario}`);
+}, 120_000);
