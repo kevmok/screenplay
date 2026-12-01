@@ -20,6 +20,7 @@ Requires Node 22.19 or later (0.2.0 ran on Node 20).
 - `screenplay run`, or the `screenplay_run` MCP tool, runs several steps as one script, so a single call replaces a model turn per step.
 - `s.look()`, `s.find()` and `s.findAll()` return the page's elements as data, so a script can pick its own targets, such as the row whose status is Failed. A found element is journaled by role and name, never by number.
 - A `do` step that runs out of time stops in the page, so it can no longer overlap the next command.
+- A flag that takes a number refuses a value that is not one, naming the flag and the value: `--timeout abc` used to run with the default timeout, and `--nth 0` with the first match.
 - The session says when its session cookies did not save or restore, which means a lost login.
 - The CLI starts in about 60ms, down from about 190ms.
 

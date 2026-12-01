@@ -98,6 +98,8 @@ The CLI adds two things around it, both from `src/signals.ts`, which loads nothi
 
 A failure prints through `failureText` in `src/errors.ts`, which the CLI and the MCP tools share. It prints the message, then the frames of the deepest cause, without Effect's run loop or Node's and tsx's loaders, so the scenario's own line is what is left. An argument the CLI refuses is a `UsageError`, printed without a stack.
 
+A mistake the parser catches itself, such as an unknown flag, a missing argument or `--nth 0`, goes through the `Usage` presenter in `src/cli.ts`: one line for the error and one pointing to `screenplay <command> --help`, on stderr, with nothing on stdout. A flag that takes a number is checked as it is parsed, with a schema, so a NaN never reaches the daemon.
+
 ## The daemon protocol
 
 The session daemon's commands are one RPC group, `SessionRpcs`, with their request and reply schemas, in `src/protocol.ts`. The same file has the typed client (`SessionClient`, `makeSessionClient`), which `screenplay do`, `look`, the journal, export and a session take's capture call. The server is in `src/protocol-server.ts`: `CommandQueue`, which runs commands one at a time within their budget, and the HTTP layers. A `do` step runs in the queue's fiber, on Session's `*Effect` programs, so a step that runs out of budget is interrupted where it is in the page.
