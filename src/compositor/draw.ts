@@ -1,8 +1,4 @@
-/**
- * Drawing one output frame. The same function runs in Node on a Skia canvas (the native
- * renderer) and inside headless Chromium (the fallback renderer), which receives its source
- * text. So it must stay self-contained: no imports, no module-level helpers, only its arguments.
- */
+/** Drawing one output frame on a Skia canvas, in a render worker. */
 
 export interface Box {
   x: number;
