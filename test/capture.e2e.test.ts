@@ -42,7 +42,7 @@ it.live.skipIf(!hasChromium)("the screencast writes frames in arrival order, and
     const arrived = [...frames].sort((a, b) => a.file.localeCompare(b.file));
     arrived.forEach((f, i) => assert.strictEqual(f.file, `f${String(i).padStart(6, "0")}-t${f.t}.jpg`));
     // Every frame listed is on disk, and nothing else is.
-    assert.deepStrictEqual(readdirSync(dir).sort(), frames.map((f) => f.file));
+    assert.deepStrictEqual(readdirSync(dir).sort(), arrived.map((f) => f.file));
     // The folder alone reads back as the same index, as a take reads a session daemon's that stopped answering.
     assert.deepStrictEqual(yield* framesOnDisk(dir, "jpeg"), { frames, frameSize: { width: 320, height: 200 } });
     // While paused only the newest frame is kept, and it is written when writing resumes.

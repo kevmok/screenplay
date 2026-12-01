@@ -95,7 +95,7 @@ export function goneMessage(o: Observation, was: { role: string; name: string })
     `The ${was.role} ${JSON.stringify(was.name.slice(0, 56))} the script found is not on the page now.`,
     ...(near.length ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)] : []),
     formatGist(o.url, o),
-    "  `screenplay look` lists everything on the page.",
+    "  `screenplay look`, or `s.look()` in a script, lists everything on the page.",
   ]
     .filter(Boolean)
     .join("\n");
