@@ -48,12 +48,6 @@ export const OutputConfig = Schema.Struct({
   lossless: Schema.Boolean,
   /** Parallel render workers. Default: CPU count minus 2, capped at 6. */
   workers: Schema.optional(Schema.Number),
-  /**
-   * What draws the frames. `native` draws with Skia in Node worker threads, `chromium` draws in
-   * headless Chromium pages (the original renderer, kept as a fallback). Default `auto`: native
-   * when its module loads on this machine, chromium otherwise.
-   */
-  renderer: Schema.Literals(["auto", "native", "chromium"]),
   /** Blur fast camera and cursor moves the way a real camera's shutter would. */
   motionBlur: MotionBlurConfig,
 });
