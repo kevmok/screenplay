@@ -6,7 +6,7 @@ screenplay is moving to Effect 4 (`effect` and `@effect/platform-node`, both pin
 
 - **Generators.** Write `Effect.gen` inline. Use `Effect.fn("Module.name")` for a reusable function that should show up in traces, and `Effect.fnUntraced` on hot paths and small helpers (the schema decoders use it). Don't write a function that only returns an `Effect.gen`.
 - **Services.** A service extends `Context.Service<Self, Interface>()("screenplay/<path>/<Name>")`, with the path of its file, and carries a `static readonly layer`.
-- **Errors.** Every error is a `Schema.TaggedError` in `src/errors.ts`: `BrowserError`, `StepError`, `FfmpegError`, `RenderError`, `ScenarioLoadError`, `ConfigError`, and `SessionError`. `SessionError`'s `reason` is one of `SessionNotRunning`, `SessionOlderBuild`, `SessionMismatch`, `SessionTimeout` or `SessionFileInvalid`. A message is a plain sentence that says what went wrong and what to do, like the `throw new Error(...)` messages it replaces. Keep those texts when you port code, because agents act on them. If you need a new error, add it to `src/errors.ts`.
+- **Errors.** Every error is a `Schema.TaggedError` in `src/errors.ts`: `BrowserError`, `CaptureError`, `StepError`, `FfmpegError`, `RenderError`, `ScenarioLoadError`, `ConfigError`, `SessionError`, `TargetNotFound`, `TargetAmbiguous` and `InventoryError`. `SessionError`'s `reason` is one of `SessionNotRunning`, `SessionOlderBuild`, `SessionMismatch`, `SessionTimeout` or `SessionFileInvalid`. The resolver fails with `TargetNotFound` or `TargetAmbiguous`, and a Session step turns either into its `StepError`, with the same message. To wrap a thrown value, take its text with `messageOf(cause)` from the same file, and keep the cause. A message is a plain sentence that says what went wrong and what to do, like the `throw new Error(...)` messages it replaces. Keep those texts when you port code, because agents act on them. If you need a new error, add it to `src/errors.ts`.
 - **Handling errors.** Catch a specific tag (`Effect.catchTag`, or `Effect.catchReason("SessionError", "SessionTimeout", ...)`), and add a comment saying why that error is fine to handle there. Never swallow an error without a word.
 - **Untrusted data.** Parse it with `Schema`. Never write `JSON.parse(...) as T`. The decoders already exist:
 
@@ -15,8 +15,9 @@ screenplay is moving to Effect 4 (`effect` and `@effect/platform-node`, both pin
   | `--config` JSON, a daemon's `--config` argument, a scenario's `config` | `decodeUserConfig` in `src/schema/config.ts` | `ConfigError` |
   | `manifest.json` | `decodeManifest` in `src/schema/manifest.ts` | `RenderError` |
   | `.screenplay/session.json` | `decodeSessionInfo` in `src/schema/session.ts` | `SessionError` (`SessionFileInvalid`) |
+  | the inventory `screenplay explore` writes | `decodeIndex` and `readIndex` in `src/resolver.ts` | `InventoryError` |
 
-  Each decoder also has a `…Sync` form for code that is not in Effect yet, and an optional last argument that names the input in the message (`"--config"`, the file path). Daemon messages and MCP inputs get schemas next to the code that owns them.
+  The first three also have a `…Sync` form for code that is not in Effect yet, and an optional last argument that names the input in the message (`"--config"`, the file path). Daemon messages and MCP inputs get schemas next to the code that owns them.
 - **Types.** The config, manifest and session types are derived from the schemas (`Types.DeepMutable<typeof X.Type>`), and `src/types.ts` re-exports them under their old names. To add a field, add it to the schema. Use `Schema.optional` for an optional key, and `Schema.mutable(Schema.Array(...))` for an array, so a decoded value can be assigned to the exported type without a cast.
 - **Type guards.** Use `Predicate` (`Predicate.isObject`, `Predicate.isString`, …) instead of writing your own.
 - **Resources.** Acquire them with `Effect.acquireRelease` inside a `Scope`: browsers, tabs, screencasts, ffmpeg, workers. A finalizer does the saving and closing that a signal handler or `finally` does today. It runs on success, on failure and on interruption.
@@ -77,14 +78,25 @@ export const renderRecording = (opts: RenderOptions): Promise<RenderResult> =>
 - On failure, `runPromise` rejects with the tagged error itself, and `runSync` throws it. That error is an `Error` with the same message, so a caller that reads `e.message` keeps working, and new code can check `e._tag`.
 - A facade whose program needs services builds one `ManagedRuntime` from the layers and calls `runtime.runPromise`. Don't build a runtime per call.
 - To let a caller cancel, pass its `AbortSignal` with `Effect.runPromise(program, { signal })`. Aborting interrupts the program, so its finalizers run.
+- `Session` is the same on a larger scale. Each step method has its program as a public field named after it plus `Effect`: `click` runs `s.clickEffect`, `waitFor` runs `s.waitForEffect`, and so on, on one runtime per session. Both share the session's state. Code that is already in Effect should yield the fields, not await the methods, so that a timeout or an interrupt stops the step where it is.
 - Internal facades (a module calling another module's Promise function) are temporary. Wave 2 replaces them with direct Effect calls. Only the public ones stay.
 
 ## `NodeRuntime.runMain`
 
-`runMain` goes at the bottom of each process entry point, once: `src/cli.ts`, `src/mcp.ts`, and `src/runner/session-daemon.ts`. It runs the main program with that entry's layers provided. Library code never calls it, and neither do tests.
+`runMain` goes at the bottom of each process entry point, once: `src/cli.ts` and `src/runner/session-daemon.ts`. `screenplay mcp` runs the MCP server inside the CLI's `runMain`. It runs the main program with that entry's layers provided. Library code never calls it, and neither do tests.
 
 ```ts
 NodeRuntime.runMain(main.pipe(Effect.provide(MainLayer)), { disableErrorReporting: true });
 ```
 
 On SIGINT or SIGTERM it interrupts the main fiber, so every finalizer runs: the manifest is saved, ffmpeg is killed, and the browser is closed. It then exits with 130 for an interruption, 1 for a failure and 0 for success. That replaces the hand-written signal handlers, and the two cleanup paths that used to race on Ctrl-C. Pass `disableErrorReporting` when the entry prints its own errors, as the CLI does with its plain messages.
+
+## The daemon protocol
+
+The session daemon's commands are one RPC group, `SessionRpcs`, with their request and reply schemas, in `src/protocol.ts`. The same file has the typed client (`SessionClient`, `makeSessionClient`), which `screenplay do`, `look`, the journal, export and a session take's capture call. The server is in `src/protocol-server.ts`: `CommandQueue`, which runs commands one at a time within their budget, and the HTTP layers. The daemon serves the group on a loopback port. The two files are kept apart so that the CLI, which only calls the daemon, never loads an HTTP server. To add a command, add its `Rpc` to the group, then its handler in the daemon. Both ends then check its messages against the same schemas.
+
+## The bundled CLI
+
+`npm run build` runs `tsc`, then `scripts/bundle.mjs`. The bundle script uses esbuild to turn `src/cli.ts` into `dist/cli-main.js`, plus chunks that keep each command's lazy imports lazy. Loaded as hundreds of separate modules, Effect costs about 100ms on every start. `dist/cli.js` is a shim: it turns on Node's compile cache, then imports the bundle. Packages with native binaries or files of their own stay external, and so do tsx and esbuild. Everything else `tsc` writes runs unbundled from `dist`: the library (`index.js`), the session daemon and the render worker.
+
+Bundling moves a module's `import.meta.url` into a chunk. To find one of screenplay's own files (fonts, the daemon, the worker), use `packageRoot` and `distFile` from `src/paths.ts`, not `import.meta.url`.

@@ -44,7 +44,12 @@ export const OutputConfig = Schema.Struct({
   format: Schema.Literals(["mp4", "webm"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. */
   crf: Schema.Number,
-  /** Use lossless PNG intermediates between compositor and encoder. Slower. Default false (JPEG q95). */
+  /**
+   * Encode without loss: x264 at `-qp 0`, or lossless VP9, so the video holds exactly the frames
+   * the compositor drew (BT.709 4:2:0, as always). `crf` is ignored. Files are many times larger,
+   * and many players, Safari and QuickTime among them, cannot open the H.264 profile this needs
+   * (High 4:4:4 Predictive): it is a master for an editor, not for sharing. Default false.
+   */
   lossless: Schema.Boolean,
   /** Parallel render workers. Default: CPU count minus 2, capped at 6. */
   workers: Schema.optional(Schema.Number),

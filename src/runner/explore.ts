@@ -173,7 +173,6 @@ export const explore = Effect.fn("Explore.explore")(function* (
           columns: 2,
           cellWidth: Math.round(config.viewport.width * 0.42),
           aspect: config.viewport.width / config.viewport.height,
-          browser: config.browser,
         }),
       catch: (cause) => new RenderError({ message: messageOf(cause), cause }),
     });

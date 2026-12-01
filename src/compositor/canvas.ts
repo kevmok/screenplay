@@ -1,9 +1,7 @@
 import { Effect } from "effect";
-import { RenderError } from "../errors.js";
+import { RenderError, messageOf } from "../errors.js";
 
 type Canvas = typeof import("@napi-rs/canvas");
-
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 let loaded: Promise<{ canvas: Canvas } | { error: string }> | undefined;
 
@@ -16,10 +14,10 @@ function load() {
         m.createCanvas(2, 2).getContext("2d").fillRect(0, 0, 1, 1);
         return { canvas: m };
       } catch (e) {
-        return { error: message(e) };
+        return { error: messageOf(e) };
       }
     },
-    (e) => ({ error: message(e) }),
+    (e) => ({ error: messageOf(e) }),
   );
   return loaded;
 }

@@ -118,7 +118,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
 {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },   // capture; dpr 2 keeps zooms sharp
   output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm" */, crf: 18, workers: 6,
-              renderer: "auto" /* native (Skia) when it loads, else chromium */,
+              lossless: false /* true: a lossless master for an editor, many times larger */,
               motionBlur: { enabled: true, samples: 16, shutter: 0.35 } },
   frame:    { padding: 96, background: "linear-gradient(…)" /* or { image: "bg.png", fit: "cover" } */, borderRadius: 16, shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" } /* or false */,
               window: false /* "macos" | "minimal" | { style, dark, url } */,
