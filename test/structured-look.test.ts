@@ -6,7 +6,7 @@ import { findIn, lookResult, requestFor, VERBS } from "../src/code-mode/api.js";
 import type { Request } from "../src/code-mode/api.js";
 import { Rehearsal, runCode } from "../src/code-mode/run.js";
 import { formatObservation, type Observation } from "../src/observe.js";
-import { pageData, stateData } from "../src/page-data.js";
+import { pageData, refindElement, stateData } from "../src/page-data.js";
 import { LookReply, Reply, type LookPage, type PageElement } from "../src/protocol.js";
 import type { CommandReply } from "../src/runner/session-store.js";
 
@@ -150,6 +150,21 @@ describe("a found element as a step's target", () => {
     const checked = requestFor(VERBS.find((v) => v.name === "click")!, [retry, { nth: 2 }]);
     assert.ok("error" in checked);
     assert.match(checked.error, /^s\.click was called wrong: role and nth pick among plain-word matches/);
+  });
+
+  it("is found again where it was, and refused once it has moved among others with its name", () => {
+    const at = (x: number, y: number) => ({ role: "button", name: "Retry", x, y });
+    const still = refindElement(OBS, at(400, 210));
+    assert.ok("found" in still);
+    assert.deepStrictEqual([still.found.label, still.moved], [4, false]);
+    // A scroll or a banner moved every row: the nearest Retry may be another row's.
+    const shifted = refindElement(OBS, at(400, 260));
+    assert.ok("missing" in shifted);
+    assert.match(shifted.missing, /^The button "Retry" the script found has moved, and 2 elements on the page now share its role and name/);
+    // Alone with its role and name, a moved element is still that element.
+    const row = refindElement(OBS, { role: "row", name: "Build 102 Failed", x: 0, y: 260 });
+    assert.ok("found" in row);
+    assert.deepStrictEqual([row.found.label, row.moved], [3, true]);
   });
 
   it.effect("clicks what find returned, and the step reports the role-and-name target it journaled", () =>

@@ -5,7 +5,7 @@
  */
 import { formatGist, lookMatches, type Observation } from "./observe.js";
 import type { InventoryElement } from "./inventory.js";
-import type { LookPage, PageElement } from "./protocol.js";
+import type { ElementRef, LookPage, PageElement } from "./protocol.js";
 import { nearest } from "./runner/live.js";
 
 export function pageData(o: Observation, opts: { role?: string; filter?: string } = {}): LookPage {
@@ -68,6 +68,24 @@ export function refind(o: Observation, was: { role: string; name: string; x: num
   return o.elements
     .filter((e) => e.role === was.role && e.name === was.name)
     .sort((a, b) => Math.hypot(a.x - was.x, a.y - was.y) - Math.hypot(b.x - was.x, b.y - was.y));
+}
+
+/**
+ * The element a script found, on the page now: the one with its role and name nearest where it
+ * was. Once it has moved and others share its role and name, the nearest may be another one (a
+ * scroll or a banner shifts every row by more than a row), so that is refused, not guessed: a
+ * guess acts on the wrong element in the take.
+ */
+export function refindElement(o: Observation, was: ElementRef): { found: InventoryElement; moved: boolean } | { missing: string } {
+  const same = refind(o, was);
+  const [el] = same;
+  if (!el) return { missing: goneMessage(o, was) };
+  const moved = Math.hypot(el.x - was.x, el.y - was.y) > 3;
+  if (moved && same.length > 1)
+    return {
+      missing: `The ${was.role} ${JSON.stringify(was.name.slice(0, 56))} the script found has moved, and ${same.length} elements on the page now share its role and name, so which one it was cannot be told. Find it again with s.find after the step that moved the page.`,
+    };
+  return { found: el, moved };
 }
 
 /** Why a script's element cannot be acted on, in the words a missed plain-word target gets. */

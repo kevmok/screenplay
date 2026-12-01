@@ -167,3 +167,11 @@ All of wave 1 is merged at this commit, so wave 2 splits three ways by file:
 | **H. Cleanup** | the A–E follow-ups that are not F's or G's: commander, the Chromium leftovers, `output.lossless`, render import cost, cookie failures, `toLocator`, `failureText`, docs/effect.md | high |
 
 Then the orchestrator: gates on a quiet machine, code mode against do-by-do, an independent review, README and SKILL.md, and the PR.
+
+From G (merged after 5fee999):
+- Measured on test/fixtures/builds.html: retrying the failed builds took 1 `screenplay run` call and 1.9s with `s.findAll` and `s.find`. Reading the view first and clicking numbers took 6 calls and 2.7s, or 2 calls and 2.2s with the clicks batched. Each extra call also costs a model turn. A find with `view: false` takes 5ms, against 102ms for a look that draws its screenshot.
+- At the merge, a found element that has moved is refused when other elements share its role and name (`refindElement`), rather than matched to the nearest. A scroll or a banner can shift every row by more than a row, and then the nearest is another row's button. `byNumber` still takes the nearest, as before.
+- `s.look()` still draws a screenshot, so its text keeps the page-error lines. Moving it to `view: false` would save about 100ms per look.
+- `find` has no way to match any role.
+- `screenplay run --help` (cli.ts, F's file) still says "plus mark and look". It should name find and findAll after F merges.
+- Pre-existing: the change list after a click among several same-named buttons reports buttons that never changed ("~ 8 button "Retry" is now enabled"), because the diff pairs elements by role and name in order.
