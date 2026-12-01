@@ -122,7 +122,7 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
   const keyToasts = planKeyToasts(manifest.events, cfg);
   const events = [...manifest.events].sort((a, b) => a.t - b.t);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
-  const captions = planCaptions(events);
+  const captions = planCaptions(events, ranges);
   const spots = planSpotlights(events);
 
   const { content, window, bar } = layout(cfg, vw, vh);
@@ -152,7 +152,8 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
     if (cut) followOffset = { x: 0, y: 0 };
     cuts.push(cut);
     const visW = W / s, visH = H / s;
-    if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || fill) {
+    // Filling, the crop pans after the cursor, except while a manual zoom frames its target.
+    if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || (fill && !cam.framed)) {
       const cx = target.x + followOffset.x, cy = target.y + followOffset.y;
       const inX = visW * 0.35, inY = visH * 0.35;
       let tx = followOffset.x, ty = followOffset.y;
@@ -160,6 +161,14 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
       if (cur.x < cx - inX) tx -= cx - inX - cur.x;
       if (cur.y > cy + inY) ty += cur.y - (cy + inY);
       if (cur.y < cy - inY) ty -= cy - inY - cur.y;
+      if (cam.framed) {
+        // What the zoom fitted, inside its margin, stays in view: the pan stops where its edge
+        // would leave the frame, and where it is wider than the frame the camera stays centred on it.
+        const fit = cam.scale * (1 + 2 * cfg.zoom.margin);
+        const slackX = Math.max(0, (visW - content.w / fit) / 2), slackY = Math.max(0, (visH - content.h / fit) / 2);
+        tx = clamp(tx, -slackX, slackX);
+        ty = clamp(ty, -slackY, slackY);
+      }
       followOffset = { x: lerp(followOffset.x, tx, k), y: lerp(followOffset.y, ty, k) };
     } else {
       followOffset = { x: lerp(followOffset.x, 0, k), y: lerp(followOffset.y, 0, k) };
@@ -175,7 +184,7 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
       : [];
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
-    const cap = captionAt(captions, tSrc);
+    const cap = captionAt(captions, tBody);
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
@@ -231,16 +240,26 @@ function rectToComp(r: { x: number; y: number; width: number; height: number }, 
   return { x: p.x, y: p.y, w: r.width * k, h: r.height * k };
 }
 
+/** A caption's time on screen, in ms of the body of the video. */
 interface CaptionSpan { start: number; end: number; text: string }
 
-function planCaptions(events: RecordedEvent[]): CaptionSpan[] {
-  const caps = events.filter((e): e is Extract<RecordedEvent, { type: "caption" }> => e.type === "caption");
+/**
+ * Captions in video time: a hold and a reading time are time the viewer has to read, so a
+ * time-lapse or a cut under a caption must not shorten it.
+ */
+function planCaptions(events: RecordedEvent[], ranges: KeptRange[]): CaptionSpan[] {
+  const caps = events.flatMap((e) => {
+    if (e.type !== "caption") return [];
+    // One set before the recording starts comes up with its first frame; one after it ends never does.
+    const at = ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t);
+    return at === null ? [] : [{ ...e, at }];
+  });
   const out: CaptionSpan[] = [];
   caps.forEach((c, i) => {
     if (!c.text) return;
     const next = caps[i + 1];
-    const end = Math.min(c.t + (c.hold ?? readingTime(c.text)), next ? next.t : Infinity);
-    out.push({ start: c.t, end, text: c.text });
+    const end = Math.min(c.at + (c.hold ?? readingTime(c.text)), next ? next.at : Infinity);
+    out.push({ start: c.at, end, text: c.text });
   });
   return out;
 }

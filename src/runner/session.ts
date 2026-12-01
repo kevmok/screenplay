@@ -94,7 +94,7 @@ export interface ZoomOptions {
   easing?: Easing;
   /** Margin fraction around the fitted target. */
   margin?: number;
-  /** Keep the cursor in frame by panning while zoomed. */
+  /** Pan after the cursor while zoomed, as far as keeps the target in frame. Default false. */
   follow?: boolean;
   /** Wait for the zoom animation to complete before continuing. Default true. */
   wait?: boolean;
@@ -974,7 +974,8 @@ export class Session {
       const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
       const duration = opts.duration ?? z.duration;
       this.manualZoomActive = true;
-      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? z.followCursor, source: "manual" });
+      // A zoom frames its target; panning after the cursor would only move the target off its framing.
+      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? false, source: "manual" });
       if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
       yield* this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
     },
@@ -1238,17 +1239,27 @@ export function fitScale(rect: { width: number; height: number }, vp: { width: n
 }
 
 /**
- * Runs inside the page. The part of an element that is actually drawn: its text, images and
- * controls, clipped to the element. Falls back to the element's own box when it holds none.
+ * Runs inside the page. The part of an element that is actually drawn: its text, images, controls
+ * and painted boxes, clipped to the element. Falls back to the element's own box when it holds none.
  */
 const inkRect = (el: Element) => {
   const box = el.getBoundingClientRect();
-  // A control or a filled box (button, badge, card) is seen as its whole box, padding included.
-  const cs = getComputedStyle(el);
-  const filled = cs.backgroundImage !== "none" || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor);
+  // A box is seen whole, padding included, when it paints a background, a shadow or a border all
+  // the way round, as a card or a badge does. A row's divider or an accent bar is a line by the
+  // text, and a wrapper that paints nothing is as wide as its column: neither reads as a box.
+  // Chromium writes a fully transparent colour as rgba(…, 0), or in the newer spaces as oklch(… / 0).
+  const clear = (color: string) => color === "transparent" || /^rgba\(.*, 0\)$|\/ 0\)$/.test(color);
+  const painted = (e: Element) => {
+    const cs = getComputedStyle(e);
+    if (cs.backgroundImage !== "none" || !clear(cs.backgroundColor) || cs.boxShadow !== "none") return true;
+    return ["top", "right", "bottom", "left"].every((side) =>
+      parseFloat(cs.getPropertyValue(`border-${side}-width`)) > 0 &&
+      !/^(none|hidden)$/.test(cs.getPropertyValue(`border-${side}-style`)) &&
+      !clear(cs.getPropertyValue(`border-${side}-color`)));
+  };
   const control = /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|IMG|VIDEO|CANVAS)$/.test(el.tagName) ||
     /^(button|link|tab|menuitem|switch|checkbox|radio|option|textbox|searchbox|combobox|slider)$/.test(el.getAttribute("role") ?? "");
-  if (filled || control) return { x: box.x, y: box.y, width: box.width, height: box.height };
+  if (control || painted(el)) return { x: box.x, y: box.y, width: box.width, height: box.height };
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const add = (r: DOMRect) => {
     if (r.width < 1 || r.height < 1) return;
@@ -1265,8 +1276,14 @@ const inkRect = (el: Element) => {
       if (!node.textContent?.trim()) continue;
       range.selectNodeContents(node);
       for (const r of Array.from(range.getClientRects())) add(r);
-    } else if (node !== el && /^(IMG|SVG|VIDEO|CANVAS|INPUT|SELECT|TEXTAREA|BUTTON|PICTURE)$/i.test((node as Element).tagName)) {
-      add((node as Element).getBoundingClientRect());
+    } else if (node !== el) {
+      const child = node as Element;
+      // A card inside a group is drawn edge to edge, not only where its text is. One faded out or
+      // hidden, such as a spinner that is not spinning, is not seen.
+      const seen = painted(child) && child.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (seen || /^(IMG|SVG|VIDEO|CANVAS|INPUT|SELECT|TEXTAREA|BUTTON|PICTURE)$/i.test(child.tagName)) {
+        add(child.getBoundingClientRect());
+      }
     }
   }
   if (!Number.isFinite(x0)) return null;
