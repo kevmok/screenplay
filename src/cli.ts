@@ -108,9 +108,23 @@ function command<const Name extends string, const C extends Command.Command.Conf
   return Command.make(name, config, (o) => {
     const work = Effect.tryPromise({ try: () => run(plain(o as object) as Plain<Command.Command.Config.Infer<C>>), catch: (e) => e });
     return (options.waitOnSignal ? Effect.uninterruptible(work) : work).pipe(
-      Effect.tapError((e) => Effect.sync(() => console.error(e instanceof Error ? (e.stack ?? e.message) : e))),
+      Effect.tapError((e) => Effect.sync(() => console.error(failureText(e)))),
     );
   }).pipe(Command.withDescription(description));
+}
+
+/**
+ * A failure as the CLI prints it: what went wrong, then where. A tagged error is made inside a
+ * fiber, so its own stack is Effect's run loop. The error it wraps still has the stack that runs
+ * through the scenario's line, which is the line an agent goes and fixes.
+ */
+function failureText(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  let origin: Error = e;
+  while (origin.cause instanceof Error) origin = origin.cause;
+  if (origin !== e) return [e.message, ...(origin.stack ?? "").split("\n").filter((l) => /^\s+at /.test(l))].join("\n");
+  // A tagged error with nothing under it is screenplay's own sentence, and complete without the fiber's frames.
+  return "_tag" in e ? e.message : (e.stack ?? e.message);
 }
 
 // ---------------------------------------------------------------------------
