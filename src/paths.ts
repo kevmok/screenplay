@@ -2,9 +2,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /*
- * Where screenplay's own files are. Bundling inlines modules into dist/cli.js, which moves each
- * module's import.meta.url, so they find files from this module instead. It sits one level under
- * the package root as src/paths.ts, as dist/paths.js, and inlined into dist/cli.js alike.
+ * Where screenplay's own files are. Bundling inlines modules into the dist/cli-*.js chunks, which
+ * moves each module's import.meta.url, so they find files from this module instead. It sits one
+ * level under the package root as src/paths.ts, as dist/paths.js, and inside a chunk alike.
  */
 const here = fileURLToPath(import.meta.url);
 
