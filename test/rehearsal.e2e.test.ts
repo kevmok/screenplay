@@ -59,6 +59,39 @@ const returned = (stdout: string) => {
 
 const ready = built && hasChromium;
 
+test.skipIf(!ready)("a scenario's { role, name } and { text } targets work in a script, and are journaled as written", async () => {
+  const ran = await run(`await s.goto(${JSON.stringify(app)});
+await s.mark("start");
+await s.zoom({ role: "button", name: "Create project" });
+await s.zoomOut();
+await s.type({ role: "textbox", name: "Project name" }, "acme-2");
+await s.click({ text: "Create project" });
+await s.waitFor({ text: "Created acme-2" }, { timeout: 5000 });
+await s.spotlight({ role: "button", name: "deploy" });
+await s.spotlightOff();
+await s.caption("Created");
+await s.caption(null);
+return (await journal.entries()).filter((e) => e.lands === "record").map((e) => e.code);`);
+  assert.equal(ran.code, 0, ran.stdout);
+  assert.deepEqual(returned(ran.stdout), [
+    'await s.zoom({ role: "button", name: "Create project" });',
+    "await s.zoomOut();",
+    'await s.type({ role: "textbox", name: "Project name" }, "acme-2");',
+    'await s.click({ text: "Create project" });',
+    'await s.waitFor({ text: "Created acme-2" }, { timeout: 5000 });',
+    // A name in another case still finds the element, as it does in the recording.
+    'await s.spotlight({ role: "button", name: "deploy" });',
+    "await s.spotlightOff();",
+    'await s.caption("Created");',
+    "await s.caption(null);",
+  ]);
+
+  // A RegExp made in the script crosses to the main thread, and is refused there by name.
+  const regexp = await run('await s.click({ role: "button", name: /create/i });');
+  assert.equal(regexp.code, 1);
+  assert.match(regexp.stdout, /^ {2}s\.click was called wrong: a RegExp name cannot be sent to the session\. .*s\.click\(await s\.find\("button", \/create\/i\)\)\./m);
+}, 120_000);
+
 test.skipIf(!ready)("a take of only captions, a spotlight and waits exports, from the page it was drawn over", async () => {
   const ran = await run(`await s.goto(${JSON.stringify(app)});
 await s.mark("start");
