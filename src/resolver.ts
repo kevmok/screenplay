@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Locator, Page } from "playwright";
 import { Effect, Predicate, Schema } from "effect";
-import { BrowserError, InventoryError, TargetAmbiguous, TargetNotFound } from "./errors.js";
+import { BrowserError, InventoryError, TargetAmbiguous, TargetNotFound, messageOf } from "./errors.js";
 import { describeIssue } from "./schema/issue.js";
 import type { InventoryElement, InventoryPage } from "./inventory.js";
 
@@ -366,8 +366,6 @@ export function describeEntry(entry: IndexEntry): string {
  */
 export const tryPage = <A>(call: () => Promise<A>): Effect.Effect<A, BrowserError> =>
   Effect.tryPromise({ try: call, catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) });
-
-const messageOf = (e: unknown): string => (Predicate.isError(e) ? e.message : String(e));
 
 type Resolved = { locator: Locator; how: string };
 
