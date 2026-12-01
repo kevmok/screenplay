@@ -147,3 +147,23 @@ From B (merged after a379d12):
 - Cookie save and restore failures go to the daemon's stderr, which nobody reads. Surface them in `session status` or the next reply.
 - `docs/effect.md` does not cover the protocol yet (`protocol.ts` for the group and client, `protocol-server.ts` for the server, kept apart so the CLI never loads an HTTP server).
 - Checked end to end at this merge: `screenplay run` (TypeScript, 7 steps) against the new daemon, `session export` with replay, `record` in a session tab (3840×2160 frames) and the Skia render, and `session stop` removing session.json.
+
+From E (merged after 52dbec9):
+- Measured on the merged bundled CLI (load 4–8), `screenplay do` medians: type 516ms against 482–532ms for the old build, click 485–511ms against 507–513ms.
+- A failed step still prints the scenario's line (`at Object.run (fail.ts:4:11)`), but Effect's run-loop frames sit between it and the message. Trim them in `failureText`.
+- `explore.ts` reads the inventory index with a cast and a silent catch; `readIndex` / `decodeIndex` in resolver.ts are there for it.
+- The daemon's `CommandQueue` times a command out and runs the next one, but `runStep` calls Session's Promise methods, so the timed-out step keeps going in the page. Run the `*Effect` programs (`s.clickEffect` and so on) from `runStep`, so the timeout interrupts the step.
+- `toLocator` can loop when a handle's index entry points at itself and no candidate matches. It did before too.
+- Re-measure pacing on a quiet machine with `npx tsx test/pacing.ts ab <old checkout> --runs 7`.
+
+## Wave 2, as run
+
+All of wave 1 is merged at this commit, so wave 2 splits three ways by file:
+
+| Worker | Owns | Effort |
+|---|---|---|
+| **F. Effect all the way through** | cli.ts, mcp.ts (not tool descriptions), runner/index.ts, capture.ts, explore.ts, browser.ts, session-store.ts, live.ts `runStep`, the daemon's `runStep` call | xhigh |
+| **G. Structured look and `s.find`** | protocol.ts `Look`, the daemon's look command, code-mode/*, the MCP tool description | high |
+| **H. Cleanup** | the A–E follow-ups that are not F's or G's: commander, the Chromium leftovers, `output.lossless`, render import cost, cookie failures, `toLocator`, `failureText`, docs/effect.md | high |
+
+Then the orchestrator: gates on a quiet machine, code mode against do-by-do, an independent review, README and SKILL.md, and the PR.
