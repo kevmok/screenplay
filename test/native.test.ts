@@ -1,0 +1,73 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createCanvas, Image } from "@napi-rs/canvas";
+import { paintBackground } from "../src/compositor/background.js";
+import { rgbaToI420 } from "../src/compositor/native-worker.js";
+import { drawComposite, type DrawEnv } from "../src/compositor/draw.js";
+import { planRender } from "../src/compositor/render.js";
+import { resolveConfig } from "../src/config.js";
+import { Path2D } from "@napi-rs/canvas";
+import { manifest } from "./helpers.js";
+
+const pixel = (c: ReturnType<typeof createCanvas>, x: number, y: number) => Array.from(c.getContext("2d").getImageData(x, y, 1, 1).data);
+const near = (a: number[], b: number[], tol = 6) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
+
+test("linear gradients run along their angle, ends to corners", () => {
+  const c = createCanvas(200, 100);
+  assert.ok(paintBackground(c.getContext("2d"), "linear-gradient(90deg, #ff0000, #0000ff)", 200, 100));
+  assert.ok(near(pixel(c, 0, 50), [255, 0, 0], 8));
+  assert.ok(near(pixel(c, 199, 50), [0, 0, 255], 8));
+  const d = createCanvas(200, 100);
+  paintBackground(d.getContext("2d"), "linear-gradient(to bottom, #000 0%, #fff 100%)", 200, 100);
+  assert.ok(pixel(d, 100, 5)[0] < pixel(d, 100, 95)[0]);
+});
+
+test("colours, layers and radial gradients draw; unknown CSS is refused", () => {
+  const ctx = createCanvas(10, 10).getContext("2d");
+  assert.ok(paintBackground(ctx, "#123456", 10, 10));
+  assert.ok(paintBackground(ctx, "black", 10, 10));
+  assert.ok(paintBackground(ctx, "radial-gradient(circle at 30% 20%, #fff, #000), #333", 10, 10));
+  assert.ok(paintBackground(ctx, "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)", 10, 10));
+  assert.equal(paintBackground(ctx, "conic-gradient(red, blue)", 10, 10), false);
+  assert.equal(paintBackground(ctx, "notacolour", 10, 10), false);
+});
+
+test("YUV conversion matches BT.709 reference values", () => {
+  const yuv = (r: number, g: number, b: number) => {
+    const src = new Uint8Array(16);
+    for (let k = 0; k < 4; k++) src.set([r, g, b, 255], k * 4);
+    const out = new Uint8Array(6);
+    rgbaToI420(src, 2, 2, out);
+    return [out[0], out[4], out[5]];
+  };
+  assert.deepEqual(yuv(255, 255, 255), [235, 128, 128]);
+  assert.deepEqual(yuv(0, 0, 0), [16, 128, 128]);
+  assert.deepEqual(yuv(255, 0, 0), [63, 102, 240]);
+});
+
+test("a drawn frame has the background, the page, and the cursor where planned", () => {
+  const cfg = resolveConfig({ output: { width: 640, height: 360 }, frame: { padding: 32, background: "#203040", shadow: false } });
+  const m = manifest([{ type: "mouse", t: 0, x: 960, y: 540 }], { config: cfg });
+  const plan = planRender(m, cfg);
+  const W = 640, H = 360;
+  const canvas = createCanvas(W, H);
+  const bg = createCanvas(W, H);
+  paintBackground(bg.getContext("2d"), "#203040", W, H);
+  // A flat white "page".
+  const src = createCanvas(384, 216);
+  const sctx = src.getContext("2d");
+  sctx.fillStyle = "#ffffff";
+  sctx.fillRect(0, 0, 384, 216);
+  const img = new Image();
+  img.src = src.toBuffer("image/png");
+  const env: DrawEnv = {
+    ctx: canvas.getContext("2d"), canvas, setup: plan.setup, img, bg,
+    makeCanvas: (w, h) => createCanvas(w, h), makePath: (d) => new Path2D(d), cache: {},
+  };
+  drawComposite(env, plan.instructions[0]);
+  assert.ok(near(pixel(canvas, 5, 5), [0x20, 0x30, 0x40]), "padding shows the background");
+  assert.ok(near(pixel(canvas, 100, 100), [255, 255, 255]), "the page fills the content box");
+  // The arrow's tip sits on the cursor point; just inside it is the black fill.
+  const cur = plan.instructions[0].cursor!;
+  assert.ok(pixel(canvas, Math.round(cur.x + 2), Math.round(cur.y + 6))[0] < 100, "the cursor is drawn");
+});

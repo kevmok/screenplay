@@ -1,13 +1,19 @@
-import type { ScenarioConfig, UserScenarioConfig } from "./types.js";
+import type { ScenarioConfig, UserScenarioConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
-  output: { width: 1920, height: 1080, fps: 60, format: "mp4", crf: 18, lossless: false },
+  output: {
+    width: 1920, height: 1080, fps: 60, format: "mp4", crf: 18, lossless: false,
+    renderer: "auto",
+    motionBlur: { enabled: true, samples: 8, shutter: 0.5 },
+  },
   frame: {
     padding: 96,
     background: "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)",
     borderRadius: 16,
     shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" },
+    window: false,
+    fit: "contain",
   },
   cursor: {
     enabled: true,
@@ -42,9 +48,19 @@ export const defaultConfig: ScenarioConfig = {
   browser: { headless: true, timeout: 15000, sameTabLinks: true },
   capture: { format: "jpeg", quality: 92 },
   keys: { mode: "shortcuts", hold: 1200, gap: 900, platform: "mac", position: "bottom", offset: 0.1, fontSize: 34 },
+  captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
+  cards: {},
+  audio: { musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },
 };
+
+/** A window frame setting, filled out. */
+export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfig | null {
+  if (!w) return null;
+  const base: WindowConfig = { style: "macos", dark: false, url: true };
+  return typeof w === "string" ? { ...base, style: w } : { ...base, ...w };
+}
 
 export const cursorSizePresets = { small: 24, default: 36, large: 48, xl: 64 } as const;
 export const cursorSpeedPresets = { slow: 0.6, normal: 0.9, fast: 1.6 } as const;
