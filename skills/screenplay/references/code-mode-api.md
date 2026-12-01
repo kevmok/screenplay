@@ -1,15 +1,19 @@
 # Code-mode API
 
-What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, or a file (or stdin) given to `npx screenplay run`. This is the interface screenplay 0.3.0 prints from `apiInterface()` in `src/code-mode/api.ts`, the same text the `screenplay_run` tool description shows.
+What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, or a file (or stdin) given to `npx screenplay run`. This is the interface `apiInterface()` in `src/code-mode/api.ts` prints, the same text the `screenplay_run` tool description shows. 0.3.0's takes no `{ role, name }` or `{ text }` target and refuses `caption(null)`: pass it an element from `s.find`, and clear a caption with `s.caption()`.
 
 Read it when a script needs a method or option the skill does not show. Two things trip scripts up:
 
 - This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.lapse` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
-- `s.waitFor` takes text, not a role target. `{ gone: true }` waits for the text to disappear.
+- A target written as in a scenario, `{ role, name }` or `{ text }`, is acted on and journaled as written, so its name is a string. For a RegExp, find the element with `s.find(role, /…/)` and pass that. `s.waitFor` takes text or such a target, and `{ gone: true }` waits for it to disappear.
 
 ```ts
-/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". */
-type Target = string | number | PageElement;
+/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, "x,y", or a target as a scenario writes it. */
+type Target = string | number | PageElement | RoleTarget | TextTarget;
+/** As in a scenario, and journaled as written. The name is a string: the element with exactly that name, or else one whose name contains it, in any case. For a RegExp, pass the element s.find(role, /…/) returns. */
+type RoleTarget = { role: string; name: string; exact?: boolean; nth?: number; near?: string };
+/** Text on the page, as in a scenario, and journaled as written. */
+type TextTarget = { text: string; exact?: boolean; nth?: number; near?: string };
 /** One numbered element of the page, as s.look(), s.find() and s.findAll() return it. State fields are there when the page says. */
 interface PageElement {
   /** The number on the view. It changes from view to view; pass the element itself to a step instead. */
@@ -60,7 +64,7 @@ interface S {
   /** Scroll an element into view. */
   scrollTo(target: Target, opts?: Which): Promise<string>;
   /** Wait until text (or a target) shows, or is gone. Default timeout 30000ms. */
-  waitFor(target: string, opts?: { gone?: boolean; timeout?: number }): Promise<string>;
+  waitFor(target: string | RoleTarget | TextTarget, opts?: { gone?: boolean; timeout?: number }): Promise<string>;
   /** Wait until the URL matches this regular expression. Default timeout 30000ms. */
   waitUrl(pattern: string, opts?: { timeout?: number }): Promise<string>;
   /** Hold for this many milliseconds. It plays in the video. */
@@ -73,8 +77,8 @@ interface S {
   spotlight(target: Target, opts?: Which): Promise<string>;
   /** End the spotlight. */
   spotlightOff(): Promise<string>;
-  /** Put text over the video. No text clears it. */
-  caption(text?: string): Promise<string>;
+  /** Put text over the video. null, or no text, clears it. */
+  caption(text?: string | null): Promise<string>;
   /** Play a sound file at this point. */
   sound(file: string): Promise<string>;
   /** "start": the recording begins here. "setup": unrecorded preparation begins. Any other name is a beat. */

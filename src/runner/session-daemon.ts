@@ -505,6 +505,9 @@ const CommandsLive = SessionRpcs.toLayer(
     });
 
     const resolveQuery = Effect.fnUntraced(function* (obs: Observation, query: string, verb: Step["verb"], req: DoRequest, notes: string[]) {
+      // A scenario's own target from a script is the address itself. The step finds it as the
+      // recording will, so the journal keeps it as written.
+      if (req.target) return { ...req.target } satisfies PlainTarget;
       // A script's element, or a bare number (a label from the last view), is one element
       // already chosen; it is not searched for by words.
       if (req.element || /^\d+$/.test(query.trim())) {
@@ -595,7 +598,7 @@ const CommandsLive = SessionRpcs.toLayer(
           // from the current elements. Treat a bare phrase as visible text.
           const q = yield* need(a, "text or a target");
           const explicit = parseExplicit(q);
-          const target: PlainTarget = explicit.target ?? (explicit.role ? { role: explicit.role, name: explicit.phrase, exact: false } : { text: q, exact: false });
+          const target: PlainTarget = req.target ? { ...req.target } : (explicit.target ?? (explicit.role ? { role: explicit.role, name: explicit.phrase, exact: false } : { text: q, exact: false }));
           return { verb: "waitFor", target, gone: req.gone, timeout: req.timeout };
         }
         default:

@@ -4,6 +4,7 @@
 
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
 - A take of only `caption`, `spotlight`, `zoom` and `wait` steps after `mark start` exports, starting on the page they were drawn over. It used to say "Nothing to export: no recorded steps" although `screenplay journal` listed them as `record`.
+- A rehearsal script takes a scenario's own targets: `s.zoom({ role: "group", name: "Live deployment" })`, `s.click({ text: "Deploy" })` and `s.waitFor({ text: "Deployed in" })` act on them and journal them as written, and `s.caption(null)` clears the caption. They used to fail with "target.number is missing" and "text must be string". A RegExp name is refused with the form to use, since it cannot reach the session.
 
 ## 0.3.0
 

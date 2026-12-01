@@ -5,8 +5,8 @@
  * it, so what the model is told and what runs cannot drift apart.
  */
 import { inspect, types } from "node:util";
-import { Result, Schema, SchemaParser } from "effect";
-import { ExportWritten, JOURNAL_LANDS, JournalLine, LookPage, PageElement, type ElementRef } from "../protocol.js";
+import { Predicate, Result, Schema, SchemaParser } from "effect";
+import { ExportWritten, JOURNAL_LANDS, JournalLine, LookPage, PageElement, RoleTargetRef, TextTargetRef, type ElementRef, type TargetRef } from "../protocol.js";
 import type { CommandReply } from "../runner/session-store.js";
 import { describeIssue } from "../schema/issue.js";
 
@@ -14,18 +14,22 @@ import { describeIssue } from "../schema/issue.js";
 interface Kind {
   readonly ts: string;
   readonly schema: Schema.Codec<unknown, unknown>;
+  /**
+   * For a union of objects: the one an argument was meant as, so that a failure names its problems
+   * only. `{ role: "row" }` is a role target without a name, not an element without a number.
+   */
+  readonly meant?: (u: unknown) => Schema.Codec<unknown, unknown> | undefined;
 }
 
-const kind = (ts: string, schema: Schema.Codec<any, any>): Kind => ({ ts, schema });
+const kind = (ts: string, schema: Schema.Codec<any, any>, meant?: Kind["meant"]): Kind => ({ ts, schema, meant });
 
 const Str = kind("string", Schema.String);
 const Num = kind("number", Schema.Finite);
 const Bool = kind("boolean", Schema.Boolean);
 const Element = kind("PageElement", PageElement);
-const Target = kind("Target", Schema.Union([Schema.String, Schema.Finite, PageElement]));
-const TargetOrNull = kind("Target | null", Schema.NullOr(Target.schema));
 // A RegExp made in the script's vm context is not an instance of this realm's RegExp.
-const Name = kind("string | RegExp", Schema.Union([Schema.String, Schema.declare((u): u is RegExp => types.isRegExp(u))]));
+const isRegExp = (u: unknown): u is RegExp => types.isRegExp(u);
+const Name = kind("string | RegExp", Schema.Union([Schema.String, Schema.declare(isRegExp)]));
 
 /** An options object whose keys are all optional. */
 const options = (fields: Record<string, Kind>): Kind =>
@@ -36,6 +40,25 @@ const options = (fields: Record<string, Kind>): Kind =>
 
 /** A kind the interface declares once under a name, as `type Name = …`, and writes by that name. */
 const named = (name: string, k: Kind): Kind & { readonly declares: string } => ({ ts: name, schema: k.schema, declares: `type ${name} = ${k.ts};` });
+
+/**
+ * A scenario's targets, which agents write from memory. A RegExp and a `within` are taken in, not
+ * dropped, so that the request can refuse them by name: neither reaches the session, and a
+ * target without them would be another one.
+ */
+// A value that is not a string reaches only the RegExp member, so that one asks for the string.
+const TargetName = Schema.Union([Schema.String, Schema.declare(isRegExp).annotate({ expected: "string" })]);
+const RoleTargetIn = Schema.Struct({ ...RoleTargetRef.fields, name: TargetName, within: Schema.optional(Schema.Unknown) });
+const TextTargetIn = Schema.Struct({ ...TextTargetRef.fields, text: TargetName, within: Schema.optional(Schema.Unknown) });
+const RoleTarget = named("RoleTarget", kind("{ role: string; name: string; exact?: boolean; nth?: number; near?: string }", RoleTargetIn));
+const TextTarget = named("TextTarget", kind("{ text: string; exact?: boolean; nth?: number; near?: string }", TextTargetIn));
+/** An object with a role or a text, and no box, is a scenario's target rather than an element. */
+const meantTarget = (u: unknown) => (Predicate.isObject(u) && !("box" in u) ? ("role" in u ? RoleTarget.schema : "text" in u ? TextTarget.schema : undefined) : undefined);
+// An element from a look comes first, so that it is not taken for a role target and loses its box.
+const Target = kind("Target", Schema.Union([Schema.String, Schema.Finite, PageElement, RoleTarget.schema, TextTarget.schema]), meantTarget);
+const TargetOrNull = kind("Target | null", Schema.NullOr(Target.schema), meantTarget);
+const WaitTarget = kind("string | RoleTarget | TextTarget", Schema.Union([Schema.String, RoleTarget.schema, TextTarget.schema]), meantTarget);
+const Caption = kind("string | null", Schema.NullOr(Schema.String));
 
 const Pick = named("Which", options({ role: Str, nth: Num }));
 const Within = named("Within", options({ region: Name, within: Element }));
@@ -88,17 +111,56 @@ const step = (verb: string, args: Array<string | number | null | undefined>, ext
 /** A call the interface allows but that cannot be sent, said in the words of `requestFor`. */
 class Misuse extends Error {}
 
-const isElement = (t: unknown): t is PageElement => typeof t === "object" && t !== null;
+/** A scenario's target as the script passed it, before what cannot be sent is refused. */
+type ScenarioTarget = typeof RoleTargetIn.Type | typeof TextTargetIn.Type;
+
+const isElement = (t: object): t is PageElement => "box" in t;
+
+/** The method of `s` a daemon verb is: scroll-to is scrollTo. */
+const methodOf = (verb: string) => verb.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+
+const quoted = (name: string | RegExp) => (isRegExp(name) ? String(name) : JSON.stringify(name));
+
+/**
+ * A scenario's target as the daemon takes it, and the explicit form that names it for a reader of
+ * the request. A RegExp or a `within` is refused, with the form that does reach the session.
+ */
+function scenarioTarget(method: string, t: ScenarioTarget): { readonly target: TargetRef; readonly reads: string } {
+  const { within, ...rest } = t;
+  const isRole = "role" in rest;
+  const name = isRole ? rest.name : rest.text;
+  // A wait is for an element that is not there yet, so there is no element to find and pass.
+  const waiting = method === "waitFor";
+  if (within !== undefined)
+    throw new Misuse(
+      waiting
+        ? "within cannot be sent to the session. Wait for a name or text that only the element you mean has"
+        : `within cannot be sent to the session. Find the container with s.find, then the element inside it, and pass that: s.${method}(await s.find(${isRole ? `${JSON.stringify(rest.role)}, ${quoted(name)}` : "role, name"}, { within: container }))`,
+    );
+  if (isRegExp(name)) {
+    const asString = isRole ? `Give the name as a string, { role: ${JSON.stringify(rest.role)}, name: "…" }` : 'Give the text as a string, { text: "…" }';
+    const found = isRole && !waiting ? `, or find the element and pass it: s.${method}(await s.find(${JSON.stringify(rest.role)}, ${name}))` : "";
+    throw new Misuse(`a RegExp ${isRole ? "name" : "text"} cannot be sent to the session. ${asString}, which also matches a longer ${isRole ? "name" : "text"} that contains it${found}`);
+  }
+  return isRole ? { target: { ...rest, name }, reads: `${rest.role}:${name}` } : { target: { ...rest, text: name }, reads: `text=${name}` };
+}
 
 /**
  * A step aimed at a target. An element from a look goes as itself, so the daemon finds that very
- * element again; its role:name in the args only names it for a reader of the request.
+ * element again, and so does a scenario's `{ role, name }` or `{ text }`; the role:name or text=…
+ * in the args only names it for a reader of the request.
  */
-const aimed = (verb: string, t: string | number | PageElement, rest: Array<string | number>, o?: { role?: string; nth?: number }): Request => {
-  if (!isElement(t)) return step(verb, [t, ...rest], { role: o?.role, nth: o?.nth });
-  if (o?.role !== undefined || o?.nth !== undefined) throw new Misuse("role and nth pick among plain-word matches; an element is already one, so pass it alone");
-  const element: ElementRef = { role: t.role, name: t.name, x: t.box.x, y: t.box.y };
-  return step(verb, [`${t.role}:${t.name}`, ...rest], { element });
+const aimed = (verb: string, t: string | number | PageElement | ScenarioTarget, rest: Array<string | number>, o?: { role?: string; nth?: number }): Request => {
+  if (typeof t !== "object") return step(verb, [t, ...rest], { role: o?.role, nth: o?.nth });
+  const element = isElement(t);
+  if (o?.role !== undefined || o?.nth !== undefined)
+    throw new Misuse(`role and nth pick among plain-word matches; ${element ? "an element is already one, so pass it alone" : "a { role, name } or { text } target takes its own nth"}`);
+  if (!element) {
+    const { target, reads } = scenarioTarget(methodOf(verb), t);
+    return step(verb, [reads, ...rest], { target });
+  }
+  const ref: ElementRef = { role: t.role, name: t.name, x: t.box.x, y: t.box.y };
+  return step(verb, [`${t.role}:${t.name}`, ...rest], { element: ref });
 };
 
 /** A look for data: no screenshot, since only the script reads it. */
@@ -173,8 +235,13 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
   {
     name: "waitFor",
     doc: "Wait until text (or a target) shows, or is gone. Default timeout 30000ms.",
-    params: [p("target", Str), p("opts", options({ gone: Bool, timeout: Num }), true)],
-    request: (t, o) => step("wait-for", [t], { gone: o?.gone, timeout: o?.timeout ?? WAIT_TIMEOUT }),
+    params: [p("target", WaitTarget), p("opts", options({ gone: Bool, timeout: Num }), true)],
+    request: (t, o) => {
+      const wait = { gone: o?.gone, timeout: o?.timeout ?? WAIT_TIMEOUT };
+      if (typeof t === "string") return step("wait-for", [t], wait);
+      const { target, reads } = scenarioTarget("waitFor", t);
+      return step("wait-for", [reads], { target, ...wait });
+    },
   },
   {
     name: "waitUrl",
@@ -187,7 +254,7 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
   { name: "zoomOut", doc: "Zoom the camera back out.", params: [], request: () => step("zoom-out", []) },
   { name: "spotlight", doc: "Dim everything but an element, until spotlightOff().", params: [p("target", Target), p("opts", Pick, true)], request: (t, o) => aimed("spotlight", t, [], o) },
   { name: "spotlightOff", doc: "End the spotlight.", params: [], request: () => step("spotlight-off", []) },
-  { name: "caption", doc: "Put text over the video. No text clears it.", params: [p("text", Str, true)], request: (text) => step("caption", [text]) },
+  { name: "caption", doc: "Put text over the video. null, or no text, clears it.", params: [p("text", Caption, true)], request: (text) => step("caption", [text]) },
   { name: "sound", doc: "Play a sound file at this point.", params: [p("file", Str)], request: (file) => step("sound", [file]) },
   { name: "mark", doc: '"start": the recording begins here. "setup": unrecorded preparation begins. Any other name is a beat.', params: [p("name", Str)], request: (name) => step("mark", [name]) },
   {
@@ -310,8 +377,12 @@ const methodsOf = (verbs: ReadonlyArray<Verb>) => verbs.map((v) => `  /** ${v.do
 /** The interface of `s`, `journal` and `state`, as the tool description shows it. */
 export function apiInterface(): string {
   return [
-    '/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". */',
-    "type Target = string | number | PageElement;",
+    '/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, "x,y", or a target as a scenario writes it. */',
+    "type Target = string | number | PageElement | RoleTarget | TextTarget;",
+    "/** As in a scenario, and journaled as written. The name is a string: the element with exactly that name, or else one whose name contains it, in any case. For a RegExp, pass the element s.find(role, /…/) returns. */",
+    RoleTarget.declares,
+    "/** Text on the page, as in a scenario, and journaled as written. */",
+    TextTarget.declares,
     ...elementInterface(),
     "/** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */",
     "interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }",
@@ -350,7 +421,7 @@ export function requestFor(verb: Verb, args: unknown[]): { request: Request } | 
   const decoded = SchemaParser.decodeUnknownResult(tuple)(args);
   if (Result.isFailure(decoded)) {
     // "[1] must be string" reads better with the parameter's name.
-    const why = describeIssue(decoded.failure).text.replace(/^\[(\d+)\]/, (_, i: string) => verb.params[Number(i)]?.name ?? `argument ${i}`);
+    const why = meantWrong(verb, args) ?? describeIssue(decoded.failure).text.replace(/^\[(\d+)\]/, (_, i: string) => verb.params[Number(i)]?.name ?? `argument ${i}`);
     return { error: `${verb.of}.${verb.name} was called wrong: ${why}. It takes ${verb.of}.${signature(verb)}` };
   }
   try {
@@ -359,6 +430,17 @@ export function requestFor(verb: Verb, args: unknown[]): { request: Request } | 
     if (e instanceof Misuse) return { error: `${verb.of}.${verb.name} was called wrong: ${e.message}. It takes ${verb.of}.${signature(verb)}` };
     throw e;
   }
+}
+
+/** What is wrong with an argument, checked against the one member of its union it was meant as. */
+function meantWrong(verb: Verb, args: unknown[]): string | undefined {
+  for (const [i, x] of verb.params.entries()) {
+    const meant = x.kind.meant?.(args[i]);
+    if (!meant) continue;
+    const checked = SchemaParser.decodeUnknownResult(Schema.Struct({ [x.name]: meant }))({ [x.name]: args[i] });
+    if (Result.isFailure(checked)) return describeIssue(checked.failure).text;
+  }
+  return undefined;
 }
 
 const signature = (v: Verb) => `${v.name}(${v.params.map((x) => `${x.name}${x.optional ? "?" : ""}: ${x.kind.ts}`).join(", ")})`;
