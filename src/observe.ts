@@ -8,8 +8,8 @@ import type { Page } from "playwright";
 import { collectInventory, type InventoryElement, type InventoryPage } from "./inventory.js";
 
 export interface PageGist {
-  /** Accessible name of the open modal dialog, if any. */
-  dialog: { name: string; x: number; y: number; width: number; height: number } | null;
+  /** The open dialog on top, if any, as the inventory found it: its accessible name and box. */
+  dialog: NonNullable<InventoryPage["dialog"]> | null;
   headings: string[];
   /** Text of alert, status and toast regions. */
   alerts: string[];
@@ -24,7 +24,7 @@ export interface PageGist {
 export interface Observation extends PageGist {
   url: string;
   title: string;
-  /** Interactive elements in the top layer: inside the dialog when one is open. */
+  /** Interactive elements in the top layer: when a dialog is open, the ones in it or on top of it. */
   elements: InventoryElement[];
   /** Elements behind an open dialog, left out of `elements`. */
   behind: number;
@@ -32,8 +32,12 @@ export interface Observation extends PageGist {
   fingerprint: string;
 }
 
-/** Runs inside the page. Everything about the page that is not an interactive element. */
-const collectGist = (): PageGist => {
+/**
+ * Runs inside the page. Everything about the page that is not an interactive element, except the
+ * open dialog: the inventory finds that, since it has to tell what is in the dialog from what is
+ * behind it.
+ */
+const collectGist = (): Omit<PageGist, "dialog"> => {
   const vis = (el: Element) => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
@@ -42,19 +46,6 @@ const collectGist = (): PageGist => {
     return r;
   };
   const text = (el: Element, n = 120) => ((el as HTMLElement).innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, n);
-
-  let dialog: PageGist["dialog"] = null;
-  for (const el of Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]'))) {
-    const r = vis(el);
-    if (!r) continue;
-    const labelled = el.getAttribute("aria-labelledby");
-    const name =
-      el.getAttribute("aria-label") ||
-      (labelled ? text(document.getElementById(labelled.split(/\s+/)[0]) ?? el, 80) : "") ||
-      text(el.querySelector("h1, h2, h3, [role=heading]") ?? el, 80);
-    // The last visible dialog in DOM order is the one on top.
-    dialog = { name, x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-  }
 
   const headings: string[] = [];
   for (const el of Array.from(document.querySelectorAll("h1, h2, h3, [role=heading]"))) {
@@ -89,34 +80,26 @@ const collectGist = (): PageGist => {
     })
     .join("");
 
-  return { dialog, headings, alerts, body: text(document.body, 400), focus, values };
+  return { headings, alerts, body: text(document.body, 400), focus, values };
 };
 
 /** Read the page: top-layer interactive elements plus the gist, with a state fingerprint. */
 export async function observe(page: Page, opts: { max?: number } = {}): Promise<Observation> {
   const inv = (await page.evaluate(collectInventory, { max: opts.max ?? 250, scroll: false })) as InventoryPage;
   const gist = await page.evaluate(collectGist);
-  let elements = inv.elements;
-  let behind = 0;
-  if (gist.dialog) {
-    const d = gist.dialog;
-    const inside = elements.filter((e) => {
-      const cx = e.x + e.width / 2, cy = e.y + e.height / 2;
-      return cx >= d.x && cx <= d.x + d.width && cy >= d.y && cy <= d.y + d.height;
-    });
-    // A dialog with nothing interactive inside it is more likely a mis-detected wrapper.
-    if (inside.length) {
-      behind = elements.length - inside.length;
-      elements = inside;
-    }
-  }
-  elements = numberElements(elements);
+  const dialog = inv.dialog ?? null;
+  // What is behind an open dialog cannot be reached, so the view leaves it out. The inventory
+  // tells it apart by the page itself (in the dialog, or on top of it), not by where boxes fall:
+  // a heading in the middle of the page sits inside the dialog's box but behind it.
+  const top = inv.elements.filter((e) => !e.behind);
+  const behind = inv.elements.length - top.length;
+  const elements = numberElements(top);
   const url = page.url();
   const fingerprint = createHash("sha1")
     .update(
       JSON.stringify([
         url.split("#")[0],
-        gist.dialog?.name ?? "",
+        dialog?.name ?? "",
         elements.map((e) => `${e.role}|${e.name}|${e.disabled ? 1 : 0}|${e.state ?? ""}`),
         gist.headings,
         gist.values,
@@ -125,7 +108,7 @@ export async function observe(page: Page, opts: { max?: number } = {}): Promise<
     )
     .digest("hex")
     .slice(0, 12);
-  return { ...gist, url, title: inv.title, elements, behind, fingerprint };
+  return { ...gist, dialog, url, title: inv.title, elements, behind, fingerprint };
 }
 
 /**
@@ -154,11 +137,13 @@ const LISTED = new Set([
   "combobox", "treeitem", "row", "textbox", "searchbox", "spinbutton", "slider", "heading", "status", "alert",
   "gridcell", "columnheader", "tooltip", "img",
 ]);
+// A <select multiple> is a listbox, but its options are not elements of their own here, so it is
+// listed itself, as a single <select> is.
 const listable = (e: InventoryElement) =>
-  LISTED.has(e.role) && (e.role !== "img" || !!e.name) && e.width > 2 && e.height > 2;
+  (LISTED.has(e.role) || e.tag === "select") && (e.role !== "img" || !!e.name) && e.width > 2 && e.height > 2;
 
-/** The page gist alone, for error messages. Never throws. */
-export async function pageGist(page: Page): Promise<PageGist | null> {
+/** The page gist alone, for error messages, without the dialog (the inventory has it). Never throws. */
+export async function pageGist(page: Page): Promise<Omit<PageGist, "dialog"> | null> {
   try {
     return await page.evaluate(collectGist);
   } catch {
@@ -253,7 +238,7 @@ export function lookMatches(o: Observation, opts: { role?: string; filter?: stri
  */
 export function formatObservation(o: Observation, opts: { role?: string; filter?: string; max?: number; all?: boolean } = {}): string[] {
   const out: string[] = [`${pathOf(o.url)}  "${short(o.title, 60)}"`];
-  if (o.dialog) out.push(`dialog open: ${JSON.stringify(o.dialog.name)}. Only what is inside it is listed (${o.behind} elements behind it).`);
+  if (o.dialog) out.push(`dialog open: ${JSON.stringify(o.dialog.name)}.${o.behind ? ` What is behind it is left out (${o.behind} elements).` : ""}`);
   for (const al of o.alerts.slice(0, 3)) out.push(`alert: ${JSON.stringify(short(al, 140))}`);
   const f = opts.filter?.toLowerCase();
   const matching = lookMatches(o, opts);

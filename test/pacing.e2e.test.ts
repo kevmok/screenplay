@@ -42,7 +42,9 @@ test("a recording takes every pause it owes", async (t) => {
   assert.ok(ms(run, "press") >= 150);
   assert.ok(ms(run, "zoom") >= zoom.duration && ms(run, "zoomOut") >= zoom.duration);
   assert.ok(ms(run, "spotlight") >= 300);
-  assert.ok(ms(run, "wait") >= 400);
+  // A timer fires by libuv's clock, which is read once per turn of the event loop, so on a busy
+  // machine a 400 ms sleep can end a few ms early by performance.now().
+  assert.ok(ms(run, "wait") >= 390, `wait took ${ms(run, "wait")}`);
   assert.ok(ms(run, "waitFor deployed") >= 1000, "the deploy shows its result after 1.5 s");
   assert.ok(ms(run, "scroll") >= motion.scrollDuration + 100 && ms(run, "scrollTo") >= motion.scrollDuration + 100);
 });

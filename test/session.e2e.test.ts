@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
-import { Session } from "../src/runner/session.js";
+import { Session, fitScale } from "../src/runner/session.js";
 import { resolveConfig } from "../src/config.js";
 import type { RecordedEvent } from "../src/types.js";
 
@@ -117,5 +117,59 @@ test("spotlights, captions and the address are logged for the renderer", async (
   const urls = s.events.filter((e) => e.type === "url").map((e) => (e as { url: string }).url);
   assert.ok(urls[0].endsWith("app.html"));
   assert.ok(urls.at(-1)!.endsWith("#projects"));
+  await page.close();
+});
+
+/** Cards, filled, outlined and shadowed, in a full-width row that draws nothing itself, a divided list row, and a paragraph by an accent bar. */
+const cards = `<!doctype html><body style="margin:0;font:16px system-ui,sans-serif;background:#f1f3f8">
+  <div id="cards" style="display:flex;gap:16px;padding:40px">
+    <a href="#" style="width:220px;padding:24px;background:#fff;border-radius:12px;color:#111;text-decoration:none"><b>docs</b><div>acme/docs</div></a>
+    <div style="width:220px;padding:24px;border:1px solid #d0d4dc;border-radius:12px"><b>api</b></div>
+    <div style="width:220px;padding:24px;box-shadow:0 1px 3px rgb(0 0 0 / 0.2);border-radius:12px"><b>web</b></div>
+    <div style="width:220px;padding:24px;background:#000;color:#fff;border-radius:12px"><b>cli</b></div>
+  </div>
+  <ul id="rows" style="list-style:none;margin:0;padding:0 40px"><li style="padding:14px 0;border-bottom:1px solid #ddd">Project 12</li></ul>
+  <div id="note" style="padding:24px 40px"><div style="border-left:3px solid #36f;background:rgb(255 255 255 / 0)"><p style="margin:0;padding-left:12px">Short words.</p></div></div>
+</body>`;
+
+const union = (rs: { x: number; y: number; width: number; height: number }[]) => {
+  const x = Math.min(...rs.map((r) => r.x)), y = Math.min(...rs.map((r) => r.y));
+  return { x, y, width: Math.max(...rs.map((r) => r.x + r.width)) - x, height: Math.max(...rs.map((r) => r.y + r.height)) - y };
+};
+
+test("a spotlight and a zoom on a row of cards take in the cards' edges", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true);
+  await page.setContent(cards);
+  const want = union(await page.locator("#cards > *").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON())));
+  await s.spotlight("#cards");
+  const r = last(s.events, "spotlight")!.rect!;
+  for (const k of ["x", "y", "width", "height"] as const) assert.ok(Math.abs(r[k] - want[k]) < 1, `spotlight ${k} ${r[k]}, the cards ${want[k]}`);
+  await s.zoom("#cards");
+  const z = last(s.events, "zoom")!.target;
+  assert.ok(Math.abs(z.cx - (want.x + want.width / 2)) < 1 && Math.abs(z.cy - (want.y + want.height / 2)) < 1, `zoom centred at ${z.cx},${z.cy}`);
+  assert.ok(Math.abs(z.scale - fitScale(want, s.config.viewport, s.config.zoom.margin)) < 1e-6, `zoom x${z.scale}`);
+  await page.close();
+});
+
+test("a divider, an accent bar or a clear background does not widen what is framed", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true);
+  await page.setContent(cards);
+  for (const target of ["#rows", "#note"]) {
+    await s.spotlight(target);
+    const r = last(s.events, "spotlight")!.rect!;
+    assert.ok(r.width < 200, `${target} framed ${r.width}px wide, more than its words`);
+  }
+  await page.close();
+});
+
+test("a manual zoom follows the cursor only when asked to", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session(true);
+  await s.zoom({ role: "button", name: "Create project" });
+  assert.equal(last(s.events, "zoom")!.follow, false);
+  await s.zoom({ role: "button", name: "Deploy" }, { follow: true });
+  assert.equal(last(s.events, "zoom")!.follow, true);
   await page.close();
 });

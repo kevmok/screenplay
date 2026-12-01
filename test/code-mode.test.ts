@@ -10,9 +10,10 @@ const VIEW: CommandReply = { ok: true, lines: ['/app.html  "Acme"', '  1 button 
 
 /**
  * A daemon that answers each step the way the real one words it. A target named "missing" is not
- * on the page; one named "hang" never answers; one named "slow" answers after 300ms, and the
+ * on the page; one named "hang" never answers; one named "slow" answers after SLOW_MS, and the
  * closing look waits for it, as it waits in the real daemon's queue.
  */
+const SLOW_MS = 2000;
 function daemon(onHang: Effect.Effect<void> = Effect.void) {
   const sent: Request[] = [];
   let id = 0;
@@ -28,7 +29,7 @@ function daemon(onHang: Effect.Effect<void> = Effect.void) {
         if (target === "slow") {
           const done = Deferred.makeUnsafe<void>();
           busy = Deferred.await(done);
-          return Effect.sleep(300).pipe(
+          return Effect.sleep(SLOW_MS).pipe(
             Effect.andThen(Deferred.succeed(done, undefined)),
             Effect.as({ ok: true, lines: [`✓ #${++id} click slow`, "view: /tmp/step.jpg"] }),
           );
@@ -125,6 +126,15 @@ describe("compact", () => {
 
 const targets = (sent: Request[]) => sent.map((r) => r.body.args).flat();
 
+/**
+ * Wait until the script has sent what `sent` should hold. The script's thread can take longer than
+ * a fixed sleep to start when the machine is busy, as it is while the e2e tests run beside it.
+ */
+const until = (ready: () => boolean) =>
+  Effect.gen(function* () {
+    while (!ready()) yield* Effect.sleep(10);
+  });
+
 describe("the script's own thread", () => {
   it.live("a loop after an await is stopped at the budget, and the main thread runs on meanwhile", () =>
     Effect.gen(function* () {
@@ -167,7 +177,8 @@ describe("the script's own thread", () => {
     Effect.gen(function* () {
       const { sent, layer } = daemon();
       const stepping = yield* runCode('while (true) await s.click("tick");').pipe(Effect.provide(layer), Effect.forkChild);
-      yield* Effect.sleep(300);
+      yield* until(() => sent.length > 0);
+      yield* Effect.sleep(100);
       yield* Fiber.interrupt(stepping);
       const n = sent.length;
       assert.isAbove(n, 0);
@@ -175,7 +186,8 @@ describe("the script's own thread", () => {
       assert.strictEqual(sent.length, n, "the script went on after the run was interrupted");
       // A thread in a loop never reads a request to close; it is ended, not waited for.
       const looping = yield* runCode('await s.click("ok");\nwhile (true) {}').pipe(Effect.provide(layer), Effect.forkChild);
-      yield* Effect.sleep(300);
+      yield* until(() => targets(sent).includes("ok"));
+      yield* Effect.sleep(100);
       const started = Date.now();
       yield* Fiber.interrupt(looping);
       assert.isBelow(Date.now() - started, 1000);
@@ -184,8 +196,9 @@ describe("the script's own thread", () => {
   it.live("a step that answers after the run reported is left out of the reply", () =>
     Effect.gen(function* () {
       const { layer } = daemon();
-      const reply = yield* runCode('await s.click("slow");', { timeoutMs: 100 }).pipe(Effect.provide(layer));
-      assert.include(reply.lines, '✗ the run went past its 0.1s budget and was stopped at line 1: await s.click("slow");');
+      // The budget leaves the script's thread time to start on a busy machine, and ends before the step answers.
+      const reply = yield* runCode('await s.click("slow");', { timeoutMs: SLOW_MS / 2 }).pipe(Effect.provide(layer));
+      assert.include(reply.lines, `✗ the run went past its ${SLOW_MS / 2000}s budget and was stopped at line 1: await s.click("slow");`);
       assert.notInclude(reply.lines, "✓ #1 click slow");
       assert.deepStrictEqual(reply.lines.slice(-VIEW.lines.length), VIEW.lines);
     }));

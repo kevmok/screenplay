@@ -58,6 +58,31 @@ export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly 
 export const ElementRef = Schema.Struct({ role: Schema.String, name: Schema.String, x: Schema.Number, y: Schema.Number });
 export type ElementRef = typeof ElementRef.Type;
 
+/** A scenario's `{ role, name }` target, as a code-mode script writes it. */
+export const RoleTargetRef = Schema.Struct({
+  role: Schema.String,
+  name: Schema.String,
+  exact: Schema.optional(Schema.Boolean),
+  nth: Schema.optional(Nth),
+  near: Schema.optional(Schema.String),
+});
+
+/** A scenario's `{ text }` target, as a code-mode script writes it. */
+export const TextTargetRef = Schema.Struct({
+  text: Schema.String,
+  exact: Schema.optional(Schema.Boolean),
+  nth: Schema.optional(Nth),
+  near: Schema.optional(Schema.String),
+});
+
+/**
+ * A scenario's own target, from a script. The step finds it as the recording will, waiting for it
+ * as a scenario does, and is journaled with it as written: the export then replays what the
+ * rehearsal proved.
+ */
+export const TargetRef = Schema.Union([RoleTargetRef, TextTargetRef]);
+export type TargetRef = typeof TargetRef.Type;
+
 /** `screenplay do <verb> [args...]`. */
 export const DoRequest = Schema.Struct({
   verb: Schema.String,
@@ -66,6 +91,8 @@ export const DoRequest = Schema.Struct({
   nth: Schema.optional(Nth),
   /** Takes the place of the target in `args`, which then only names it for a reader. */
   element: Schema.optional(ElementRef),
+  /** The same, for a scenario's `{ role, name }` or `{ text }` target. */
+  target: Schema.optional(TargetRef),
   /** For wait-for and wait-url. It extends the budget by as much. */
   timeout: Schema.optional(Millis),
   gone: Schema.optional(Schema.Boolean),
@@ -114,7 +141,7 @@ export type PageElement = typeof PageElement.Type;
 export const LookPage = Schema.Struct({
   url: Schema.String,
   title: Schema.String,
-  /** The open dialog's name. Only what is inside it is in `elements`. */
+  /** The open dialog's name. What is behind it is left out of `elements`. */
   dialog: Schema.optional(Schema.String),
   elements: Schema.mutable(Schema.Array(PageElement)),
 });

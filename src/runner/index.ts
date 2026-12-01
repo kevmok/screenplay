@@ -85,11 +85,16 @@ export type RecordError = BrowserError | ConfigError | CaptureError | SessionErr
 /** A take while it runs and once its scope has closed. */
 interface Take {
   session: Session;
-  /** Each step's moment, so the take can be reviewed as one labelled sheet without a dry run. */
-  stepTimes: { t: number; name: string; detail?: string }[];
-  /** What the take showed that the author probably did not want on camera. */
-  review: string[];
-  pageProblems: Set<string>;
+  /**
+   * Each step's moment, so the take can be reviewed as one labelled sheet without a dry run, and
+   * the loading indicator on screen after it. Which steps the viewer saw is known once the take is
+   * over: see `onCamera`.
+   */
+  steps: TakeStep[];
+  /** The loading indicator on screen as recording started, for each start that had one. */
+  loadingAtStart: string[];
+  /** What went wrong on the page, and when. */
+  pageProblems: { t: number; problem: string }[];
   /** Why the scenario failed. The take is still saved. */
   failure?: StepError;
   /**
@@ -100,6 +105,38 @@ interface Take {
   saved?: { manifest: RecordingManifest; manifestPath: string };
   /** Why the capture could not be stopped or saved. */
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
+}
+
+interface TakeStep {
+  /** When the step ended, on the capture's clock. */
+  t: number;
+  name: string;
+  detail?: string;
+  /** The loading indicator on screen after the step, when there was one. */
+  loading?: string;
+}
+
+/**
+ * What the viewer saw: the steps and page problems inside the recording, and the warnings about
+ * them. It can only be told once the take is over. Until it calls startRecording(), a scenario may
+ * be in its setup, or may never call it and so record the whole run.
+ */
+function onCamera(take: Take, events: RecordedEvent[]) {
+  // Infinity: a recording still running when the take ended runs to its end.
+  const segments = recordingSegments(events, Infinity);
+  const shown = (t: number) => segments.some(([a, b]) => t >= a && t <= b);
+  const steps = take.steps.filter((st) => shown(st.t));
+  const loading = (when: string, busy: string) => `${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`;
+  const loadingNotes = [
+    ...take.loadingAtStart.map((busy) => loading("the first frame", busy)),
+    // Numbered as the step sheet numbers them.
+    ...steps.flatMap((st, i) => (st.loading ? [loading(`step ${i + 1} (${st.name}${st.detail ? ` ${st.detail.slice(0, 40)}` : ""})`, st.loading)] : [])),
+  ].slice(0, 3);
+  // Times in the video, which starts as recording first starts.
+  const start = segments[0]?.[0] ?? 0;
+  const stamp = (t: number) => `${Math.floor((t - start) / 60000)}:${String(Math.floor(((t - start) / 1000) % 60)).padStart(2, "0")}`;
+  const problems = [...new Set(take.pageProblems.filter((p) => shown(p.t)).map((p) => `${stamp(p.t)} ${p.problem}`))].slice(0, 6);
+  return { steps, warnings: [...loadingNotes, ...problems] };
 }
 
 const keptNote = (kept: number, outDir: string, when: string) =>
@@ -135,9 +172,10 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
   if (take.lost) return yield* Effect.failCause(take.lost);
   const { manifest, manifestPath } = take.saved!;
 
-  const warnings = [...take.session.drainNotes(), ...take.review, ...[...take.pageProblems].slice(0, 6), ...(yield* stillStretches(manifest, outDir))];
+  const shown = onCamera(take, manifest.events);
+  const warnings = [...take.session.drainNotes(), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
   for (const w of warnings) log(`! ${w}`);
-  const stepSheet = yield* takeSheet(manifest, take.stepTimes, outDir, config).pipe(
+  const stepSheet = yield* takeSheet(manifest, shown.steps, outDir, config).pipe(
     // The sheet is a review aid. The take is saved, and should not fail for want of one.
     Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Step sheet failed: ${e.message}`))),
   );
@@ -164,47 +202,39 @@ const shootTake = Effect.fnUntraced(function* (
     : yield* screencast(page, framesDir, config.capture);
   const started = Date.now();
 
-  // A scenario that never calls startRecording() records the whole run, so all of it is on camera.
-  const onCamera = () => session.isRecording || !session.events.some((e) => e.type === "recording");
-  const review: string[] = [];
-  const busyAt = (when: string) =>
-    tryBrowser(() => page.evaluate(loadingIndicator)).pipe(
-      // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
-      Effect.catchTag("BrowserError", () => Effect.succeed(null)),
-      Effect.map((busy) => {
-        if (busy && review.filter((r) => r.includes("loading indicator")).length < 3)
-          review.push(`${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`);
-      }),
-    );
-  const stamp = () => {
-    const t = Math.max(0, capture.now() - (session.events.find((e) => e.type === "recording")?.t ?? 0));
-    return `${Math.floor(t / 60000)}:${String(Math.floor((t / 1000) % 60)).padStart(2, "0")}`;
-  };
-  const pageProblems = new Set<string>();
-  page.on("pageerror", (e) => { if (onCamera()) pageProblems.add(`${stamp()} page error: ${e.message.split("\n")[0].slice(0, 160)}`); });
+  // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
+  const steps: TakeStep[] = [];
+  const loadingAtStart: string[] = [];
+  const pageProblems: Take["pageProblems"] = [];
+  const loadingNow = tryBrowser(() => page.evaluate(loadingIndicator)).pipe(
+    // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
+    Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+  );
+  page.on("pageerror", (e) => void pageProblems.push({ t: capture.now(), problem: `page error: ${e.message.split("\n")[0].slice(0, 160)}` }));
   page.on("response", (r) => {
     const type = r.request().resourceType();
-    if (onCamera() && r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.add(`${stamp()} HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+    if (r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.push({ t: capture.now(), problem: `HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}` });
   });
-  const stepTimes: Take["stepTimes"] = [];
   const session: Session = new Session(page, config, () => capture.now(), { dry: false }, {
     onStep: (name, detail) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          if (!onCamera() || name === "mark") return;
-          stepTimes.push({ t: capture.now(), name, detail });
-          if (!/^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name)) yield* busyAt(`step ${stepTimes.length} (${name}${detail ? ` ${detail.slice(0, 40)}` : ""})`);
+          if (name === "mark") return;
+          const t = capture.now();
+          // A camera move or an overlay leaves the page as it was.
+          const busy = /^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow;
+          steps.push({ t, name, detail, loading: busy ?? undefined });
         }),
       ),
   }, async (state) => {
-    if (state === "start") setTimeout(() => void Effect.runPromise(busyAt("the first frame")), 0);
+    if (state === "start") setTimeout(() => void Effect.runPromise(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push(busy)))), 0);
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
   });
   // Don't write frames until the scenario opts in; if it never does we keep everything.
   capture.setWriting(true);
 
-  const take: Take = { session, stepTimes, review, pageProblems };
+  const take: Take = { session, steps, loadingAtStart, pageProblems };
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
@@ -345,16 +375,29 @@ export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise
   });
 }
 
-/** Runs inside the page. A visible loading indicator's description, or null. */
+/**
+ * Runs inside the page. A visible loading indicator's description, or null. A progress bar with a
+ * value has finished once the value reaches its maximum, and is left on screen as often as not. One
+ * with no value is indeterminate, so it is still loading.
+ */
 const loadingIndicator = () => {
-  const sel = '[aria-busy="true"], [role="progressbar"], .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
+  const sel = '[aria-busy="true"], [role="progressbar"], progress, .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
   for (const el of Array.from(document.querySelectorAll(sel))) {
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
     const cs = getComputedStyle(el);
     if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) < 0.1) continue;
     const role = el.getAttribute("role");
-    return role ? `role=${role}` : el.getAttribute("aria-busy") ? "aria-busy" : `.${String(el.className).split(/\s+/)[0]}`;
+    const busy = el.getAttribute("aria-busy") === "true";
+    if (!busy && el instanceof HTMLProgressElement) {
+      // `position` is the value over the maximum, or -1 with no value.
+      if (el.position >= 1) continue;
+    } else if (!busy && role === "progressbar") {
+      // ARIA's default maximum for a progress bar is 100.
+      const max = parseFloat(el.getAttribute("aria-valuemax") ?? "");
+      if (parseFloat(el.getAttribute("aria-valuenow") ?? "") >= (Number.isNaN(max) ? 100 : max)) continue;
+    }
+    return role ? `role=${role}` : busy ? "aria-busy" : el instanceof HTMLProgressElement ? "<progress>" : `.${(el.getAttribute("class") ?? "").trim().split(/\s+/)[0]}`;
   }
   return null;
 };

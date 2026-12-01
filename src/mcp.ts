@@ -207,7 +207,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_start",
-    description: "Start (or restart) the browser session. Optional: screenplay_do starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, or to watch the browser (headed).",
+    description: "Start (or restart) the browser session. Optional: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, or to watch the browser (headed).",
     inputSchema: {
       type: "object",
       properties: {
@@ -417,7 +417,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       }
       const info = yield* session({ scenario: a.scenario ? resolve(a.scenario) : undefined, url: a.url, config });
       const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));
-      const head = `Session started${a.scenario ? ` (logged in via ${a.scenario})` : ""}${info.setupError ? `. Login setup FAILED: ${info.setupError}` : ""}.`;
+      // A scenario may only set the browser up, so a login is mentioned only when one failed.
+      const head = `Session started${a.scenario ? ` with ${a.scenario}` : ""}${info.setupError ? `. Login setup FAILED: ${info.setupError}` : ""}.`;
       const out = reply(r);
       out.content[0] = { type: "text", text: `${head}\n${(out.content[0] as { text: string }).text}` };
       if (info.setupError) out.isError = true;

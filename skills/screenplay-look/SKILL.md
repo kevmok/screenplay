@@ -68,11 +68,11 @@ npx screenplay render recordings/demo-<time> --config '{"frame":{"background":"#
 ## Size, fps and cuts
 
 - `--width`, `--height` and `--fps` set the output; both sides must be even. The default is 1920x1080 at 60 fps. `output.format: "webm"` writes VP9; `crf` (18) trades size for quality, lower is better.
-- **A vertical or square cut of a 16:9 take:** `frame.fit: "fill"` crops the page to fill the output and pans to follow the cursor.
+- **A vertical or square cut of a 16:9 take:** `frame.fit: "fill"` crops the page to fill the output and pans to follow the cursor. During an `s.zoom()` it holds on the zoom's target, centred when the target is wider than the crop.
   ```bash
   npx screenplay render <take> --reset-look --width 1080 --height 1920 --config '{"frame":{"fit":"fill"},"cursor":{"size":"large"}}' -o <take>/vertical.mp4
   ```
-  Square is `--width 1080 --height 1080`. A fill cut shows only a column around the cursor, so text wider than the column is cut off, and the first frame frames the viewport's centre, where the cursor starts. Check the keyframe sheet for both.
+  Square is `--width 1080 --height 1080`. A fill cut shows only a column around the cursor, or around a zoom's target, so text wider than the column is cut off, and the first frame frames the viewport's centre, where the cursor starts. Check the keyframe sheet for both.
 
 ```
 Which vertical?

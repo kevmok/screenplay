@@ -55,7 +55,7 @@ Each render resolves its config as: defaults, then the recorded `config` in `man
 | `borderRadius` | 16 | Output px |
 | `shadow` | `{ blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" }` | `false` removes it. A partial object keeps the other defaults |
 | `window` | false | `"macos"` (traffic lights), `"minimal"` (a plain bar), or `{ style, dark, url }`: `dark` false, `url` true (the page's address in the bar) |
-| `fit` | `"contain"` | `"fill"` crops the page to fill the output and pans to follow the cursor, for 9:16 and 1:1 cuts of a 16:9 take |
+| `fit` | `"contain"` | `"fill"` crops the page to fill the output and pans to follow the cursor, for 9:16 and 1:1 cuts of a 16:9 take. During an `s.zoom()` it holds on the zoom's target |
 
 ## cursor
 
@@ -82,7 +82,7 @@ The camera moves are planned from the event log, so these change on render. Expl
 | `easing` | `"smooth"` | `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or `[x1, y1, x2, y2]` |
 | `maxScale` | 3 | Caps every zoom |
 | `margin` | 0.12 | Fraction of the viewport kept around a zoom target |
-| `followCursor` | true | Pan to keep the cursor in view while zoomed |
+| `followCursor` | true | Pan to keep the cursor in view while an automatic zoom is on. An `s.zoom()` holds still on its target, unless it passes `{ follow: true }`, and then pans only as far as keeps the target in frame |
 
 ## idleTrim
 

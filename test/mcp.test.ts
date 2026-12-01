@@ -52,6 +52,16 @@ describe("mcp tools", () => {
     assert.isBelow(JSON.stringify(toolDefinitions("code")).length, JSON.stringify(toolDefinitions("all")).length - 3000);
   });
 
+  it("no tool's description names a tool its set does not list", () => {
+    for (const set of ["code", "all"] as const) {
+      const listed = new Set(toolDefinitions(set).map((t) => t.name));
+      for (const t of toolDefinitions(set)) {
+        const named = [...t.description.matchAll(/\bscreenplay_\w+/g)].map((m) => m[0]);
+        assert.deepStrictEqual(named.filter((n) => !listed.has(n)), [], `${set}: ${t.name}`);
+      }
+    }
+  });
+
   it("screenplay_run carries the interface of s and journal, and each set's instructions name only its own tools", () => {
     const run = tool("screenplay_run");
     assert.include(run.description, apiInterface());
