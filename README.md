@@ -1,8 +1,43 @@
 # screenplay
 
-Your coding agent records polished demo videos of web apps. You get a smooth cursor, click ripples, eased zooms and a padded frame, the look Screen Studio made popular. It renders headless, so it runs on a Linux server as well as a Mac.
+Your coding agent records polished demo videos of web apps: a smooth cursor, click ripples, eased zooms and a padded frame, the look Screen Studio made popular. It renders headless, so it runs on a Linux server as well as a Mac.
+
+![In a deploy dashboard, a preview branch is promoted to production: the camera zooms onto the confirm dialog, the 20 second build plays as a time-lapse, and the camera settles on the live deployment, inside a macOS window on a blue gradient](docs/media/hero.gif)
+
+<sub>Recorded by screenplay from [`examples/hero.ts`](examples/hero.ts). [Watch it in 1080p](docs/media/hero.mp4).</sub>
+
+```bash
+npx skills add kevmok/screenplay                          # teach your agent to use it
+claude mcp add screenplay -- npx -y screenplay-video mcp  # optional: the faster MCP server
+```
 
 An agent driving a browser live makes a jumpy video, because every pause while the model thinks ends up on camera. screenplay splits the job in two. The agent rehearses in a live browser, and the rehearsal becomes a script. The script then replays on its own clock, so the video never waits on the model. The cursor, zoom and frame are drawn afterwards, which means you can restyle a take without recording it again.
+
+## What you get
+
+Every clip on this page is a real take of the demo app in [`examples/demo-app`](examples/demo-app), recorded by screenplay from the scenario named under it. [Run them yourself](#run-the-examples).
+
+**Spotlight, captions and title cards.** An intro card, then a spotlight that moves from the live URL to the build results to the preview list, with a caption for each, then an outro card. All of it is drawn after the take; the page is never touched. [`examples/spotlight.ts`](examples/spotlight.ts)
+
+![A title card fades into the dashboard, which dims everything but the live URL, then the build results, then the preview deployments, with a caption above each](docs/media/spotlight.gif)
+
+**Slow steps, shortened.** The same 20 second build twice in one take: first sped up 8x with `s.lapse(8, …)`, then cut down with `s.trim(…)`. A wait you don't wrap plays in real time. [`examples/long-wait.ts`](examples/long-wait.ts)
+
+![A build's progress bar sweeps to done as a time-lapse, then a second build jumps straight to done](docs/media/long-wait.gif)
+
+**One take, three looks.** The raw frames are kept, so `screenplay render` can style a take again without recording it. Here it plays as recorded, in a dark macOS window on orange with an extra-large cursor, and as a 1080x1920 vertical cut that follows the cursor. [`examples/restyle.ts`](examples/restyle.ts)
+
+![The same take playing three times at once: on a purple gradient, in a dark macOS window on orange, and cropped to a vertical frame](docs/media/restyle.gif)
+
+**What the agent sees.** Every `screenplay do` step prints the page as a numbered list and saves a screenshot with the same numbers drawn on it. The agent acts by number.
+
+![The dashboard behind a dialog asking to promote dark-mode to production, with a numbered box around each control in the dialog and dashed boxes around what it covers](docs/media/view.jpg)
+
+**How a take checks itself.** `screenplay record` writes `steps.jpg`, one labelled frame per step, and a keyframe sheet of the finished video, so the agent can review the take without watching it. These two come from the hero take.
+
+| `steps.jpg` | Keyframe sheet |
+|---|---|
+| ![One frame per step of the hero take, each labelled with the step, such as click role=button name="Promote to production"](docs/media/steps.jpg) | ![Frames sampled across the finished hero video](docs/media/keyframes.jpg) |
 
 ## Get started
 
@@ -12,7 +47,7 @@ npx skills add kevmok/screenplay
 
 Then ask your agent for a video:
 
-> Record a 30 second demo of creating a project on localhost:3000, and zoom in on the new project's ID at the end.
+> Record a 20 second demo of promoting a preview deployment to production on localhost:3000. Speed up the build, and zoom in on the live URL once it's deployed.
 
 That installs three skills. Each works on its own, so you can install only the ones you want (`npx skills add kevmok/screenplay --skill screenplay`):
 
@@ -39,11 +74,14 @@ Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]
 
 | Tool | What it does |
 |---|---|
-| `screenplay_run {code}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
-| `screenplay_record {file}` | Records, renders and reviews a take. |
-| `screenplay_dry_run {file}` | Runs a scenario at recording pace without capturing, for takes that are costly to repeat. |
-| `screenplay_start {scenario, url, headed}` | Starts the session with a login, a start URL or a visible window. Optional. |
+| `screenplay_run {code, timeout, screenshot}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
+| `screenplay_record {file, render}` | Records, renders and reviews a take. |
+| `screenplay_dry_run {file, fast, scale}` | Runs a scenario at recording pace without capturing. Only worth it when a take creates data that is slow to reset. |
+| `screenplay_start {scenario, url, headed, viewport}` | Starts the session with a login, a start URL, a visible window or a browser size. Optional. |
 | `screenplay_stop` | Closes the session and clears `state`. |
+
+<details>
+<summary>What a script's reply holds, and plain tools for hosts that run code mode</summary>
 
 A script's reply lists each step and what it changed, what the script printed and returned, and the page at the end. The same reply comes in fields too (`structuredContent`). A script that names a method `s` or `journal` does not have, such as `s.clik`, is refused before any step runs, with the name it likely meant. The reply is cut at about 24,000 characters, so filter in the script:
 
@@ -58,6 +96,8 @@ return journal.export("demo.ts");
 
 A host that runs code mode itself (it writes code that calls MCP tools) should get plain tools instead: `screenplay mcp --tools all` also lists `screenplay_do`, `screenplay_look`, `screenplay_mark`, `screenplay_journal` and `screenplay_export`, one call per step.
 
+</details>
+
 ## Doing it yourself
 
 Everything the agent does, you can do yourself from a terminal.
@@ -67,42 +107,84 @@ npm i -D screenplay-video
 npx screenplay setup
 ```
 
-`setup` downloads Chromium once, about 650 MB. Then it checks ffmpeg and starts a headless browser to prove everything works. If a Linux server is missing Chromium's system libraries, `npx screenplay setup --with-deps` installs them with sudo.
+`setup` downloads Chromium once, about 550 MB on disk on a Mac. Then it checks Node, ffmpeg and the native renderer, and starts a headless browser to prove everything works. If a Linux server is missing Chromium's system libraries, `npx screenplay setup --with-deps` installs them with sudo.
 
 ### Rehearse
 
-The first command opens the browser. Every command prints what's on screen, numbered, grouped by region, with what each element does:
+The first command opens the browser. Every command prints what's on screen, numbered, grouped by region, with what each element does. This is the demo app:
 
 ```
-$ npx screenplay do goto http://localhost:3000
-✓ #1 await s.goto("http://localhost:3000/");
-/  "Acme Dashboard"
-nav
-  1 link "Overview" → /
-  2 link "Projects" → /projects
+$ npx screenplay do goto http://harbor.localhost:4383/#/p/dashboard
+Starting a browser session…
+✓ #1 await s.goto("http://harbor.localhost:4383/#/p/dashboard");
+url: blank -> /#/p/dashboard
+/#/p/dashboard  "Harbor"
+alert: "Ready. Deployed in 26.8s"
+header
+  1 link "Acme Inc" → /#/
+  2 link "Projects" → /#/
+  3 textbox "Search projects"
+sidebar
+  4 button "Switch team"
 main
-  4 heading "Create a project"
-  5 textbox "Project name"
-  6 button "Create project"
-  7 button [icon ellipsis] (opens menu)
+  5 heading "dashboard"
+  6 button "Visit"
+  7 button "Redeploy"
+  8 button "Project settings" [collapsed] (opens menu)
+  9 heading "Production"
+  10 link "dashboard-acme.harbor.app" → /#/p/dashboard
+  11 status "Ready. Deployed in 26.8s"
+  12 heading "Build results"
+  13 heading "Preview deployments"
+  14 button "Promote dark-mode"
+  15 button "Promote chart-tooltips"
+nav "Main"
+  16 link "Projects" [current] → /#/
+  17 link "Deployments" → /#/deployments
+  18 link "Domains" → /#/domains
+  19 link "Usage" → /#/usage
 view: /tmp/screenplay-view-9222/001-step1.jpg (the 1920x1080 page, scaled down)
 ```
 
-The `view:` file is a screenshot with the same numbers drawn on it. Act by number:
+The `view:` file is a screenshot with the same numbers drawn on it, like the one [above](#what-you-get). Act by number. A step that opens a dialog lists what is inside it:
 
 ```
-$ npx screenplay do type 5 "acme-prod"
-$ npx screenplay do click 6
-✓ #3 await s.click({ role: "button", name: "Create project" });
-  matched 6 button "Create project"
-+ 8 status "Creating acme-prod…"
+$ npx screenplay do click 14
+✓ #2 await s.click({ role: "button", name: "Promote dark-mode" });
+  matched 14 button "Promote dark-mode"
+/#/p/dashboard  "Harbor"
+dialog open: "Promote dark-mode to production?". Only what is inside it is listed (23 elements behind it).
+alert: "Ready. Deployed in 26.8s"
+dialog "Promote dark-mode to production?"
+  1 heading "Promote dark-mode to production?"
+  2 button "Cancel"
+  3 button "Promote to production"
+view: /tmp/screenplay-view-9222/002-step2.jpg (the 1920x1080 page, scaled down)
 ```
 
-After the first view, each step prints only what changed. `+` marks new elements, `-` removed ones, and `~` changed state. Alerts and page errors show up too.
+After a new page or dialog, each step prints only what changed. `+` marks new elements, `-` removed ones, and `~` changed state. Alerts and page errors show up too:
+
+```
+$ npx screenplay do click "promote to production"
+✓ #3 await s.click({ role: "button", name: "Promote to production" });
+  matched button "Promote to production" at 1083,601
+dialog closed: "Promote dark-mode to production?"
+…
++ 6 button "Visit" (disabled)
++ 7 button "Redeploy" (disabled)
++ 11 status "Install…"
++ 14 button "Promote chart-tooltips" (disabled)
+- heading "Promote dark-mode to production?"
+- button "Cancel"
+- button "Promote to production"
+- dialog "Promote dark-mode to production?"
+alert: "Install…"
+the page was still changing after 5s; `screenplay look` again, or `screenplay do wait-for <text>`
+```
 
 screenplay reads each element's purpose from the page's markup. It never clicks anything to find out what it does, because a Delete button clicked just to see what it does would really delete.
 
-You can also name targets in plain words (`click "create project"`), as `role:name` (`button:Create`), with `text=…` or `css=…`, or as a point (`640,360`).
+You can also name targets in plain words (`click "promote to production"`), as `role:name` (`button:Create`), with `text=…` or `css=…`, or as a point (`640,360`).
 
 ### Several steps at once
 
@@ -126,39 +208,53 @@ npx screenplay session export demo.ts    # replays the path to prove it, then wr
 npx screenplay record demo.ts            # recordings/demo-<time>/output.mp4, plus a review of the take
 ```
 
-Steps that bring the page back to an earlier state, like opening a menu and closing it again, are dropped from the export automatically. `npx screenplay journal` shows where every step landed and lets you keep or drop any of them.
+Steps that bring the page back to an earlier state, like opening a menu and closing it again, are dropped from the export automatically. `npx screenplay journal` shows where every step landed and lets you keep or drop any of them. `npx screenplay mark setup` marks unrecorded setup that brings the app to where the video starts.
 
-With a session running, `record` and `dry-run` use a new tab of the session's browser: the same login and warm cache the rehearsal had, and no browser to start. The tab gets the scenario's own viewport and device scale. A scenario whose browser settings differ from the session's (locale, timezone, colour scheme, Chromium args, a profile or storage state of its own) gets a fresh browser, and the log says why. `--no-session` always launches a fresh one.
+Every take reviews itself. Next to the video, `record` writes `steps.jpg`, one labelled frame per step, and a keyframe sheet of the finished video. Its result lists warnings in plain text: a zoom that could not fit, typing that went nowhere, a loading spinner or a failed request on camera, a long stretch where nothing moves. Rendering takes seconds, so recording again is the quickest fix. `npx screenplay dry-run` paces the page like a recording without capturing it. It is only worth it when a take creates data that is slow to reset.
 
-Every take reviews itself. Next to the video, `record` writes `steps.jpg`, one labelled frame per step, and a keyframe sheet of the finished video. Its result lists warnings in plain text: a zoom that could not fit, typing that went nowhere, a loading spinner or a failed request on camera, a long stretch where nothing moves. Rendering takes seconds, so recording again is the quickest fix. `npx screenplay dry-run` still paces the page like a recording without capturing it, for takes that are costly to repeat.
+<details>
+<summary>Which browser <code>record</code> uses</summary>
+
+With a session running, `record` and `dry-run` use a new tab of the session's browser: the same login and warm cache the rehearsal had, and no browser to start. The tab gets the scenario's own viewport. A scenario whose browser settings differ from the session's gets a fresh browser, and the log says why. That covers device scale, locale, timezone, colour scheme, a different Chromium or Chromium args, a visible window, and a profile or storage state of its own. `--no-session` always launches a fresh one.
+
+</details>
 
 ## Scenarios
 
-The export is a plain TypeScript file, and you can edit it by hand:
+The export is a plain TypeScript file, and you can edit it by hand. This is the hero clip's scenario, [`examples/hero.ts`](examples/hero.ts), without its pauses. The zooms and the time-lapse were added by hand after the export:
 
 ```ts
 import { defineScenario } from "screenplay-video";
 
-export default defineScenario({ name: "create-project" }, async (s) => {
-  await s.goto("http://localhost:3000/projects");
-  await s.ready();
+export default defineScenario(
+  {
+    name: "hero",
+    viewport: { width: 1280, height: 720, deviceScaleFactor: 2 },
+    frame: { window: "macos", padding: 56, background: "linear-gradient(135deg, #161d45 0%, #3b3fc4 100%)" },
+    zoom: { auto: false },
+  },
+  async (s) => {
+    await s.goto("http://harbor.localhost:4383/#/p/dashboard");
+    await s.ready();
 
-  await s.startRecording();
-  await s.type({ role: "textbox", name: "Project name" }, "acme-prod");
-  await s.click({ role: "button", name: "Create project" });
-  await s.waitFor({ role: "status", name: /ready/i }, { timeout: 120000 });
-  await s.zoom({ role: "status", name: /ready/i });
-  await s.wait(1500);
-  await s.zoomOut();
-  await s.stopRecording();
-});
+    await s.startRecording();
+    await s.click({ role: "button", name: "Promote dark-mode" });
+    await s.zoom({ role: "dialog", name: "Promote dark-mode to production?" }, { follow: false });
+    await s.click({ role: "button", name: "Promote to production" });
+    await s.zoomOut();
+    await s.lapse(8, () => s.waitFor({ text: "Deployed in", exact: false }, { timeout: 60000 }));
+    await s.zoom({ role: "group", name: "Production status" });
+    await s.wait(2200);
+    await s.stopRecording();
+  },
+);
 ```
 
 Anything before `startRecording()` stays out of the video. Targets name what an element is, `{ role, name }`, rather than where it sits in the DOM, so a scenario keeps working through markup changes.
 
 Re-exporting into the same file only replaces the steps between the `// screenplay:steps-begin` and `// screenplay:steps-end` markers. Your config, helpers and edits outside those markers are kept.
 
-The full API, with every method, option and config key, is in [`skills/screenplay-scenarios/references/scenario-api.md`](skills/screenplay-scenarios/references/scenario-api.md). Every look key is in [`skills/screenplay-look/references/look-config.md`](skills/screenplay-look/references/look-config.md).
+The full API, with every method, option and config key, is in [`skills/screenplay-scenarios/references/scenario-api.md`](skills/screenplay-scenarios/references/scenario-api.md).
 
 ## The look
 
@@ -185,9 +281,18 @@ On top of that:
 - **Sound.** `audio: { music: "bed.mp3" }` lays a looped, faded music bed under the video. `s.sound("chime.wav")` plays a cue at a step.
 - **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor.
 
-A recording keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The recording also remembers the look of its latest render, so a later `render` without flags, say after editing `manifest.json`, keeps that look. `--reset-look` goes back to the look it was recorded with.
+A recording keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
+
+```bash
+npx screenplay render recordings/restyle-<time> --reset-look --config '{"frame":{"window":{"style":"macos","dark":true},"background":"linear-gradient(135deg, #fde68a, #f97316)"},"cursor":{"size":"xl"}}'
+npx screenplay render recordings/restyle-<time> --reset-look --width 1080 --height 1920 --config '{"frame":{"fit":"fill"}}'
+```
+
+The recording also remembers the look of its latest render, so a later `render` without flags, say after editing `manifest.json`, keeps that look. `--reset-look` goes back to the look it was recorded with.
 
 Waits play in real time by default, because a 20 second deploy is part of the story. `s.lapse(8, () => …)` shows a long wait as a time-lapse. `s.trim(() => …)` cuts it short. A cut never lands in the middle of a zoom, and a time-lapse plays zooms at normal speed.
+
+Every look key, with its default, is in [`skills/screenplay-look/references/look-config.md`](skills/screenplay-look/references/look-config.md).
 
 ## Logged-in apps
 
@@ -212,9 +317,26 @@ Start the rehearsal with it: `npx screenplay do goto http://localhost:3000 --sce
 
 Stopping the session with `npx screenplay session stop` keeps its cookies, session cookies included, so the next session on the same profile is still logged in.
 
+<details>
+<summary>Saving a real login with <code>screenplay login</code></summary>
+
 `npx screenplay login --url https://app.example.com -o state.json` saves a real login from a visible browser instead, so it needs a display. Log in, then press Enter or close the window (with `--profile`, only Enter works). Scripts and agents can't press Enter: add `--wait-for-url /dashboard` to save once a tab reaches a URL matching that regular expression, and `--timeout 600` to give up after 600 seconds instead of waiting forever. Point `browser.storageState` at the file.
 
 The session, `record` and `dry-run` load the file before any setup runs, so a scenario can log in with the file alone. A relative path is read from the folder you run screenplay in. With `--profile`, the file replaces the profile's cookies, and the storage of each site in the file.
+
+</details>
+
+## Run the examples
+
+The demo app is three static files with no dependencies. Serve it, then record any scenario in [`examples/`](examples):
+
+```bash
+npm install                     # also builds dist/
+(cd examples/demo-app && python3 -m http.server 4383) &
+node dist/cli.js record examples/hero.ts
+```
+
+The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.localhost` name to your own machine, so the window bar reads `harbor.localhost`. A build takes 20 seconds; `?build=5` in the URL makes it 5 while you rehearse. All the examples share one browser size, set in [`examples/harbor.ts`](examples/harbor.ts): a 1280x720 page at 2x, so the text stays readable in a small GIF.
 
 ## How it works
 
