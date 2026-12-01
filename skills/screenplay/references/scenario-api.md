@@ -84,6 +84,10 @@ When no element has exactly the text, a text target matches a longer text that c
 | `zoom(target, { scale, duration, easing, margin, follow, wait })` | The scale fits the target when omitted. A camera move only; the page is untouched |
 | `zoomOut({ duration, easing, wait })` | |
 | `autoZoom(on)` | Automatic zoom on clicks and typing, per section |
+| `spotlight(target, { wait })` | Dims everything but the target, drawn in post. Stays on through the following steps until `spotlightOff()`; a second `spotlight()` glides to the new target |
+| `spotlightOff()` | |
+| `caption(text, { hold })` | Text over the video. Stays until the next caption, or for its reading time (about 300 ms a word), or `hold` ms. `caption(null)` clears it. Does not wait: the following steps play under it |
+| `sound(file, { volume })` | Plays an audio file (a chime, a voiceover line) from this moment in the video |
 | `keep(fn)`, `lapse(n, fn)`, `trim(fn)` | How the waits inside `fn` appear in the video |
 | `run(page => …, label)` | Raw Playwright. Treated as idle time |
 | `find(target)`, `findAll(role, name)` | Matches with `nth` and positions, for surveying a group |
@@ -113,14 +117,21 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
 ```ts
 {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },   // capture; dpr 2 keeps zooms sharp
-  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm" */, crf: 18, lossless: false, workers: 6 },
-  frame:    { padding: 96, background: "linear-gradient(…)" /* or { image: "bg.png", fit: "cover" } */, borderRadius: 16, shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" } /* or false */ },
+  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm" */, crf: 18, workers: 6,
+              renderer: "auto" /* native (Skia) when it loads, else chromium */,
+              motionBlur: { enabled: true, samples: 16, shutter: 0.35 } },
+  frame:    { padding: 96, background: "linear-gradient(…)" /* or { image: "bg.png", fit: "cover" } */, borderRadius: 16, shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" } /* or false */,
+              window: false /* "macos" | "minimal" | { style, dark, url } */,
+              fit: "contain" /* or "fill": crop to fill a 9:16 or 1:1 output and follow the cursor */ },
   cursor:   { enabled: true, size: "default" /* small|default|large|xl or px */, style: "arrow" /* or "dot" */, clickRipple: true, clickScale: true },
   zoom:     { auto: true, autoScale: 1.6, autoHold: 1500, autoLead: 600, duration: 700, easing: "smooth", maxScale: 3, margin: 0.12, followCursor: true },
   motion:   { cursorSpeed: "normal" /* slow|normal|fast or px/ms */, minMoveDuration: 350, maxMoveDuration: 1600, clickHold: 90, wpm: 220, typingJitter: 0.35, scrollDuration: 600 },
   idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
   browser:  { headless: true, storageState: "state.json", userDataDir, executablePath, args, locale, timezoneId, colorScheme, timeout: 15000, sameTabLinks: true },
   keys:     { mode: "shortcuts" /* shortcuts|all|manual|off */, platform: "mac" /* or "windows" */, position: "bottom", hold: 1200 },
+  captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
+  cards:    { intro: { title: "Acme", subtitle: "Deploys in seconds", duration: 2400 }, outro: { title: "Try it at acme.dev" } },
+  audio:    { music: "bed.mp3", musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun:   { scale: 0.5, contactSheet: true, columns: 3 },
 }
 ```
@@ -128,6 +139,10 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
 Easings: `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or a cubic bezier `[x1, y1, x2, y2]`.
 
 The key overlay shows keyboard shortcuts in a pill at the bottom of the frame. `keys.mode: "all"` also shows typed text.
+
+Title cards play before and after the recording over the frame background, fading into and out of the video. The music bed loops to the video's length; `sound()` cues mix on top of it. With `frame.window`, the title bar shows the page's address as it changes.
+
+Motion blur averages several sub-frames wherever the camera moves fast, and gives a fast cursor a short trail. Frames where nothing moves fast cost nothing extra. `motionBlur: { enabled: false }` turns it off.
 
 ## CLI flags
 
@@ -143,14 +158,16 @@ These work on `record`, `dry-run` and `render`:
 - `--chromium <path>`
 - `--headed`
 
-`dry-run` adds:
+`record` writes `steps.jpg` next to the video: one labelled frame per step, taken from the take itself. Its JSON result lists `warnings`: zooms that could not fit, typing that went nowhere, loading indicators on screen, page errors during the take, and long stretches where nothing moves.
+
+`dry-run` runs the scenario at recording pace without capturing. A recording reviews itself the same way now, so a dry run is only worth it when a take is slow to reset. It adds:
 
 - `--scale 0.35`, for a cheaper contact sheet
 - `--fast`, which skips pacing. It's quicker, but not the run the recording will be
 
 `record --no-render` captures only, and `screenplay render <dir>` renders it later.
 
-`render` saves the look settings it is given (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`) in the recording's `manifest.json` as `renderConfig`. Every render applies the recorded `config`, then `renderConfig`, then its own flags, so a re-render without flags keeps the latest look. `render --reset-look` starts again from the recorded `config`.
+`render` saves the look settings it is given (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`) in the recording's `manifest.json` as `renderConfig`. Every render applies the recorded `config`, then `renderConfig`, then its own flags, so a re-render without flags keeps the latest look. `render --reset-look` starts again from the recorded `config`.
 
 For login state from a real browser: `screenplay login --url <app> -o state.json`. This needs a display, so run it on a laptop. Log in, then press Enter or close the window (with `--profile`, only Enter works). Without a terminal, add `--wait-for-url <regex>` to save once a tab reaches a logged-in URL, and `--timeout <seconds>` to give up instead of waiting forever. Then set `browser.storageState: "state.json"`.
 
