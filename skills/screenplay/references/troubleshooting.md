@@ -52,7 +52,7 @@ Does the error say "This looks like a login page"?
 - **Key sequences** (`g` then `i`) can miss a shortcut's timing window in a rehearsal, because each step waits on a round trip. The exported scenario runs them back to back. Check with a dry run before you decide the app is broken.
 - **`target must be string, number or object`** in a script: a step got `null`, usually from an `s.find` that matched nothing. Check the find's result before passing it on.
 - **`s.page`, `s.ready` or `s.run` "which s does not have"**: those exist only in scenario files. A rehearsal script has the methods in `code-mode-api.md`.
-- **A role target with no name** (`{ role: "list" }`) crashes a scenario step in 0.3.0 with `Cannot read properties of undefined (reading 'trim')`. A role target always needs `name`; use `css=…` or a selector string for an element without one.
+- **A role target with no name** (`{ role: "list" }`) fails the step. 0.3.0 reports it as `Cannot read properties of undefined (reading 'trim')`; later versions say it "has no name". Add the name the view shows, or use `css=…` or a selector string for an element without one.
 - **Nothing hangs.** Every command gives up with a non-zero exit and says why, so never wrap screenplay in a long shell timeout of your own. Named targets wait up to `browser.timeout` (15000 ms) to appear. `look`, `find` and `explore` give up after 60, 60 and 120 s on a page that never settles; `SCREENPLAY_BUDGET=<seconds>` raises that for a really slow app.
 - **A flag given a non-number** (`--timeout abc`) is refused with the flag and the value. Pass digits.
 
