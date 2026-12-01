@@ -123,7 +123,7 @@ alert: "Ready. Deployed in 26.8s"
 header
   1 link "Acme Inc" → /#/
   2 link "Projects" → /#/
-  3 textbox "Search projects"
+  3 searchbox "Search projects"
 sidebar
   4 button "Switch team"
 main
@@ -153,7 +153,7 @@ $ npx screenplay do click 14
 ✓ #2 await s.click({ role: "button", name: "Promote dark-mode" });
   matched 14 button "Promote dark-mode"
 /#/p/dashboard  "Harbor"
-dialog open: "Promote dark-mode to production?". Only what is inside it is listed (23 elements behind it).
+dialog open: "Promote dark-mode to production?". What is behind it is left out (23 elements).
 alert: "Ready. Deployed in 26.8s"
 dialog "Promote dark-mode to production?"
   1 heading "Promote dark-mode to production?"
