@@ -17,7 +17,13 @@ Requires Node 22.19 or later (0.2.0 ran on Node 20).
 
 ### For agents
 
+- `screenplay mcp` is code first. It lists five tools: `screenplay_run`, `screenplay_dry_run`, `screenplay_record`, `screenplay_start` and `screenplay_stop`. Looking, acting, marking, the journal and the export all happen in a `screenplay_run` script, and `screenplay_run` with no code shows the page. The five tools' descriptions are shorter than the ten were.
+- **A host that calls `screenplay_do`, `screenplay_look`, `screenplay_mark`, `screenplay_journal` or `screenplay_export` by name needs `screenplay mcp --tools all`.** That lists those five as well, unchanged, for hosts that run code mode themselves.
 - `screenplay run`, or the `screenplay_run` MCP tool, runs several steps as one script, so a single call replaces a model turn per step.
+- A script has `journal` next to `s`: `entries()`, `drop(ids)`, `keep(ids)`, `setup(ids)`, `clear()` and `export(file, { name, verify, from, force })`, which sends what `screenplay journal` and `screenplay session export` send. These calls are not steps and are not journaled.
+- A script has `state`, plain data kept for the next run until `screenplay_stop`. `screenplay run` starts each run with an empty one.
+- What a script returns comes back as JSON. The `screenplay_run` reply also comes as fields (`structuredContent`, declared by an `outputSchema`): each step with its journal id, line and changes, what was printed, the return value, the error and its line, and the final page. A reply is cut at about 24,000 characters, with a line that says so.
+- A script that names a method `s` or `journal` does not have, such as `s.clik`, runs nothing, and the reply names the method it likely meant.
 - A script runs in a thread of its own, so its timeout or Ctrl-C stops it wherever it is, even in a loop, and the MCP server keeps answering meanwhile. A step the script does not await is waited for, and fails the run at its line if it fails.
 - `s.look()`, `s.find()` and `s.findAll()` return the page's elements as data, so a script can pick its own targets, such as the row whose status is Failed. A found element is journaled by role and name, never by number.
 - A `do` step that runs out of time stops in the page, so it can no longer overlap the next command.

@@ -26,7 +26,7 @@ It works with Claude Code, Codex, Cursor and the other agents the [skills CLI](h
 
 ### The MCP server
 
-Agents can drive screenplay through its CLI, but the MCP server is faster. Each MCP reply carries a screenshot, so one call acts on the page and shows the result.
+Agents can drive screenplay through its CLI, but the MCP server is faster. It is code first: the agent drives the page, reads it and cleans up the journal with one `screenplay_run` script per turn, and each reply ends with the numbered view and its screenshot.
 
 ```bash
 claude mcp add screenplay -- npx -y screenplay-video mcp
@@ -34,6 +34,29 @@ codex mcp add screenplay -- npx -y screenplay-video mcp
 ```
 
 Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and the CLI share one browser, so an agent can switch between them mid-task.
+
+`screenplay mcp` lists five tools:
+
+| Tool | What it does |
+|---|---|
+| `screenplay_run {code}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
+| `screenplay_record {file}` | Records, renders and reviews a take. |
+| `screenplay_dry_run {file}` | Runs a scenario at recording pace without capturing, for takes that are costly to repeat. |
+| `screenplay_start {scenario, url, headed}` | Starts the session with a login, a start URL or a visible window. Optional. |
+| `screenplay_stop` | Closes the session and clears `state`. |
+
+A script's reply lists each step and what it changed, what the script printed and returned, and the page at the end. The same reply comes in fields too (`structuredContent`). A script that names a method `s` or `journal` does not have, such as `s.clik`, is refused before any step runs, with the name it likely meant. The reply is cut at about 24,000 characters, so filter in the script:
+
+```ts
+const row = await s.find("row", /failed/i);
+await s.click(await s.find("button", "Retry", { within: row }));
+await s.waitFor("passed on retry");
+const slip = (await journal.entries()).filter((e) => e.code.includes("Settings"));
+await journal.drop(slip.map((e) => e.id));
+return journal.export("demo.ts");
+```
+
+A host that runs code mode itself (it writes code that calls MCP tools) should get plain tools instead: `screenplay mcp --tools all` also lists `screenplay_do`, `screenplay_look`, `screenplay_mark`, `screenplay_journal` and `screenplay_export`, one call per step.
 
 ## Doing it yourself
 
@@ -83,7 +106,7 @@ You can also name targets in plain words (`click "create project"`), as `role:na
 
 ### Several steps at once
 
-Once the next few targets are known, an agent sends them as one script: `npx screenplay run script.ts`, or `screenplay_run` over MCP. Each `s` call is the same journaled step as `do`, so one call replaces a model turn per step. `s.find`, `s.findAll` and `s.look` return the page's elements as data, so a script can pick its own targets:
+Once the next few targets are known, an agent sends them as one script: `npx screenplay run script.ts`, or `screenplay_run` over MCP. A CLI script has `journal` too; its `state` starts empty on every run. Each `s` call is the same journaled step as `do`, so one call replaces a model turn per step. `s.find`, `s.findAll` and `s.look` return the page's elements as data, so a script can pick its own targets:
 
 ```ts
 for (const row of await s.findAll("row", /failed/i)) {
