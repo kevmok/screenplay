@@ -91,10 +91,11 @@ NodeRuntime.runMain(main.pipe(Effect.provide(MainLayer)), { disableErrorReportin
 
 On SIGINT or SIGTERM it interrupts the main fiber, so every finalizer runs: the manifest is saved, ffmpeg is killed, and the browser is closed. It then exits with 130 for an interruption, 1 for a failure and 0 for success. That replaces the hand-written signal handlers, and the two cleanup paths that used to race on Ctrl-C. Pass `disableErrorReporting` when the entry prints its own errors, as the CLI does with its plain messages.
 
-The CLI adds two things around it, both from `src/signals.ts`, which loads nothing else so that `--version` stays fast:
+The CLI adds three things around it, all from `src/signals.ts`, which loads neither Playwright nor the runner so that `--version` stays fast:
 
 - `StoppedBy` names the signal it caught, so an interrupted take says "Stopped by SIGTERM" rather than guessing. The CLI's `teardown` turns 130 into 143 when the signal was SIGTERM, as a shell expects.
 - `PlaywrightSignals` is false under `runMain`. Left on, Playwright closes its browsers on a signal and exits, before the finalizers that still need the browser (saving the take) have run.
+- `LastWords` is for a second signal. A finalizer cannot be interrupted, and on a second signal `runMain` only interrupts again, so a browser or session that stopped answering would hold the first signal's cleanup for as long as it waited. Every wait on the way out has a time limit instead: Chromium has 1.5s to stop a screencast and the daemon 2.5s to stop a session capture, and a tab or browser has 2s to close. A capture that does not stop in time is saved from the frames on disk, whose names carry their times. A second SIGINT or SIGTERM ends the process at once. Before it exits, the CLI calls the last word each open run left with `leaveLastWord`, which saves what it can without waiting (a take its manifest, a dry run its `steps.json`) and says what was left unsaved. A browser the run launched goes with the process: Playwright kills the browsers it launched as the process exits. `recordScenario` does the same for a library call.
 
 A failure prints through `failureText` in `src/errors.ts`, which the CLI and the MCP tools share. It prints the message, then the frames of the deepest cause, without Effect's run loop or Node's and tsx's loaders, so the scenario's own line is what is left. An argument the CLI refuses is a `UsageError`, printed without a stack.
 
