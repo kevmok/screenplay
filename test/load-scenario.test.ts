@@ -28,6 +28,15 @@ describe("loadScenario", () => {
       assert.strictEqual(e.message, `${path} must export a scenario created with defineScenario().`);
     }));
 
+  it.effect("a .ts scenario outside an ESM package loads, though tsx loads it as CommonJS", () =>
+    Effect.gen(function* () {
+      // The temp dir has no package.json, as many app repos have no {"type":"module"}.
+      const path = file("cjs.ts", "export default { config: { name: 'cjs' }, run: async (s: unknown) => {} };\n");
+      const scenario = yield* importScenario(path);
+      assert.deepStrictEqual(scenario.config, { name: "cjs" });
+      assert.isFunction(scenario.run);
+    }));
+
   it.effect("a misspelled session method fails before any browser starts", () =>
     Effect.gen(function* () {
       const path = file("typo.mjs", "export default { config: {}, run: async (s) => { await s.waitForUrl('/x'); } };\n");
