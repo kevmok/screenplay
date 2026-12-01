@@ -82,7 +82,7 @@ Off macOS, headless Chromium composites in software, and a 2x capture of a scrol
 
 - **"This session was started by an older screenplay. Run `screenplay session stop` and start it again."** A session keeps the code it started with, so stop it after every update. A 0.2.0 session always needs this.
 - **A take is logged out, or `record` says `Not using the session browser: <why>`.** Either the command ran on another port (set the same `SCREENPLAY_SESSION_PORT` on every command), or the scenario's browser settings differ from the session's: the reason names which (scale, locale, timezone, colour scheme, Chromium, args, its own profile or storage state). Make them match, or let the scenario log in itself through `explore.setup`, as exported scenarios do.
-- **"the session's login failed (…)"** The login scenario's `explore.setup` threw. Fix it and start the session again with it.
+- **"the session's login failed (…)"** The login scenario's `explore.setup` threw; later versions say `explore.setup in <file> threw: …`. Fix it and start the session again with it. 0.3.0 also says this about a scenario with no `explore.setup` (`… has no explore.setup to run`), such as one that only sets the viewport, and leaves the session on `about:blank` even with `--url`. The take still records, in a fresh browser. Later versions start the session with that scenario's settings.
 - **The session says its session cookies did not save or restore.** The next session will be logged out. Log in again through the login scenario, or save a state file with `npx screenplay login`.
 - **`npx screenplay session status`** prints the port, profile, page and whether it is ready.
 

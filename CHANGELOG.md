@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
+- A session started with a scenario that has no `explore.setup`, such as one that only sets the viewport, takes that scenario's browser settings, and takes record in its tab. It used to report "Login setup failed", so `record` launched a fresh browser, and a `--url` (or `screenplay_start {url}`) was never opened. A login that throws now says `explore.setup in <file> threw: …`, and the session still opens the URL.
 
 ## 0.3.0
 
