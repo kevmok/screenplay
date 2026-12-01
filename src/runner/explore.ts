@@ -4,14 +4,16 @@
  */
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { errors as playwrightErrors, type Page } from "playwright";
+import { Effect, type Scope } from "effect";
 import { collectInventory, type InventoryBundle, type InventoryPage } from "../inventory.js";
 import { indexFromPages, normalizeIndex, type AvrIndex } from "../resolver.js";
-import { launchBrowser, connectToSession } from "../browser.js";
+import { acquireBrowser, acquireSessionBrowser, tryBrowser, type OpenBrowser } from "../browser.js";
 import { readSession, sessionAlive } from "./session-store.js";
 import { resolveConfig } from "../config.js";
 import { makeContactSheet } from "../contact-sheet.js";
+import { BrowserError, ConfigError, RenderError, StepError, messageOf } from "../errors.js";
 import type { ScenarioConfig, UserScenarioConfig } from "../types.js";
-import type { Page } from "playwright";
 
 export interface ExplorePageSpec {
   /**
@@ -54,79 +56,95 @@ export interface ExploreResult {
   html?: string;
 }
 
-export async function exploreScenario(opts: ExploreOptions): Promise<ExploreResult> {
+/** One thing the walk does to the page. Its failure names it, with Playwright's or the plan's own message. */
+const pageStep = <A>(step: string, f: () => Promise<A>) =>
+  Effect.tryPromise({ try: f, catch: (cause) => new StepError({ step, message: messageOf(cause), cause }) });
+
+/** Visit each page in the plan and inventory it, in a browser the scope closes. */
+const walk = Effect.fnUntraced(function* (
+  opts: ExploreOptions,
+  config: ScenarioConfig,
+  shotsDir: string,
+  log: (msg: string) => void,
+): Effect.fn.Return<{ pages: InventoryPage[]; rawShots: { file: string; label: string }[] }, BrowserError | ConfigError | StepError, Scope.Scope> {
+  // Attach to a live `screenplay session` when there is one: the login already happened, so the
+  // walk costs nothing per page.
+  const session = readSession();
+  const useSession = !opts.noSession && session !== null && (yield* Effect.promise(() => sessionAlive(session)));
+  let open: OpenBrowser;
+  if (useSession) {
+    log(`Attaching to session ${session!.cdpUrl} (already logged in)`);
+    open = yield* acquireSessionBrowser(session!.port, config.browser);
+  } else {
+    log(`Launching Chromium (${config.viewport.width}x${config.viewport.height})`);
+    open = yield* acquireBrowser(config.browser, config.viewport, log);
+  }
+  const { context } = open;
+  const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+
+  const pages: InventoryPage[] = [];
+  const rawShots: { file: string; label: string }[] = [];
+
+  if (opts.setup && !useSession) {
+    log("Running setup (login etc.)");
+    const setup = opts.setup;
+    yield* pageStep("setup", () => setup(page));
+  } else if (opts.setup && useSession) {
+    log("Session already logged in; skipping setup");
+  }
+
+  let i = 0;
+  for (const spec of opts.pages) {
+    i++;
+    if (spec.path === "auto") {
+      // Stay where the setup left us: the post-login landing page.
+      log(`[${i}/${opts.pages.length}] ${page.url()} (auto)`);
+    } else {
+      const url = /^https?:/.test(spec.path) ? spec.path : `${opts.baseUrl ?? ""}${spec.path}`;
+      log(`[${i}/${opts.pages.length}] ${url}`);
+      yield* pageStep(`goto ${url}`, () => page.goto(url, { waitUntil: "domcontentloaded" }));
+    }
+    const { waitFor, prepare } = spec;
+    if (waitFor) yield* pageStep(`wait-for ${waitFor}`, () => page.locator(waitFor).first().waitFor({ state: "visible", timeout: config.browser.timeout }));
+    // SPAs render after load: wait for the element count to stop growing instead of
+    // guessing a settle time, so a slow hydration never yields an empty inventory.
+    yield* waitForStableInventory(page, config, spec.settle, log);
+    if (prepare) {
+      yield* pageStep("prepare", () => prepare(page));
+      yield* waitForStableInventory(page, config, spec.settle, log);
+    }
+
+    const inv = (yield* pageStep("inventory", () =>
+      page.evaluate(collectInventory, {
+        max: config.explore.max,
+        scroll: config.explore.scroll,
+      }),
+    )) as InventoryPage;
+    inv.url = page.url();
+    pages.push(inv);
+    log(`  ${inv.elements.length} elements${inv.truncated ? " (truncated)" : ""}, ${inv.ambiguous.length} ambiguous`);
+
+    const shot = join(shotsDir, `page-${String(i).padStart(2, "0")}.jpg`);
+    yield* tryBrowser(() => page.screenshot({ path: shot, type: "jpeg", quality: 82, timeout: 10000 })).pipe(
+      Effect.map(() => void rawShots.push({ file: shot, label: `${i}. ${spec.label ?? inv.title ?? inv.url}` })),
+      // A heavy page can time out the screenshot. The inventory is the product; keep it.
+      Effect.catchTag("BrowserError", (e) => Effect.sync(() => log(`  (no screenshot for this page: ${e.message.split("\n")[0]})`))),
+    );
+  }
+  return { pages, rawShots };
+});
+
+export const explore = Effect.fn("Explore.explore")(function* (
+  opts: ExploreOptions,
+): Effect.fn.Return<ExploreResult, BrowserError | ConfigError | StepError | RenderError> {
   const log = opts.log ?? (() => {});
   const config: ScenarioConfig = resolveConfig(opts.config);
   const outDir = resolve(opts.outDir);
   const shotsDir = join(outDir, "pages");
   mkdirSync(shotsDir, { recursive: true });
 
-  // Attach to a live `screenplay session` when there is one: the login already happened, so the
-  // walk costs nothing per page.
-  const session = readSession();
-  const useSession = !opts.noSession && session && (await sessionAlive(session));
-  let launched: { context: import("playwright").BrowserContext; close: () => Promise<void> };
-  if (useSession) {
-    log(`Attaching to session ${session!.cdpUrl} (already logged in)`);
-    launched = await connectToSession(session!.port, config.browser);
-  } else {
-    log(`Launching Chromium (${config.viewport.width}x${config.viewport.height})`);
-    launched = await launchBrowser(config.browser, config.viewport, log);
-  }
-  const page = launched.context.pages()[0] ?? (await launched.context.newPage());
-
-  const pages: InventoryPage[] = [];
+  const { pages, rawShots } = yield* Effect.scoped(walk(opts, config, shotsDir, log));
   const sheets: { url: string; file: string }[] = [];
-  const rawShots: { file: string; label: string }[] = [];
-
-  try {
-    if (opts.setup && !useSession) {
-      log("Running setup (login etc.)");
-      await opts.setup(page);
-    } else if (opts.setup && useSession) {
-      log("Session already logged in; skipping setup");
-    }
-
-    let i = 0;
-    for (const spec of opts.pages) {
-      i++;
-      if (spec.path === "auto") {
-        // Stay where the setup left us: the post-login landing page.
-        log(`[${i}/${opts.pages.length}] ${page.url()} (auto)`);
-      } else {
-        const url = /^https?:/.test(spec.path) ? spec.path : `${opts.baseUrl ?? ""}${spec.path}`;
-        log(`[${i}/${opts.pages.length}] ${url}`);
-        await page.goto(url, { waitUntil: "domcontentloaded" });
-      }
-      if (spec.waitFor) await page.locator(spec.waitFor).first().waitFor({ state: "visible", timeout: config.browser.timeout });
-      // SPAs render after load: wait for the element count to stop growing instead of
-      // guessing a settle time, so a slow hydration never yields an empty inventory.
-      await waitForStableInventory(page, config, spec.settle, log);
-      if (spec.prepare) {
-        await spec.prepare(page);
-        await waitForStableInventory(page, config, spec.settle, log);
-      }
-
-      const inv = (await page.evaluate(collectInventory, {
-        max: config.explore.max,
-        scroll: config.explore.scroll,
-      })) as InventoryPage;
-      inv.url = page.url();
-      pages.push(inv);
-      log(`  ${inv.elements.length} elements${inv.truncated ? " (truncated)" : ""}, ${inv.ambiguous.length} ambiguous`);
-
-      const shot = join(shotsDir, `page-${String(i).padStart(2, "0")}.jpg`);
-      // A heavy page can time out the screenshot. The inventory is the product; keep it.
-      try {
-        await page.screenshot({ path: shot, type: "jpeg", quality: 82, timeout: 10000 });
-        rawShots.push({ file: shot, label: `${i}. ${spec.label ?? inv.title ?? inv.url}` });
-      } catch (e) {
-        log(`  (no screenshot for this page: ${(e as Error).message.split("\n")[0]})`);
-      }
-    }
-  } finally {
-    await launched.close();
-  }
 
   const bundle: InventoryBundle = {
     version: 1,
@@ -140,19 +158,24 @@ export async function exploreScenario(opts: ExploreOptions): Promise<ExploreResu
   // did not visit this run so their handles stay resolvable.
   const indexPath = resolve(config.explore.index);
   mkdirSync(dirname(indexPath), { recursive: true });
-  const merged = mergeIndex(indexPath, index);
+  const merged = mergeIndex(indexPath, index, log);
   writeFileSync(indexPath, JSON.stringify(merged, null, 2));
   writeFileSync(join(outDir, "inventory.json"), JSON.stringify(bundle, null, 2));
   log(`Index -> ${indexPath}`);
 
   let sheetPath: string | undefined;
   if (rawShots.length) {
-    sheetPath = join(outDir, "pages.jpg");
-    await makeContactSheet(rawShots, sheetPath, {
-      columns: 2,
-      cellWidth: Math.round(config.viewport.width * 0.42),
-      aspect: config.viewport.width / config.viewport.height,
-      browser: config.browser,
+    const file = join(outDir, "pages.jpg");
+    sheetPath = file;
+    yield* Effect.tryPromise({
+      try: () =>
+        makeContactSheet(rawShots, file, {
+          columns: 2,
+          cellWidth: Math.round(config.viewport.width * 0.42),
+          aspect: config.viewport.width / config.viewport.height,
+          browser: config.browser,
+        }),
+      catch: (cause) => new RenderError({ message: messageOf(cause), cause }),
     });
     log(`Page sheet -> ${sheetPath}`);
   }
@@ -164,65 +187,76 @@ export async function exploreScenario(opts: ExploreOptions): Promise<ExploreResu
   }
 
   return { outDir, indexPath, index, bundle, sheets: sheetPath ? [sheetPath] : [], html: htmlPath };
-}
+});
+
+/** {@link explore} for code outside Effect. */
+export const exploreScenario = (opts: ExploreOptions): Promise<ExploreResult> => Effect.runPromise(explore(opts));
+
+/** Runs inside the page. How many interactive elements and headings are on screen. */
+const countVisible = () => {
+  let n = 0;
+  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role], summary, h1, h2, h3")) {
+    const r = el.getBoundingClientRect();
+    if (r.width >= 1 && r.height >= 1) n++;
+  }
+  return n;
+};
 
 /**
  * Poll the inventory until the element count stops changing, so late-hydrating SPAs are
  * captured whole without an arbitrary wait. `settle` acts as a floor, not the mechanism.
  */
-async function waitForStableInventory(
+const waitForStableInventory = Effect.fnUntraced(function* (
   page: Page,
   config: ScenarioConfig,
   settle: number | undefined,
   log: (msg: string) => void,
-) {
+): Effect.fn.Return<void, BrowserError> {
   const minWait = settle ?? 800;
   const deadline = Date.now() + config.browser.timeout;
   // A loading skeleton is a stable DOM, so waiting for network activity to end is what
   // actually distinguishes "rendered" from "about to render". Realtime/websocket pages
   // may never go idle, so a timeout here is expected and not an error.
-  await page.waitForLoadState("networkidle", { timeout: Math.min(config.browser.timeout, 20000) }).catch(() => {});
-  await page.waitForTimeout(Math.min(minWait, 1500));
+  yield* tryBrowser(() => page.waitForLoadState("networkidle", { timeout: Math.min(config.browser.timeout, 20000) })).pipe(
+    Effect.catchIf((e) => e.cause instanceof playwrightErrors.TimeoutError, () => Effect.void),
+  );
+  yield* Effect.sleep(Math.min(minWait, 1500));
   let prev = -1;
   let stable = 0;
   while (Date.now() < deadline) {
-    const count = await page
-      .evaluate(() => {
-        let n = 0;
-        for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role], summary, h1, h2, h3")) {
-          const r = el.getBoundingClientRect();
-          if (r.width >= 1 && r.height >= 1) n++;
-        }
-        return n;
-      })
-      .catch(() => prev);
+    const count = yield* tryBrowser(() => page.evaluate(countVisible)).pipe(
+      // A page that navigates while it settles has no document for a moment: the count holds.
+      Effect.catchIf(() => !page.isClosed(), () => Effect.succeed(prev)),
+    );
     if (count === prev) stable++;
     else {
       stable = 0;
       prev = count;
     }
     if (stable >= 2) {
-      if (settle && Date.now() < deadline) await page.waitForTimeout(Math.max(0, minWait - 1500));
+      if (settle && Date.now() < deadline) yield* Effect.sleep(Math.max(0, minWait - 1500));
       return;
     }
-    await page.waitForTimeout(400);
+    yield* Effect.sleep(400);
   }
   log("  (inventory did not fully stabilize; using the last reading)");
-}
+});
 
 /** Keep handles resolvable for pages that were inventoried in an earlier run. */
-function mergeIndex(indexPath: string, fresh: AvrIndex): AvrIndex {
+function mergeIndex(indexPath: string, fresh: AvrIndex, log: (msg: string) => void): AvrIndex {
+  if (!existsSync(indexPath)) return fresh;
+  let prev: AvrIndex;
   try {
-    if (!existsSync(indexPath)) return fresh;
-    const prev = normalizeIndex(JSON.parse(readFileSync(indexPath, "utf8")) as AvrIndex);
-    const freshUrls = new Set(fresh.pages.map((p) => p.url));
-    const kept = prev.pages.filter((p) => !freshUrls.has(p.url));
-    if (!kept.length) return fresh;
-    return { version: 1, createdAt: new Date().toISOString(), pages: [...kept, ...fresh.pages] };
-  } catch {
+    prev = normalizeIndex(JSON.parse(readFileSync(indexPath, "utf8")) as AvrIndex);
+  } catch (e) {
     // A corrupt index is not fatal: the fresh one replaces it.
+    log(`  (the index at ${indexPath} could not be read, so this run's replaces it: ${messageOf(e)})`);
     return fresh;
   }
+  const freshUrls = new Set(fresh.pages.map((p) => p.url));
+  const kept = prev.pages.filter((p) => !freshUrls.has(p.url));
+  if (!kept.length) return fresh;
+  return { version: 1, createdAt: new Date().toISOString(), pages: [...kept, ...fresh.pages] };
 }
 
 function renderHtml(bundle: InventoryBundle, index: AvrIndex, outDir: string, shots: { file: string; label: string }[]): string {
