@@ -82,8 +82,6 @@ export interface LaunchedBrowser {
 export function resolveStorageState(cfg: BrowserConfig): string | undefined {
   const state = cfg.storageState;
   if (!state) return undefined;
-  // Playwright also takes the state itself as an object; only a path needs resolving.
-  if (typeof state !== "string") return state;
   const file = resolvePath(state);
   if (!existsSync(file)) throw new Error(`Storage state file not found at ${file}. Save a login with \`screenplay login --url <app> -o ${state}\`, or point browser.storageState at an existing file.`);
   return file;

@@ -159,7 +159,7 @@ const publish = (extra: Record<string, unknown> = {}) =>
         executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
         deviceScaleFactor: cfg.viewport.deviceScaleFactor,
         locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
-        storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
+        storageState: cfg.browser.storageState,
       },
       ...extra,
     },
