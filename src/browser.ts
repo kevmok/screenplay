@@ -1,38 +1,50 @@
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { execSync, spawnSync } from "node:child_process";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { Effect, Option, Scope } from "effect";
+import { BrowserError, ConfigError, messageOf } from "./errors.js";
+import { PlaywrightSignals } from "./signals.js";
 import type { BrowserConfig, ViewportConfig } from "./types.js";
 
-export function resolveExecutablePath(cfg: BrowserConfig): string | undefined {
-  const fromEnv = process.env.SCREENPLAY_CHROMIUM_PATH;
-  const p = cfg.executablePath ?? fromEnv;
-  if (p) {
-    if (!existsSync(p)) throw new Error(`Chromium executable not found at ${p}`);
-    return p;
-  }
-  return undefined;
-}
+/** A Playwright call. Its rejection becomes a `BrowserError` carrying Playwright's own message. */
+export const tryBrowser = <A>(f: () => Promise<A>): Effect.Effect<A, BrowserError> =>
+  Effect.tryPromise({ try: f, catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) });
+
+/** The Chromium to run instead of Playwright's own: `browser.executablePath`, or SCREENPLAY_CHROMIUM_PATH. */
+export const executablePath = Effect.fnUntraced(function* (cfg: BrowserConfig): Effect.fn.Return<string | undefined, BrowserError> {
+  const p = cfg.executablePath ?? process.env.SCREENPLAY_CHROMIUM_PATH;
+  if (!p) return undefined;
+  if (!existsSync(p)) return yield* new BrowserError({ message: `Chromium executable not found at ${p}` });
+  return p;
+});
+
+/** {@link executablePath} for code outside Effect. Throws the `BrowserError`. */
+export const resolveExecutablePath = (cfg: BrowserConfig): string | undefined => Effect.runSync(executablePath(cfg));
 
 /** Make sure the Playwright-managed Chromium exists, downloading it if needed. */
-export function ensureChromium(cfg: BrowserConfig, log: (s: string) => void = () => {}) {
-  if (resolveExecutablePath(cfg)) return;
+export const installChromium = Effect.fnUntraced(function* (cfg: BrowserConfig, log: (s: string) => void = () => {}): Effect.fn.Return<void, BrowserError> {
+  if (yield* executablePath(cfg)) return;
   const managed = chromium.executablePath();
   if (managed && existsSync(managed)) return;
   log("Chromium not found, downloading via Playwright (one time)...");
-  const res = spawnSync(process.execPath, [playwrightCli(), "install", "chromium"], {
-    stdio: "inherit",
-  });
-  if (res.status !== 0) throw new Error("Failed to install Chromium. Run `npx playwright install chromium` manually or set browser.executablePath.");
+  // Synchronous, with Playwright's progress on the terminal: it happens once, and
+  // `ensureChromium` stays synchronous for the callers that check before they spawn.
+  const res = spawnSync(process.execPath, [playwrightCli(), "install", "chromium"], { stdio: "inherit" });
+  if (res.status !== 0) return yield* new BrowserError({ message: "Failed to install Chromium. Run `npx playwright install chromium` manually or set browser.executablePath." });
+});
+
+/** {@link installChromium} for code outside Effect. Throws the `BrowserError`. */
+export function ensureChromium(cfg: BrowserConfig, log: (s: string) => void = () => {}) {
+  Effect.runSync(installChromium(cfg, log));
 }
 
-// `require` shim for ESM
-import { createRequire } from "node:module";
-import { dirname as dirOf, join as joinPath, resolve as resolvePath } from "node:path";
 const require = createRequire(import.meta.url);
 
 /** Playwright's own CLI. Its package exports do not include "./cli", so find it next to package.json. */
 export function playwrightCli(): string {
-  return joinPath(dirOf(require.resolve("playwright/package.json")), "cli.js");
+  return join(dirname(require.resolve("playwright/package.json")), "cli.js");
 }
 
 /**
@@ -67,32 +79,64 @@ export const SAME_TAB_SCRIPT = `document.addEventListener('click', (e) => {
  */
 export const NAME_HELPER_SCRIPT = `globalThis.__name ??= (fn) => fn;`;
 
-export interface LaunchedBrowser {
+/** A browser to run in: one launched for the run, or a connection to the session's. */
+export interface OpenBrowser {
   browser?: Browser;
   context: BrowserContext;
   /** The tab to use, when it is not simply the context's first page. */
   page?: Page;
-  close: () => Promise<void>;
 }
+
+/** What Playwright takes as a storage state: a file's path or the state itself. */
+export type PlaywrightStorageState = NonNullable<BrowserContextOptions["storageState"]>;
 
 /**
- * The storage state file, resolved from the folder screenplay was run in. A missing file stops
- * the run: going on without it would rehearse or record the app logged out.
+ * The storage state to load: a file, resolved from the folder screenplay was run in, or the state
+ * given as an object. A missing file stops the run: going on without it would rehearse or record
+ * the app logged out.
  */
-export function resolveStorageState(cfg: BrowserConfig): string | undefined {
+export const resolveStorageState = Effect.fnUntraced(function* (cfg: BrowserConfig): Effect.fn.Return<PlaywrightStorageState | undefined, ConfigError> {
   const state = cfg.storageState;
   if (!state) return undefined;
-  // Playwright also takes the state itself as an object; only a path needs resolving.
-  if (typeof state !== "string") return state;
-  const file = resolvePath(state);
-  if (!existsSync(file)) throw new Error(`Storage state file not found at ${file}. Save a login with \`screenplay login --url <app> -o ${state}\`, or point browser.storageState at an existing file.`);
+  // Its cookies and origins were not checked; Playwright says what is wrong with them.
+  if (typeof state !== "string") return state as PlaywrightStorageState;
+  const file = resolve(state);
+  if (!existsSync(file))
+    return yield* new ConfigError({
+      message: `Storage state file not found at ${file}. Save a login with \`screenplay login --url <app> -o ${state}\`, or point browser.storageState at an existing file.`,
+      path: "browser.storageState",
+    });
   return file;
-}
+});
 
-export async function launchBrowser(cfg: BrowserConfig, viewport: ViewportConfig, log?: (s: string) => void): Promise<LaunchedBrowser> {
-  ensureChromium(cfg, log);
-  const executablePath = resolveExecutablePath(cfg);
-  const storageState = resolveStorageState(cfg);
+/**
+ * How long a browser, context or tab has to close. Closing takes well under a second; one that has
+ * not closed in 2s has stopped answering, and the run waiting on it could not end, Ctrl-C included.
+ * A browser we launched is then left to the process's exit, where Playwright kills the browsers it
+ * launched. The session's browser is the daemon's, and stays.
+ */
+const RELEASE_MS = 2_000;
+
+/** A close that gives up after {@link RELEASE_MS}. Succeeds with whether it closed in time. */
+const closeWithin = (close: () => Promise<void>) => Effect.promise(close).pipe(Effect.timeoutOption(RELEASE_MS), Effect.map(Option.isSome));
+
+const prepareContext = (context: BrowserContext, cfg: BrowserConfig) =>
+  tryBrowser(async () => {
+    context.setDefaultTimeout(cfg.timeout);
+    await context.addInitScript(NAME_HELPER_SCRIPT);
+    if (cfg.sameTabLinks) await context.addInitScript(SAME_TAB_SCRIPT);
+  });
+
+/** Chromium launched for one run. Closing the scope closes it. */
+export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
+  cfg: BrowserConfig,
+  viewport: ViewportConfig,
+  log?: (s: string) => void,
+): Effect.fn.Return<OpenBrowser, BrowserError | ConfigError, Scope.Scope> {
+  yield* installChromium(cfg, log);
+  const exe = yield* executablePath(cfg);
+  const storageState = yield* resolveStorageState(cfg);
+  const signals = yield* PlaywrightSignals;
   // No --disable-features here: Chromium keeps only the last one, so it would replace
   // Playwright's own list (which already includes Translate) instead of adding to it.
   const args = [
@@ -104,6 +148,7 @@ export async function launchBrowser(cfg: BrowserConfig, viewport: ViewportConfig
     ...captureArgs(viewport.deviceScaleFactor, cfg.args),
     ...(cfg.args ?? []),
   ];
+  const launchOptions = { headless: cfg.headless, executablePath: exe, args, handleSIGINT: signals, handleSIGTERM: signals };
   const contextOptions = {
     viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: viewport.deviceScaleFactor,
@@ -113,64 +158,63 @@ export async function launchBrowser(cfg: BrowserConfig, viewport: ViewportConfig
     ignoreHTTPSErrors: true,
   };
 
-  const sameTab = SAME_TAB_SCRIPT;
-
-  if (cfg.userDataDir) {
-    const context = await chromium.launchPersistentContext(cfg.userDataDir, {
-      headless: cfg.headless,
-      executablePath,
-      args,
-      ...contextOptions,
-    });
+  const { userDataDir } = cfg;
+  if (userDataDir) {
+    const context = yield* Effect.acquireRelease(
+      tryBrowser(() => chromium.launchPersistentContext(userDataDir, { ...launchOptions, ...contextOptions })),
+      (context) => closeWithin(() => context.close()),
+    );
     // A persistent context takes no storageState option, so the file is loaded after launch.
     // Playwright replaces the profile's cookies, and the storage of each origin in the file.
-    if (storageState) await context.setStorageState(storageState);
-    context.setDefaultTimeout(cfg.timeout);
-    await context.addInitScript(NAME_HELPER_SCRIPT);
-    if (cfg.sameTabLinks) await context.addInitScript(sameTab);
-    return { context, close: () => context.close() };
+    if (storageState) yield* tryBrowser(() => context.setStorageState(storageState));
+    yield* prepareContext(context, cfg);
+    return { context };
   }
 
-  const browser = await chromium.launch({ headless: cfg.headless, executablePath, args });
-  const context = await browser.newContext({
-    ...contextOptions,
-    storageState,
-  });
-  context.setDefaultTimeout(cfg.timeout);
-  await context.addInitScript(NAME_HELPER_SCRIPT);
-  if (cfg.sameTabLinks) await context.addInitScript(sameTab);
-  return {
-    browser,
-    context,
-    close: async () => {
-      await context.close().catch(() => {});
-      await browser.close().catch(() => {});
-    },
-  };
-}
+  // Closing the browser closes its context too, so one close, within one time limit, does both.
+  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.launch(launchOptions)), (browser) => closeWithin(() => browser.close()));
+  const context = yield* tryBrowser(() => browser.newContext({ ...contextOptions, storageState }));
+  yield* prepareContext(context, cfg);
+  return { browser, context };
+});
 
 /**
- * Connect to a browser started by `screenplay session start`, instead of launching one. The
- * returned handle never closes the browser: the daemon owns its lifetime.
+ * The browser started by `screenplay session start`, connected to instead of launched. Closing
+ * the scope disconnects and leaves the browser running: the daemon owns its lifetime.
  */
-export async function connectToSession(port: number, cfg: BrowserConfig): Promise<LaunchedBrowser> {
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+export const acquireSessionBrowser = Effect.fn("Browser.acquireSessionBrowser")(function* (
+  port: number,
+  cfg: BrowserConfig,
+): Effect.fn.Return<OpenBrowser, BrowserError, Scope.Scope> {
+  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`)), (browser) => closeWithin(() => browser.close()));
   const context = browser.contexts()[0];
-  if (!context) throw new Error(`Session on port ${port} has no browser context.`);
+  if (!context) return yield* new BrowserError({ message: `Session on port ${port} has no browser context.` });
   context.setDefaultTimeout(cfg.timeout);
-  return { browser, context, close: async () => { await browser.close().catch(() => {}); } };
-}
+  return { browser, context };
+});
 
 /**
  * A new tab in the session's browser, sized for this scenario: same login, same warm cache as
- * the rehearsal, no browser to start. Closing it closes only the tab.
+ * the rehearsal, no browser to start. Closing the scope closes only the tab.
  */
-export async function openSessionTab(cdpUrl: string, cfg: BrowserConfig, viewport: ViewportConfig): Promise<LaunchedBrowser & { page: Page }> {
-  const browser = await chromium.connectOverCDP(cdpUrl);
+export const acquireSessionTab = Effect.fn("Browser.acquireSessionTab")(function* (
+  cdpUrl: string,
+  cfg: BrowserConfig,
+  viewport: ViewportConfig,
+): Effect.fn.Return<OpenBrowser & { page: Page }, BrowserError, Scope.Scope> {
+  let answering = true;
+  // Released last, this disconnects; the session daemon owns the browser. A browser that did not
+  // close the tab in time will not answer the disconnect either: it is sent, and nothing waits on
+  // it, or on its failure, which could only say the connection is gone.
+  const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(cdpUrl)), (browser) =>
+    answering ? closeWithin(() => browser.close()) : Effect.sync(() => void browser.close().catch(() => {})),
+  );
   const context = browser.contexts()[0];
-  if (!context) throw new Error(`The session browser at ${cdpUrl} has no context.`);
-  const page = await context.newPage();
-  try {
+  if (!context) return yield* new BrowserError({ message: `The session browser at ${cdpUrl} has no context.` });
+  const page = yield* Effect.acquireRelease(tryBrowser(() => context.newPage()), (page) =>
+    closeWithin(() => page.close()).pipe(Effect.map((closed) => void (answering = closed))),
+  );
+  yield* tryBrowser(async () => {
     // The tab starts at the session's size; viewport and device scale are per tab, so set this one's.
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -181,27 +225,22 @@ export async function openSessionTab(cdpUrl: string, cfg: BrowserConfig, viewpor
     page.setDefaultNavigationTimeout(cfg.timeout);
     await page.addInitScript(NAME_HELPER_SCRIPT);
     if (cfg.sameTabLinks) await page.addInitScript(SAME_TAB_SCRIPT);
-    await page.bringToFront().catch(() => {});
-  } catch (e) {
-    await page.close().catch(() => {});
-    await browser.close().catch(() => {});
-    throw e;
-  }
-  return {
-    browser, context, page,
-    close: async () => {
-      await page.close().catch(() => {});
-      // Disconnects; the session daemon owns the browser.
-      await browser.close().catch(() => {});
-    },
-  };
-}
+    await page.bringToFront();
+  });
+  return { browser, context, page };
+});
 
 export function chromiumInfo(cfg: BrowserConfig): { path: string; version?: string } {
   const path = resolveExecutablePath(cfg) ?? chromium.executablePath();
-  let version: string | undefined;
-  try {
-    version = execSync(`"${path}" --version`, { encoding: "utf8", timeout: 5000 }).trim();
-  } catch {}
+  const version = Effect.runSync(
+    Effect.try({
+      try: () => execFileSync(path, ["--version"], { encoding: "utf8", timeout: 5000 }).trim(),
+      catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
+    }).pipe(
+      // The version is only shown. Whether this Chromium starts is what `screenplay setup`
+      // checks, by launching it.
+      Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+    ),
+  );
   return { path, version };
 }

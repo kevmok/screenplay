@@ -3,51 +3,24 @@
  * logs in once, and stays alive. Later `screenplay` commands attach to it over CDP, so exploring
  * and inspecting a logged-in app costs nothing per call.
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, statSync, renameSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { spawn } from "node:child_process";
-import { request } from "node:http";
+import { Effect, Predicate } from "effect";
+import type { Scope } from "effect";
 import { chromium } from "playwright";
-import { resolveExecutablePath, ensureChromium, resolveStorageState } from "../browser.js";
+import { resolveExecutablePath, installChromium, resolveStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
+import { BrowserError, ConfigError, ScenarioLoadError, SessionError, SessionFileInvalid, SessionNotRunning, SessionOlderBuild, SessionTimeout } from "../errors.js";
+import { distFile } from "../paths.js";
+import { makeSessionClient, type Reply, type SessionRpcClient } from "../protocol.js";
+import type { RpcClientError } from "effect/rpc/RpcClientError";
+import { browserCall, messageOf } from "./browser-call.js";
+import { decodeSessionInfo } from "../schema/session.js";
 import type { BrowserConfig, UserScenarioConfig } from "../types.js";
+import type { SessionBrowser, SessionInfo } from "../schema/session.js";
 
-export interface SessionInfo {
-  pid: number;
-  port: number;
-  cdpUrl: string;
-  userDataDir: string;
-  startedAt: string;
-  /** URL the session is currently on. */
-  url?: string;
-  note?: string;
-  /** Port of the daemon's command server (`screenplay do`, `look`, journal). */
-  controlPort?: number;
-  /** Scenario file the session took its login setup from. */
-  scenario?: string;
-  /** False while login setup is still running. */
-  ready?: boolean;
-  setupError?: string;
-  /** Why the browser did not start, left by a daemon that exited during startup. */
-  startError?: string;
-  /** Build of the daemon that runs this session, to notice a session left over from an older screenplay. */
-  build?: string;
-  /** What the session's browser was launched with, so `record` can tell whether a tab of it records the same way. */
-  browser?: SessionBrowser;
-}
-
-export interface SessionBrowser {
-  executablePath?: string;
-  headless: boolean;
-  args: string[];
-  /** Forced on the whole browser, so frames come at device pixels; a tab cannot change it. */
-  deviceScaleFactor: number;
-  locale?: string;
-  timezoneId?: string;
-  colorScheme?: "light" | "dark";
-  /** Absolute path of the storage state file loaded at start. */
-  storageState?: string;
-}
+export type { SessionInfo, SessionBrowser };
 
 /**
  * Why a scenario with this browser config cannot record in a tab of the session's browser, or
@@ -62,6 +35,7 @@ export function sessionMismatch(info: SessionInfo, cfg: BrowserConfig, deviceSca
   if (!info.ready) return "the session is still logging in";
   if (info.setupError) return `the session's login failed (${info.setupError})`;
   if (cfg.userDataDir) return "the scenario uses its own browser profile";
+  // The session file records a file's path only, so a state given as an object never matches.
   const state = typeof cfg.storageState === "string" ? resolve(cfg.storageState) : cfg.storageState ? "an object" : undefined;
   if (state && state !== b.storageState) return "the scenario loads a storage state the session did not";
   const differs = (what: string, mine: string | undefined, theirs: string | undefined) =>
@@ -94,20 +68,43 @@ export function sessionFile(path?: string): string {
   return resolve(path ?? process.env.SCREENPLAY_SESSION_FILE ?? sessionFileFor(sessionPort()));
 }
 
-export function readSession(path?: string): SessionInfo | null {
+const notRunning = (message: string, port?: number) => new SessionError({ reason: new SessionNotRunning({ message, port }) });
+
+/** The session file, checked. Null when there is none. */
+export const readSessionInfo = Effect.fnUntraced(function* (path?: string): Effect.fn.Return<SessionInfo | null, SessionError> {
   const file = sessionFile(path);
   if (!existsSync(file)) return null;
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as SessionInfo;
-  } catch {
-    return null;
-  }
-}
+  const json = yield* Effect.try({
+    try: () => JSON.parse(readFileSync(file, "utf8")) as unknown,
+    catch: (cause) =>
+      new SessionError({
+        reason: new SessionFileInvalid({ message: `${file} is not valid: it is not JSON (${messageOf(cause)}). Delete it to start a new session.`, file }),
+      }),
+  });
+  return yield* decodeSessionInfo(json, file);
+});
+
+/**
+ * The session file, or null when there is none. A file that does not parse names no browser to
+ * attach to, so it counts as no session, as it always has: `session start` writes over it, and
+ * `record` launches its own browser. Failing here would leave every command stuck until someone
+ * deleted it by hand.
+ */
+export const currentSession = (path?: string): Effect.Effect<SessionInfo | null> =>
+  readSessionInfo(path).pipe(
+    Effect.catchReason("SessionError", "SessionFileInvalid", () => Effect.succeed(null)),
+    // Reading the file fails for no other reason.
+    Effect.orDie,
+  );
 
 export function writeSession(info: SessionInfo, path?: string): string {
   const file = sessionFile(path);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(info, null, 2));
+  // Written whole and then moved into place: the daemon rewrites it after every step, and a
+  // command reading it halfway would find a file that does not parse.
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(info, null, 2));
+  renameSync(tmp, file);
   return file;
 }
 
@@ -116,20 +113,20 @@ export function clearSession(path?: string) {
   if (existsSync(file)) rmSync(file, { force: true });
 }
 
-/** Is a session running and reachable? Returns the live CDP endpoint when it is. */
-export async function sessionAlive(info: SessionInfo | null): Promise<boolean> {
+/** Is a session running and reachable over its debugging port? */
+export const isSessionAlive = Effect.fn("SessionStore.isSessionAlive")(function* (info: SessionInfo | null) {
   if (!info) return false;
-  try {
+  return yield* browserCall(async () => {
     const b = await chromium.connectOverCDP(info.cdpUrl, { timeout: 4000 });
     await b.close();
     return true;
-  } catch {
-    return false;
-  }
-}
+  }).pipe(
+    // A browser that does not answer on its debugging port is what "not alive" means here.
+    Effect.catchTag("BrowserError", () => Effect.succeed(false)),
+  );
+});
 
-/** Run the daemon in its own process group so it outlives the CLI invocation. */
-export function startSessionDaemon(opts: {
+export interface StartSessionOptions {
   port: number;
   userDataDir: string;
   url?: string;
@@ -137,12 +134,18 @@ export function startSessionDaemon(opts: {
   config?: UserScenarioConfig;
   sessionPath?: string;
   log?: (msg: string) => void;
-}): { pid: number } {
+}
+
+/**
+ * Run the daemon in its own process group so it outlives the CLI invocation. Chromium missing, or
+ * a storage state that is not there, fail it here rather than in the daemon, whose output nobody
+ * sees.
+ */
+export const startDaemon = Effect.fn("SessionStore.startDaemon")(function* (opts: StartSessionOptions): Effect.fn.Return<{ pid: number }, BrowserError | ConfigError> {
   const cfg = resolveConfig(opts.config);
-  ensureChromium(cfg.browser);
-  // Checked here rather than in the daemon, whose output nobody sees, and made absolute so
-  // a relative path always means the folder screenplay was run in.
-  const storageState = resolveStorageState(cfg.browser);
+  yield* installChromium(cfg.browser);
+  // Made absolute so a relative path always means the folder screenplay was run in.
+  const storageState = yield* resolveStorageState(cfg.browser);
   const args = [
     daemonEntry(),
     "--port", String(opts.port),
@@ -153,59 +156,69 @@ export function startSessionDaemon(opts: {
   if (opts.url) args.push("--url", opts.url);
   if (opts.setup) args.push("--setup", opts.setup);
 
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, SCREENPLAY_SESSION_DAEMON: "1" },
+  const child = yield* Effect.try({
+    try: () => spawn(process.execPath, args, { detached: true, stdio: "ignore", env: { ...process.env, SCREENPLAY_SESSION_DAEMON: "1" } }),
+    catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
   });
   child.unref();
   return { pid: child.pid ?? -1 };
-}
+});
+
+/** Signal a process. False when it is gone. */
+const signal = (pid: number, sig: NodeJS.Signals | 0) => {
+  try {
+    return process.kill(pid, sig);
+  } catch {
+    // ESRCH: it has exited. EPERM: the pid now belongs to someone else's process, so ours has
+    // exited too. Either way there is nothing left to signal.
+    return false;
+  }
+};
 
 /**
  * Stop a session daemon and wait for it to exit. The daemon closes its browser on the way out,
  * which is when Chromium writes the profile's cookies to disk, so a session started next on the
  * same profile finds them. A daemon still running after 15s is killed.
  */
-export async function stopSessionDaemon(pid: number): Promise<void> {
+export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (pid: number) {
   // 0 and -1 would signal a whole process group, or every process.
   if (!(pid > 0)) return;
-  const send = (signal: NodeJS.Signals | 0) => {
-    try {
-      return process.kill(pid, signal);
-    } catch {
-      return false;
-    }
-  };
-  send("SIGTERM");
-  const deadline = Date.now() + 15000;
-  while (send(0) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-  if (send(0)) send("SIGKILL");
-}
+  signal(pid, "SIGTERM");
+  yield* Effect.gen(function* () {
+    while (signal(pid, 0)) yield* Effect.sleep(100);
+  }).pipe(
+    Effect.timeoutOrElse({ duration: 15_000, orElse: () => Effect.sync(() => void signal(pid, "SIGKILL")) }),
+  );
+});
 
 /** Identifies the installed daemon build. A running session with another value predates an update. */
 export function daemonBuild(): string {
   try {
     return String(Math.round(statSync(daemonEntry()).mtimeMs));
   } catch {
+    // No built daemon, as when running from source before a build. Nothing can match it, so a
+    // session is never mistaken for this build.
     return "unknown";
   }
 }
 
-/** Path to this module's sibling daemon entry, resolved from the built output. */
-function daemonEntry(): string {
-  const here = new URL(import.meta.url).pathname;
-  return join(dirname(here), "session-daemon.js");
-}
+/** The daemon entry, from the built output. */
+const daemonEntry = () => distFile("runner/session-daemon.js");
+
+/** A scenario file, loaded only when a session needs one: it brings in tsx. */
+const loadScenarioFile = (file: string) =>
+  Effect.flatMap(
+    Effect.promise(() => import("../load-scenario.js")),
+    ({ importScenario }) => importScenario(resolve(file)),
+  );
 
 /** Load a setup callback from a scenario file, so a session can log in the same way. */
-export async function loadSetup(file: string, required = true): Promise<((page: import("playwright").Page) => Promise<void>) | undefined> {
-  const { loadScenario } = await import("../load-scenario.js");
-  const scenario = await loadScenario(resolve(file));
+export const loadSessionSetup = Effect.fn("SessionStore.loadSessionSetup")(function* (file: string, required = true) {
+  const scenario = yield* loadScenarioFile(file);
   const setup = scenario.explore?.setup;
-  if (!setup && required) throw new Error(`${file} has no explore.setup to run. Add one, or log in with browser.storageState.`);
+  if (!setup && required) return yield* new ScenarioLoadError({ file, message: `${file} has no explore.setup to run. Add one, or log in with browser.storageState.` });
   return setup;
-}
+});
 
 export type { BrowserConfig };
 
@@ -216,80 +229,144 @@ export interface CommandReply {
   view?: string;
 }
 
+const OLDER_BUILD = "This session was started by an older screenplay. Run `screenplay session stop` and start it again.";
+
+const olderBuild = (info: SessionInfo) => new SessionError({ reason: new SessionOlderBuild({ message: OLDER_BUILD, build: info.build }) });
+
+/** The deepest message in a chain of causes: the socket's own words, such as `connect ECONNREFUSED`. */
+const rootMessage = (error: unknown): string => {
+  let message = messageOf(error);
+  let at: unknown = error;
+  for (let depth = 0; depth < 8 && Predicate.hasProperty(at, "cause") && at.cause !== undefined; depth++) {
+    at = at.cause;
+    if (Predicate.hasProperty(at, "message") && Predicate.isString(at.message) && at.message) message = at.message;
+  }
+  return message;
+};
+
+/** Why a call got no reply, in the socket's words, or the daemon stopping halfway through it. */
+const whyUnanswered = (e: RpcClientError) =>
+  e.reason._tag === "HttpError" && e.reason.kind === "StatusCodeError" ? "it stopped while the command ran" : rootMessage(e.reason);
+
+/** A client for the session's daemon, in the caller's scope. A session file with no control port predates the protocol. */
+export const sessionClient = Effect.fnUntraced(function* (info: SessionInfo): Effect.fn.Return<SessionRpcClient, SessionError, Scope.Scope> {
+  if (!info.controlPort) return yield* olderBuild(info);
+  return yield* makeSessionClient(info.controlPort);
+});
+
 /**
- * Send a command to the daemon's control port. Not with fetch, which gives up on a reply that
- * takes over 300s: a `wait-for` may take longer, and the daemon's own budget ends every command.
+ * A call to the session's daemon, with a call that got no answer as the `SessionError` it means:
+ * the daemon is not running, or it runs an older screenplay.
+ *
+ * This and `answered` take any call, so their error types are generic, which `catchTag` cannot
+ * narrow by tag. The casts say what the catch removes.
  */
-export async function sendCommand(info: SessionInfo, path: string, body: unknown): Promise<CommandReply> {
-  if (!info.controlPort) throw new Error("This session was started by an older screenplay. Run `screenplay session stop` and start it again.");
-  const port = info.controlPort;
-  const text = await new Promise<string>((done, fail) => {
-    const failed = (e: Error) => fail(new Error(`The session on port ${info.port} did not answer (${e.message}). \`screenplay session status\` shows whether it is still running.`));
-    const req = request({ host: "127.0.0.1", port, path, method: "POST", agent: false }, (res) => {
-      let data = "";
-      res.setEncoding("utf8");
-      res.on("data", (c: string) => (data += c));
-      res.on("end", () => done(data));
-      res.on("error", failed);
-    });
-    req.on("error", failed);
-    req.end(JSON.stringify(body));
-  });
-  return JSON.parse(text) as CommandReply;
-}
+export const reaching =
+  (info: SessionInfo) =>
+  <A, E, R>(call: Effect.Effect<A, E | RpcClientError, R>): Effect.Effect<A, Exclude<E, RpcClientError> | SessionError, R> =>
+    Effect.catchIf(
+      call,
+      (e): e is RpcClientError => Predicate.isTagged(e, "RpcClientError"),
+      (e) =>
+        Effect.fail(
+          // A daemon that answers, but not in the protocol, predates it: it answers every path
+          // with its own reply shape. Its build says so.
+          e.reason._tag === "RpcClientDefect" && info.build !== daemonBuild()
+            ? olderBuild(info)
+            : notRunning(`The session on port ${info.port} did not answer (${whyUnanswered(e)}). \`screenplay session status\` shows whether it is still running.`, info.port),
+        ),
+    ) as Effect.Effect<A, Exclude<E, RpcClientError> | SessionError, R>;
+
+/** A command's reply. Running out of time is a reply too: its lines say what happened. */
+export const answered = <E, R>(call: Effect.Effect<Reply, SessionError | E, R>): Effect.Effect<CommandReply, Exclude<E, SessionError>, R> =>
+  Effect.catchIf(
+    call,
+    (e): e is SessionError => Predicate.isTagged(e, "SessionError"),
+    (e) => Effect.succeed<CommandReply>({ ok: false, lines: e.message.split("\n") }),
+  ) as Effect.Effect<CommandReply, Exclude<E, SessionError>, R>;
+
+/**
+ * One command to the session's daemon, such as `(client) => client.Do(req)`. Fails only when the
+ * daemon cannot be reached, or runs an older screenplay; anything the command itself ran into,
+ * running out of time included, is in the reply.
+ */
+export const sessionCommand = Effect.fn("SessionStore.sessionCommand")(function* (
+  info: SessionInfo,
+  command: (client: SessionRpcClient) => Effect.Effect<Reply, SessionError | RpcClientError>,
+): Effect.fn.Return<CommandReply, SessionError, Scope.Scope> {
+  const client = yield* sessionClient(info);
+  return yield* reaching(info)(answered(command(client)));
+}, Effect.scoped);
+
+/** Is a process still there? A pid that is not ours to signal counts as gone, as in `stopDaemon`. */
+const running = (pid: number) => signal(pid, 0);
 
 /** Wait until the daemon has published its session file and finished login setup. */
-export async function waitForSession(pid: number, timeoutMs = 90000, path?: string): Promise<SessionInfo> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 300));
-    const info = readSession(path);
-    if (info && info.pid === pid && info.ready) return info;
-    try {
-      process.kill(pid, 0);
-    } catch {
-      const failed = readSession(path);
+export const awaitSession = Effect.fn("SessionStore.awaitSession")(function* (pid: number, timeoutMs = 90000, path?: string) {
+  return yield* Effect.gen(function* () {
+    while (true) {
+      yield* Effect.sleep(300);
+      const info = yield* readSessionInfo(path);
+      if (info && info.pid === pid && info.ready) return info;
+      if (running(pid)) continue;
+      const failed = yield* readSessionInfo(path);
       if (failed?.pid === pid && failed.startError) {
         clearSession(path);
-        throw new Error(`The session browser did not start with the profile ${failed.userDataDir}: ${failed.startError}`);
+        return yield* notRunning(`The session browser did not start with the profile ${failed.userDataDir}: ${failed.startError}`, failed.port);
       }
-      throw new Error("The session daemon exited during startup. `screenplay setup` checks that Chromium starts on this machine.");
+      return yield* notRunning("The session daemon exited during startup. `screenplay setup` checks that Chromium starts on this machine.");
     }
-  }
-  throw new Error(`Session did not become ready within ${timeoutMs / 1000}s (login setup still running?).`);
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          new SessionError({
+            reason: new SessionTimeout({ message: `Session did not become ready within ${timeoutMs / 1000}s (login setup still running?).`, timeoutMs }),
+          }),
+        ),
+    }),
+  );
+});
+
+export interface EnsureSessionOptions {
+  scenario?: string;
+  url?: string;
+  config?: UserScenarioConfig;
+  log?: (msg: string) => void;
 }
 
 /**
  * The running session, starting one when there is none. Commands that need a live
  * browser call this, so an agent never has to remember `screenplay session start`.
  */
-export async function ensureSession(opts: { scenario?: string; url?: string; config?: UserScenarioConfig; log?: (msg: string) => void } = {}): Promise<SessionInfo> {
-  const existing = readSession();
-  if (existing && existing.controlPort && (await sessionAlive(existing))) {
+export const ensureSessionInfo = Effect.fn("SessionStore.ensureSessionInfo")(function* (opts: EnsureSessionOptions = {}) {
+  // A file that does not parse is no session, so a fresh one starts and writes over it.
+  const existing = yield* currentSession();
+  if (existing && existing.controlPort && (yield* isSessionAlive(existing))) {
     if (existing.build !== daemonBuild())
       opts.log?.("note: this session was started by an older screenplay build, so it runs the old code. `screenplay session stop` picks up the update (the journal starts over).");
     return existing;
   }
   if (existing) {
-    await stopSessionDaemon(existing.pid);
+    yield* stopDaemon(existing.pid);
     clearSession();
   }
   opts.log?.(`Starting a browser session${opts.scenario ? ` (logging in via ${opts.scenario})` : ""}…`);
   let config = opts.config;
   if (opts.scenario) {
-    const { loadScenario } = await import("../load-scenario.js");
-    const sc = await loadScenario(resolve(opts.scenario));
+    const sc = yield* loadScenarioFile(opts.scenario);
     // Merged key by key: a `headed` override must not drop the scenario's other browser settings.
     config = resolveConfig(sc.config, config);
   }
-  const { pid } = startSessionDaemon({
+  const { pid } = yield* startDaemon({
     port: sessionPort(),
     userDataDir: profileFor(sessionPort()),
     url: opts.url,
     setup: opts.scenario ? resolve(opts.scenario) : undefined,
     config,
   });
-  const info = await waitForSession(pid);
+  const info = yield* awaitSession(pid);
   if (info.setupError) opts.log?.(`Login setup failed: ${info.setupError}`);
   return info;
-}
+});

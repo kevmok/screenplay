@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Builds</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #111; }
+  nav { display: flex; gap: 16px; padding: 16px 40px; border-bottom: 1px solid #ddd; }
+  main { padding: 24px 40px; }
+  [role=row] { display: flex; gap: 24px; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; width: 520px; }
+  [role=row] span:first-child { width: 120px; }
+  .status { width: 90px; }
+  button { font-size: 15px; padding: 6px 12px; }
+</style></head>
+<body>
+<nav><a href="#builds" aria-current="page">Builds</a><a href="#settings">Settings</a></nav>
+<main>
+  <h1>Builds</h1>
+  <p><input aria-label="Filter builds"> <label><input type="checkbox" checked> Show passed</label> <button aria-expanded="false" aria-haspopup="menu">More</button></p>
+  <div role="table" aria-label="Builds" id="builds"></div>
+  <p role="status" id="out"></p>
+</main>
+<script>
+  const builds = [[101, "Passed"], [102, "Failed"], [103, "Passed"], [104, "Failed"], [105, "Running"], [106, "Passed"]];
+  const table = document.getElementById("builds");
+  for (const [id, status] of builds) {
+    const row = document.createElement("div");
+    row.setAttribute("role", "row");
+    row.innerHTML = `<span>Build ${id}</span><span class="status">${status}</span><button>Retry</button>`;
+    const button = row.querySelector("button");
+    button.disabled = status === "Running";
+    button.onclick = () => {
+      row.querySelector(".status").textContent = "Running";
+      button.disabled = true;
+      setTimeout(() => {
+        row.querySelector(".status").textContent = "Passed";
+        button.disabled = false;
+        document.getElementById("out").textContent = `Build ${id} passed on retry`;
+      }, 300);
+    };
+    table.append(row);
+  }
+</script>
+</body></html>

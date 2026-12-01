@@ -1,6 +1,6 @@
 {
   "name": "screenplay-video",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Scripted, agent-friendly screen recordings of web apps with Screen Studio style cursor, zoom and framing. Runs headless.",
   "type": "module",
   "license": "MIT",
@@ -31,7 +31,7 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     }
   },
   "files": [
@@ -42,25 +42,29 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node scripts/bundle.mjs",
     "dev": "tsc -p tsconfig.json --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepublishOnly": "npm run build",
     "prepare": "npm run build",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "vitest run"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19"
   },
   "dependencies": {
+    "@effect/platform-node": "4.1.7",
     "@napi-rs/canvas": "^1.2.1",
-    "commander": "^15.0.0",
+    "effect": "4.1.7",
+    "esbuild": "0.28.2",
     "ffmpeg-static": "^5.3.0",
     "playwright": "^1.63.0",
     "tsx": "^4.23.13"
   },
   "devDependencies": {
+    "@effect/vitest": "4.1.7",
     "@types/node": "^26.6.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "5.1.2"
   }
 }

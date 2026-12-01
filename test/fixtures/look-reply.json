@@ -1,0 +1,272 @@
+{
+  "ok": true,
+  "lines": [
+    "/builds.html  \"Builds\"",
+    "nav",
+    "  1 link \"Builds\" [current] → /builds.html#builds",
+    "  2 link \"Settings\" → /builds.html#settings",
+    "main",
+    "  3 heading \"Builds\"",
+    "  4 textbox \"Filter builds\" [= \"10, 2\"]",
+    "  5 button \"More\" [collapsed] (opens menu)",
+    "  6 checkbox \"Show passed\" [on]",
+    "  7 row \"Build 101 Passed Retry\"",
+    "  8 button \"Retry\"",
+    "  9 row \"Build 102 Failed Retry\"",
+    "  10 button \"Retry\"",
+    "  11 row \"Build 103 Passed Retry\"",
+    "  12 button \"Retry\"",
+    "  13 row \"Build 104 Failed Retry\"",
+    "  14 button \"Retry\"",
+    "  15 row \"Build 105 Running Retry\"",
+    "  16 button \"Retry\" (disabled)",
+    "  17 row \"Build 106 Passed Retry\"",
+    "  18 button \"Retry\""
+  ],
+  "page": {
+    "url": "http://127.0.0.1:8731/builds.html",
+    "title": "Builds",
+    "elements": [
+      {
+        "number": 1,
+        "role": "link",
+        "name": "Builds",
+        "region": "nav",
+        "box": {
+          "x": 40,
+          "y": 16,
+          "width": 44,
+          "height": 19
+        },
+        "disabled": false,
+        "current": true,
+        "href": "/builds.html#builds"
+      },
+      {
+        "number": 2,
+        "role": "link",
+        "name": "Settings",
+        "region": "nav",
+        "box": {
+          "x": 100,
+          "y": 16,
+          "width": 60,
+          "height": 19
+        },
+        "disabled": false,
+        "href": "/builds.html#settings"
+      },
+      {
+        "number": 3,
+        "role": "heading",
+        "name": "Builds",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 97,
+          "width": 1840,
+          "height": 38
+        },
+        "disabled": false
+      },
+      {
+        "number": 4,
+        "role": "textbox",
+        "name": "Filter builds",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 163,
+          "width": 147,
+          "height": 22
+        },
+        "disabled": false,
+        "value": "10, 2"
+      },
+      {
+        "number": 5,
+        "role": "button",
+        "name": "More",
+        "region": "main",
+        "box": {
+          "x": 316,
+          "y": 157,
+          "width": 62,
+          "height": 33
+        },
+        "disabled": false,
+        "expanded": false
+      },
+      {
+        "number": 6,
+        "role": "checkbox",
+        "name": "Show passed",
+        "region": "main",
+        "box": {
+          "x": 195,
+          "y": 165,
+          "width": 13,
+          "height": 13
+        },
+        "disabled": false,
+        "checked": true
+      },
+      {
+        "number": 7,
+        "role": "row",
+        "name": "Build 101 Passed Retry",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 206,
+          "width": 520,
+          "height": 54
+        },
+        "disabled": false
+      },
+      {
+        "number": 8,
+        "role": "button",
+        "name": "Retry",
+        "region": "main",
+        "box": {
+          "x": 298,
+          "y": 216,
+          "width": 64,
+          "height": 33
+        },
+        "disabled": false
+      },
+      {
+        "number": 9,
+        "role": "row",
+        "name": "Build 102 Failed Retry",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 260,
+          "width": 520,
+          "height": 54
+        },
+        "disabled": false
+      },
+      {
+        "number": 10,
+        "role": "button",
+        "name": "Retry",
+        "region": "main",
+        "box": {
+          "x": 298,
+          "y": 270,
+          "width": 64,
+          "height": 33
+        },
+        "disabled": false
+      },
+      {
+        "number": 11,
+        "role": "row",
+        "name": "Build 103 Passed Retry",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 314,
+          "width": 520,
+          "height": 54
+        },
+        "disabled": false
+      },
+      {
+        "number": 12,
+        "role": "button",
+        "name": "Retry",
+        "region": "main",
+        "box": {
+          "x": 298,
+          "y": 324,
+          "width": 64,
+          "height": 33
+        },
+        "disabled": false
+      },
+      {
+        "number": 13,
+        "role": "row",
+        "name": "Build 104 Failed Retry",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 368,
+          "width": 520,
+          "height": 54
+        },
+        "disabled": false
+      },
+      {
+        "number": 14,
+        "role": "button",
+        "name": "Retry",
+        "region": "main",
+        "box": {
+          "x": 298,
+          "y": 378,
+          "width": 64,
+          "height": 33
+        },
+        "disabled": false
+      },
+      {
+        "number": 15,
+        "role": "row",
+        "name": "Build 105 Running Retry",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 422,
+          "width": 520,
+          "height": 54
+        },
+        "disabled": false
+      },
+      {
+        "number": 16,
+        "role": "button",
+        "name": "Retry",
+        "region": "main",
+        "box": {
+          "x": 298,
+          "y": 432,
+          "width": 64,
+          "height": 33
+        },
+        "disabled": true
+      },
+      {
+        "number": 17,
+        "role": "row",
+        "name": "Build 106 Passed Retry",
+        "region": "main",
+        "box": {
+          "x": 40,
+          "y": 476,
+          "width": 520,
+          "height": 54
+        },
+        "disabled": false
+      },
+      {
+        "number": 18,
+        "role": "button",
+        "name": "Retry",
+        "region": "main",
+        "box": {
+          "x": 298,
+          "y": 486,
+          "width": 64,
+          "height": 33
+        },
+        "disabled": false
+      }
+    ]
+  }
+}

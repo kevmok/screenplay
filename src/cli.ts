@@ -1,160 +1,252 @@
 #!/usr/bin/env node
-import { Command } from "commander";
-import { basename, join, resolve } from "node:path";
-import { createRequire } from "node:module";
+import { basename, join, resolve, dirname, relative } from "node:path";
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, relative } from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import { loadScenario } from "./load-scenario.js";
-import { recordScenario, dryRunScenario } from "./runner/index.js";
-import { exploreScenario } from "./runner/explore.js";
-import { renderRecording } from "./compositor/render.js";
-import { chromiumInfo, launchBrowser, connectToSession } from "./browser.js";
-import {
-  profileFor,
-  sessionPort,
-  clearSession,
-  readSession,
-  sessionAlive,
-  startSessionDaemon,
-  stopSessionDaemon,
-  waitForSession,
-  ensureSession,
-  sendCommand,
-} from "./runner/session-store.js";
-import { ffmpegVersion } from "./ffmpeg.js";
+import { NodeRuntime, NodeServices } from "@effect/platform-node";
+import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
+import { Cause, Console, Effect, Layer, Option, Predicate, Result, Runtime, Schema, SchemaTransformation } from "effect";
+import { Argument, CliConfig, CliOutput, Command, Flag, GlobalFlag, TerminalCapabilities } from "effect/cli";
+import type { CliError, HelpDoc } from "effect/cli";
 import { resolveConfig } from "./config.js";
+import { BrowserError, ConfigError, ScenarioLoadError, StepError, UsageError, failureText, messageOf } from "./errors.js";
+import { Ffmpeg } from "./ffmpeg.js";
+import { exportRequest, packageImport } from "./package-import.js";
+import { packageRoot } from "./paths.js";
+import { JournalRequest, type Reply } from "./protocol.js";
+import type { RoleTarget } from "./resolver.js";
+import { decodeUserConfig } from "./schema/config.js";
+import { LastWords, PlaywrightSignals, StoppedBy, secondSignal, signalExitCode, type LastWord } from "./signals.js";
 import type { UserScenarioConfig } from "./types.js";
 
-const require = createRequire(import.meta.url);
-const pkg = require("../package.json");
+/*
+ * Every command's work lives in modules that load Playwright, tsx or the renderer. They are
+ * imported when a command runs, so `--version` and `--help` start in a few tens of milliseconds,
+ * and `do` pays only for the session client. The bundle keeps those imports lazy (see
+ * scripts/bundle.mjs).
+ */
+
+const PackageJson = Schema.Struct({ name: Schema.String, version: Schema.String, description: Schema.String, engines: Schema.Struct({ node: Schema.String }) });
+const pkg = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")));
 const log = (s: string) => console.error(s);
 
-function parseOverrides(o: { config?: string; width?: string; height?: string; fps?: string; viewport?: string; dpr?: string; chromium?: string; headed?: boolean; state?: string; profile?: string }): UserScenarioConfig {
-  const c: UserScenarioConfig = o.config ? JSON.parse(o.config) : {};
+/** A flag's value as the handlers read it: an absent optional flag is undefined. */
+type Plain<T> = { -readonly [K in keyof T]: T[K] extends Option.Option<infer A> ? A | undefined : T[K] };
+const plain = <T extends object>(o: T) =>
+  Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Option.isOption(v) ? Option.getOrUndefined(v) : v])) as Plain<T>;
+
+/** `--config` JSON, checked against the config schema like any other config. */
+const parseConfigFlag = Effect.fnUntraced(function* (json: string): Effect.fn.Return<UserScenarioConfig, ConfigError> {
+  const parsed = yield* Effect.try({ try: () => JSON.parse(json) as unknown, catch: (e) => new ConfigError({ message: `--config is not valid JSON: ${messageOf(e)}.` }) });
+  return yield* decodeUserConfig(parsed, "--config");
+});
+
+const parseOverrides = Effect.fnUntraced(function* (o: {
+  config?: string; width?: number; height?: number; fps?: number; viewport?: { width: number; height: number }; dpr?: number; chromium?: string; headed?: boolean; state?: string; profile?: string;
+}): Effect.fn.Return<UserScenarioConfig, ConfigError> {
+  const c: UserScenarioConfig = o.config ? yield* parseConfigFlag(o.config) : {};
   c.output ??= {};
   c.viewport ??= {};
   c.browser ??= {};
-  if (o.width) c.output.width = Number(o.width);
-  if (o.height) c.output.height = Number(o.height);
-  if (o.fps) c.output.fps = Number(o.fps);
+  if (o.width) c.output.width = o.width;
+  if (o.height) c.output.height = o.height;
+  if (o.fps) c.output.fps = o.fps;
   if (o.viewport) {
-    const [w, h] = o.viewport.split("x").map(Number);
-    c.viewport.width = w;
-    c.viewport.height = h;
+    c.viewport.width = o.viewport.width;
+    c.viewport.height = o.viewport.height;
   }
-  if (o.dpr) c.viewport.deviceScaleFactor = Number(o.dpr);
+  if (o.dpr) c.viewport.deviceScaleFactor = o.dpr;
   if (o.chromium) c.browser.executablePath = o.chromium;
   if (o.headed) c.browser.headless = false;
   if (o.state) c.browser.storageState = resolve(o.state);
   if (o.profile) c.browser.userDataDir = resolve(o.profile);
   return c;
-}
-
-function defaultOutDir(scenarioFile: string, name?: string) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  return join("recordings", `${name ?? basename(scenarioFile).replace(/\.[^.]+$/, "")}-${stamp}`);
-}
-
-const program = new Command();
-program.name("screenplay").description(pkg.description).version(pkg.version);
-
-const sharedOpts = (cmd: Command) =>
-  cmd
-    .option("-c, --config <json>", "JSON config overrides")
-    .option("--viewport <WxH>", "browser viewport, e.g. 1920x1080")
-    .option("--dpr <n>", "device scale factor (2 = retina)")
-    .option("--width <px>", "output width")
-    .option("--height <px>", "output height")
-    .option("--fps <n>", "output frame rate")
-    .option("--chromium <path>", "Chromium/Chrome executable to use")
-    .option("--headed", "show the browser window")
-    .option("--state <file>", "Playwright storage state file (cookies, localStorage, IndexedDB)")
-    .option("--profile <dir>", "persistent Chromium user data dir");
-
-sharedOpts(
-  program
-    .command("record")
-    .description("Run a scenario, capture it, and (by default) render the final video")
-    .argument("<scenario>", "scenario .ts/.js file")
-    .option("-o, --out <dir>", "output directory")
-    .option("--no-render", "only capture raw frames + manifest; render later with `screenplay render`")
-    .option("--no-contact-sheet", "skip the keyframe sheet")
-    .option("--no-session", "launch a fresh browser instead of a tab of the running session"),
-).action(async (file: string, o) => {
-  const scenario = await loadScenario(file);
-  const overrides = parseOverrides(o);
-  const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-  const rec = await recordScenario(scenario, { outDir, config: overrides, log, session: o.session });
-  if (o.render) {
-    // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
-    const res = await renderRecording({ recordingDir: rec.outDir, contactSheet: o.contactSheet, log, onProgress: progress });
-    console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
-  } else {
-    console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
-  }
 });
+
+// ---------------------------------------------------------------------------
+// Flags
+// ---------------------------------------------------------------------------
+
+/** A flag that takes a value, such as `--out <dir>`. */
+const value = (name: string, metavar: string, description: string, alias?: string) => {
+  const f = Flag.String(name).pipe(Flag.withMetavar(metavar), Flag.withDescription(description), Flag.optional);
+  return alias ? Flag.withAlias(f, alias) : f;
+};
+/** A value flag with a default, shown in its help the way it always was. */
+const valueOr = (name: string, metavar: string, description: string, fallback: string, alias?: string) => {
+  const f = Flag.String(name).pipe(Flag.withMetavar(metavar), Flag.withDescription(`${description} (default: ${JSON.stringify(fallback)})`), Flag.withDefault(fallback));
+  return alias ? Flag.withAlias(f, alias) : f;
+};
+/**
+ * A switch. It never takes the next word as its value, so in `wait-for --gone 1` the 1 is what
+ * to wait for; `--gone=false` still turns it off.
+ */
+const on = (name: string, description: string) =>
+  Flag.Boolean(name).pipe(Flag.withoutNegation, Flag.withOptionalValue("true"), Flag.withDescription(description), Flag.withDefault(false));
+/** `--no-<thing>`: turns off something that is on by default. */
+const off = on;
+
+/** A number as a flag is written: not "" or " ", which Number() reads as 0. */
+const Numeral = Schema.Trimmed.check(Schema.isNonEmpty()).pipe(Schema.decodeTo(Schema.Finite, SchemaTransformation.numberFromString));
+
+/** What a numeric flag takes, as its usage error says it. */
+interface Numeric {
+  readonly schema: Schema.Decoder<number>;
+  readonly expected: string;
+}
+const Count: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)), expected: "a whole number, 1 or more" };
+const Positive: Numeric = { schema: Numeral.check(Schema.isGreaterThan(0)), expected: "a number above 0" };
+const Milliseconds: Numeric = { schema: Numeral.check(Schema.isGreaterThanOrEqualTo(0)), expected: "a number of milliseconds, 0 or more" };
+const Seconds: Numeric = { schema: Numeral.check(Schema.isGreaterThan(0)), expected: "a number of seconds above 0" };
+const Port: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 65535 })), expected: "a port number from 1 to 65535" };
+
+/**
+ * A flag that takes a number, such as `--nth <n>`. A value that is not one is a usage error that
+ * names the flag and the value: passed on as NaN, it would stop a step at once and blame the page.
+ */
+const numeric = (name: string, metavar: string, description: string, kind: Numeric) =>
+  Flag.String(name).pipe(Flag.withMetavar(metavar), Flag.withDescription(description), Flag.filterMap(Schema.decodeUnknownOption(kind.schema), () => kind.expected));
+
+/** `--viewport 1920x1080`, as a width and a height. */
+const viewport = Flag.String("viewport").pipe(
+  Flag.withMetavar("WxH"),
+  Flag.withDescription("browser viewport, e.g. 1920x1080"),
+  Flag.filterMap(
+    (wxh) => Option.map(Schema.decodeUnknownOption(Schema.Tuple([Count.schema, Count.schema]))(wxh.split("x")), ([width, height]) => ({ width, height })),
+    () => "a width and a height in pixels, e.g. 1920x1080",
+  ),
+  Flag.optional,
+);
+
+const shared = {
+  config: value("config", "json", "JSON config overrides", "c"),
+  viewport,
+  dpr: numeric("dpr", "n", "device scale factor (2 = retina)", Positive).pipe(Flag.optional),
+  width: numeric("width", "px", "output width", Count).pipe(Flag.optional),
+  height: numeric("height", "px", "output height", Count).pipe(Flag.optional),
+  fps: numeric("fps", "n", "output frame rate", Positive).pipe(Flag.optional),
+  chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
+  headed: on("headed", "show the browser window"),
+  state: value("state", "file", "Playwright storage state file (cookies, localStorage, IndexedDB)"),
+  profile: value("profile", "dir", "persistent Chromium user data dir"),
+};
+
+const scenarioLogin = value("scenario", "file", "when no session is running, start one using this scenario's login setup");
+
+/**
+ * A command. A failure prints what went wrong and where (`failureText`), as the CLI always has,
+ * and exits 1. Ctrl-C interrupts it, so whatever it holds is closed and saved by the finalizers
+ * of what it ran; the take says so itself, and `runMain` exits 130.
+ */
+function command<const Name extends string, const C extends Command.Command.Config, E, R>(
+  name: Name,
+  description: string,
+  config: C,
+  run: (o: Plain<Command.Command.Config.Infer<C>>) => Effect.Effect<void, E, R>,
+) {
+  return Command.make(name, config, (o) =>
+    run(plain(o as object) as Plain<Command.Command.Config.Infer<C>>).pipe(
+      Effect.tapCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => console.error(failureText(Cause.squash(cause)))))),
+    ),
+  ).pipe(Command.withDescription(description));
+}
+
+/** A Playwright wait that ran out of time, as opposed to one the browser broke off. */
+const timedOut = (e: BrowserError) => Predicate.isError(e.cause) && e.cause.name === "TimeoutError";
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+const record = command(
+  "record",
+  "Run a scenario, capture it, and (by default) render the final video",
+  {
+    scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
+    ...shared,
+    out: value("out", "dir", "output directory", "o"),
+    noRender: off("no-render", "only capture raw frames + manifest; render later with `screenplay render`"),
+    noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
+    noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ importScenario }, runner, { render }] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js")]));
+      const file = o.scenario;
+      const scenario = yield* importScenario(file);
+      const overrides = yield* parseOverrides(o);
+      const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession });
+      if (!o.noRender) {
+        // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
+        const res = yield* render({ recordingDir: rec.outDir, contactSheet: !o.noContactSheet, log, onProgress: progress });
+        console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
+      } else {
+        console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
+      }
+    }),
+);
 
 /** Warnings go in the JSON result only when there are some. */
 const warn = (w: string[]) => (w.length ? { warnings: w } : {});
 
-const sessionCmd = program
-  .command("session")
-  .description("Keep one logged-in browser alive so explore/find/act attach instead of relaunching");
+const sessionStart = command(
+  "start",
+  "Launch the session browser and log in once (spawns a detached daemon)",
+  {
+    scenario: value("scenario", "file", "reuse this scenario's config and explore.setup for login"),
+    url: value("url", "url", "page to open after setup"),
+    port: numeric("port", "n", 'CDP debug port (or SCREENPLAY_SESSION_PORT) (default: "9222")', Port).pipe(Flag.optional),
+    profile: value("profile", "dir", 'persistent Chromium user data dir (default: "/tmp/screenplay-session", or "/tmp/screenplay-session-<port>" on another port)'),
+    headed: on("headed", "show the browser window"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const existing = yield* store.currentSession();
+      if (existing && (yield* store.isSessionAlive(existing))) {
+        console.log(JSON.stringify({ status: "already-running", ...existing }, null, 2));
+        return;
+      }
+      const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+      const scenario = o.scenario ? yield* importScenario(o.scenario) : undefined;
+      const { pid } = yield* store.startDaemon({
+        port: o.port ?? store.sessionPort(),
+        userDataDir: resolve(o.profile ?? store.profileFor(store.sessionPort())),
+        url: o.url,
+        setup: o.scenario ? resolve(o.scenario) : undefined,
+        config: resolveConfig(scenario?.config, { browser: { headless: !o.headed } }),
+        log,
+      });
+      const info = yield* store.awaitSession(pid);
+      if (info.setupError) {
+        console.log(JSON.stringify({ status: "started-but-login-failed", ...info }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify({ status: "started", ...info }, null, 2));
+    }),
+);
 
-sessionCmd
-  .command("start")
-  .description("Launch the session browser and log in once (spawns a detached daemon)")
-  .option("--scenario <file>", "reuse this scenario's config and explore.setup for login")
-  .option("--url <url>", "page to open after setup")
-  .option("--port <n>", "CDP debug port (or SCREENPLAY_SESSION_PORT)", String(sessionPort()))
-  .option("--profile <dir>", "persistent Chromium user data dir", profileFor(sessionPort()))
-  .option("--headed", "show the browser window")
-  .action(async (o) => {
-    const existing = readSession();
-    if (existing && (await sessionAlive(existing))) {
-      console.log(JSON.stringify({ status: "already-running", ...existing }, null, 2));
-      return;
-    }
-    const scenario = o.scenario ? await loadScenario(o.scenario) : undefined;
-    const { pid } = startSessionDaemon({
-      port: Number(o.port),
-      userDataDir: resolve(o.profile),
-      url: o.url,
-      setup: o.scenario ? resolve(o.scenario) : undefined,
-      config: resolveConfig(scenario?.config, { browser: { headless: !o.headed } }),
-      log,
-    });
-    const info = await waitForSession(pid);
-    if (info.setupError) {
-      console.log(JSON.stringify({ status: "started-but-login-failed", ...info }, null, 2));
-      process.exitCode = 1;
-      return;
-    }
-    console.log(JSON.stringify({ status: "started", ...info }, null, 2));
-  });
-
-sessionCmd
-  .command("status")
-  .description("Report whether a session is running and where it is")
-  .action(async () => {
-    const info = readSession();
+const sessionStatus = command("status", "Report whether a session is running and where it is", {}, () =>
+  Effect.gen(function* () {
+    const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+    const info = yield* store.currentSession();
     if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
-    const alive = await sessionAlive(info);
+    const alive = yield* store.isSessionAlive(info);
     console.log(JSON.stringify({ status: alive ? "running" : "stale", ...info }, null, 2));
-  });
+  }),
+);
 
-sessionCmd
-  .command("stop")
-  .description("Stop the session browser")
-  .action(async () => {
-    const info = readSession();
+const sessionStop = command("stop", "Stop the session browser", {}, () =>
+  Effect.gen(function* () {
+    const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+    const info = yield* store.currentSession();
     if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
-    await stopSessionDaemon(info.pid);
-    clearSession();
+    yield* store.stopDaemon(info.pid);
+    store.clearSession();
     console.log(JSON.stringify({ status: "stopped", pid: info.pid }, null, 2));
-  });
-
+  }),
+);
 
 /** Print a daemon reply; a failed step is a failed command. */
 function printReply(reply: { ok: boolean; lines: string[] }) {
@@ -162,418 +254,552 @@ function printReply(reply: { ok: boolean; lines: string[] }) {
   if (!reply.ok) process.exitCode = 1;
 }
 
-/** What an exported scenario should import: the package, or this repo's source when run from inside it. */
-function packageImport(fromFile: string): string {
-  try {
-    const here = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
-    if (here.name === pkg.name && existsSync(resolve("src/index.ts"))) {
-      const rel = relative(dirname(resolve(fromFile)), resolve("src/index.js"));
-      return rel.startsWith(".") ? rel : `./${rel}`;
-    }
-  } catch {}
-  return pkg.name;
-}
+const doCmd = command(
+  "do",
+  "Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound",
+  {
+    verb: Argument.String("verb").pipe(Argument.withDescription("what to do")),
+    args: Argument.String("args").pipe(Argument.withDescription('the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y'), Argument.variadic()),
+    role: value("role", "role", "only consider elements with this ARIA role"),
+    nth: numeric("nth", "n", "pick the n-th of several equally good matches", Count).pipe(Flag.optional),
+    timeout: numeric("timeout", "ms", 'for wait-for and wait-url (default: "30000")', Milliseconds).pipe(Flag.withDefault(30000)),
+    gone: on("gone", "wait-for: wait until it disappears"),
+    scenario: scenarioLogin,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const verb = o.verb;
+      const isWait = verb === "wait-for" || verb === "wait-url";
+      const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      printReply(
+        yield* store.sessionCommand(info, (daemon) =>
+          daemon.Do({
+            verb, args: o.args, role: o.role, nth: o.nth, gone: o.gone || undefined,
+            timeout: isWait ? o.timeout : undefined,
+          }),
+        ),
+      );
+    }),
+);
 
-program
-  .command("do")
-  .description("Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound")
-  .argument("<verb>", "what to do")
-  .argument("[args...]", 'the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y')
-  .option("--role <role>", "only consider elements with this ARIA role")
-  .option("--nth <n>", "pick the n-th of several equally good matches")
-  .option("--timeout <ms>", "for wait-for and wait-url", "30000")
-  .option("--gone", "wait-for: wait until it disappears")
-  .option("--scenario <file>", "when no session is running, start one using this scenario's login setup")
-  .action(async (verb: string, args: string[], o) => {
-    const isWait = verb === "wait-for" || verb === "wait-url";
-    const info = await ensureSession({ scenario: o.scenario, log });
-    printReply(
-      await sendCommand(info, "/do", {
-        verb, args, role: o.role, nth: o.nth ? Number(o.nth) : undefined, gone: o.gone,
-        timeout: isWait ? Number(o.timeout) : undefined,
-      }),
-    );
-  });
+const run = command(
+  "run",
+  "Run several steps as one script against the live session: the body of an async function, in JavaScript or TypeScript, with `s` (one method per `do` verb, plus look, find and findAll, which return the page as data), `console` and `sleep`. Prints one line per step, what the script printed, and the page at the end",
+  {
+    file: Argument.String("file").pipe(Argument.withDescription("script file; - or nothing reads it from stdin"), Argument.optional),
+    timeout: valueOr("timeout", "ms", "give up on the whole run after this long", "120000"),
+    scenario: scenarioLogin,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { Rehearsal, runBudget, runCode } = yield* Effect.promise(() => import("./code-mode/run.js"));
+      const timeoutMs = yield* runBudget(o.timeout, "--timeout");
+      const file = o.file;
+      const code =
+        file && file !== "-"
+          ? yield* Effect.try({
+              try: () => readFileSync(resolve(file), "utf8"),
+              // A script that is not there is a slip in the command: one line, not a stack.
+              catch: (e) => new UsageError({ message: Predicate.hasProperty(e, "code") && e.code === "ENOENT" ? `No such file: ${file}` : `Cannot read ${file}: ${messageOf(e)}` }),
+            })
+          : yield* readStdin;
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      printReply(yield* runCode(code, { timeoutMs }).pipe(Effect.provide(Rehearsal.layer(info))));
+    }),
+);
 
-program
-  .command("look")
-  .description("Show the session's page: every element on screen numbered and grouped by region, plus a screenshot with the same numbers drawn on it")
-  .option("--role <role>", "only this ARIA role")
-  .option("--filter <text>", "only names containing this text")
-  .option("--all", "also list what is scrolled off screen, not only its headings")
-  .option("--scenario <file>", "when no session is running, start one using this scenario's login setup")
-  .action(async (o) => {
-    const info = await ensureSession({ scenario: o.scenario, log });
-    printReply(await sendCommand(info, "/look", { role: o.role, filter: o.filter, all: o.all }));
+const readStdin = Effect.gen(function* () {
+  if (process.stdin.isTTY) return yield* new UsageError({ message: "screenplay run reads the script from a file or from stdin. Pass a file, or pipe the script in: screenplay run - < steps.ts" });
+  return yield* Effect.promise(async () => {
+    let text = "";
+    for await (const chunk of process.stdin) text += chunk;
+    return text;
   });
+});
 
-program
-  .command("mark")
-  .description('Name a beat in the journal. `screenplay mark setup`: unrecorded setup begins. `screenplay mark start`: the recording begins. Everything before either was looking around')
-  .argument("<name>")
-  .action(async (name: string) => {
-    const info = await ensureSession({ log });
-    printReply(await sendCommand(info, "/do", { verb: "mark", args: [name] }));
-  });
+const look = command(
+  "look",
+  "Show the session's page: every element on screen numbered and grouped by region, plus a screenshot with the same numbers drawn on it",
+  {
+    role: value("role", "role", "only this ARIA role"),
+    filter: value("filter", "text", "only names containing this text"),
+    all: on("all", "also list what is scrolled off screen, not only its headings"),
+    scenario: scenarioLogin,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Look({ role: o.role, filter: o.filter, all: o.all || undefined })));
+    }),
+);
+
+const mark = command(
+  "mark",
+  "Name a beat in the journal. `screenplay mark setup`: unrecorded setup begins. `screenplay mark start`: the recording begins. Everything before either was looking around",
+  { name: Argument.String("name") },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Do({ verb: "mark", args: [o.name] })));
+    }),
+);
 
 /** "3 5-8" -> [3,5,6,7,8] */
-function parseIds(parts: string[]): number[] {
+const parseIds = Effect.fnUntraced(function* (parts: ReadonlyArray<string>): Effect.fn.Return<number[], UsageError> {
   const ids: number[] = [];
   for (const part of parts.flatMap((p) => p.split(","))) {
     const m = /^#?(\d+)(?:-#?(\d+))?$/.exec(part.trim());
-    if (!m) throw new Error(`Not a step id or range: ${part}`);
+    if (!m) return yield* new UsageError({ message: `Not a step id or range: ${part}` });
     for (let i = Number(m[1]); i <= Number(m[2] ?? m[1]); i++) ids.push(i);
   }
   return ids;
-}
+});
 
-program
-  .command("journal")
-  .description("Show the steps taken with `screenplay do` and which of them will be exported. Detours are left out automatically")
-  .argument("[action]", "drop | keep | setup | clear")
-  .argument("[ids...]", "step ids or ranges, e.g. 5-8")
-  .action(async (action: string | undefined, ids: string[]) => {
-    if (action && !["drop", "keep", "setup", "clear"].includes(action)) throw new Error("Use: screenplay journal [drop|keep|setup <ids>] [clear]");
-    const info = await ensureSession({ log });
-    printReply(await sendCommand(info, "/journal", { action, ids: parseIds(ids) }));
-  });
+const journal = command(
+  "journal",
+  "Show the steps taken with `screenplay do` and which of them will be exported. Detours are left out automatically",
+  {
+    action: Argument.String("action").pipe(Argument.withDescription("drop | keep | setup | clear"), Argument.optional),
+    ids: Argument.String("ids").pipe(Argument.withDescription("step ids or ranges, e.g. 5-8"), Argument.variadic()),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const request = yield* Schema.decodeUnknownEffect(JournalRequest)({ action: o.action, ids: yield* parseIds(o.ids) }).pipe(
+        Effect.mapError(() => new UsageError({ message: "Use: screenplay journal [drop|keep|setup <ids>] [clear]" })),
+      );
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Journal(request)));
+    }),
+);
 
-sessionCmd
-  .command("export")
-  .description("Write the kept journal steps as a scenario, after replaying them in a fresh tab to prove the path holds")
-  .argument("<file>", "scenario file to write")
-  .option("--name <name>", "scenario name")
-  .option("--from <scenario>", "inherit config and login setup from this scenario (defaults to the one the session started with)")
-  .option("--no-verify", "skip the replay")
-  .option("--force", "overwrite the whole file, even if it was hand-written or its steps were edited")
-  .action(async (file: string, o) => {
-    const info = await ensureSession({ log });
-    printReply(
-      await sendCommand(info, "/export", {
-        file: resolve(file), name: o.name ?? basename(file).replace(/\.[^.]+$/, ""), from: o.from ? resolve(o.from) : undefined,
-        verify: o.verify, force: o.force, pkg: packageImport(file), budget: 180000,
-      }),
-    );
-  });
+const sessionExport = command(
+  "export",
+  "Write the kept journal steps as a scenario, after replaying them in a fresh tab to prove the path holds",
+  {
+    file: Argument.String("file").pipe(Argument.withDescription("scenario file to write")),
+    name: value("name", "name", "scenario name"),
+    from: value("from", "scenario", "inherit config and login setup from this scenario (defaults to the one the session started with)"),
+    noVerify: off("no-verify", "skip the replay"),
+    force: on("force", "overwrite the whole file, even if it was hand-written or its steps were edited"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const file = o.file;
+      const info = yield* store.ensureSessionInfo({ log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Export(exportRequest({ file, name: o.name, from: o.from, verify: !o.noVerify, force: o.force || undefined }))));
+    }),
+);
 
-program
-  .command("find")
-  .description("List elements matching a role and name on a page (no scenario needed)")
-  .argument("<url>", "page to inspect; with --scenario, a path relative to the scenario's baseUrl")
-  .requiredOption("--role <role>", "ARIA role, e.g. button, link, textbox, heading")
-  .option("--name <text>", "accessible name; omit to list every element with that role")
-  .option("--scenario <file>", "reuse a scenario's config, baseUrl and login setup before searching")
-  .option("--base <url>", "base URL for relative navigation")
-  .option("--wait-for <selector>", "wait for this selector before searching")
-  .option("--settle <ms>", "extra settle time after load")
-  .option("--within <selector>", "scope the search to a container")
-  .option("--state <file>", "Playwright storage state file (cookies, localStorage, IndexedDB)")
-  .option("--profile <dir>", "persistent Chromium user data dir")
-  .option("--no-session", "ignore a running screenplay session and launch a fresh browser")
-  .action(async (url: string, o) => {
-    let config = resolveConfig(parseOverrides(o));
-    let base = o.base ?? "";
-    let setup: ((page: import("playwright").Page) => Promise<void>) | undefined;
+const sessionCmd = Command.make("session").pipe(
+  Command.withDescription("Keep one logged-in browser alive so explore/find/act attach instead of relaunching"),
+  Command.withSubcommands([sessionStart, sessionStatus, sessionStop, sessionExport]),
+);
 
-    // Reusing a scenario is what makes this usable against a logged-in app: the scenario
-    // already knows how to log in, so no storage state file is needed.
-    if (o.scenario) {
-      const scenario = await loadScenario(o.scenario);
-      config = resolveConfig(scenario.config, parseOverrides(o));
-      base = scenario.explore?.baseUrl ?? base;
-      setup = scenario.explore?.setup;
-    }
+const find = command(
+  "find",
+  "List elements matching a role and name on a page (no scenario needed)",
+  {
+    url: Argument.String("url").pipe(Argument.withDescription("page to inspect; with --scenario, a path relative to the scenario's baseUrl")),
+    role: Flag.String("role").pipe(Flag.withMetavar("role"), Flag.withDescription("ARIA role, e.g. button, link, textbox, heading")),
+    name: value("name", "text", "accessible name; omit to list every element with that role"),
+    scenario: value("scenario", "file", "reuse a scenario's config, baseUrl and login setup before searching"),
+    base: value("base", "url", "base URL for relative navigation"),
+    waitFor: value("wait-for", "selector", "wait for this selector before searching"),
+    settle: numeric("settle", "ms", "extra settle time after load", Milliseconds).pipe(Flag.optional),
+    within: value("within", "selector", "scope the search to a container"),
+    state: value("state", "file", "Playwright storage state file (cookies, localStorage, IndexedDB)"),
+    profile: value("profile", "dir", "persistent Chromium user data dir"),
+    noSession: off("no-session", "ignore a running screenplay session and launch a fresh browser"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const { acquireBrowser, acquireSessionBrowser, tryBrowser } = yield* Effect.promise(() => import("./browser.js"));
+      const url = o.url;
+      let config = resolveConfig(yield* parseOverrides(o));
+      let base = o.base ?? "";
+      let setup: ((page: Page) => Promise<void>) | undefined;
 
-    const session = readSession();
-    const useSession = o.session !== false && session && (await sessionAlive(session));
-    // A live session already knows its origin, so a path needs no --base.
-    if (!base && useSession && session?.url) {
-      try {
-        base = new URL(session.url).origin;
-      } catch {}
-    }
+      // Reusing a scenario is what makes this usable against a logged-in app: the scenario
+      // already knows how to log in, so no storage state file is needed.
+      if (o.scenario) {
+        const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+        const scenario = yield* importScenario(o.scenario);
+        config = resolveConfig(scenario.config, yield* parseOverrides(o));
+        base = scenario.explore?.baseUrl ?? base;
+        setup = scenario.explore?.setup;
+      }
 
-    const target = /^https?:/.test(url) ? url : `${base}${url}`;
-    if (!/^https?:/.test(target)) {
-      throw new Error("Pass --base <url>, --scenario <file> with a baseUrl, a full URL, or start a session with an --url.");
-    }
-    const launched = useSession
-      ? await connectToSession(session!.port, config.browser)
-      : await launchBrowser(config.browser, config.viewport, log);
-    try {
-      const page = launched.context.pages()[0] ?? (await launched.context.newPage());
-      if (setup && !useSession) await setup(page);
-      await page.goto(target, { waitUntil: "domcontentloaded" });
-      await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
-      if (o.waitFor) await page.locator(o.waitFor).first().waitFor({ state: "visible" });
-      if (o.settle) await page.waitForTimeout(Number(o.settle));
-      const name = o.name ? new RegExp(o.name, "i") : undefined;
-      const { findAllRoleTargets } = await import("./resolver.js");
-      const matches = await findAllRoleTargets(page, { role: o.role, name, within: o.within } as any);
-      // Matches without a box are not on screen; listing them as x:-1 only misleads.
-      const visible = matches.filter((m) => m.width > 0 && m.height > 0);
-      console.log(JSON.stringify({ url: page.url(), count: visible.length, hidden: matches.length - visible.length, matches: visible }, null, 2));
-      if (!visible.length) process.exitCode = 1;
-    } finally {
-      await launched.close();
-    }
-  });
+      const session = yield* store.currentSession();
+      const useSession = !o.noSession && session !== null && (yield* store.isSessionAlive(session));
+      // A live session already knows its origin, so a path needs no --base. A session URL that
+      // does not parse (about:blank) knows no origin, which the check below reports.
+      if (!base && useSession && session?.url && URL.canParse(session.url)) base = new URL(session.url).origin;
 
-program
-  .command("explore")
-  .description("Visit pages once and inventory every clickable element into an index with @eNN handles")
-  .argument("<target>", "a scenario file, or a URL/path to inventory")
-  .option("-o, --out <dir>", "output directory")
-  .option("--base <url>", "base URL prepended to relative paths")
-  .option("--path <path...>", "extra paths to visit (repeatable)")
-  .option("--wait-for <selector>", "wait for this selector on each page before inventorying")
-  .option("--settle <ms>", "extra settle time per page")
-  .option("--no-html", "skip the HTML inventory page")
-  .option("--no-session", "ignore a running screenplay session and launch a fresh browser")
-  .option("--list", "print the inventory to stdout as text instead of writing files")
-  .action(async (target: string, o) => {
-    const isScenario = /\.(ts|mts|cts|tsx|js|mjs|cjs)$/.test(target);
-    const overrides = parseOverrides(o);
-    let pages: { path: string; waitFor?: string; settle?: number }[];
-    let baseUrl = o.base;
-    let setup: ((page: import("playwright").Page) => Promise<void>) | undefined;
+      const target = /^https?:/.test(url) ? url : `${base}${url}`;
+      if (!/^https?:/.test(target)) {
+        return yield* new UsageError({ message: "Pass --base <url>, --scenario <file> with a baseUrl, a full URL, or start a session with an --url." });
+      }
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { context } = useSession ? yield* acquireSessionBrowser(session!.port, config.browser) : yield* acquireBrowser(config.browser, config.viewport, log);
+          const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+          if (setup && !useSession) {
+            const login = setup;
+            yield* Effect.tryPromise({ try: () => login(page), catch: (cause) => new StepError({ step: "explore.setup", message: messageOf(cause), cause }) });
+          }
+          yield* tryBrowser(() => page.goto(target, { waitUntil: "domcontentloaded" }));
+          // A page that keeps polling never goes idle; searching it as it is beats failing.
+          yield* tryBrowser(() => page.waitForLoadState("networkidle", { timeout: 20000 })).pipe(Effect.catchIf(timedOut, () => Effect.void));
+          const waitFor = o.waitFor;
+          if (waitFor) yield* tryBrowser(() => page.locator(waitFor).first().waitFor({ state: "visible" }));
+          const settle = o.settle;
+          if (settle) yield* tryBrowser(() => page.waitForTimeout(settle));
+          const name = o.name ? new RegExp(o.name, "i") : undefined;
+          const { findAllRoleTargetsEffect } = yield* Effect.promise(() => import("./resolver.js"));
+          // No name lists every element with the role.
+          const matches = yield* findAllRoleTargetsEffect(page, { role: o.role, name, within: o.within } as RoleTarget);
+          // Matches without a box are not on screen; listing them as x:-1 only misleads.
+          const visible = matches.filter((m) => m.width > 0 && m.height > 0);
+          console.log(JSON.stringify({ url: page.url(), count: visible.length, hidden: matches.length - visible.length, matches: visible }, null, 2));
+          if (!visible.length) process.exitCode = 1;
+        }),
+      );
+    }),
+);
 
-    if (isScenario) {
-      const scenario = await loadScenario(target);
-      const plan = scenario.explore;
-      if (!plan) throw new Error(`${target} does not export an \`explore\` plan. Add one, or pass a URL to inventory directly.`);
-      pages = plan.pages;
-      baseUrl = baseUrl ?? plan.baseUrl;
-      setup = plan.setup;
-      overrides.name = undefined;
-      for (const p of o.path ?? []) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined });
-    } else {
-      if (!baseUrl) throw new Error("Pass --base <url> when inventorying a URL directly, or use a scenario file.");
-      pages = [{ path: target, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined }];
-      for (const p of o.path ?? []) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined });
-    }
+const explore = command(
+  "explore",
+  "Visit pages once and inventory every clickable element into an index with @eNN handles",
+  {
+    target: Argument.String("target").pipe(Argument.withDescription("a scenario file, or a URL/path to inventory")),
+    // A flag takes one value, so in `--path /a /b` the /b arrives here, as one of the paths.
+    paths: Argument.String("paths").pipe(Argument.withDescription("more paths to visit, as with --path"), Argument.variadic()),
+    ...shared,
+    out: value("out", "dir", "output directory", "o"),
+    base: value("base", "url", "base URL prepended to relative paths"),
+    path: Flag.String("path").pipe(Flag.withMetavar("path"), Flag.withDescription("extra paths to visit: --path /a /b, or --path /a --path /b"), Flag.atLeast(0)),
+    waitFor: value("wait-for", "selector", "wait for this selector on each page before inventorying"),
+    settle: numeric("settle", "ms", "extra settle time per page", Milliseconds).pipe(Flag.optional),
+    noHtml: off("no-html", "skip the HTML inventory page"),
+    noSession: off("no-session", "ignore a running screenplay session and launch a fresh browser"),
+    list: on("list", "print the inventory to stdout as text instead of writing files"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const target = o.target;
+      const extra = [...o.path, ...o.paths];
+      const isScenario = /\.(ts|mts|cts|tsx|js|mjs|cjs)$/.test(target);
+      const overrides = yield* parseOverrides(o);
+      let pages: { path: string; waitFor?: string; settle?: number }[];
+      let baseUrl = o.base;
+      let setup: ((page: Page) => Promise<void>) | undefined;
 
-    const outDir = o.out ?? join("recordings", `explore-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`);
-    const res = await exploreScenario({ pages, outDir, baseUrl, setup, config: overrides, log, html: o.html, noSession: o.session === false });
+      if (isScenario) {
+        const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+        const scenario = yield* importScenario(target);
+        const plan = scenario.explore;
+        if (!plan) return yield* new ScenarioLoadError({ file: target, message: `${target} does not export an \`explore\` plan. Add one, or pass a URL to inventory directly.` });
+        pages = plan.pages;
+        baseUrl = baseUrl ?? plan.baseUrl;
+        setup = plan.setup;
+        overrides.name = undefined;
+        for (const p of extra) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle });
+      } else {
+        if (!baseUrl) return yield* new UsageError({ message: "Pass --base <url> when inventorying a URL directly, or use a scenario file." });
+        pages = [{ path: target, waitFor: o.waitFor, settle: o.settle }];
+        for (const p of extra) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle });
+      }
 
-    if (o.list) {
-      for (const page of res.bundle.pages) {
-        console.log(`\n${page.url}`);
-        for (const el of page.elements) {
-          console.log(`  ${el.handle.padEnd(6)} ${el.role.padEnd(9)} ${JSON.stringify(el.name).slice(0, 70)}${el.disabled ? " (disabled)" : ""}`);
+      const outDir = o.out ?? join("recordings", `explore-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`);
+      const { explore: inventory } = yield* Effect.promise(() => import("./runner/explore.js"));
+      const res = yield* inventory({ pages, outDir, baseUrl, setup, config: overrides, log, html: !o.noHtml, noSession: o.noSession });
+
+      if (o.list) {
+        for (const page of res.bundle.pages) {
+          console.log(`\n${page.url}`);
+          for (const el of page.elements) {
+            console.log(`  ${el.handle.padEnd(6)} ${el.role.padEnd(9)} ${JSON.stringify(el.name).slice(0, 70)}${el.disabled ? " (disabled)" : ""}`);
+          }
         }
       }
-    }
-    console.log(
-      JSON.stringify(
-        {
-          outDir: res.outDir,
-          index: res.indexPath,
-          pages: res.bundle.pages.map((p) => ({ url: p.url, elements: p.elements.length, ambiguous: p.ambiguous.length })),
-          total: res.bundle.pages.reduce((n, p) => n + p.elements.length, 0),
-          pagesSheet: res.sheets[0],
-          html: res.html,
-        },
-        null,
-        2,
-      ),
-    );
-  });
+      console.log(
+        JSON.stringify(
+          {
+            outDir: res.outDir,
+            index: res.indexPath,
+            pages: res.bundle.pages.map((p) => ({ url: p.url, elements: p.elements.length, ambiguous: p.ambiguous.length })),
+            total: res.bundle.pages.reduce((n, p) => n + p.elements.length, 0),
+            pagesSheet: res.sheets[0],
+            html: res.html,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
 
-sharedOpts(
-  program
-    .command("render")
-    .description("Render (or re-render) a captured recording with the given look. The recording keeps that look for later renders")
-    .argument("<recordingDir>", "directory containing manifest.json")
-    .option("-o, --out <file>", "output video file")
-    .option("--no-contact-sheet", "skip the keyframe sheet")
-    .option("--reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
-).action(async (dir: string, o) => {
-  const res = await renderRecording({ recordingDir: dir, outFile: o.out, config: parseOverrides(o), resetLook: o.resetLook, contactSheet: o.contactSheet, log, onProgress: progress });
-  console.log(JSON.stringify({ video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
-});
+const render = command(
+  "render",
+  "Render (or re-render) a captured recording with the given look. The recording keeps that look for later renders",
+  {
+    recordingDir: Argument.String("recordingDir").pipe(Argument.withDescription("directory containing manifest.json")),
+    ...shared,
+    out: value("out", "file", "output video file", "o"),
+    noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
+    resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
+      const config = yield* parseOverrides(o);
+      const res = yield* renderTake({ recordingDir: o.recordingDir, outFile: o.out, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+      console.log(JSON.stringify({ video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
+    }),
+);
 
-sharedOpts(
-  program
-    .command("dry-run")
-    .description("Run a scenario at recording pace without capturing or rendering, screenshotting every step into one contact sheet")
-    .argument("<scenario>", "scenario .ts/.js file")
-    .option("-o, --out <dir>", "output directory")
-    .option("--scale <n>", "screenshot scale factor, e.g. 0.5")
-    .option("--columns <n>", "contact sheet columns")
-    .option("--fast", "skip pacing: instant typing, no waits. Quicker, but not the run the recording will be")
-    .option("--no-contact-sheet", "keep individual screenshots only")
-    .option("--no-session", "launch a fresh browser instead of a tab of the running session"),
-).action(async (file: string, o) => {
-  const scenario = await loadScenario(file);
-  const overrides = parseOverrides(o);
-  overrides.dryRun = { ...(overrides.dryRun ?? {}) };
-  if (o.scale) overrides.dryRun.scale = Number(o.scale);
-  if (o.columns) overrides.dryRun.columns = Number(o.columns);
-  if (o.contactSheet === false) overrides.dryRun.contactSheet = false;
-  const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-  const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast, session: o.session });
-  console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
-  if (res.error) process.exitCode = 1;
-});
+const dryRun = command(
+  "dry-run",
+  "Run a scenario at recording pace without capturing or rendering, screenshotting every step into one contact sheet",
+  {
+    scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
+    ...shared,
+    out: value("out", "dir", "output directory", "o"),
+    scale: numeric("scale", "n", "screenshot scale factor, e.g. 0.5", Positive).pipe(Flag.optional),
+    columns: numeric("columns", "n", "contact sheet columns", Count).pipe(Flag.optional),
+    fast: on("fast", "skip pacing: instant typing, no waits. Quicker, but not the run the recording will be"),
+    noContactSheet: off("no-contact-sheet", "keep individual screenshots only"),
+    noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ importScenario }, runner] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js")]));
+      const file = o.scenario;
+      const scenario = yield* importScenario(file);
+      const overrides = yield* parseOverrides(o);
+      overrides.dryRun = { ...(overrides.dryRun ?? {}) };
+      if (o.scale) overrides.dryRun.scale = o.scale;
+      if (o.columns) overrides.dryRun.columns = o.columns;
+      if (o.noContactSheet) overrides.dryRun.contactSheet = false;
+      const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      const res = yield* runner.dryRun(scenario, { outDir, config: overrides, log, fast: o.fast || undefined, session: !o.noSession });
+      console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
+      if (res.error) process.exitCode = 1;
+    }),
+);
 
 /**
  * Wait until the login is over: Enter on stdin, a page URL matching `url`, the last window
  * closing, or `timeoutSec` passing. A closed window is caught when its last page closes, while
- * the context is still alive.
+ * the context is still alive. Once it is over, stdin and the timer are let go, so nothing keeps
+ * the process waiting.
  */
-function loginEnded(context: BrowserContext, url?: RegExp, timeoutSec?: number) {
-  return new Promise<{ how: "enter" | "url" | "closed" | "timeout"; page?: Page }>((r) => {
-    process.stdin.once("data", () => r({ how: "enter" }));
-    if (timeoutSec) setTimeout(() => r({ how: "timeout" }), timeoutSec * 1000);
+const loginEnded = (context: BrowserContext, url?: RegExp, timeoutSec?: number) =>
+  Effect.callback<{ how: "enter" | "url" | "closed" | "timeout"; page?: Page }>((resume) => {
+    const enter = () => end({ how: "enter" });
+    const timer = timeoutSec ? setTimeout(() => end({ how: "timeout" }), timeoutSec * 1000) : undefined;
     const watch = (page: Page) => {
       page.on("close", () => {
-        if (!context.pages().length) r({ how: "closed" });
+        if (!context.pages().length) end({ how: "closed" });
       });
       if (!url) return;
       page.on("framenavigated", (f) => {
-        if (f === page.mainFrame() && url.test(f.url())) r({ how: "url", page });
+        if (f === page.mainFrame() && url.test(f.url())) end({ how: "url", page });
       });
-      if (url.test(page.url())) r({ how: "url", page });
+      if (url.test(page.url())) end({ how: "url", page });
     };
+    const release = () => {
+      process.stdin.off("data", enter);
+      process.stdin.pause();
+      clearTimeout(timer);
+      context.off("page", watch);
+    };
+    let over = false;
+    function end(how: { how: "enter" | "url" | "closed" | "timeout"; page?: Page }) {
+      if (over) return;
+      over = true;
+      release();
+      resume(Effect.succeed(how));
+    }
+    process.stdin.once("data", enter);
     context.pages().forEach(watch);
     context.on("page", watch);
-  });
-}
-
-program
-  .command("login")
-  .description("Open a visible browser so you can log in, then save cookies/localStorage/IndexedDB to a state file")
-  .requiredOption("--url <url>", "page to open")
-  .option("-o, --out <file>", "state file", "state.json")
-  .option("--wait-for-url <regex>", "save as soon as a page URL matches this regular expression, e.g. /dashboard. Needs no terminal")
-  .option("--timeout <seconds>", "give up with an error if the login has not finished by then (default: no limit)")
-  .option("--chromium <path>", "Chromium/Chrome executable to use")
-  .option("--profile <dir>", "persistent Chromium user data dir to reuse")
-  .action(async (o) => {
-    const url = o.waitForUrl ? new RegExp(o.waitForUrl) : undefined;
-    const timeout = o.timeout === undefined ? undefined : Number(o.timeout);
-    if (timeout !== undefined && !(timeout > 0)) throw new Error(`--timeout takes a number of seconds, not "${o.timeout}".`);
-    const out = resolve(o.out);
-    const cfg = resolveConfig({ browser: { headless: false, executablePath: o.chromium, userDataDir: o.profile } });
-    const launched = await launchBrowser(cfg.browser, { width: 1280, height: 800, deviceScaleFactor: 1 }, log);
-    const fail = async (msg: string, code = 1) => {
-      log(msg);
-      await launched.close().catch(() => {});
-      process.exit(code);
-    };
-    // A normal context outlives its windows. A --profile browser does not: once its last window
-    // closes, Chromium unloads the profile (and quits on Linux and Windows), so its state can't be read.
-    const closeSaves = !o.profile;
-    const page = launched.context.pages()[0] ?? (await launched.context.newPage());
-    await page.goto(o.url);
-    if (url) log(`Log in in the browser window. The state is saved once a page URL matches "${o.waitForUrl}"...`);
-    else if (process.stdin.isTTY) log(`Log in in the browser window, then press Enter here${closeSaves ? " or close the window" : ""} to save the state...`);
-    else if (closeSaves) log("Log in in the browser window, then close the window to save the state. (stdin is not a terminal, so Enter can't save it. To save without closing the window, run with --wait-for-url <regex>, a URL the app shows once you are logged in.)");
-    else log("stdin is not a terminal, so Enter can't save the state, and with --profile closing the window can't either. Run with --wait-for-url <regex>, a URL the app shows once you are logged in.");
-    const ended = await loginEnded(launched.context, url, timeout);
-    if (ended.how === "timeout") {
-      await fail(`screenplay login gave up after ${timeout}s: ${url ? `no page reached a URL matching "${o.waitForUrl}"` : "the login was not finished"}. Nothing was saved.`, 124);
-    }
-    if (ended.how === "closed" && url) await fail(`The browser window was closed before any page reached a URL matching "${o.waitForUrl}". Nothing was saved.`);
-    // The page the login landed on may still be storing its tokens.
-    await ended.page?.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
-    if (!closeSaves && !launched.context.pages().length) {
-      await fail("The browser window was closed before the state was saved, and a --profile browser can't be read after that. Nothing was saved. Keep the window open, and press Enter or pass --wait-for-url.");
-    }
-    // storageState has no timeout of its own, and a browser that is going away may never answer it.
-    const state = await Promise.race([
-      launched.context.storageState({ indexedDB: true }),
-      new Promise<undefined>((r) => setTimeout(r, 30000)),
-    ]).catch(() => undefined);
-    if (!state) await fail("The browser closed or stopped responding before its state could be read. Nothing was saved.");
-    mkdirSync(dirname(out), { recursive: true });
-    writeFileSync(out, JSON.stringify(state, null, 2));
-    await launched.close();
-    console.log(JSON.stringify({ state: out }));
-    process.exit(0);
+    return Effect.sync(release);
   });
 
-program
-  .command("doctor")
-  .description("Check Chromium and ffmpeg availability")
-  .option("--chromium <path>")
-  .action((o) => {
-    const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
-    let chromium: any;
-    try {
-      chromium = chromiumInfo(cfg.browser);
-    } catch (e) {
-      chromium = { error: (e as Error).message };
-    }
-    console.log(JSON.stringify({ chromium, ffmpeg: ffmpegVersion() ?? "missing", node: process.version, platform: process.platform }, null, 2));
-  });
+const login = command(
+  "login",
+  "Open a visible browser so you can log in, then save cookies/localStorage/IndexedDB to a state file",
+  {
+    url: Flag.String("url").pipe(Flag.withMetavar("url"), Flag.withDescription("page to open")),
+    out: valueOr("out", "file", "state file", "state.json", "o"),
+    waitForUrl: value("wait-for-url", "regex", "save as soon as a page URL matches this regular expression, e.g. /dashboard. Needs no terminal"),
+    timeout: numeric("timeout", "seconds", "give up with an error if the login has not finished by then (default: no limit)", Seconds).pipe(Flag.optional),
+    chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
+    profile: value("profile", "dir", "persistent Chromium user data dir to reuse"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { acquireBrowser, tryBrowser } = yield* Effect.promise(() => import("./browser.js"));
+      const url = o.waitForUrl ? new RegExp(o.waitForUrl) : undefined;
+      const out = resolve(o.out);
+      const cfg = resolveConfig({ browser: { headless: false, executablePath: o.chromium, userDataDir: o.profile } });
+      // The exit code when nothing was saved, after saying why. The browser closes after the message, as the scope ends.
+      const failed = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { context } = yield* acquireBrowser(cfg.browser, { width: 1280, height: 800, deviceScaleFactor: 1 }, log);
+          const fail = (msg: string, code = 1) => Effect.sync(() => (log(msg), code));
+          // A normal context outlives its windows. A --profile browser does not: once its last window
+          // closes, Chromium unloads the profile (and quits on Linux and Windows), so its state can't be read.
+          const closeSaves = !o.profile;
+          const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+          yield* tryBrowser(() => page.goto(o.url));
+          if (url) log(`Log in in the browser window. The state is saved once a page URL matches "${o.waitForUrl}"...`);
+          else if (process.stdin.isTTY) log(`Log in in the browser window, then press Enter here${closeSaves ? " or close the window" : ""} to save the state...`);
+          else if (closeSaves) log("Log in in the browser window, then close the window to save the state. (stdin is not a terminal, so Enter can't save it. To save without closing the window, run with --wait-for-url <regex>, a URL the app shows once you are logged in.)");
+          else log("stdin is not a terminal, so Enter can't save the state, and with --profile closing the window can't either. Run with --wait-for-url <regex>, a URL the app shows once you are logged in.");
+          const ended = yield* loginEnded(context, url, o.timeout);
+          if (ended.how === "timeout") {
+            return yield* fail(`screenplay login gave up after ${o.timeout}s: ${url ? `no page reached a URL matching "${o.waitForUrl}"` : "the login was not finished"}. Nothing was saved.`, 124);
+          }
+          if (ended.how === "closed" && url) return yield* fail(`The browser window was closed before any page reached a URL matching "${o.waitForUrl}". Nothing was saved.`);
+          // The page the login landed on may still be storing its tokens. One that never goes idle has had 10s.
+          const landed = ended.page;
+          if (landed) yield* tryBrowser(() => landed.waitForLoadState("networkidle", { timeout: 10000 })).pipe(Effect.catchIf(timedOut, () => Effect.void));
+          if (!closeSaves && !context.pages().length) {
+            return yield* fail("The browser window was closed before the state was saved, and a --profile browser can't be read after that. Nothing was saved. Keep the window open, and press Enter or pass --wait-for-url.");
+          }
+          const state = yield* tryBrowser(() => context.storageState({ indexedDB: true })).pipe(
+            // storageState has no timeout of its own, and a browser that is going away may never
+            // answer it. Either way nothing can be saved, which the next line reports.
+            Effect.timeoutOrElse({ duration: 30000, orElse: () => Effect.succeed(undefined) }),
+            Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+          );
+          if (!state) return yield* fail("The browser closed or stopped responding before its state could be read. Nothing was saved.");
+          mkdirSync(dirname(out), { recursive: true });
+          writeFileSync(out, JSON.stringify(state, null, 2));
+          return 0;
+        }),
+      );
+      if (failed) process.exitCode = failed;
+      else console.log(JSON.stringify({ state: out }));
+    }),
+);
 
-program
-  .command("setup")
-  .description("Get this machine ready to record: download Chromium, check ffmpeg, and prove a headless browser starts. Safe to run again")
-  .option("--with-deps", "also install the system libraries Chromium needs on Linux (uses sudo when not root)")
-  .option("--chromium <path>", "use this Chromium/Chrome instead of downloading one")
-  .action(async (o) => {
-    const steps: { step: string; ok: boolean; detail: string }[] = [];
-    const say = (step: string, ok: boolean, detail: string) => {
-      steps.push({ step, ok, detail });
-      console.log(`${ok ? "✓" : "✗"} ${step}: ${detail}`);
-    };
-    const major = Number(process.versions.node.split(".")[0]);
-    say("node", major >= 20, major >= 20 ? process.version : `${process.version} is too old; install Node 20 or newer`);
+/** Videos render on Skia alone: without it nothing renders, so both checks say so plainly. */
+const SKIA_MISSING = "videos cannot be rendered on this machine. Reinstall screenplay so @napi-rs/canvas fetches its binary for this platform";
 
-    const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
-    if (o.withDeps && process.platform === "linux") {
-      const { spawnSync } = await import("node:child_process");
-      const { playwrightCli } = await import("./browser.js");
-      const cli = playwrightCli();
-      const root = process.getuid?.() === 0;
-      const res = spawnSync(root ? process.execPath : "sudo", root ? [cli, "install-deps", "chromium"] : [process.execPath, cli, "install-deps", "chromium"], { stdio: "inherit" });
-      say("system libraries", res.status === 0, res.status === 0 ? "installed" : "install-deps failed; run it with sudo yourself");
-    }
-    try {
-      const { ensureChromium } = await import("./browser.js");
-      ensureChromium(cfg.browser, log);
-      const info = chromiumInfo(cfg.browser);
-      say("chromium", true, `${info.version ?? "installed"} at ${info.path}`);
-    } catch (e) {
-      say("chromium", false, (e as Error).message);
-    }
-    const ff = ffmpegVersion();
-    say("ffmpeg", !!ff, ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary");
-    // Not fatal: without it, rendering falls back to Chromium, only slower.
-    const { nativeRendererError } = await import("./compositor/render.js");
-    const nativeErr = await nativeRendererError();
-    say("native renderer", true, nativeErr ? `unavailable (${nativeErr.split("\n")[0]}); videos render in Chromium instead, more slowly` : "Skia canvas loads; videos render without a browser");
+const doctor = command(
+  "doctor",
+  "Check Chromium, ffmpeg and the renderer",
+  { chromium: value("chromium", "path", "Chromium/Chrome executable to use") },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ chromiumInfo }, { nativeRendererError }] = yield* Effect.promise(() => Promise.all([import("./browser.js"), import("./compositor/render.js")]));
+      const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
+      const chromium = yield* Effect.try({ try: () => chromiumInfo(cfg.browser), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) }).pipe(
+        // Reported in the JSON, which is what doctor is for.
+        Effect.catchTag("BrowserError", (e) => Effect.succeed({ error: e.message })),
+      );
+      const nativeErr = yield* Effect.promise(nativeRendererError);
+      const renderer = nativeErr ? { error: `Skia canvas did not load (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` } : "skia";
+      const ffmpeg = yield* ffmpegLine;
+      const oldNode = yield* nodeTooOld;
+      console.log(JSON.stringify({ chromium, ffmpeg: ffmpeg ?? "missing", renderer, node: oldNode ? { error: oldNode } : process.version, platform: process.platform }, null, 2));
+    }),
+);
 
-    // The real test: can a headless browser start and render a page here?
-    try {
-      const { chromium } = await import("playwright");
-      const { resolveExecutablePath } = await import("./browser.js");
-      const browser = await chromium.launch({ headless: true, executablePath: resolveExecutablePath(cfg.browser) });
-      const page = await browser.newPage();
-      await page.setContent("<h1>screenplay</h1>");
-      await browser.close();
-      say("headless launch", true, "Chromium starts and renders a page");
-    } catch (e) {
-      const msg = (e as Error).message.split("\n").slice(0, 3).join(" ");
-      const missingLibs = /shared librar|error while loading|install-deps|dependencies/i.test(msg);
-      say("headless launch", false, missingLibs && process.platform === "linux" ? `system libraries are missing. Run \`npx screenplay setup --with-deps\` (needs sudo). ${msg}` : msg);
-    }
-    const ok = steps.every((s) => s.ok);
-    console.log(ok ? "\nReady. Next: npx screenplay do goto <url>" : "\nNot ready: fix the ✗ lines above and run setup again.");
-    if (!ok) process.exitCode = 1;
-  });
+/** The first line of `ffmpeg -version`, or undefined: `doctor` and `setup` report a missing ffmpeg and one that does not run alike, as missing. */
+const ffmpegLine = Effect.flatMap(
+  Effect.promise(() => import("./ffmpeg.js")),
+  ({ ffmpegVersionLine }) => ffmpegVersionLine.pipe(Effect.catchTag("FfmpegError", () => Effect.succeed(undefined))),
+);
 
-program
-  .command("init")
-  .description("Write an example scenario file")
-  .argument("[file]", "file to create", "scenario.ts")
-  .action((file: string) => {
-    writeFileSync(
-      resolve(file),
-      `import { defineScenario } from "${packageImport(file)}";
+/** What `doctor` and `setup` say when this Node is older than package.json's `engines` allows, or undefined. */
+const nodeTooOld = Effect.map(Effect.promise(() => Promise.all([import("effect/SemVer"), import("effect/SemVerRange")])), ([SemVer, SemVerRange]) =>
+  SemVerRange.matches(SemVerRange.parseUnsafe(pkg.engines.node), SemVer.parseUnsafe(process.versions.node))
+    ? undefined
+    : `${process.version} is too old; screenplay needs Node ${pkg.engines.node}`,
+);
+
+const setup = command(
+  "setup",
+  "Get this machine ready to record: download Chromium, check ffmpeg, and prove a headless browser starts. Safe to run again",
+  {
+    withDeps: on("with-deps", "also install the system libraries Chromium needs on Linux (uses sudo when not root)"),
+    chromium: value("chromium", "path", "use this Chromium/Chrome instead of downloading one"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const steps: { step: string; ok: boolean; detail: string }[] = [];
+      const say = (step: string, ok: boolean, detail: string) => {
+        steps.push({ step, ok, detail });
+        console.log(`${ok ? "✓" : "✗"} ${step}: ${detail}`);
+      };
+      const oldNode = yield* nodeTooOld;
+      say("node", !oldNode, oldNode ?? process.version);
+
+      const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
+      const browser = yield* Effect.promise(() => import("./browser.js"));
+      if (o.withDeps && process.platform === "linux") {
+        const { spawnSync } = yield* Effect.promise(() => import("node:child_process"));
+        const cli = browser.playwrightCli();
+        const root = process.getuid?.() === 0;
+        const res = spawnSync(root ? process.execPath : "sudo", root ? [cli, "install-deps", "chromium"] : [process.execPath, cli, "install-deps", "chromium"], { stdio: "inherit" });
+        say("system libraries", res.status === 0, res.status === 0 ? "installed" : "install-deps failed; run it with sudo yourself");
+      }
+      const chromium = yield* browser.installChromium(cfg.browser, log).pipe(
+        Effect.andThen(Effect.try({ try: () => browser.chromiumInfo(cfg.browser), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) })),
+        Effect.result,
+      );
+      if (Result.isSuccess(chromium)) say("chromium", true, `${chromium.success.version ?? "installed"} at ${chromium.success.path}`);
+      else say("chromium", false, chromium.failure.message);
+      const ff = yield* ffmpegLine;
+      say("ffmpeg", !!ff, ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary");
+      const { nativeRendererError } = yield* Effect.promise(() => import("./compositor/render.js"));
+      const nativeErr = yield* Effect.promise(nativeRendererError);
+      say("native renderer", !nativeErr, nativeErr ? `unavailable (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` : "Skia canvas loads; videos render without a browser");
+
+      // The real test: can a headless browser start and render a page here?
+      const launched = yield* Effect.tryPromise({
+        try: async () => {
+          const { chromium } = await import("playwright");
+          const launchedBrowser = await chromium.launch({ headless: true, executablePath: browser.resolveExecutablePath(cfg.browser) });
+          const page = await launchedBrowser.newPage();
+          await page.setContent("<h1>screenplay</h1>");
+          await launchedBrowser.close();
+        },
+        catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
+      }).pipe(Effect.result);
+      if (Result.isSuccess(launched)) say("headless launch", true, "Chromium starts and renders a page");
+      else {
+        const msg = launched.failure.message.split("\n").slice(0, 3).join(" ");
+        const missingLibs = /shared librar|error while loading|install-deps|dependencies/i.test(msg);
+        say("headless launch", false, missingLibs && process.platform === "linux" ? `system libraries are missing. Run \`npx screenplay setup --with-deps\` (needs sudo). ${msg}` : msg);
+      }
+      const ok = steps.every((s) => s.ok);
+      console.log(ok ? "\nReady. Next: npx screenplay do goto <url>" : "\nNot ready: fix the ✗ lines above and run setup again.");
+      if (!ok) process.exitCode = 1;
+    }),
+);
+
+const init = command(
+  "init",
+  "Write an example scenario file",
+  { file: Argument.String("file").pipe(Argument.withDescription('file to create (default: "scenario.ts")'), Argument.withDefault("scenario.ts")) },
+  (o) =>
+    Effect.sync(() => {
+      const file = o.file;
+      writeFileSync(
+        resolve(file),
+        `import { defineScenario } from "${packageImport(file)}";
 
 export default defineScenario(
   {
@@ -596,9 +822,10 @@ export default defineScenario(
   },
 );
 `,
-    );
-    console.log(`Wrote ${resolve(file)}`);
-  });
+      );
+      console.log(`Wrote ${resolve(file)}`);
+    }),
+);
 
 const GUIDE = `screenplay in one screen
 
@@ -615,6 +842,16 @@ THE LOOP (no scenario file, no selectors, no probe scripts)
   screenplay record demo.ts                      # -> output.mp4
 
   Logged-in app: add --scenario <file with explore.setup or browser.storageState> to the FIRST command. It logs in once.
+
+SEVERAL STEPS AT ONCE
+  When you already know the next targets, send them as one script instead of one \`do\` each:
+      screenplay run - <<'EOF'
+      await s.type("project name", "acme-prod");
+      await s.click("create project");
+      await s.waitFor("Deployed", { timeout: 120000 });
+      EOF
+  Each s call is the same journaled step as \`screenplay do\`. It prints one line per step, what the
+  script printed, and the view at the end. A failed step stops the script and names its line.
 
 SEEING THE PAGE
   \`screenplay look\` and every \`screenplay do\` that lands on a new page or opens a dialog print the VIEW:
@@ -658,7 +895,9 @@ WHEN SOMETHING FAILS
   Nothing hangs: commands give up with a non-zero exit code. Do not wrap them in long timeouts.
 
 MCP
-  \`screenplay mcp\` serves all of this as MCP tools (screenplay_do, screenplay_look, screenplay_export, screenplay_dry_run, screenplay_record, …).
+  \`screenplay mcp\` serves all of this as MCP tools, code first: a screenplay_run script (with s, journal and state)
+  does the looking, the steps and the export; screenplay_record, screenplay_dry_run, screenplay_start and
+  screenplay_stop do the rest. \`screenplay mcp --tools all\` adds the per-step screenplay_do, screenplay_look, … tools.
   Each reply carries the screenshot itself, so one call acts and shows the page.
   SCREENPLAY_SESSION_PORT=9322 gives a second agent on the same machine its own browser, profile and journal.
 
@@ -670,23 +909,80 @@ THE LOOK (after the export works)
   Waits play in real time unless wrapped: s.lapse(8, () => ...) or s.trim(() => ...).
 `;
 
-program
-  .command("mcp")
-  .description("Run screenplay as a local MCP server over stdio. It launches Chrome itself; every step returns the numbered view and its screenshot")
-  .action(async () => {
-    const { runMcpServer } = await import("./mcp.js");
-    await runMcpServer();
-  });
+const mcp = Command.make(
+  "mcp",
+  {
+    tools: Flag.Literals("tools", ["code", "all"]).pipe(
+      Flag.withDescription("code: screenplay_run and the four tools a script should not do (the default). all: the per-step tools too, for a host that runs its own code mode"),
+      Flag.withDefault("code" as const),
+    ),
+  },
+  ({ tools }) =>
+    Effect.gen(function* () {
+      const { mcpServer } = yield* Effect.promise(() => import("./mcp.js"));
+      yield* mcpServer(tools);
+    }),
+).pipe(Command.withDescription("Run screenplay as a local MCP server over stdio. It launches Chrome itself; an agent drives the page with one screenplay_run script per turn, and each reply ends with the numbered view and its screenshot"));
 
-program
-  .command("guide")
-  .description("The whole agent workflow on one screen. Read this instead of the source")
-  .action(() => console.log(GUIDE));
+const guide = Command.make("guide", {}, () => Console.log(GUIDE)).pipe(Command.withDescription("The whole agent workflow on one screen. Read this instead of the source"));
+
+const help = Command.make("help", { command: Argument.String("command").pipe(Argument.withDescription("the command, e.g. do or session export"), Argument.variadic()) }, ({ command }) =>
+  Effect.suspend(() => main([...command, "--help"])),
+).pipe(Command.withDescription("display help for command"));
 
 function progress(done: number, total: number) {
   process.stderr.write(`\r  frame ${done}/${total}`);
   if (done === total) process.stderr.write("\n");
 }
+
+const cli = Command.make("screenplay").pipe(
+  Command.withDescription(pkg.description),
+  Command.withSubcommands([record, sessionCmd, doCmd, run, look, mark, journal, find, explore, render, dryRun, login, doctor, setup, init, mcp, guide, help]),
+);
+
+/** `--version` prints the bare version, as scripts that read it expect. */
+const Version = GlobalFlag.Action({
+  flag: Flag.Boolean("version").pipe(Flag.withAlias("V"), Flag.withoutNegation, Flag.withDescription("output the version number"), Flag.withDefault(false)),
+  run: (_, { version }) => Console.log(version),
+});
+
+/** A parse error on one line. effect/cli puts "Did you mean this?" and each suggestion on lines of their own. */
+const oneLine = (error: CliError.NonShowHelpErrors) => {
+  const [what] = error.message.split("\n\n");
+  const suggestions = "suggestions" in error ? error.suggestions : [];
+  return suggestions.length ? `${what}. Did you mean ${suggestions.join(" or ")}?` : what;
+};
+
+/** Switches take an optional `=value` (see `on`), which help shows as `[=boolean]`. Bare, as they always were, they read better. */
+const bareSwitches = (doc: HelpDoc.HelpDoc): HelpDoc.HelpDoc => ({ ...doc, flags: doc.flags.map((f) => (f.type === "[=boolean]" ? { ...f, type: "boolean" } : f)) });
+
+/**
+ * Where the parser's own output goes. A usage mistake prints what was wrong and where to read the
+ * usage, on stderr, and nothing on stdout, which callers read as JSON. Help asked for goes to
+ * stdout. A command that needs a subcommand and got none (`screenplay`, `screenplay session`) is
+ * a usage mistake too: its help goes to stderr, and it exits 1, as it always has.
+ */
+const Usage: CliOutput.Presenter = {
+  present: (event) => {
+    switch (event._tag) {
+      case "InvalidInvocation":
+        return Console.error([...event.errors.map(oneLine), `Run \`${event.commandPath.join(" ")} --help\` for usage.`].join("\n"));
+      case "Help":
+        if (event.reason === "Requested") return CliOutput.defaultPresenter.present({ ...event, helpDoc: bareSwitches(event.helpDoc) });
+        return Effect.gen(function* () {
+          const { canColor } = yield* TerminalCapabilities.TerminalCapabilities;
+          process.exitCode = 1;
+          yield* Console.error(CliOutput.defaultFormatter({ colors: canColor }).formatHelpDoc(bareSwitches(event.helpDoc)));
+        });
+      case "Version":
+        return CliOutput.defaultPresenter.present(event);
+    }
+  },
+};
+
+/** The CLI as an Effect: parses argv and runs the command. */
+const main = (argv: ReadonlyArray<string>): Effect.Effect<void, unknown, Layer.Success<typeof MainLayer>> =>
+  Command.runWith(cli, { version: pkg.version })(argv).pipe(Effect.provideService(CliOutput.Presenter, Usage));
 
 // No discovery command may hang silently: a stuck page is a failure, reported as one.
 const BUDGETS: Record<string, number> = { find: 60, explore: 120, look: 60 };
@@ -698,7 +994,46 @@ if (budget > 0) {
   }, budget * 1000).unref();
 }
 
-program.parseAsync().catch((e) => {
-  console.error(e instanceof Error ? e.stack ?? e.message : e);
-  process.exit(1);
+/**
+ * The signal that stopped the CLI. `runMain` interrupts on SIGINT and SIGTERM alike, so this
+ * listener, added before its own, keeps the name: a take says which one stopped it, and SIGTERM
+ * exits 143 rather than 130.
+ *
+ * `runMain` only interrupts again on a second signal, and the first may be waiting on a browser
+ * or session that stopped answering. So a second one ends the process here, at once: the runs
+ * still open keep what they can without waiting, and say what was left unsaved. A browser the
+ * run launched goes with the process.
+ */
+let stoppedBy: NodeJS.Signals | undefined;
+const lastWords = new Set<LastWord>();
+const noteSignal = (signal: NodeJS.Signals) => {
+  if (!stoppedBy) return void (stoppedBy = signal);
+  console.error(secondSignal(signal, lastWords));
+  process.exit(signalExitCode(signal));
+};
+process.on("SIGINT", noteSignal);
+process.on("SIGTERM", noteSignal);
+
+/** What every command runs with, provided once. */
+const MainLayer = Layer.mergeAll(
+  NodeServices.layer,
+  CliConfig.layer({ builtIns: [GlobalFlag.Help, Version] }),
+  // `render`'s services: compositor/render.ts's RenderLayer, built from these modules because
+  // importing render.ts here would load Playwright on every start, `--version` included.
+  Ffmpeg.layer,
+  NodeWorkerPlatform.layerPlatform,
+  Layer.succeed(StoppedBy, () => stoppedBy),
+  Layer.succeed(LastWords, lastWords),
+  // Signals interrupt the command, whose scope closes the browser after the take is saved.
+  Layer.succeed(PlaywrightSignals, false),
+);
+
+// Failures print themselves above: the CLI's own messages, or the stack of a failed command.
+NodeRuntime.runMain(main(process.argv.slice(2)).pipe(Effect.provide(MainLayer)), {
+  disableErrorReporting: true,
+  teardown: (exit, onExit) => {
+    process.off("SIGINT", noteSignal);
+    process.off("SIGTERM", noteSignal);
+    Runtime.defaultTeardown(exit, (code) => onExit(code === 130 ? signalExitCode(stoppedBy) : code));
+  },
 });

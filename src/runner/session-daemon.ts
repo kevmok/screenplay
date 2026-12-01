@@ -4,20 +4,34 @@
  * journal talk to the control port, because only a process that stays alive can diff the
  * page against its previous state and collect page errors between commands. Not meant to
  * be run directly; `screenplay session start` (or the first `screenplay do`) spawns it.
+ *
+ * It is built from scoped layers, each started after the one it needs and stopped before it:
+ * the browser, then the page's health and the views, the control port, the session file, the
+ * command queue, the commands, and the login setup. SIGINT and SIGTERM interrupt it, so the
+ * commands stop, the browser closes (which is when Chromium writes cookies to disk) and the
+ * session file is cleared.
  */
-import { createServer } from "node:http";
-import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { chromium, type Page, type Request } from "playwright";
-import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
+import { NodeRuntime } from "@effect/platform-node";
+import { Context, Effect, Layer, Result, Schema } from "effect";
+import { absurd } from "effect/Function";
+import { chromium, type BrowserContext, type Page, type Request } from "playwright";
+import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT, type PlaywrightStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
-import type { ScenarioConfig, UserScenarioConfig } from "../types.js";
-import { writeSession, daemonBuild } from "./session-store.js";
+import { BrowserError, ConfigError, StepError } from "../errors.js";
+import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportReply, type ExportRequest, type ElementRef, type JournalReply, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
+import { CommandQueue, layerHttp, layerServe, serverPort } from "../protocol-server.js";
+import { decodeUserConfig } from "../schema/config.js";
+import type { ScenarioConfig } from "../types.js";
+import { clearSession, daemonBuild, loadSessionSetup, readSessionInfo, writeSession, type SessionInfo } from "./session-store.js";
 import { Session } from "./session.js";
+import { pageData, refind, refindElement } from "../page-data.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
-import { ViewWriter } from "./view.js";
+import { Views } from "./view.js";
 import { FrameCapture } from "./capture.js";
+import { browserCall, messageOf } from "./browser-call.js";
 import {
   addressFor,
   coveredBy,
@@ -25,6 +39,7 @@ import {
   replaceStepsBlock,
   stepsBlock,
   formatJournal,
+  journalLines,
   isCameraStep,
   keptEntries,
   markDetours,
@@ -38,6 +53,10 @@ import {
   type Step,
 } from "./live.js";
 
+// ---------------------------------------------------------------------------
+// Arguments
+// ---------------------------------------------------------------------------
+
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : undefined;
@@ -48,191 +67,318 @@ const userDataDir = arg("user-data-dir") ?? "/tmp/screenplay-session";
 const sessionPath = arg("session")!;
 const setupFile = arg("setup");
 const startUrl = arg("url");
-const cfg: ScenarioConfig = resolveConfig(JSON.parse(arg("config") ?? "{}") as UserScenarioConfig);
 const stateDir = dirname(sessionPath);
 const journalPath = join(stateDir, "journal.json");
+// Session cookies (no expiry) end with the browser, and many apps keep their login in one.
+// Closing the browser saves them in the profile, so the next session on it is still logged in.
+const sessionCookies = join(userDataDir, "screenplay-session-cookies.json");
+// A daemon that could not save them leaves the reason here, because it is exiting: the next
+// session on the profile is the first that can tell anyone.
+const cookiesNotSaved = join(userDataDir, "screenplay-session-cookies-not-saved.txt");
+const startedAt = new Date().toISOString();
 
-ensureChromium(cfg.browser);
-
-const context = await chromium.launchPersistentContext(userDataDir, {
-  headless: cfg.browser.headless,
-  executablePath: resolveExecutablePath(cfg.browser),
-  viewport: { width: cfg.viewport.width, height: cfg.viewport.height },
-  deviceScaleFactor: cfg.viewport.deviceScaleFactor,
-  locale: cfg.browser.locale,
-  timezoneId: cfg.browser.timezoneId,
-  colorScheme: cfg.browser.colorScheme,
-  ignoreHTTPSErrors: true,
-  // shutdown() closes the browser. Playwright's own signal handlers would close it at the same
-  // time, and a second close kills Chromium before it has written cookies to disk.
-  handleSIGINT: false,
-  handleSIGTERM: false,
-  args: [
-    `--remote-debugging-port=${port}`,
-    "--hide-scrollbars",
-    "--disable-smooth-scrolling",
-    ...captureArgs(cfg.viewport.deviceScaleFactor, cfg.browser.args),
-    ...(cfg.browser.args ?? []),
-  ],
-}).catch((e: Error) => {
-  // Nobody sees this process's output, so the command waiting for the session reads the reason
-  // from the session file. A profile another browser has open is the usual one.
-  const reason = e.message.split("\n")[0].replace(/^[\w.]+: /, "");
-  writeSession({ pid: process.pid, port, cdpUrl: `http://127.0.0.1:${port}`, userDataDir, startedAt: new Date().toISOString(), startError: reason }, sessionPath);
-  process.exit(1);
+/** The `--config` the CLI resolved, checked like any config from outside. */
+const readConfig = Effect.gen(function* () {
+  const json = yield* Effect.try({
+    try: () => JSON.parse(arg("config") ?? "{}") as unknown,
+    catch: (cause) => new ConfigError({ message: `--config is not valid: it is not JSON (${messageOf(cause)}).` }),
+  });
+  return resolveConfig(yield* decodeUserConfig(json, "--config"));
 });
 
-context.setDefaultTimeout(cfg.browser.timeout);
-await context.addInitScript(NAME_HELPER_SCRIPT);
-if (cfg.browser.sameTabLinks) await context.addInitScript(SAME_TAB_SCRIPT);
-// Session cookies (no expiry) end with the browser, and many apps keep their login in one.
-// shutdown() saves them in the profile, so the next session on it is still logged in.
-const sessionCookies = join(userDataDir, "screenplay-session-cookies.json");
-try {
-  if (existsSync(sessionCookies)) await context.addCookies(JSON.parse(readFileSync(sessionCookies, "utf8")));
-} catch {}
-const page = context.pages()[0] ?? (await context.newPage());
+// ---------------------------------------------------------------------------
+// The browser
+// ---------------------------------------------------------------------------
+
+/** Cookies as `context.cookies()` saves them and `addCookies` takes them back. */
+const SavedCookies = Schema.Array(
+  Schema.Struct({
+    name: Schema.String,
+    value: Schema.String,
+    url: Schema.optional(Schema.String),
+    domain: Schema.optional(Schema.String),
+    path: Schema.optional(Schema.String),
+    expires: Schema.optional(Schema.Number),
+    httpOnly: Schema.optional(Schema.Boolean),
+    secure: Schema.optional(Schema.Boolean),
+    sameSite: Schema.optional(Schema.Literals(["Strict", "Lax", "None"])),
+    partitionKey: Schema.optional(Schema.String),
+  }),
+);
+
+const LOST_LOGIN = "a login kept in a session cookie is gone, so log in again if the app asks";
+
+/**
+ * The session's browser, its one page, and the config it was launched with. `warnings` are the
+ * session cookies that did not carry over, for the session file and the next reply: the daemon's
+ * own output goes nowhere.
+ */
+class DaemonBrowser extends Context.Service<
+  DaemonBrowser,
+  { readonly cfg: ScenarioConfig; readonly context: BrowserContext; readonly page: Page; readonly warnings: ReadonlyArray<string> }
+>()(
+  "screenplay/runner/session-daemon/DaemonBrowser",
+) {
+  static readonly layer = Layer.effect(
+    DaemonBrowser,
+    Effect.gen(function* () {
+      const cfg = yield* readConfig;
+      // Added first, so it runs last: after the browser has closed, a session started next cannot
+      // find this one's file while its browser still holds the profile.
+      yield* Effect.addFinalizer(() =>
+        readSessionInfo(sessionPath).pipe(
+          Effect.map((info) => {
+            // A daemon whose browser never started leaves the reason for the command waiting on it.
+            if (info?.pid === process.pid && !info.startError) clearSession(sessionPath);
+          }),
+          // A file that does not decode was not written by this daemon, so it is not ours to remove.
+          Effect.catchReason("SessionError", "SessionFileInvalid", () => Effect.void),
+          Effect.orDie,
+        ),
+      );
+      yield* Effect.try({ try: () => ensureChromium(cfg.browser), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) });
+      const context = yield* Effect.acquireRelease(
+        browserCall(() =>
+          chromium.launchPersistentContext(userDataDir, {
+            headless: cfg.browser.headless,
+            executablePath: resolveExecutablePath(cfg.browser),
+            viewport: { width: cfg.viewport.width, height: cfg.viewport.height },
+            deviceScaleFactor: cfg.viewport.deviceScaleFactor,
+            locale: cfg.browser.locale,
+            timezoneId: cfg.browser.timezoneId,
+            colorScheme: cfg.browser.colorScheme,
+            ignoreHTTPSErrors: true,
+            // The release below closes the browser. Playwright's own signal handlers would close it
+            // at the same time, and a second close kills Chromium before it has written cookies to disk.
+            handleSIGINT: false,
+            handleSIGTERM: false,
+            args: [
+              `--remote-debugging-port=${port}`,
+              "--hide-scrollbars",
+              "--disable-smooth-scrolling",
+              ...captureArgs(cfg.viewport.deviceScaleFactor, cfg.browser.args),
+              ...(cfg.browser.args ?? []),
+            ],
+          }),
+        ).pipe(
+          Effect.tapError((e) =>
+            Effect.sync(() => {
+              // Nobody sees this process's output, so the command waiting for the session reads the
+              // reason from the session file. A profile another browser has open is the usual one.
+              const reason = e.message.split("\n")[0].replace(/^[\w.]+: /, "");
+              writeSession({ pid: process.pid, port, cdpUrl: `http://127.0.0.1:${port}`, userDataDir, startedAt, startError: reason }, sessionPath);
+            }),
+          ),
+        ),
+        // Chromium writes the profile's cookies to disk as the context closes. A browser that has
+        // not closed after 10s is killed when this process exits.
+        (context) =>
+          Effect.gen(function* () {
+            const cookies = yield* browserCall(() => context.cookies());
+            yield* Effect.try({
+              try: () => writeFileSync(sessionCookies, JSON.stringify(cookies.filter((c) => c.expires === -1)), { mode: 0o600 }),
+              catch: (cause) => new BrowserError({ message: `could not write ${sessionCookies}: ${messageOf(cause)}`, cause }),
+            });
+          }).pipe(
+            // A browser that died on its own has no cookies left to read; the profile keeps the ones
+            // Chromium wrote before it went. The browser still has to close, and the next session
+            // reports what was lost.
+            Effect.catchTag("BrowserError", (e) =>
+              Effect.logWarning(`could not save the session cookies: ${e.message}`).pipe(
+                Effect.andThen(
+                  Effect.try({
+                    try: () => writeFileSync(cookiesNotSaved, e.message.split("\n")[0]),
+                    catch: (cause) => `could not leave the reason in ${cookiesNotSaved}: ${messageOf(cause)}`,
+                  }),
+                ),
+                // Exiting, the daemon has nowhere else to say it.
+                Effect.catch((why) => Effect.logWarning(why)),
+              ),
+            ),
+            Effect.andThen(
+              browserCall(() => context.close()).pipe(
+                // Closing a browser that is already gone leaves nothing to do.
+                Effect.catchTag("BrowserError", () => Effect.void),
+              ),
+            ),
+            Effect.timeoutOrElse({ duration: 10_000, orElse: () => Effect.void }),
+          ),
+      );
+      context.setDefaultTimeout(cfg.browser.timeout);
+      yield* browserCall(() => context.addInitScript(NAME_HELPER_SCRIPT));
+      if (cfg.browser.sameTabLinks) yield* browserCall(() => context.addInitScript(SAME_TAB_SCRIPT));
+      const warnings: string[] = [];
+      if (existsSync(cookiesNotSaved)) {
+        const why = yield* Effect.try({
+          try: () => {
+            const why = readFileSync(cookiesNotSaved, "utf8").trim();
+            rmSync(cookiesNotSaved, { force: true });
+            return why;
+          },
+          catch: (cause) => `and ${cookiesNotSaved} does not read: ${messageOf(cause)}`,
+        }).pipe(
+          // The warning matters more than its reason; the session starts either way.
+          Effect.catch((unread) => Effect.succeed(unread)),
+        );
+        warnings.push(`the last session on this profile could not save its session cookies (${why}); ${LOST_LOGIN}.`);
+      }
+      if (existsSync(sessionCookies)) {
+        const notRestored = (message: string) =>
+          Effect.logWarning(`could not restore the session cookies: ${message}`).pipe(
+            Effect.andThen(Effect.sync(() => void warnings.push(`the saved session cookies did not load (${message.split("\n")[0]}); ${LOST_LOGIN}.`))),
+          );
+        yield* Effect.try({ try: () => JSON.parse(readFileSync(sessionCookies, "utf8")) as unknown, catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) }).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SavedCookies)),
+          Effect.flatMap((cookies) => browserCall(() => context.addCookies([...cookies]))),
+          // Saved cookies that do not load only lose the saved login: the session starts logged out,
+          // as a new profile would.
+          Effect.catchTags({
+            BrowserError: (e) => notRestored(e.message),
+            SchemaError: (e) => notRestored(e.message),
+          }),
+        );
+      }
+      const page = context.pages()[0] ?? (yield* browserCall(() => context.newPage()));
+      return DaemonBrowser.of({ cfg, context, page, warnings });
+    }),
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Page health: what went wrong on the page since the last command
 // ---------------------------------------------------------------------------
 
-let problems: string[] = [];
-let crashed = false;
-/** Requests in flight on the session page, with when they started. */
-const inflight = new Map<Request, number>();
-
-function watch(p: Page) {
-  if (p === page) {
-    // Streams and long polls never finish; a request older than this is treated as one.
-    const LONG_LIVED = /^(websocket|eventsource|media|manifest|other)$/;
-    p.on("request", (r) => { if (!LONG_LIVED.test(r.resourceType())) inflight.set(r, Date.now()); });
-    p.on("requestfinished", (r) => inflight.delete(r));
-    p.on("requestfailed", (r) => inflight.delete(r));
+class PageHealth extends Context.Service<
+  PageHealth,
+  {
+    /** Collect a tab's errors, failed requests and crashes into the next reply. */
+    readonly watch: (p: Page) => void;
+    /** The problems since the last reply, once each, as reply lines. */
+    readonly drain: () => string[];
+    readonly crashed: () => boolean;
+    /** Is a request still in flight on the session page, other than a stream or a long poll? */
+    readonly networkBusy: () => boolean;
   }
-  p.on("pageerror", (e) => problems.push(`pageerror: ${e.message.split("\n")[0]}`));
-  p.on("console", (m) => {
-    if (m.type() === "error") problems.push(`console.error: ${m.text().split("\n")[0].slice(0, 200)}`);
-  });
-  p.on("response", (r) => {
-    const type = r.request().resourceType();
-    if (r.status() >= 400 && (type === "document" || type === "xhr" || type === "fetch")) problems.push(`HTTP ${r.status()} ${r.request().method()} ${pathOf(r.url())}`);
-  });
-  p.on("requestfailed", (r) => {
-    if (r.resourceType() === "document") problems.push(`request failed: ${pathOf(r.url())} ${r.failure()?.errorText ?? ""}`);
-  });
-  p.on("crash", () => {
-    crashed = true;
-    problems.push("the page crashed (renderer died). Restart the session.");
-  });
-}
-watch(page);
+>()("screenplay/runner/session-daemon/PageHealth") {
+  static readonly layer = Layer.effect(
+    PageHealth,
+    Effect.gen(function* () {
+      const { page, warnings } = yield* DaemonBrowser;
+      // The first reply, whichever command it answers, says what the session lost on the way in.
+      let problems: string[] = [...warnings];
+      let crashed = false;
+      /** Requests in flight on the session page, with when they started. */
+      const inflight = new Map<Request, number>();
 
-function drainProblems(): string[] {
-  const counts = new Map<string, number>();
-  for (const p of problems) counts.set(p, (counts.get(p) ?? 0) + 1);
-  problems = [];
-  const lines = [...counts].slice(0, 6).map(([p, n]) => `! ${p}${n > 1 ? ` (x${n})` : ""}`);
-  if (counts.size > 6) lines.push(`! … ${counts.size - 6} more page problems`);
-  return lines;
-}
+      const watch = (p: Page) => {
+        if (p === page) {
+          // Streams and long polls never finish; a request older than this is treated as one.
+          const LONG_LIVED = /^(websocket|eventsource|media|manifest|other)$/;
+          p.on("request", (r) => { if (!LONG_LIVED.test(r.resourceType())) inflight.set(r, Date.now()); });
+          p.on("requestfinished", (r) => inflight.delete(r));
+          p.on("requestfailed", (r) => inflight.delete(r));
+        }
+        p.on("pageerror", (e) => problems.push(`pageerror: ${e.message.split("\n")[0]}`));
+        p.on("console", (m) => {
+          if (m.type() === "error") problems.push(`console.error: ${m.text().split("\n")[0].slice(0, 200)}`);
+        });
+        p.on("response", (r) => {
+          const type = r.request().resourceType();
+          if (r.status() >= 400 && (type === "document" || type === "xhr" || type === "fetch")) problems.push(`HTTP ${r.status()} ${r.request().method()} ${pathOf(r.url())}`);
+        });
+        p.on("requestfailed", (r) => {
+          if (r.resourceType() === "document") problems.push(`request failed: ${pathOf(r.url())} ${r.failure()?.errorText ?? ""}`);
+        });
+        p.on("crash", () => {
+          crashed = true;
+          problems.push("the page crashed (renderer died). Restart the session.");
+        });
+      };
+      watch(page);
 
-// ---------------------------------------------------------------------------
-// Journal
-// ---------------------------------------------------------------------------
+      const drain = () => {
+        const counts = new Map<string, number>();
+        for (const p of problems) counts.set(p, (counts.get(p) ?? 0) + 1);
+        problems = [];
+        const lines = [...counts].slice(0, 6).map(([p, n]) => `! ${p}${n > 1 ? ` (x${n})` : ""}`);
+        if (counts.size > 6) lines.push(`! … ${counts.size - 6} more page problems`);
+        return lines;
+      };
 
-let journal: JournalEntry[] = [];
-if (existsSync(journalPath)) renameSync(journalPath, join(stateDir, "journal.prev.json"));
-const saveJournal = () => {
-  markDetours(journal);
-  mkdirSync(stateDir, { recursive: true });
-  writeFileSync(journalPath, JSON.stringify(journal, null, 2));
-};
+      const networkBusy = () => {
+        const now = Date.now();
+        for (const [r, t] of inflight) {
+          if (now - t > 3000) inflight.delete(r);
+          else return true;
+        }
+        return false;
+      };
 
-const build = daemonBuild();
-const publish = (extra: Record<string, unknown> = {}) =>
-  writeSession(
-    {
-      pid: process.pid, port, controlPort, cdpUrl: `http://127.0.0.1:${port}`, userDataDir,
-      startedAt: new Date().toISOString(), scenario: setupFile, url: page.url(), build,
-      browser: {
-        executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
-        deviceScaleFactor: cfg.viewport.deviceScaleFactor,
-        locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
-        storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
-      },
-      ...extra,
-    },
-    sessionPath,
+      return PageHealth.of({ watch, drain, crashed: () => crashed, networkBusy });
+    }),
   );
+}
+
+// ---------------------------------------------------------------------------
+// The session file
+// ---------------------------------------------------------------------------
+
+/** Whether login setup has finished, and how it went. */
+interface Readiness {
+  ready: boolean;
+  setupError?: string;
+}
+
+class SessionFile extends Context.Service<SessionFile, { readonly publish: (readiness?: Readiness) => Effect.Effect<void> }>()(
+  "screenplay/runner/session-daemon/SessionFile",
+) {
+  static readonly layer = Layer.effect(
+    SessionFile,
+    Effect.gen(function* () {
+      const { cfg, page, warnings } = yield* DaemonBrowser;
+      const controlPort = yield* serverPort;
+      const build = daemonBuild();
+      // Kept from one publish to the next: a step rewrites the file for its URL, and a file
+      // without `ready` would read as a session still logging in, which `record` declines.
+      let readiness: Readiness = { ready: false };
+      const publish = (next?: Readiness) =>
+        Effect.sync(() => {
+          if (next) readiness = next;
+          writeSession(
+            {
+              pid: process.pid, port, controlPort, cdpUrl: `http://127.0.0.1:${port}`, userDataDir,
+              startedAt, scenario: setupFile, url: readiness.ready ? page.url() : undefined, build,
+              ...(warnings.length ? { warnings: [...warnings] } : {}),
+              browser: {
+                executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
+                deviceScaleFactor: cfg.viewport.deviceScaleFactor,
+                locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
+                storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
+              },
+              ...readiness,
+            },
+            sessionPath,
+          );
+        });
+      return SessionFile.of({ publish });
+    }),
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
-const started = Date.now();
-const views = new ViewWriter(port);
-/** The last view the agent was shown. Its numbers are what `screenplay do click 12` means. */
-let lastView: Observation | null = null;
-
-/** Write the view for an observation and make its numbers the current ones. */
-async function showView(obs: Observation, name: string): Promise<string | undefined> {
-  lastView = obs;
-  return views.write(context, page, obs, name).catch(() => undefined);
-}
-
-/** The view's path, and the page size it shows, so a scaled image is not mistaken for the viewport. */
-function viewLine(file: string): string {
-  const vp = page.viewportSize();
-  return `view: ${file}${vp ? ` (the ${vp.width}x${vp.height} page, scaled down)` : ""}`;
-}
-
-/**
- * The element a number from the last view refers to. When the page has changed since, the
- * same element is found again by what it is and where it was.
- */
-function byNumber(obs: Observation, n: number, notes: string[]): InventoryElement {
-  if (!lastView) throw new Error(`There is no view yet for number ${n} to refer to. Run \`screenplay look\` first.`);
-  const was = lastView.elements.find((e) => e.label === n);
-  if (!was) throw new Error(`The last view has no number ${n} (it runs 1-${lastView.elements.length}). Run \`screenplay look\` for the current numbers.`);
-  if (obs.fingerprint === lastView.fingerprint) return obs.elements.find((e) => e.label === n) ?? was;
-  const same = obs.elements
-    .filter((e) => e.role === was.role && e.name === was.name)
-    .sort((a, b) => Math.hypot(a.x - was.x, a.y - was.y) - Math.hypot(b.x - was.x, b.y - was.y));
-  if (!same.length) throw new Error(`${n} was ${fmtLabeled(was, { number: false })} in the last view, and it is not on the page now. Run \`screenplay look\` for the current numbers.`);
-  notes.push(`the page changed since the last view; found ${n} again by its name`);
-  return same[0];
-}
-const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true, rehearsal: true });
-
-/**
- * Wait for the page to stop changing after an action, without guessing a fixed sleep: no DOM
- * mutation for a short quiet window, no animation still running, and no request in flight
- * except long-lived ones. Returns false when the page was still busy at the deadline.
- */
-async function settle(maxMs = 5000): Promise<boolean> {
-  const deadline = Date.now() + maxMs;
-  await page.waitForLoadState("domcontentloaded", { timeout: maxMs }).catch(() => {});
-  const networkBusy = () => {
-    const now = Date.now();
-    for (const [r, t] of inflight) {
-      if (now - t > 3000) inflight.delete(r);
-      else return true;
-    }
-    return false;
-  };
-  while (Date.now() < deadline) {
-    const quiet = await page.evaluate(pageQuiet, { quiet: 150, max: Math.max(50, deadline - Date.now()) }).catch(() => false);
-    // A navigation tears the page down mid-wait; the next round waits on the new one.
-    if (!quiet) {
-      await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, deadline - Date.now()) }).catch(() => {});
-      continue;
-    }
-    if (!networkBusy()) return true;
-    await page.waitForTimeout(50);
-  }
-  return false;
-}
+/** Out of time, a command is answered and stopped, with where the page is by then. */
+const QueueLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const { page } = yield* DaemonBrowser;
+    const health = yield* PageHealth;
+    return CommandQueue.layer((what, budgetMs) =>
+      [`✗ ${what} ran out of time after ${Math.round(budgetMs / 1000)}s and was stopped. The page may not be responding (now at ${pathOf(page.url())}).`, ...health.drain()].join("\n"),
+    );
+  }),
+);
 
 /** Runs inside the page. Resolves true once nothing has changed for `quiet` ms, false after `max` ms. */
 const pageQuiet = ({ quiet, max }: { quiet: number; max: number }) =>
@@ -257,448 +403,555 @@ const pageQuiet = ({ quiet, max }: { quiet: number; max: number }) =>
     setTimeout(tick, 25);
   });
 
-interface Reply {
-  ok: boolean;
-  lines: string[];
-  /** The numbered screenshot for this reply, when there is one. */
-  view?: string;
-}
+const budgetOf = (req: { timeout?: number; budget?: number }) => (req.timeout ?? 0) + (req.budget ?? DEFAULT_BUDGET_MS);
 
-interface DoRequest {
-  verb: string;
-  args: string[];
-  role?: string;
-  nth?: number;
-  timeout?: number;
-  gone?: boolean;
-}
+const CommandsLive = SessionRpcs.toLayer(
+  Effect.gen(function* () {
+    const { cfg, context, page } = yield* DaemonBrowser;
+    const health = yield* PageHealth;
+    const views = yield* Views;
+    const sessionFile = yield* SessionFile;
+    const queue = yield* CommandQueue;
 
-async function resolveQuery(obs: Observation, query: string, verb: Step["verb"], req: DoRequest, notes: string[]): Promise<PlainTarget> {
-  // A bare number is a label from the last view.
-  if (/^\d+$/.test(query.trim())) {
-    const el = byNumber(obs, Number(query), notes);
-    const target = await addressFor(page, el);
-    notes.unshift(`matched ${fmtLabeled(el)}`);
-    if (el.disabled) notes.push("warning: this element is disabled");
-    if (verb === "click" && el.covered) notes.push(`note: ${el.covered} sits on top of it and receives the click`);
-    return target;
-  }
-  const explicit = parseExplicit(query);
-  if (explicit.target) return explicit.target;
-  const pick = pickElement(obs, explicit.phrase, verb, { role: req.role ?? explicit.role, nth: req.nth });
-  if (!pick) {
-    const near = nearest(obs, explicit.phrase);
-    throw new Error(
-      [
-        `Nothing on the page matches ${JSON.stringify(query)}${req.role ?? explicit.role ? ` with role ${req.role ?? explicit.role}` : ""}.`,
-        ...(near.length ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)] : []),
-        formatGist(obs.url, obs),
-        "  `screenplay look` lists everything on the page.",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
-  }
-  const target = await addressFor(page, pick.el);
-  notes.push(`matched ${pick.el.role} ${JSON.stringify(pick.el.name.slice(0, 56))} at ${pick.el.x + Math.round(pick.el.width / 2)},${pick.el.y + Math.round(pick.el.height / 2)}`);
-  if (typeof target === "object" && "near" in target && target.near)
-    notes.push(`several elements share this name; addressed by the text next to it (${JSON.stringify(target.near)}), which holds even if their order changes`);
-  if (pick.alternatives.length)
-    notes.push(`also matching (pick with --nth): ${pick.alternatives.slice(0, 4).map((e, i) => `${i + 2}: ${e.role} ${JSON.stringify(e.name.slice(0, 36))}`).join("  ")}`);
-  if (pick.el.disabled) notes.push("warning: this element is disabled");
-  if (verb === "click") {
-    const cover = await coveredBy(page, pick.el);
-    if (cover) notes.push(`note: ${cover} sits on top of it and receives the click, as it would for a person`);
-  }
-  return target;
-}
+    // -------------------------------------------------------------------------
+    // Journal
+    // -------------------------------------------------------------------------
 
-async function buildStep(req: DoRequest, obs: Observation, notes: string[]): Promise<Step> {
-  const [a, b] = req.args;
-  const need = (v: string | undefined, what: string) => {
-    if (v === undefined || v === "") throw new Error(`screenplay do ${req.verb} needs ${what}.`);
-    return v;
-  };
-  switch (req.verb) {
-    case "goto": {
-      const url = need(a, "a URL or path");
-      if (/^https?:/.test(url)) return { verb: "goto", url };
-      if (!/^https?:/.test(page.url())) throw new Error("Pass a full URL: the session is not on a page yet.");
-      return { verb: "goto", url: new URL(url, page.url()).href };
-    }
-    case "click":
-    case "hover":
-    case "zoom":
-      return { verb: req.verb, target: await resolveQuery(obs, need(a, "a target"), req.verb, req, notes) };
-    case "scroll-to":
-      return { verb: "scrollTo", target: await resolveQuery(obs, need(a, "a target"), "scrollTo", req, notes) };
-    case "type":
-      if (b === undefined) return { verb: "type", target: null, text: need(a, "text") };
-      return { verb: "type", target: await resolveQuery(obs, a, "type", req, notes), text: b };
-    case "press":
-      return { verb: "press", key: need(a, "a key, e.g. Enter or Control+K") };
-    case "scroll":
-      return { verb: "scroll", dy: Number(need(a, "a pixel delta, e.g. 600")) };
-    case "wait":
-      return { verb: "wait", ms: Number(need(a, "milliseconds")) };
-    case "zoom-out":
-      return { verb: "zoomOut" };
-    case "spotlight":
-      return { verb: "spotlight", target: await resolveQuery(obs, need(a, "a target"), "zoom", req, notes) };
-    case "spotlight-off":
-      return { verb: "spotlightOff" };
-    case "caption":
-      // No text clears the caption on screen.
-      return { verb: "caption", text: a === undefined || a === "" ? null : a };
-    case "sound":
-      return { verb: "sound", file: need(a, "a sound file") };
-    case "mark":
-      return { verb: "mark", name: need(a, "a name") };
-    case "wait-url":
-      return { verb: "waitUrl", pattern: need(a, "a URL pattern (regular expression)"), timeout: req.timeout };
-    case "wait-for": {
-      // The thing being waited for is usually not on the page yet, so it cannot be picked
-      // from the current elements. Treat a bare phrase as visible text.
-      const q = need(a, "text or a target");
-      const explicit = parseExplicit(q);
-      const target: PlainTarget = explicit.target ?? (explicit.role ? { role: explicit.role, name: explicit.phrase, exact: false } : { text: q, exact: false });
-      return { verb: "waitFor", target, gone: req.gone, timeout: req.timeout };
-    }
-    default:
-      throw new Error(`Unknown verb "${req.verb}". Verbs: goto click type press hover scroll scroll-to wait-for wait-url wait zoom zoom-out spotlight spotlight-off caption sound mark.`);
-  }
-}
+    let journal: JournalEntry[] = [];
+    if (existsSync(journalPath)) renameSync(journalPath, join(stateDir, "journal.prev.json"));
+    const saveJournal = () => {
+      markDetours(journal);
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+    };
 
-async function doCommand(req: DoRequest, signal: AbortSignal): Promise<Reply> {
-  if (crashed) return { ok: false, lines: ["The page crashed earlier. Run `screenplay session stop` and start again."] };
-  const notes: string[] = [];
-  const before = await observe(page);
-  const step = await buildStep(req, before, notes);
-  const code = stepToCode(step);
-  const entry: JournalEntry = {
-    id: (journal.at(-1)?.id ?? 0) + 1, step, code,
-    urlBefore: before.url, urlAfter: before.url, stateBefore: before.fingerprint, stateAfter: before.fingerprint, ok: false,
-  };
+    const started = Date.now();
+    /** The last view the agent was shown. Its numbers are what `screenplay do click 12` means. */
+    let lastView: Observation | null = null;
 
-  let failure: string | undefined;
-  const t0 = Date.now();
-  // A command that ran out of time has already been answered: it acts no further.
-  signal.throwIfAborted();
-  try {
-    await runStep(live, step);
-  } catch (e) {
-    failure = (e as Error).message;
-  }
-  for (const n of live.drainNotes()) notes.push(`warning: ${n}`);
-  const zoomed = step.verb === "zoom" && !failure ? [...live.events].reverse().find((e) => e.type === "zoom") : undefined;
-  if (zoomed?.type === "zoom") notes.push(`camera: x${zoomed.target.scale.toFixed(2)} centred on ${Math.round(zoomed.target.cx)},${Math.round(zoomed.target.cy)}`);
-  signal.throwIfAborted();
-  const camera = isCameraStep(step);
-  let settled = camera ? true : await settle();
-  let after = await observe(page);
-  // A click or key whose effect is late (a slow client-side navigation) looks like nothing
-  // happened. Give it a moment before saying so.
-  // Focus moving to the clicked button changes the fingerprint but nothing the viewer sees, so
-  // this asks whether anything visible changed.
-  const unchanged = () => after.fingerprint === before.fingerprint || !diffObservations(before, after).length;
-  if (!failure && (step.verb === "click" || step.verb === "press") && unchanged()) {
-    const until = Date.now() + 3000;
-    while (Date.now() < until && unchanged()) {
-      await page.waitForTimeout(150);
-      after = await observe(page);
-    }
-    if (!unchanged()) {
-      settled = await settle();
-      after = await observe(page);
-    }
-  }
-  // Nor does it write the journal or replace the view the next command's numbers refer to.
-  signal.throwIfAborted();
-  entry.ok = !failure;
-  entry.urlAfter = after.url;
-  entry.stateAfter = after.fingerprint;
-  journal.push(entry);
-  saveJournal();
-  publish();
+    const look = (p: Page) => browserCall(() => observe(p));
 
-  const lines: string[] = [];
-  lines.push(`${failure ? "✗" : "✓"} #${entry.id} ${code}`);
-  for (const n of notes) lines.push(`  ${n}`);
-  if (failure) lines.push(...failure.split("\n").map((l) => `  ${l}`));
-  let view: string | undefined;
-  if (!camera) {
-    const waited = step.verb === "waitFor" || step.verb === "waitUrl";
-    if (waited && !failure) lines.push(`met after ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    const newPage = before.url.split(/[?#]/)[0] !== after.url.split(/[?#]/)[0];
-    const dialogOpened = !!after.dialog && after.dialog.name !== before.dialog?.name;
-    if (newPage || dialogOpened) {
-      // A new page or a dialog is a new view: show all of it, numbered, instead of a diff.
-      if (newPage) lines.push(`url: ${pathOf(before.url)} -> ${pathOf(after.url)}`);
-      lines.push(...formatObservation(after));
-    } else {
-      const diff = diffObservations(before, after);
-      if (diff.length) lines.push(...diff);
-      else if (!failure && !waited) lines.push(step.verb === "click" || step.verb === "press" ? "no visible change: the page is in the same state as before (wrong element, or nothing to do?)" : "no visible change");
-    }
-    if (!settled) lines.push("the page was still changing after 5s; `screenplay look` again, or `screenplay do wait-for <text>`");
-    view = await showView(after, `step${entry.id}`);
-    if (view) lines.push(viewLine(view));
-  }
-  if (entry.detour && !failure && !camera && journal.length > 1) lines.push("(journal: back at an earlier state, so the steps since then are marked as a detour)");
-  lines.push(...drainProblems());
-  return { ok: !failure, lines, view };
-}
+    /** Write the view for an observation and make its numbers the current ones. */
+    const showView = (obs: Observation, name: string) => {
+      lastView = obs;
+      return views.write(context, page, obs, name).pipe(
+        // A view that could not be drawn (the page navigated mid-screenshot) only costs the
+        // screenshot; the reply's lines still say what changed.
+        Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+      );
+    };
 
-async function lookCommand(req: { role?: string; filter?: string; all?: boolean }, signal: AbortSignal): Promise<Reply> {
-  const obs = await observe(page);
-  signal.throwIfAborted();
-  const view = await showView(obs, "look");
-  return { ok: true, lines: [...formatObservation(obs, req), ...(view ? [viewLine(view)] : []), ...drainProblems()], view };
-}
+    /** The view's path, and the page size it shows, so a scaled image is not mistaken for the viewport. */
+    const viewLine = (file: string) => {
+      const vp = page.viewportSize();
+      return `view: ${file}${vp ? ` (the ${vp.width}x${vp.height} page, scaled down)` : ""}`;
+    };
 
-async function journalCommand(req: { action?: "drop" | "keep" | "setup" | "clear"; ids?: number[] }): Promise<Reply> {
-  if (req.action === "clear") journal = [];
-  else if (req.action) {
-    const ids = new Set(req.ids ?? []);
-    const missing = [...ids].filter((id) => !journal.some((e) => e.id === id));
-    if (missing.length) return { ok: false, lines: [`No journal step ${missing.map((m) => `#${m}`).join(", ")}.`] };
-    for (const e of journal) {
-      if (!ids.has(e.id)) continue;
-      e.keep = req.action === "keep";
-      e.drop = req.action === "drop";
-      e.setup = req.action === "setup";
-    }
-  }
-  saveJournal();
-  const lines = formatJournal(journal);
-  return { ok: true, lines: lines.length ? lines : ["The journal is empty. Steps taken with `screenplay do` land here."] };
-}
+    const misstep = (verb: string, message: string) => new StepError({ step: verb, message });
 
-/** Replay the kept steps in a fresh tab of the same logged-in browser. */
-async function verify(startAt: string, entries: JournalEntry[], signal: AbortSignal): Promise<string[]> {
-  const tab = await context.newPage();
-  // Closing the tab ends a replay that ran out of time, wherever it is.
-  signal.addEventListener("abort", () => void tab.close().catch(() => {}));
-  watch(tab);
-  const t0 = Date.now();
-  const s = new Session(tab, cfg, () => Date.now() - t0, { dry: true, fast: true });
-  try {
-    await tab.goto(startAt, { waitUntil: "domcontentloaded" });
-    await s.ready();
-    for (const e of entries) {
-      const urlWas = tab.url();
-      try {
-        await runStep(s, e.step);
-      } catch (err) {
-        const g = await observe(tab).catch(() => null);
-        return [
-          `✗ verify failed at #${e.id} ${e.code}`,
-          ...(err as Error).message.split("\n").map((l) => `  ${l}`),
-          ...(g ? [formatGist(g.url, g)] : []),
-          "  A kept step probably depends on a dropped one (`screenplay journal keep <id>`), or the rehearsal changed server state (a name now taken, an item already created).",
-        ];
+    /**
+     * The element a number from the last view refers to. When the page has changed since, the
+     * same element is found again by what it is and where it was.
+     */
+    const byNumber = Effect.fnUntraced(function* (obs: Observation, n: number, notes: string[]): Effect.fn.Return<InventoryElement, StepError> {
+      if (!lastView) return yield* misstep(String(n), `There is no view yet for number ${n} to refer to. Run \`screenplay look\` first.`);
+      const was = lastView.elements.find((e) => e.label === n);
+      if (!was) return yield* misstep(String(n), `The last view has no number ${n} (it runs 1-${lastView.elements.length}). Run \`screenplay look\` for the current numbers.`);
+      if (obs.fingerprint === lastView.fingerprint) return obs.elements.find((e) => e.label === n) ?? was;
+      const same = refind(obs, was);
+      if (!same.length) return yield* misstep(String(n), `${n} was ${fmtLabeled(was, { number: false })} in the last view, and it is not on the page now. Run \`screenplay look\` for the current numbers.`);
+      notes.push(`the page changed since the last view; found ${n} again by its name`);
+      return same[0];
+    });
+
+    const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true, rehearsal: true });
+
+    /** Load state, up to `ms`. A page still loading then is what settle goes on to check. */
+    const loaded = (ms: number) =>
+      browserCall(() => page.waitForLoadState("domcontentloaded", { timeout: ms })).pipe(Effect.catchTag("BrowserError", () => Effect.void));
+
+    /**
+     * Wait for the page to stop changing after an action, without guessing a fixed sleep: no DOM
+     * mutation for a short quiet window, no animation still running, and no request in flight
+     * except long-lived ones. Succeeds with false when the page was still busy at the deadline.
+     */
+    const settle = Effect.fnUntraced(function* (maxMs = 5000) {
+      const deadline = Date.now() + maxMs;
+      yield* loaded(maxMs);
+      while (Date.now() < deadline) {
+        const quiet = yield* browserCall(() => page.evaluate(pageQuiet, { quiet: 150, max: Math.max(50, deadline - Date.now()) })).pipe(
+          // A navigation tears the page down mid-wait; the next round waits on the new one.
+          Effect.catchTag("BrowserError", () => Effect.succeed(false)),
+        );
+        if (!quiet) {
+          yield* loaded(Math.max(1, deadline - Date.now()));
+          continue;
+        }
+        if (!health.networkBusy()) return true;
+        yield* Effect.sleep(50);
       }
-      if (!isCameraStep(e.step)) {
-        if (tab.url() !== urlWas) await s.ready().catch(() => {});
-        else await tab.waitForTimeout(250);
-      }
-    }
-    return [`✓ verified: ${entries.length} steps replay cleanly from ${pathOf(startAt)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`];
-  } finally {
-    await tab.close().catch(() => {});
-  }
-}
+      return false;
+    });
 
-async function exportCommand(req: { file: string; name?: string; from?: string; verify?: boolean; force?: boolean; pkg: string }, signal: AbortSignal): Promise<Reply> {
-  saveJournal();
-  const kept = keptEntries(journal);
-  if (!kept.record.some((e) => !isCameraStep(e.step))) return { ok: false, lines: ["Nothing to export: no recorded steps. `screenplay journal` shows where each step landed."] };
-  const all = [...kept.setup, ...kept.record];
-  const first = all.find((e) => !isCameraStep(e.step))!;
-  // A leading goto is the start URL itself.
-  const startAt = first.step.verb === "goto" ? first.step.url : first.urlBefore;
-  const setupSteps = kept.setup.filter((e) => e !== first || first.step.verb !== "goto");
-  const body = kept.record.filter((e) => e !== first || first.step.verb !== "goto");
-  const lines: string[] = [];
-  let ok = true;
-  if (req.verify !== false) {
-    const v = await verify(startAt, [...setupSteps, ...body], signal);
-    ok = v[0].startsWith("✓");
-    lines.push(...v);
-  }
-  signal.throwIfAborted();
-  const file = resolve(req.file);
-  const from = req.from ?? setupFile;
-  let importFrom: string | undefined;
-  let hasSetup = false;
-  if (from && existsSync(from)) {
-    const rel = relative(dirname(file), resolve(from));
-    importFrom = (rel.startsWith(".") ? rel : `./${rel}`).replace(/\.ts$/, ".js");
-    hasSetup = /setup\s*:/.test(readFileSync(from, "utf8"));
-  }
-  if (req.force && from && resolve(from) === file)
-    return { ok: false, lines: [...lines, `✗ ${relative(process.cwd(), file)} holds the login this session uses; --force would delete it. Add the two steps markers to it instead, or export to a new file.`] };
-  const block = stepsBlock(setupSteps.at(-1)?.urlAfter ?? startAt, body);
-  const setupBlock = setupSteps.length ? stepsBlock(startAt, setupSteps, "setup") : undefined;
-  const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
-  let updated = false;
-  let out: string;
-  if (existing.trim() && !req.force) {
-    // Look before overwriting: only the steps block is ours to replace.
-    const merged = replaceStepsBlock(existing, block);
-    if (!merged.source) {
-      return {
-        ok: false,
-        lines: [
-          ...lines,
-          `✗ Did not write ${relative(process.cwd(), file)}: ${merged.refused}.`,
-          "  Export to a new file name, or pass --force to overwrite the whole file.",
-        ],
+    /**
+     * An element a script took from a look, found again on the page now. Like a number, it is
+     * journaled by the address it resolves to, never by where it was.
+     */
+    const byElement = Effect.fnUntraced(function* (obs: Observation, ref: ElementRef, verb: string, notes: string[]): Effect.fn.Return<InventoryElement, StepError> {
+      const now = refindElement(obs, ref);
+      if ("missing" in now) return yield* misstep(verb, now.missing);
+      if (now.moved) notes.push("the element moved since the script found it; found it again by its name");
+      return now.found;
+    });
+
+    const resolveQuery = Effect.fnUntraced(function* (obs: Observation, query: string, verb: Step["verb"], req: DoRequest, notes: string[]) {
+      // A script's element, or a bare number (a label from the last view), is one element
+      // already chosen; it is not searched for by words.
+      if (req.element || /^\d+$/.test(query.trim())) {
+        const el = req.element ? yield* byElement(obs, req.element, req.verb, notes) : yield* byNumber(obs, Number(query), notes);
+        const target = yield* addressFor(page, el);
+        notes.unshift(`matched ${fmtLabeled(el)}`);
+        if (el.disabled) notes.push("warning: this element is disabled");
+        if (verb === "click" && el.covered) notes.push(`note: ${el.covered} sits on top of it and receives the click`);
+        return target;
+      }
+      const explicit = parseExplicit(query);
+      if (explicit.target) return explicit.target;
+      const pick = pickElement(obs, explicit.phrase, verb, { role: req.role ?? explicit.role, nth: req.nth });
+      if (!pick) {
+        const near = nearest(obs, explicit.phrase);
+        return yield* misstep(
+          req.verb,
+          [
+            `Nothing on the page matches ${JSON.stringify(query)}${req.role ?? explicit.role ? ` with role ${req.role ?? explicit.role}` : ""}.`,
+            ...(near.length ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)] : []),
+            formatGist(obs.url, obs),
+            "  `screenplay look`, or `s.look()` in a script, lists everything on the page.",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
+      }
+      const target = yield* addressFor(page, pick.el);
+      notes.push(`matched ${pick.el.role} ${JSON.stringify(pick.el.name.slice(0, 56))} at ${pick.el.x + Math.round(pick.el.width / 2)},${pick.el.y + Math.round(pick.el.height / 2)}`);
+      if (typeof target === "object" && "near" in target && target.near)
+        notes.push(`several elements share this name; addressed by the text next to it (${JSON.stringify(target.near)}), which holds even if their order changes`);
+      if (pick.alternatives.length)
+        notes.push(`also matching (pick with --nth): ${pick.alternatives.slice(0, 4).map((e, i) => `${i + 2}: ${e.role} ${JSON.stringify(e.name.slice(0, 36))}`).join("  ")}`);
+      if (pick.el.disabled) notes.push("warning: this element is disabled");
+      if (verb === "click") {
+        const cover = yield* coveredBy(page, pick.el);
+        if (cover) notes.push(`note: ${cover} sits on top of it and receives the click, as it would for a person`);
+      }
+      return target;
+    });
+
+    const buildStep = Effect.fnUntraced(function* (req: DoRequest, obs: Observation, notes: string[]): Effect.fn.Return<Step, StepError | BrowserError> {
+      const [a, b] = req.args ?? [];
+      const need = (v: string | undefined, what: string) =>
+        v === undefined || v === "" ? Effect.fail(misstep(req.verb, `screenplay do ${req.verb} needs ${what}.`)) : Effect.succeed(v);
+      const verb = req.verb;
+      // Kept a String in the schema, so an unknown verb gets this sentence and not a decode error.
+      if (!isDoVerb(verb)) return yield* misstep(verb, `Unknown verb "${verb}". Verbs: ${DO_VERBS.join(" ")}.`);
+      switch (verb) {
+        case "goto": {
+          const url = yield* need(a, "a URL or path");
+          if (/^https?:/.test(url)) return { verb: "goto", url };
+          if (!/^https?:/.test(page.url())) return yield* misstep(req.verb, "Pass a full URL: the session is not on a page yet.");
+          return { verb: "goto", url: new URL(url, page.url()).href };
+        }
+        case "click":
+        case "hover":
+        case "zoom":
+          return { verb, target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes) };
+        case "scroll-to":
+          return { verb: "scrollTo", target: yield* resolveQuery(obs, yield* need(a, "a target"), "scrollTo", req, notes) };
+        case "type":
+          if (b === undefined) return { verb: "type", target: null, text: yield* need(a, "text") };
+          return { verb: "type", target: yield* resolveQuery(obs, a, "type", req, notes), text: b };
+        case "press":
+          return { verb: "press", key: yield* need(a, "a key, e.g. Enter or Control+K") };
+        case "scroll":
+          return { verb: "scroll", dy: Number(yield* need(a, "a pixel delta, e.g. 600")) };
+        case "wait":
+          return { verb: "wait", ms: Number(yield* need(a, "milliseconds")) };
+        case "zoom-out":
+          return { verb: "zoomOut" };
+        case "spotlight":
+          return { verb: "spotlight", target: yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes) };
+        case "spotlight-off":
+          return { verb: "spotlightOff" };
+        case "caption":
+          // No text clears the caption on screen.
+          return { verb: "caption", text: a === undefined || a === "" ? null : a };
+        case "sound":
+          return { verb: "sound", file: yield* need(a, "a sound file") };
+        case "mark":
+          return { verb: "mark", name: yield* need(a, "a name") };
+        case "wait-url":
+          return { verb: "waitUrl", pattern: yield* need(a, "a URL pattern (regular expression)"), timeout: req.timeout };
+        case "wait-for": {
+          // The thing being waited for is usually not on the page yet, so it cannot be picked
+          // from the current elements. Treat a bare phrase as visible text.
+          const q = yield* need(a, "text or a target");
+          const explicit = parseExplicit(q);
+          const target: PlainTarget = explicit.target ?? (explicit.role ? { role: explicit.role, name: explicit.phrase, exact: false } : { text: q, exact: false });
+          return { verb: "waitFor", target, gone: req.gone, timeout: req.timeout };
+        }
+        default:
+          // Every verb in DO_VERBS has its case, so this does not compile when one is missing.
+          return absurd(verb);
+      }
+    });
+
+    // A command that runs out of time is interrupted where it is, so it acts no further: it does
+    // not write the journal or replace the view the next command's numbers refer to.
+    const doCommand = Effect.fn("SessionDaemon.do")(function* (req: DoRequest) {
+      if (health.crashed()) return { ok: false, lines: ["The page crashed earlier. Run `screenplay session stop` and start again."] } satisfies Reply;
+      const notes: string[] = [];
+      const before = yield* look(page);
+      const step = yield* buildStep(req, before, notes);
+      const code = stepToCode(step);
+      const entry: JournalEntry = {
+        id: (journal.at(-1)?.id ?? 0) + 1, step, code,
+        urlBefore: before.url, urlAfter: before.url, stateBefore: before.fingerprint, stateAfter: before.fingerprint, ok: false,
       };
-    }
-    out = merged.source;
-    if (setupBlock) {
-      const withSetup = replaceStepsBlock(out, setupBlock, "setup");
-      if (!withSetup.source)
-        return { ok: false, lines: [...lines, `✗ Did not write ${relative(process.cwd(), file)}: ${withSetup.refused}.`] };
-      out = withSetup.source;
-    }
-    updated = true;
-    if (!existing.includes(JSON.stringify(startAt))) lines.push(`note: the path now starts at ${pathOf(startAt)}, but the file's own goto was left as it is. Check it.`);
-  } else {
-    out = exportScenario({ name: req.name ?? "recording", startUrl: startAt, block, setupBlock, importFrom, hasSetup, pkg: req.pkg, viewport: cfg.viewport });
-  }
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, out);
-  lines.push(`${updated ? "Updated the steps block in" : ok ? "Wrote" : "Wrote (unverified path)"} ${relative(process.cwd(), file)}: ${setupSteps.length ? `${setupSteps.length} setup + ` : ""}${body.length} recorded steps from ${pathOf(startAt)}`);
-  lines.push(`Next: screenplay record ${relative(process.cwd(), file)}`);
-  return { ok, lines };
-}
 
-/**
- * Screencasts of record tabs, by id. `screenplay record` drives a tab of this browser over its
- * own connection and asks for the capture here, where frames come over the pipe.
- */
-const captures = new Map<string, FrameCapture>();
-let captureIds = 0;
+      const t0 = Date.now();
+      const ran = yield* Effect.result(runStep(live, step));
+      const failure = Result.isFailure(ran) ? ran.failure.message : undefined;
+      for (const n of live.drainNotes()) notes.push(`warning: ${n}`);
+      const zoomed = step.verb === "zoom" && !failure ? [...live.events].reverse().find((e) => e.type === "zoom") : undefined;
+      if (zoomed?.type === "zoom") notes.push(`camera: x${zoomed.target.scale.toFixed(2)} centred on ${Math.round(zoomed.target.cx)},${Math.round(zoomed.target.cy)}`);
+      const camera = isCameraStep(step);
+      let settled = camera ? true : yield* settle();
+      let after = yield* look(page);
+      // A click or key whose effect is late (a slow client-side navigation) looks like nothing
+      // happened. Give it a moment before saying so.
+      // Focus moving to the clicked button changes the fingerprint but nothing the viewer sees, so
+      // this asks whether anything visible changed.
+      const unchanged = () => after.fingerprint === before.fingerprint || !diffObservations(before, after).length;
+      if (!failure && (step.verb === "click" || step.verb === "press") && unchanged()) {
+        const until = Date.now() + 3000;
+        while (Date.now() < until && unchanged()) {
+          yield* Effect.sleep(150);
+          after = yield* look(page);
+        }
+        if (!unchanged()) {
+          settled = yield* settle();
+          after = yield* look(page);
+        }
+      }
+      entry.ok = !failure;
+      entry.urlAfter = after.url;
+      entry.stateAfter = after.fingerprint;
+      journal.push(entry);
+      saveJournal();
+      yield* sessionFile.publish();
 
-async function pageForTarget(targetId: string): Promise<Page | undefined> {
-  for (const p of context.pages()) {
-    const cdp = await context.newCDPSession(p).catch(() => null);
-    if (!cdp) continue;
-    const info = await cdp.send("Target.getTargetInfo").catch(() => null);
-    await cdp.detach().catch(() => {});
-    if (info?.targetInfo.targetId === targetId) return p;
-  }
-  return undefined;
-}
+      const lines: string[] = [];
+      lines.push(`${failure ? "✗" : "✓"} #${entry.id} ${code}`);
+      for (const n of notes) lines.push(`  ${n}`);
+      if (failure) lines.push(...failure.split("\n").map((l) => `  ${l}`));
+      let view: string | undefined;
+      if (!camera) {
+        const waited = step.verb === "waitFor" || step.verb === "waitUrl";
+        if (waited && !failure) lines.push(`met after ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        const newPage = before.url.split(/[?#]/)[0] !== after.url.split(/[?#]/)[0];
+        const dialogOpened = !!after.dialog && after.dialog.name !== before.dialog?.name;
+        if (newPage || dialogOpened) {
+          // A new page or a dialog is a new view: show all of it, numbered, instead of a diff.
+          if (newPage) lines.push(`url: ${pathOf(before.url)} -> ${pathOf(after.url)}`);
+          lines.push(...formatObservation(after));
+        } else {
+          const diff = diffObservations(before, after);
+          if (diff.length) lines.push(...diff);
+          else if (!failure && !waited) lines.push(step.verb === "click" || step.verb === "press" ? "no visible change: the page is in the same state as before (wrong element, or nothing to do?)" : "no visible change");
+        }
+        if (!settled) lines.push("the page was still changing after 5s; `screenplay look` again, or `screenplay do wait-for <text>`");
+        view = yield* showView(after, `step${entry.id}`);
+        if (view) lines.push(viewLine(view));
+      }
+      if (entry.detour && !failure && !camera && journal.length > 1) lines.push("(journal: back at an earlier state, so the steps since then are marked as a detour)");
+      lines.push(...health.drain());
+      return { ok: !failure, lines, view } satisfies Reply;
+    });
 
-async function captureCommand(req: { action: "start" | "written" | "stop"; id?: string; target?: string; dir?: string; cfg?: ScenarioConfig["capture"] }): Promise<Reply & Record<string, unknown>> {
-  if (req.action === "start") {
-    const tab = await pageForTarget(req.target ?? "");
-    if (!tab) return { ok: false, lines: [`No tab ${req.target} in the session browser.`] };
-    const cap = new FrameCapture(tab, req.dir!, req.cfg ?? cfg.capture);
-    await cap.start();
-    const id = String(++captureIds);
-    captures.set(id, cap);
-    // A take that dies without stopping still closes its tab, which ends the capture.
-    tab.once("close", () => { void cap.stop().catch(() => {}); captures.delete(id); });
-    return { ok: true, lines: [], id, origin: cap.originTime };
-  }
-  const cap = captures.get(req.id ?? "");
-  if (!cap) return { ok: false, lines: [`No capture ${req.id}.`] };
-  if (req.action === "written") return { ok: true, lines: [], frames: cap.written() };
-  captures.delete(req.id!);
-  const frames = await cap.stop();
-  return { ok: true, lines: [], frames, frameSize: cap.frameSize };
-}
+    const lookCommand = Effect.fn("SessionDaemon.look")(function* (req: LookRequest) {
+      const obs = yield* look(page);
+      if (req.view === false) {
+        // The numbers the caller now holds are this observation's, drawn or not.
+        lastView = obs;
+        return { ok: true, lines: formatObservation(obs, req), page: pageData(obs, req) } satisfies LookReply;
+      }
+      const view = yield* showView(obs, "look");
+      return { ok: true, lines: [...formatObservation(obs, req), ...(view ? [viewLine(view)] : []), ...health.drain()], view, page: pageData(obs, req) } satisfies LookReply;
+    });
 
-// One command at a time: they share a page.
-let queue: Promise<unknown> = Promise.resolve();
-const server = createServer((req, res) => {
-  let raw = "";
-  req.on("data", (c) => (raw += c));
-  req.on("end", () => {
-    // Capture runs beside commands: a take records while `do` and `look` stay usable.
-    if (req.url === "/capture") {
-      captureCommand(raw ? JSON.parse(raw) : {})
-        .catch((e): Reply => ({ ok: false, lines: [(e as Error).message] }))
-        .then((reply) => {
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify(reply));
-        });
-      return;
-    }
-    const run = async (): Promise<Reply> => {
-      const body = raw ? JSON.parse(raw) : {};
-      const budget = (body.timeout ?? 0) + (body.budget ?? 45000);
-      // Out of time, a command is answered and stopped. The next one starts at once, so one left
-      // running would act on the page and write the journal behind its back.
-      const stop = new AbortController();
-      const timer = setTimeout(() => stop.abort(), budget);
-      const work =
-        req.url === "/do" ? doCommand(body, stop.signal)
-        : req.url === "/look" ? lookCommand(body, stop.signal)
-        : req.url === "/journal" ? journalCommand(body)
-        : req.url === "/export" ? exportCommand(body, stop.signal)
-        : Promise.resolve({ ok: false, lines: [`unknown command ${req.url}`] });
-      const what = req.url === "/do" ? body.verb : req.url?.slice(1);
-      const over = new Promise<Reply>((r) =>
-        stop.signal.addEventListener("abort", () =>
-          r({ ok: false, lines: [`✗ ${what} ran out of time after ${Math.round(budget / 1000)}s and was stopped. The page may not be responding (now at ${pathOf(page.url())}).`, ...drainProblems()] }),
+    const journalCommand = Effect.fn("SessionDaemon.journal")(function* (req: JournalRequest) {
+      if (req.action === "clear") journal = [];
+      else if (req.action) {
+        const ids = new Set(req.ids ?? []);
+        const missing = [...ids].filter((id) => !journal.some((e) => e.id === id));
+        if (missing.length) return { ok: false, lines: [`No journal step ${missing.map((m) => `#${m}`).join(", ")}.`] } satisfies Reply;
+        for (const e of journal) {
+          if (!ids.has(e.id)) continue;
+          e.keep = req.action === "keep";
+          e.drop = req.action === "drop";
+          e.setup = req.action === "setup";
+        }
+      }
+      saveJournal();
+      const lines = formatJournal(journal);
+      return { ok: true, lines: lines.length ? lines : ["The journal is empty. Steps taken with `screenplay do` land here."], entries: journalLines(journal) } satisfies JournalReply;
+    });
+
+    /** Replay the kept steps in a fresh tab of the same logged-in browser. */
+    const verify = Effect.fnUntraced(function* (startAt: string, entries: JournalEntry[]) {
+      // The tab closes however the replay ends, including when it runs out of time.
+      const tab = yield* Effect.acquireRelease(browserCall(() => context.newPage()), (tab) =>
+        browserCall(() => tab.close()).pipe(
+          // A replay tab that will not close went with its browser.
+          Effect.catchTag("BrowserError", () => Effect.void),
         ),
       );
-      return Promise.race([work, over]).finally(() => clearTimeout(timer));
-    };
-    const p = queue.then(run, run).catch((e): Reply => ({ ok: false, lines: [`✗ ${(e as Error).message}`, ...drainProblems()] }));
-    queue = p;
-    p.then((reply) => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(reply));
+      health.watch(tab);
+      const t0 = Date.now();
+      const s = new Session(tab, cfg, () => Date.now() - t0, { dry: true, fast: true });
+      yield* browserCall(() => tab.goto(startAt, { waitUntil: "domcontentloaded" }));
+      yield* browserCall(() => s.ready());
+      for (const e of entries) {
+        const urlWas = tab.url();
+        const ran = yield* Effect.result(runStep(s, e.step));
+        if (Result.isFailure(ran)) {
+          const g = yield* look(tab).pipe(
+            // The gist only helps place the failure; a tab with nothing to observe has none.
+            Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+          );
+          return [
+            `✗ verify failed at #${e.id} ${e.code}`,
+            ...ran.failure.message.split("\n").map((l) => `  ${l}`),
+            ...(g ? [formatGist(g.url, g)] : []),
+            "  A kept step probably depends on a dropped one (`screenplay journal keep <id>`), or the rehearsal changed server state (a name now taken, an item already created).",
+          ];
+        }
+        if (!isCameraStep(e.step)) {
+          if (tab.url() !== urlWas)
+            yield* browserCall(() => s.ready()).pipe(
+              // A page that never gets ready fails the next step, which says what it could not find.
+              Effect.catchTag("BrowserError", () => Effect.void),
+            );
+          else yield* Effect.sleep(250);
+        }
+      }
+      return [`✓ verified: ${entries.length} steps replay cleanly from ${pathOf(startAt)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`];
+    }, Effect.scoped);
+
+    const exportCommand = Effect.fn("SessionDaemon.export")(function* (req: ExportRequest) {
+      saveJournal();
+      const kept = keptEntries(journal);
+      if (!kept.record.some((e) => !isCameraStep(e.step))) return { ok: false, lines: ["Nothing to export: no recorded steps. `screenplay journal` shows where each step landed."] } satisfies Reply;
+      const all = [...kept.setup, ...kept.record];
+      const first = all.find((e) => !isCameraStep(e.step))!;
+      // A leading goto is the start URL itself.
+      const startAt = first.step.verb === "goto" ? first.step.url : first.urlBefore;
+      const setupSteps = kept.setup.filter((e) => e !== first || first.step.verb !== "goto");
+      const body = kept.record.filter((e) => e !== first || first.step.verb !== "goto");
+      const lines: string[] = [];
+      let ok = true;
+      if (req.verify !== false) {
+        const v = yield* verify(startAt, [...setupSteps, ...body]);
+        ok = v[0].startsWith("✓");
+        lines.push(...v);
+      }
+      const file = resolve(req.file);
+      const from = req.from ?? setupFile;
+      let importFrom: string | undefined;
+      let hasSetup = false;
+      if (from && existsSync(from)) {
+        const rel = relative(dirname(file), resolve(from));
+        importFrom = (rel.startsWith(".") ? rel : `./${rel}`).replace(/\.ts$/, ".js");
+        hasSetup = /setup\s*:/.test(readFileSync(from, "utf8"));
+      }
+      if (req.force && from && resolve(from) === file)
+        return { ok: false, lines: [...lines, `✗ ${relative(process.cwd(), file)} holds the login this session uses; --force would delete it. Add the two steps markers to it instead, or export to a new file.`] } satisfies Reply;
+      const block = stepsBlock(setupSteps.at(-1)?.urlAfter ?? startAt, body);
+      const setupBlock = setupSteps.length ? stepsBlock(startAt, setupSteps, "setup") : undefined;
+      const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
+      let updated = false;
+      let out: string;
+      if (existing.trim() && !req.force) {
+        // Look before overwriting: only the steps block is ours to replace.
+        const merged = replaceStepsBlock(existing, block);
+        if (!merged.source) {
+          return {
+            ok: false,
+            lines: [
+              ...lines,
+              `✗ Did not write ${relative(process.cwd(), file)}: ${merged.refused}.`,
+              "  Export to a new file name, or pass --force to overwrite the whole file.",
+            ],
+          } satisfies Reply;
+        }
+        out = merged.source;
+        if (setupBlock) {
+          const withSetup = replaceStepsBlock(out, setupBlock, "setup");
+          if (!withSetup.source)
+            return { ok: false, lines: [...lines, `✗ Did not write ${relative(process.cwd(), file)}: ${withSetup.refused}.`] } satisfies Reply;
+          out = withSetup.source;
+        }
+        updated = true;
+        if (!existing.includes(JSON.stringify(startAt))) lines.push(`note: the path now starts at ${pathOf(startAt)}, but the file's own goto was left as it is. Check it.`);
+      } else {
+        out = exportScenario({ name: req.name ?? "recording", startUrl: startAt, block, setupBlock, importFrom, hasSetup, pkg: req.pkg, viewport: cfg.viewport });
+      }
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, out);
+      lines.push(`${updated ? "Updated the steps block in" : ok ? "Wrote" : "Wrote (unverified path)"} ${relative(process.cwd(), file)}: ${setupSteps.length ? `${setupSteps.length} setup + ` : ""}${body.length} recorded steps from ${pathOf(startAt)}`);
+      lines.push(`Next: screenplay record ${relative(process.cwd(), file)}`);
+      return { ok, lines, written: { file, setup: setupSteps.length, steps: body.length, verified: ok && req.verify !== false } } satisfies ExportReply;
     });
-  });
-});
-// Any free port: commands find it in the session file, and port + 1 could be the debugging port
-// of a session on the next port.
-await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
-const { port: controlPort } = server.address() as { port: number };
 
-publish({ url: undefined, ready: false });
+    /**
+     * One at a time, within its budget. Whatever else stops it short is its reply, as `✗` and the
+     * reason. Running out of time interrupts it, and the queue answers that.
+     */
+    const queued = (what: string, budgetMs: number, command: Effect.Effect<Reply, BrowserError | StepError>) => {
+      const failed = (message: string) => Effect.succeed<Reply>({ ok: false, lines: [`✗ ${message}`, ...health.drain()] });
+      return queue.run(
+        what,
+        budgetMs,
+        command.pipe(
+          Effect.catch((e) => failed(e.message)),
+          Effect.catchDefect((defect) => failed(messageOf(defect))),
+        ),
+      );
+    };
 
-let setupError: string | undefined;
-try {
-  // A persistent context takes no storageState option, so the file is loaded before the login
-  // setup. Playwright replaces the profile's cookies, and the storage of each origin in the file.
-  if (cfg.browser.storageState) await context.setStorageState(cfg.browser.storageState);
-  if (setupFile) {
-    const { loadSetup } = await import("./session-store.js");
-    // A scenario that logs in with its storage state needs no explore.setup.
-    const setup = await loadSetup(setupFile, !cfg.browser.storageState);
-    await setup?.(page);
-  }
-  if (startUrl) await page.goto(startUrl, { waitUntil: "domcontentloaded" });
-  process.stdout.write(`session ready on ${page.url()}\n`);
-} catch (e) {
-  setupError = (e as Error).message.split("\n")[0];
-  process.stderr.write(`session setup failed: ${setupError}\n`);
-}
-publish({ ready: true, setupError });
+    // -------------------------------------------------------------------------
+    // Capture: screencasts of record tabs, by id. `screenplay record` drives a tab of this browser
+    // over its own connection and asks for the capture here, where frames come over the pipe.
+    // -------------------------------------------------------------------------
 
-// Stay alive until asked to stop. Chromium writes the profile's cookies to disk as the context
-// closes. A browser that has not closed after 10s is killed when this process exits.
-const shutdown = async () => {
-  server.close();
-  views.cleanup();
-  const close = async () => {
-    try {
-      const cookies = await context.cookies();
-      writeFileSync(sessionCookies, JSON.stringify(cookies.filter((c) => c.expires === -1)), { mode: 0o600 });
-    } catch {}
-    await context.close().catch(() => {});
-  };
-  await Promise.race([close(), new Promise((r) => setTimeout(r, 10000))]);
-  process.exit(0);
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
-setInterval(() => {}, 1 << 30);
+    const captures = new Map<string, FrameCapture>();
+    let captureIds = 0;
+    // A take still recording when the daemon stops keeps the frames written so far.
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(captures.values(), (cap) =>
+        browserCall(() => cap.stop()).pipe(
+          // The browser closes next anyway, which ends any screencast that will not stop.
+          Effect.catchTag("BrowserError", () => Effect.void),
+        ),
+      ),
+    );
+
+    const pageForTarget = Effect.fnUntraced(function* (targetId: string) {
+      for (const p of context.pages()) {
+        // A tab that closes while it is looked at is not the one asked for.
+        const cdp = yield* browserCall(() => context.newCDPSession(p)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+        if (!cdp) continue;
+        const info = yield* browserCall(() => cdp.send("Target.getTargetInfo")).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+        // A session whose tab went away has detached itself.
+        yield* browserCall(() => cdp.detach()).pipe(Effect.catchTag("BrowserError", () => Effect.void));
+        if (info?.targetInfo.targetId === targetId) return p;
+      }
+      return undefined;
+    });
+
+    const captureOf = (id: string) => {
+      const cap = captures.get(id);
+      return cap ? Effect.succeed(cap) : Effect.fail(new BrowserError({ message: `No capture ${id}.` }));
+    };
+
+    return SessionRpcs.of({
+      Do: (req) => queued(req.verb, budgetOf(req), doCommand(req)),
+      Mark: (req) => queued("mark", budgetOf(req), doCommand({ verb: "mark", args: [req.name], budget: req.budget })),
+      Look: (req) => queued("look", budgetOf(req), lookCommand(req)),
+      Journal: (req) => queued("journal", budgetOf(req), journalCommand(req)),
+      Export: (req) => queued("export", budgetOf(req), exportCommand(req)),
+      // Capture runs beside commands: a take records while `do` and `look` stay usable.
+      CaptureStart: Effect.fnUntraced(function* (req) {
+        const tab = yield* pageForTarget(req.target);
+        if (!tab) return yield* new BrowserError({ message: `No tab ${req.target} in the session browser.` });
+        const cap = new FrameCapture(tab, req.dir, req.cfg ?? cfg.capture);
+        yield* browserCall(() => cap.start());
+        const id = String(++captureIds);
+        captures.set(id, cap);
+        // A take that dies without stopping still closes its tab, which ends the capture.
+        tab.once("close", () => {
+          captures.delete(id);
+          Effect.runFork(
+            browserCall(() => cap.stop()).pipe(
+              // Its tab is gone, and the screencast with it; there is nothing left to stop.
+              Effect.catchTag("BrowserError", () => Effect.void),
+            ),
+          );
+        });
+        return { id, origin: cap.originTime };
+      }),
+      CaptureWritten: (req) => Effect.map(captureOf(req.id), (cap) => ({ frames: cap.written() })),
+      CaptureStop: (req) =>
+        Effect.gen(function* () {
+          const cap = yield* captureOf(req.id);
+          captures.delete(req.id);
+          const frames = yield* browserCall(() => cap.stop());
+          return { frames, frameSize: cap.frameSize };
+        }),
+    });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Login setup, once the commands are served
+// ---------------------------------------------------------------------------
+
+const SetupLive = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { cfg, context, page } = yield* DaemonBrowser;
+    const sessionFile = yield* SessionFile;
+    yield* sessionFile.publish();
+    const setupError = yield* Effect.gen(function* () {
+      // A persistent context takes no storageState option, so the file is loaded before the login
+      // setup. Playwright replaces the profile's cookies, and the storage of each origin in the file.
+      const state = cfg.browser.storageState;
+      if (state) yield* browserCall(() => context.setStorageState(state as PlaywrightStorageState));
+      if (setupFile) {
+        // A scenario that logs in with its storage state needs no explore.setup.
+        const setup = yield* loadSessionSetup(setupFile, !state);
+        if (setup) yield* Effect.tryPromise({ try: () => setup(page), catch: (cause) => new StepError({ step: "explore.setup", message: messageOf(cause), cause }) });
+      }
+      if (startUrl) yield* browserCall(() => page.goto(startUrl, { waitUntil: "domcontentloaded" }));
+      process.stdout.write(`session ready on ${page.url()}\n`);
+      return undefined;
+    }).pipe(
+      // A failed login still leaves a usable browser. The session file says why, and `record`
+      // declines the session for it.
+      Effect.catch((e) =>
+        Effect.sync(() => {
+          const reason = e.message.split("\n")[0];
+          process.stderr.write(`session setup failed: ${reason}\n`);
+          return reason;
+        }),
+      ),
+    );
+    yield* sessionFile.publish({ ready: true, setupError });
+  }),
+);
+
+// Each layer is built after the one it is provided with, and released before it.
+const DaemonLive = SetupLive.pipe(
+  Layer.provide(
+    layerServe.pipe(
+      Layer.provideMerge(CommandsLive),
+      Layer.provideMerge(QueueLive),
+      Layer.provideMerge(SessionFile.layer),
+      Layer.provideMerge(layerHttp),
+      Layer.provideMerge(Layer.mergeAll(PageHealth.layer, Views.layer(port))),
+      Layer.provideMerge(DaemonBrowser.layer),
+    ),
+  ),
+);
+
+// Stay up until interrupted. Nobody reads this process's output: a failure to start is in the
+// session file, and the exit code says the rest.
+NodeRuntime.runMain(Layer.launch(DaemonLive), { disableErrorReporting: true });

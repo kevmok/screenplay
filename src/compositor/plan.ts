@@ -1,6 +1,28 @@
 import type { CameraTarget, Easing, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
-import { recordingSegments } from "../runner/index.js";
+
+/**
+ * Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never
+ * opted in. Here rather than in the runner, so rendering does not load the runner.
+ */
+export function recordingSegments(events: RecordingManifest["events"], duration: number): [number, number][] {
+  const segs: [number, number][] = [];
+  let open: number | null = null;
+  let sawAny = false;
+  // In time order, so a pause and resume added to the end of a hand-edited manifest still apply.
+  for (const ev of [...events].sort((a, b) => a.t - b.t)) {
+    if (ev.type !== "recording") continue;
+    sawAny = true;
+    if ((ev.state === "start" || ev.state === "resume") && open === null) open = ev.t;
+    if ((ev.state === "pause" || ev.state === "stop") && open !== null) {
+      segs.push([open, ev.t]);
+      open = null;
+    }
+  }
+  if (open !== null) segs.push([open, duration]);
+  if (!sawAny) return [[0, duration]];
+  return segs;
+}
 
 /**
  * A stretch of source time that is kept in the output. `rate` is how fast source time

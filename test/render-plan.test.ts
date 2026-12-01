@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { planRender, layout, displayUrl, readingTime } from "../src/compositor/render.js";
 import { resolveConfig } from "../src/config.js";
