@@ -3,8 +3,9 @@ import { join, resolve } from "node:path";
 import type { Page } from "playwright";
 import type { FrameIndexEntry, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig } from "../config.js";
-import { launchBrowser } from "../browser.js";
-import { FrameCapture } from "./capture.js";
+import { launchBrowser, openSessionTab, type LaunchedBrowser } from "../browser.js";
+import { readSession, sessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
+import { FrameCapture, SessionCapture, type Capture } from "./capture.js";
 import { Session } from "./session.js";
 import type { Scenario } from "../scenario.js";
 import { makeContactSheet } from "../contact-sheet.js";
@@ -15,6 +16,29 @@ export interface RecordOptions {
   /** Config overrides applied on top of the scenario config. */
   config?: UserScenarioConfig;
   log?: (msg: string) => void;
+  /**
+   * Record in a new tab of the running `screenplay session` browser, when there is one that
+   * matches the scenario's browser settings: the same login and warm cache the rehearsal had,
+   * and no browser to start. Default true; false always launches a fresh browser.
+   */
+  session?: boolean;
+}
+
+/** Where the run happens: a tab of the live session when it fits, a fresh browser otherwise. */
+async function openBrowser(config: ScenarioConfig, viewport: ScenarioConfig["viewport"], useSession: boolean | undefined, capture: boolean, log: (s: string) => void): Promise<LaunchedBrowser & { session?: SessionInfo }> {
+  if (useSession !== false) {
+    const info = readSession();
+    if (info && (await sessionAlive(info))) {
+      const why = sessionMismatch(info, config.browser, capture ? viewport.deviceScaleFactor : undefined);
+      if (!why) {
+        log(`Using a new tab of the session browser (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x). --no-session launches a fresh one.`);
+        return { ...(await openSessionTab(info.cdpUrl, config.browser, viewport)), session: info };
+      }
+      log(`Not using the session browser: ${why}. Launching a fresh one.`);
+    }
+  }
+  log(`Launching Chromium (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x)`);
+  return launchBrowser(config.browser, viewport, log);
 }
 
 export interface RecordResult {
@@ -39,10 +63,11 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
-  log(`Launching Chromium (${config.viewport.width}x${config.viewport.height} @${config.viewport.deviceScaleFactor}x)`);
-  const launched = await launchBrowser(config.browser, config.viewport, log);
-  const page = await getPage(launched.context);
-  const capture = new FrameCapture(page, framesDir, config.capture);
+  const launched = await openBrowser(config, config.viewport, opts.session, true, log);
+  const page = launched.page ?? (await getPage(launched.context));
+  const capture: Capture = launched.session
+    ? new SessionCapture(launched.session, page, framesDir, config.capture)
+    : new FrameCapture(page, framesDir, config.capture);
 
   // The screencast runs for the whole scenario so the recording boundary can be placed anywhere.
   await capture.start();
@@ -113,10 +138,17 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
 
   // Ctrl-C or a kill mid-take keeps what was captured, the way a failed run does. The
   // manifest is written before exiting; Playwright's exit handler then kills the browser.
+  let interrupted = false;
   const interrupt = (signal: NodeJS.Signals) => {
-    const kept = save(capture.written(), Date.now() - started).manifest.frames.length;
-    log(`Stopped by ${signal}.${kept ? ` The ${kept} frames captured so far were kept. \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`);
-    process.exit(signal === "SIGINT" ? 130 : 143);
+    interrupted = true;
+    const duration = Date.now() - started;
+    const exit = () => process.exit(signal === "SIGINT" ? 130 : 143);
+    // A session capture answers over HTTP; one that does not answer soon still lets the process go.
+    setTimeout(exit, 3000).unref();
+    void Promise.resolve(capture.written()).then((frames) => {
+      const kept = save(frames, duration).manifest.frames.length;
+      log(`Stopped by ${signal}.${kept ? ` The ${kept} frames captured so far were kept. \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`);
+    }).finally(() => void launched.close().finally(exit));
   };
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
@@ -128,6 +160,8 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   } catch (e) {
     error = e;
   }
+  // Closing the tab on an interrupt fails the step in progress; the interrupt finishes the take.
+  if (interrupted) await new Promise(() => {});
   const frames = await capture.stop();
   const duration = Date.now() - started;
   await launched.close();
@@ -255,6 +289,8 @@ export interface DryRunOptions {
   fast?: boolean;
   config?: UserScenarioConfig;
   log?: (msg: string) => void;
+  /** Run in a tab of the live session's browser when it fits. See RecordOptions.session. */
+  session?: boolean;
 }
 
 export interface DryRunResult {
@@ -282,8 +318,8 @@ export async function dryRunScenario(scenario: Scenario, opts: DryRunOptions): P
   const scale = config.dryRun.scale;
   // Render at a lower device scale factor so screenshots are cheap.
   const viewport = { ...config.viewport, deviceScaleFactor: Math.max(0.25, config.viewport.deviceScaleFactor * scale) };
-  const launched = await launchBrowser(config.browser, viewport, log);
-  const page = await getPage(launched.context);
+  const launched = await openBrowser(config, viewport, opts.session, false, log);
+  const page = launched.page ?? (await getPage(launched.context));
   const steps: DryRunResult["steps"] = [];
   let index = 0;
   const start = Date.now();
