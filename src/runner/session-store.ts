@@ -6,27 +6,15 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, statSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { spawn } from "node:child_process";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Predicate } from "effect";
 import type { Scope } from "effect";
-import type { Page } from "playwright";
 import { chromium } from "playwright";
-import { resolveExecutablePath, ensureChromium, resolveStorageState } from "../browser.js";
+import { resolveExecutablePath, installChromium, storageStateFile } from "../browser.js";
 import { resolveConfig } from "../config.js";
-import { BrowserError, ScenarioLoadError, SessionError, SessionFileInvalid, SessionNotRunning, SessionOlderBuild, SessionTimeout } from "../errors.js";
+import { BrowserError, ConfigError, ScenarioLoadError, SessionError, SessionFileInvalid, SessionNotRunning, SessionOlderBuild, SessionTimeout } from "../errors.js";
 import { distFile } from "../paths.js";
-import {
-  CaptureRequest,
-  CaptureStartRequest,
-  DoRequest,
-  ExportRequest,
-  JournalRequest,
-  LookRequest,
-  makeSessionClient,
-  type Reply,
-  type SessionRpcClient,
-} from "../protocol.js";
+import { makeSessionClient, type Reply, type SessionRpcClient } from "../protocol.js";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
-import { describeIssue } from "../schema/issue.js";
 import { browserCall, messageOf } from "./browser-call.js";
 import { decodeSessionInfo } from "../schema/session.js";
 import type { BrowserConfig, UserScenarioConfig } from "../types.js";
@@ -95,16 +83,18 @@ export const readSessionInfo = Effect.fnUntraced(function* (path?: string): Effe
   return yield* decodeSessionInfo(json, file);
 });
 
-export function readSession(path?: string): SessionInfo | null {
-  return Effect.runSync(
-    readSessionInfo(path).pipe(
-      // A file that does not parse names no browser to attach to, so it counts as no session, as
-      // it always has: `session start` writes over it, and `record` launches its own browser.
-      // Failing here would leave every command stuck until someone deleted it by hand.
-      Effect.catchReason("SessionError", "SessionFileInvalid", () => Effect.succeed(null)),
-    ),
+/**
+ * The session file, or null when there is none. A file that does not parse names no browser to
+ * attach to, so it counts as no session, as it always has: `session start` writes over it, and
+ * `record` launches its own browser. Failing here would leave every command stuck until someone
+ * deleted it by hand.
+ */
+export const currentSession = (path?: string): Effect.Effect<SessionInfo | null> =>
+  readSessionInfo(path).pipe(
+    Effect.catchReason("SessionError", "SessionFileInvalid", () => Effect.succeed(null)),
+    // Reading the file fails for no other reason.
+    Effect.orDie,
   );
-}
 
 export function writeSession(info: SessionInfo, path?: string): string {
   const file = sessionFile(path);
@@ -135,10 +125,6 @@ export const isSessionAlive = Effect.fn("SessionStore.isSessionAlive")(function*
   );
 });
 
-export async function sessionAlive(info: SessionInfo | null): Promise<boolean> {
-  return Effect.runPromise(isSessionAlive(info));
-}
-
 export interface StartSessionOptions {
   port: number;
   userDataDir: string;
@@ -149,13 +135,16 @@ export interface StartSessionOptions {
   log?: (msg: string) => void;
 }
 
-/** Run the daemon in its own process group so it outlives the CLI invocation. */
-export function startSessionDaemon(opts: StartSessionOptions): { pid: number } {
+/**
+ * Run the daemon in its own process group so it outlives the CLI invocation. Chromium missing, or
+ * a storage state that is not there, fail it here rather than in the daemon, whose output nobody
+ * sees.
+ */
+export const startDaemon = Effect.fn("SessionStore.startDaemon")(function* (opts: StartSessionOptions): Effect.fn.Return<{ pid: number }, BrowserError | ConfigError> {
   const cfg = resolveConfig(opts.config);
-  ensureChromium(cfg.browser);
-  // Checked here rather than in the daemon, whose output nobody sees, and made absolute so
-  // a relative path always means the folder screenplay was run in.
-  const storageState = resolveStorageState(cfg.browser);
+  yield* installChromium(cfg.browser);
+  // Made absolute so a relative path always means the folder screenplay was run in.
+  const storageState = yield* storageStateFile(cfg.browser);
   const args = [
     daemonEntry(),
     "--port", String(opts.port),
@@ -166,18 +155,13 @@ export function startSessionDaemon(opts: StartSessionOptions): { pid: number } {
   if (opts.url) args.push("--url", opts.url);
   if (opts.setup) args.push("--setup", opts.setup);
 
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, SCREENPLAY_SESSION_DAEMON: "1" },
+  const child = yield* Effect.try({
+    try: () => spawn(process.execPath, args, { detached: true, stdio: "ignore", env: { ...process.env, SCREENPLAY_SESSION_DAEMON: "1" } }),
+    catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
   });
   child.unref();
   return { pid: child.pid ?? -1 };
-}
-
-/** {@link startSessionDaemon} in Effect: Chromium missing, or a storage state that is not there, fail it. */
-export const startDaemon = (opts: StartSessionOptions) =>
-  Effect.try({ try: () => startSessionDaemon(opts), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) });
+});
 
 /** Signal a process. False when it is gone. */
 const signal = (pid: number, sig: NodeJS.Signals | 0) => {
@@ -206,10 +190,6 @@ export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (pid: n
   );
 });
 
-export async function stopSessionDaemon(pid: number): Promise<void> {
-  return Effect.runPromise(stopDaemon(pid));
-}
-
 /** Identifies the installed daemon build. A running session with another value predates an update. */
 export function daemonBuild(): string {
   try {
@@ -226,10 +206,10 @@ const daemonEntry = () => distFile("runner/session-daemon.js");
 
 /** A scenario file, loaded only when a session needs one: it brings in tsx. */
 const loadScenarioFile = (file: string) =>
-  Effect.tryPromise({
-    try: async () => (await import("../load-scenario.js")).loadScenario(resolve(file)),
-    catch: (cause) => (cause instanceof ScenarioLoadError ? cause : new ScenarioLoadError({ file, message: messageOf(cause), cause })),
-  });
+  Effect.flatMap(
+    Effect.promise(() => import("../load-scenario.js")),
+    ({ importScenario }) => importScenario(resolve(file)),
+  );
 
 /** Load a setup callback from a scenario file, so a session can log in the same way. */
 export const loadSessionSetup = Effect.fn("SessionStore.loadSessionSetup")(function* (file: string, required = true) {
@@ -238,10 +218,6 @@ export const loadSessionSetup = Effect.fn("SessionStore.loadSessionSetup")(funct
   if (!setup && required) return yield* new ScenarioLoadError({ file, message: `${file} has no explore.setup to run. Add one, or log in with browser.storageState.` });
   return setup;
 });
-
-export async function loadSetup(file: string, required = true): Promise<((page: Page) => Promise<void>) | undefined> {
-  return Effect.runPromise(loadSessionSetup(file, required));
-}
 
 export type { BrowserConfig };
 
@@ -253,6 +229,8 @@ export interface CommandReply {
 }
 
 const OLDER_BUILD = "This session was started by an older screenplay. Run `screenplay session stop` and start it again.";
+
+const olderBuild = (info: SessionInfo) => new SessionError({ reason: new SessionOlderBuild({ message: OLDER_BUILD, build: info.build }) });
 
 /** The deepest message in a chain of causes: the socket's own words, such as `connect ECONNREFUSED`. */
 const rootMessage = (error: unknown): string => {
@@ -269,80 +247,55 @@ const rootMessage = (error: unknown): string => {
 const whyUnanswered = (e: RpcClientError) =>
   e.reason._tag === "HttpError" && e.reason.kind === "StatusCodeError" ? "it stopped while the command ran" : rootMessage(e.reason);
 
-/** A command body as the old HTTP routes took it, checked against its RPC's payload. */
-const CaptureBody = Schema.Union([
-  Schema.Struct({ action: Schema.Literal("start"), ...CaptureStartRequest.fields }),
-  Schema.Struct({ action: Schema.Literals(["written", "stop"]), ...CaptureRequest.fields }),
-]);
-
-/** A capture reply in the shape `SessionCapture` reads: `ok`, `lines` and the result's fields. */
-const captured = <A extends object>(call: Effect.Effect<A, BrowserError | RpcClientError>) =>
-  call.pipe(
-    Effect.map((result): CommandReply => ({ ok: true, lines: [], ...result })),
-    // The take reads `ok` and words the failure itself.
-    Effect.catchTag("BrowserError", (e) => Effect.succeed<CommandReply>({ ok: false, lines: [e.message] })),
-  );
-
-/** A command's reply. Running out of time is a reply too: its lines say what happened. */
-const answered = (call: Effect.Effect<Reply, SessionError | RpcClientError>) =>
-  call.pipe(
-    Effect.map((reply): CommandReply => reply),
-    Effect.catchTag("SessionError", (e) => Effect.succeed<CommandReply>({ ok: false, lines: e.message.split("\n") })),
-  );
-
-const route = (client: SessionRpcClient, path: string, body: unknown): Effect.Effect<CommandReply, Schema.SchemaError | RpcClientError> => {
-  const input = body ?? {};
-  switch (path) {
-    case "/do":
-      return Schema.decodeUnknownEffect(DoRequest)(input, { errors: "all" }).pipe(Effect.flatMap((req) => answered(client.Do(req))));
-    case "/look":
-      return Schema.decodeUnknownEffect(LookRequest)(input, { errors: "all" }).pipe(Effect.flatMap((req) => answered(client.Look(req))));
-    case "/journal":
-      return Schema.decodeUnknownEffect(JournalRequest)(input, { errors: "all" }).pipe(Effect.flatMap((req) => answered(client.Journal(req))));
-    case "/export":
-      return Schema.decodeUnknownEffect(ExportRequest)(input, { errors: "all" }).pipe(Effect.flatMap((req) => answered(client.Export(req))));
-    case "/capture":
-      return Schema.decodeUnknownEffect(CaptureBody)(input, { errors: "all" }).pipe(
-        Effect.flatMap((req) =>
-          req.action === "start" ? captured(client.CaptureStart(req)) : req.action === "written" ? captured(client.CaptureWritten(req)) : captured(client.CaptureStop(req)),
-        ),
-      );
-    default:
-      return Effect.succeed({ ok: false, lines: [`unknown command ${path}`] });
-  }
-};
+/** A client for the session's daemon, in the caller's scope. A session file with no control port predates the protocol. */
+export const sessionClient = Effect.fnUntraced(function* (info: SessionInfo): Effect.fn.Return<SessionRpcClient, SessionError, Scope.Scope> {
+  if (!info.controlPort) return yield* olderBuild(info);
+  return yield* makeSessionClient(info.controlPort);
+});
 
 /**
- * Send a command to the daemon, by the path it was served on before the RPC group: `/do`,
- * `/look`, `/journal`, `/export` or `/capture`. Fails only when the daemon cannot be reached, or
- * runs an older screenplay; anything a command itself ran into is in the reply.
+ * A call to the session's daemon, with a call that got no answer as the `SessionError` it means:
+ * the daemon is not running, or it runs an older screenplay.
+ *
+ * This and `answered` take any call, so their error types are generic, which `catchTag` cannot
+ * narrow by tag. The casts say what the catch removes.
+ */
+export const reaching =
+  (info: SessionInfo) =>
+  <A, E, R>(call: Effect.Effect<A, E | RpcClientError, R>): Effect.Effect<A, Exclude<E, RpcClientError> | SessionError, R> =>
+    Effect.catchIf(
+      call,
+      (e): e is RpcClientError => Predicate.isTagged(e, "RpcClientError"),
+      (e) =>
+        Effect.fail(
+          // A daemon that answers, but not in the protocol, predates it: it answers every path
+          // with its own reply shape. Its build says so.
+          e.reason._tag === "RpcClientDefect" && info.build !== daemonBuild()
+            ? olderBuild(info)
+            : notRunning(`The session on port ${info.port} did not answer (${whyUnanswered(e)}). \`screenplay session status\` shows whether it is still running.`, info.port),
+        ),
+    ) as Effect.Effect<A, Exclude<E, RpcClientError> | SessionError, R>;
+
+/** A command's reply. Running out of time is a reply too: its lines say what happened. */
+export const answered = <E, R>(call: Effect.Effect<Reply, SessionError | E, R>): Effect.Effect<CommandReply, Exclude<E, SessionError>, R> =>
+  Effect.catchIf(
+    call,
+    (e): e is SessionError => Predicate.isTagged(e, "SessionError"),
+    (e) => Effect.succeed<CommandReply>({ ok: false, lines: e.message.split("\n") }),
+  ) as Effect.Effect<CommandReply, Exclude<E, SessionError>, R>;
+
+/**
+ * One command to the session's daemon, such as `(client) => client.Do(req)`. Fails only when the
+ * daemon cannot be reached, or runs an older screenplay; anything the command itself ran into,
+ * running out of time included, is in the reply.
  */
 export const sessionCommand = Effect.fn("SessionStore.sessionCommand")(function* (
   info: SessionInfo,
-  path: string,
-  body: unknown,
+  command: (client: SessionRpcClient) => Effect.Effect<Reply, SessionError | RpcClientError>,
 ): Effect.fn.Return<CommandReply, SessionError, Scope.Scope> {
-  if (!info.controlPort) return yield* new SessionError({ reason: new SessionOlderBuild({ message: OLDER_BUILD, build: info.build }) });
-  const client = yield* makeSessionClient(info.controlPort);
-  return yield* route(client, path, body).pipe(
-    // A caller that sent a malformed body hears about it the way it hears about a failed step.
-    Effect.catchTag("SchemaError", (e) => Effect.succeed<CommandReply>({ ok: false, lines: [`✗ The ${path} command is not valid: ${describeIssue(e.issue).text}.`] })),
-    Effect.catchTag("RpcClientError", (e) =>
-      Effect.fail(
-        // A daemon that answers, but not in the protocol, predates it: it answers every path
-        // with its own reply shape. Its build says so.
-        e.reason._tag === "RpcClientDefect" && info.build !== daemonBuild()
-          ? new SessionError({ reason: new SessionOlderBuild({ message: OLDER_BUILD, build: info.build }) })
-          : notRunning(`The session on port ${info.port} did not answer (${whyUnanswered(e)}). \`screenplay session status\` shows whether it is still running.`, info.port),
-      ),
-    ),
-  );
+  const client = yield* sessionClient(info);
+  return yield* reaching(info)(answered(command(client)));
 }, Effect.scoped);
-
-/** {@link sessionCommand} as a Promise. Rejects with the `SessionError`. */
-export async function sendCommand(info: SessionInfo, path: string, body: unknown): Promise<CommandReply> {
-  return Effect.runPromise(sessionCommand(info, path, body));
-}
 
 /** Is a process still there? A pid that is not ours to signal counts as gone, as in `stopDaemon`. */
 const running = (pid: number) => signal(pid, 0);
@@ -374,10 +327,6 @@ export const awaitSession = Effect.fn("SessionStore.awaitSession")(function* (pi
     }),
   );
 });
-
-export async function waitForSession(pid: number, timeoutMs = 90000, path?: string): Promise<SessionInfo> {
-  return Effect.runPromise(awaitSession(pid, timeoutMs, path));
-}
 
 export interface EnsureSessionOptions {
   scenario?: string;
@@ -419,7 +368,3 @@ export const ensureSessionInfo = Effect.fn("SessionStore.ensureSessionInfo")(fun
   if (info.setupError) opts.log?.(`Login setup failed: ${info.setupError}`);
   return info;
 });
-
-export async function ensureSession(opts: EnsureSessionOptions = {}): Promise<SessionInfo> {
-  return Effect.runPromise(ensureSessionInfo(opts));
-}

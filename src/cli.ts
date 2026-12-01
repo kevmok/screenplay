@@ -3,12 +3,17 @@ import { basename, join, resolve, dirname, relative } from "node:path";
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Console, Effect, Layer, Option, Result, Schema } from "effect";
+import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
+import { Cause, Console, Effect, Layer, Option, Predicate, Result, Runtime, Schema } from "effect";
 import { Argument, CliConfig, Command, Flag, GlobalFlag } from "effect/cli";
 import { resolveConfig } from "./config.js";
-import { ConfigError } from "./errors.js";
+import { BrowserError, ConfigError, ScenarioLoadError, StepError, UsageError, failureText, messageOf } from "./errors.js";
+import { Ffmpeg } from "./ffmpeg.js";
 import { packageRoot } from "./paths.js";
-import { decodeUserConfigSync } from "./schema/config.js";
+import { JournalRequest, type Reply } from "./protocol.js";
+import type { RoleTarget } from "./resolver.js";
+import { decodeUserConfig } from "./schema/config.js";
+import { PlaywrightSignals, StoppedBy } from "./signals.js";
 import type { UserScenarioConfig } from "./types.js";
 
 /*
@@ -28,14 +33,15 @@ const plain = <T extends object>(o: T) =>
   Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Option.isOption(v) ? Option.getOrUndefined(v) : v])) as Plain<T>;
 
 /** `--config` JSON, checked against the config schema like any other config. */
-function parseConfigFlag(json: string): UserScenarioConfig {
-  const parsed = Result.try(() => JSON.parse(json) as unknown);
-  if (Result.isFailure(parsed)) throw new ConfigError({ message: `--config is not valid JSON: ${(parsed.failure as Error).message}.` });
-  return decodeUserConfigSync(parsed.success, "--config");
-}
+const parseConfigFlag = Effect.fnUntraced(function* (json: string): Effect.fn.Return<UserScenarioConfig, ConfigError> {
+  const parsed = yield* Effect.try({ try: () => JSON.parse(json) as unknown, catch: (e) => new ConfigError({ message: `--config is not valid JSON: ${messageOf(e)}.` }) });
+  return yield* decodeUserConfig(parsed, "--config");
+});
 
-function parseOverrides(o: { config?: string; width?: string; height?: string; fps?: string; viewport?: string; dpr?: string; chromium?: string; headed?: boolean; state?: string; profile?: string }): UserScenarioConfig {
-  const c: UserScenarioConfig = o.config ? parseConfigFlag(o.config) : {};
+const parseOverrides = Effect.fnUntraced(function* (o: {
+  config?: string; width?: string; height?: string; fps?: string; viewport?: string; dpr?: string; chromium?: string; headed?: boolean; state?: string; profile?: string;
+}): Effect.fn.Return<UserScenarioConfig, ConfigError> {
+  const c: UserScenarioConfig = o.config ? yield* parseConfigFlag(o.config) : {};
   c.output ??= {};
   c.viewport ??= {};
   c.browser ??= {};
@@ -53,12 +59,7 @@ function parseOverrides(o: { config?: string; width?: string; height?: string; f
   if (o.state) c.browser.storageState = resolve(o.state);
   if (o.profile) c.browser.userDataDir = resolve(o.profile);
   return c;
-}
-
-function defaultOutDir(scenarioFile: string, name?: string) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  return join("recordings", `${name ?? basename(scenarioFile).replace(/\.[^.]+$/, "")}-${stamp}`);
-}
+});
 
 // ---------------------------------------------------------------------------
 // Flags
@@ -94,38 +95,25 @@ const shared = {
 const scenarioLogin = value("scenario", "file", "when no session is running, start one using this scenario's login setup");
 
 /**
- * A command whose work is a Promise. A failure prints its stack, as the CLI always has, and
- * exits 1. `waitOnSignal` keeps Ctrl-C from ending the process under a runner that saves the
- * take and exits 130 itself.
+ * A command. A failure prints what went wrong and where (`failureText`), as the CLI always has,
+ * and exits 1. Ctrl-C interrupts it, so whatever it holds is closed and saved by the finalizers
+ * of what it ran; the take says so itself, and `runMain` exits 130.
  */
-function command<const Name extends string, const C extends Command.Command.Config>(
+function command<const Name extends string, const C extends Command.Command.Config, E, R>(
   name: Name,
   description: string,
   config: C,
-  run: (o: Plain<Command.Command.Config.Infer<C>>) => Promise<void>,
-  options: { waitOnSignal?: boolean } = {},
+  run: (o: Plain<Command.Command.Config.Infer<C>>) => Effect.Effect<void, E, R>,
 ) {
-  return Command.make(name, config, (o) => {
-    const work = Effect.tryPromise({ try: () => run(plain(o as object) as Plain<Command.Command.Config.Infer<C>>), catch: (e) => e });
-    return (options.waitOnSignal ? Effect.uninterruptible(work) : work).pipe(
-      Effect.tapError((e) => Effect.sync(() => console.error(failureText(e)))),
-    );
-  }).pipe(Command.withDescription(description));
+  return Command.make(name, config, (o) =>
+    run(plain(o as object) as Plain<Command.Command.Config.Infer<C>>).pipe(
+      Effect.tapCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => console.error(failureText(Cause.squash(cause)))))),
+    ),
+  ).pipe(Command.withDescription(description));
 }
 
-/**
- * A failure as the CLI prints it: what went wrong, then where. A tagged error is made inside a
- * fiber, so its own stack is Effect's run loop. The error it wraps still has the stack that runs
- * through the scenario's line, which is the line an agent goes and fixes.
- */
-function failureText(e: unknown): string {
-  if (!(e instanceof Error)) return String(e);
-  let origin: Error = e;
-  while (origin.cause instanceof Error) origin = origin.cause;
-  if (origin !== e) return [e.message, ...(origin.stack ?? "").split("\n").filter((l) => /^\s+at /.test(l))].join("\n");
-  // A tagged error with nothing under it is screenplay's own sentence, and complete without the fiber's frames.
-  return "_tag" in e ? e.message : (e.stack ?? e.message);
-}
+/** A Playwright wait that ran out of time, as opposed to one the browser broke off. */
+const timedOut = (e: BrowserError) => Predicate.isError(e.cause) && e.cause.name === "TimeoutError";
 
 // ---------------------------------------------------------------------------
 // Commands
@@ -142,22 +130,22 @@ const record = command(
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
   },
-  async (o) => {
-    const [{ loadScenario }, { recordScenario }, { renderRecording }] = await Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js")]);
-    const file = o.scenario;
-    const scenario = await loadScenario(file);
-    const overrides = parseOverrides(o);
-    const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-    const rec = await recordScenario(scenario, { outDir, config: overrides, log, session: !o.noSession });
-    if (!o.noRender) {
-      // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
-      const res = await renderRecording({ recordingDir: rec.outDir, contactSheet: !o.noContactSheet, log, onProgress: progress });
-      console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
-    } else {
-      console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
-    }
-  },
-  { waitOnSignal: true },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ importScenario }, runner, { render }] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js")]));
+      const file = o.scenario;
+      const scenario = yield* importScenario(file);
+      const overrides = yield* parseOverrides(o);
+      const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession });
+      if (!o.noRender) {
+        // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
+        const res = yield* render({ recordingDir: rec.outDir, contactSheet: !o.noContactSheet, log, onProgress: progress });
+        console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
+      } else {
+        console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
+      }
+    }),
 );
 
 /** Warnings go in the JSON result only when there are some. */
@@ -173,50 +161,55 @@ const sessionStart = command(
     profile: value("profile", "dir", 'persistent Chromium user data dir (default: "/tmp/screenplay-session", or "/tmp/screenplay-session-<port>" on another port)'),
     headed: on("headed", "show the browser window"),
   },
-  async (o) => {
-    const { readSession, sessionAlive, startSessionDaemon, waitForSession, sessionPort, profileFor } = await import("./runner/session-store.js");
-    const existing = readSession();
-    if (existing && (await sessionAlive(existing))) {
-      console.log(JSON.stringify({ status: "already-running", ...existing }, null, 2));
-      return;
-    }
-    const { loadScenario } = await import("./load-scenario.js");
-    const scenario = o.scenario ? await loadScenario(o.scenario) : undefined;
-    const port = o.port ?? String(sessionPort());
-    const { pid } = startSessionDaemon({
-      port: Number(port),
-      userDataDir: resolve(o.profile ?? profileFor(sessionPort())),
-      url: o.url,
-      setup: o.scenario ? resolve(o.scenario) : undefined,
-      config: resolveConfig(scenario?.config, { browser: { headless: !o.headed } }),
-      log,
-    });
-    const info = await waitForSession(pid);
-    if (info.setupError) {
-      console.log(JSON.stringify({ status: "started-but-login-failed", ...info }, null, 2));
-      process.exitCode = 1;
-      return;
-    }
-    console.log(JSON.stringify({ status: "started", ...info }, null, 2));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const existing = yield* store.currentSession();
+      if (existing && (yield* store.isSessionAlive(existing))) {
+        console.log(JSON.stringify({ status: "already-running", ...existing }, null, 2));
+        return;
+      }
+      const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+      const scenario = o.scenario ? yield* importScenario(o.scenario) : undefined;
+      const port = o.port ?? String(store.sessionPort());
+      const { pid } = yield* store.startDaemon({
+        port: Number(port),
+        userDataDir: resolve(o.profile ?? store.profileFor(store.sessionPort())),
+        url: o.url,
+        setup: o.scenario ? resolve(o.scenario) : undefined,
+        config: resolveConfig(scenario?.config, { browser: { headless: !o.headed } }),
+        log,
+      });
+      const info = yield* store.awaitSession(pid);
+      if (info.setupError) {
+        console.log(JSON.stringify({ status: "started-but-login-failed", ...info }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify({ status: "started", ...info }, null, 2));
+    }),
 );
 
-const sessionStatus = command("status", "Report whether a session is running and where it is", {}, async () => {
-  const { readSession, sessionAlive } = await import("./runner/session-store.js");
-  const info = readSession();
-  if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
-  const alive = await sessionAlive(info);
-  console.log(JSON.stringify({ status: alive ? "running" : "stale", ...info }, null, 2));
-});
+const sessionStatus = command("status", "Report whether a session is running and where it is", {}, () =>
+  Effect.gen(function* () {
+    const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+    const info = yield* store.currentSession();
+    if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
+    const alive = yield* store.isSessionAlive(info);
+    console.log(JSON.stringify({ status: alive ? "running" : "stale", ...info }, null, 2));
+  }),
+);
 
-const sessionStop = command("stop", "Stop the session browser", {}, async () => {
-  const { readSession, stopSessionDaemon, clearSession } = await import("./runner/session-store.js");
-  const info = readSession();
-  if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
-  await stopSessionDaemon(info.pid);
-  clearSession();
-  console.log(JSON.stringify({ status: "stopped", pid: info.pid }, null, 2));
-});
+const sessionStop = command("stop", "Stop the session browser", {}, () =>
+  Effect.gen(function* () {
+    const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+    const info = yield* store.currentSession();
+    if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
+    yield* store.stopDaemon(info.pid);
+    store.clearSession();
+    console.log(JSON.stringify({ status: "stopped", pid: info.pid }, null, 2));
+  }),
+);
 
 /** Print a daemon reply; a failed step is a failed command. */
 function printReply(reply: { ok: boolean; lines: string[] }) {
@@ -249,18 +242,21 @@ const doCmd = command(
     gone: on("gone", "wait-for: wait until it disappears"),
     scenario: scenarioLogin,
   },
-  async (o) => {
-    const { ensureSession, sendCommand } = await import("./runner/session-store.js");
-    const verb = o.verb;
-    const isWait = verb === "wait-for" || verb === "wait-url";
-    const info = await ensureSession({ scenario: o.scenario, log });
-    printReply(
-      await sendCommand(info, "/do", {
-        verb, args: o.args, role: o.role, nth: o.nth ? Number(o.nth) : undefined, gone: o.gone || undefined,
-        timeout: isWait ? Number(o.timeout) : undefined,
-      }),
-    );
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const verb = o.verb;
+      const isWait = verb === "wait-for" || verb === "wait-url";
+      const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      printReply(
+        yield* store.sessionCommand(info, (daemon) =>
+          daemon.Do({
+            verb, args: o.args, role: o.role, nth: o.nth ? Number(o.nth) : undefined, gone: o.gone || undefined,
+            timeout: isWait ? Number(o.timeout) : undefined,
+          }),
+        ),
+      );
+    }),
 );
 
 const run = command(
@@ -271,21 +267,24 @@ const run = command(
     timeout: valueOr("timeout", "ms", "give up on the whole run after this long", "120000"),
     scenario: scenarioLogin,
   },
-  async (o) => {
-    const code = o.file && o.file !== "-" ? readFileSync(resolve(o.file), "utf8") : await readStdin();
-    const { ensureSession } = await import("./runner/session-store.js");
-    const { runCodePromise } = await import("./code-mode/run.js");
-    const info = await ensureSession({ scenario: o.scenario, log });
-    printReply(await runCodePromise(info, code, { timeoutMs: Number(o.timeout) }));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const code = o.file && o.file !== "-" ? readFileSync(resolve(o.file), "utf8") : yield* readStdin;
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const { Rehearsal, runCode } = yield* Effect.promise(() => import("./code-mode/run.js"));
+      const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      printReply(yield* runCode(code, { timeoutMs: Number(o.timeout) }).pipe(Effect.provide(Rehearsal.layer(info))));
+    }),
 );
 
-async function readStdin(): Promise<string> {
-  if (process.stdin.isTTY) throw new Error("screenplay run reads the script from a file or from stdin. Pass a file, or pipe the script in: screenplay run - < steps.ts");
-  let text = "";
-  for await (const chunk of process.stdin) text += chunk;
-  return text;
-}
+const readStdin = Effect.gen(function* () {
+  if (process.stdin.isTTY) return yield* new UsageError({ message: "screenplay run reads the script from a file or from stdin. Pass a file, or pipe the script in: screenplay run - < steps.ts" });
+  return yield* Effect.promise(async () => {
+    let text = "";
+    for await (const chunk of process.stdin) text += chunk;
+    return text;
+  });
+});
 
 const look = command(
   "look",
@@ -296,34 +295,36 @@ const look = command(
     all: on("all", "also list what is scrolled off screen, not only its headings"),
     scenario: scenarioLogin,
   },
-  async (o) => {
-    const { ensureSession, sendCommand } = await import("./runner/session-store.js");
-    const info = await ensureSession({ scenario: o.scenario, log });
-    printReply(await sendCommand(info, "/look", { role: o.role, filter: o.filter, all: o.all || undefined }));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Look({ role: o.role, filter: o.filter, all: o.all || undefined })));
+    }),
 );
 
 const mark = command(
   "mark",
   "Name a beat in the journal. `screenplay mark setup`: unrecorded setup begins. `screenplay mark start`: the recording begins. Everything before either was looking around",
   { name: Argument.String("name") },
-  async (o) => {
-    const { ensureSession, sendCommand } = await import("./runner/session-store.js");
-    const info = await ensureSession({ log });
-    printReply(await sendCommand(info, "/do", { verb: "mark", args: [o.name] }));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Do({ verb: "mark", args: [o.name] })));
+    }),
 );
 
 /** "3 5-8" -> [3,5,6,7,8] */
-function parseIds(parts: ReadonlyArray<string>): number[] {
+const parseIds = Effect.fnUntraced(function* (parts: ReadonlyArray<string>): Effect.fn.Return<number[], UsageError> {
   const ids: number[] = [];
   for (const part of parts.flatMap((p) => p.split(","))) {
     const m = /^#?(\d+)(?:-#?(\d+))?$/.exec(part.trim());
-    if (!m) throw new Error(`Not a step id or range: ${part}`);
+    if (!m) return yield* new UsageError({ message: `Not a step id or range: ${part}` });
     for (let i = Number(m[1]); i <= Number(m[2] ?? m[1]); i++) ids.push(i);
   }
   return ids;
-}
+});
 
 const journal = command(
   "journal",
@@ -332,13 +333,15 @@ const journal = command(
     action: Argument.String("action").pipe(Argument.withDescription("drop | keep | setup | clear"), Argument.optional),
     ids: Argument.String("ids").pipe(Argument.withDescription("step ids or ranges, e.g. 5-8"), Argument.variadic()),
   },
-  async (o) => {
-    const action = o.action;
-    if (action && !["drop", "keep", "setup", "clear"].includes(action)) throw new Error("Use: screenplay journal [drop|keep|setup <ids>] [clear]");
-    const { ensureSession, sendCommand } = await import("./runner/session-store.js");
-    const info = await ensureSession({ log });
-    printReply(await sendCommand(info, "/journal", { action, ids: parseIds(o.ids) }));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const request = yield* Schema.decodeUnknownEffect(JournalRequest)({ action: o.action, ids: yield* parseIds(o.ids) }).pipe(
+        Effect.mapError(() => new UsageError({ message: "Use: screenplay journal [drop|keep|setup <ids>] [clear]" })),
+      );
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const info = yield* store.ensureSessionInfo({ log });
+      printReply(yield* store.sessionCommand(info, (daemon) => daemon.Journal(request)));
+    }),
 );
 
 const sessionExport = command(
@@ -351,17 +354,20 @@ const sessionExport = command(
     noVerify: off("no-verify", "skip the replay"),
     force: on("force", "overwrite the whole file, even if it was hand-written or its steps were edited"),
   },
-  async (o) => {
-    const { ensureSession, sendCommand } = await import("./runner/session-store.js");
-    const file = o.file;
-    const info = await ensureSession({ log });
-    printReply(
-      await sendCommand(info, "/export", {
-        file: resolve(file), name: o.name ?? basename(file).replace(/\.[^.]+$/, ""), from: o.from ? resolve(o.from) : undefined,
-        verify: !o.noVerify, force: o.force || undefined, pkg: packageImport(file), budget: 180000,
-      }),
-    );
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const file = o.file;
+      const info = yield* store.ensureSessionInfo({ log });
+      printReply(
+        yield* store.sessionCommand(info, (daemon) =>
+          daemon.Export({
+            file: resolve(file), name: o.name ?? basename(file).replace(/\.[^.]+$/, ""), from: o.from ? resolve(o.from) : undefined,
+            verify: !o.noVerify, force: o.force || undefined, pkg: packageImport(file), budget: 180000,
+          }),
+        ),
+      );
+    }),
 );
 
 const sessionCmd = Command.make("session").pipe(
@@ -385,58 +391,60 @@ const find = command(
     profile: value("profile", "dir", "persistent Chromium user data dir"),
     noSession: off("no-session", "ignore a running screenplay session and launch a fresh browser"),
   },
-  async (o) => {
-    const { readSession, sessionAlive } = await import("./runner/session-store.js");
-    const { connectToSession, launchBrowser } = await import("./browser.js");
-    const url = o.url;
-    let config = resolveConfig(parseOverrides(o));
-    let base = o.base ?? "";
-    let setup: ((page: import("playwright").Page) => Promise<void>) | undefined;
+  (o) =>
+    Effect.gen(function* () {
+      const store = yield* Effect.promise(() => import("./runner/session-store.js"));
+      const { acquireBrowser, acquireSessionBrowser, tryBrowser } = yield* Effect.promise(() => import("./browser.js"));
+      const url = o.url;
+      let config = resolveConfig(yield* parseOverrides(o));
+      let base = o.base ?? "";
+      let setup: ((page: Page) => Promise<void>) | undefined;
 
-    // Reusing a scenario is what makes this usable against a logged-in app: the scenario
-    // already knows how to log in, so no storage state file is needed.
-    if (o.scenario) {
-      const { loadScenario } = await import("./load-scenario.js");
-      const scenario = await loadScenario(o.scenario);
-      config = resolveConfig(scenario.config, parseOverrides(o));
-      base = scenario.explore?.baseUrl ?? base;
-      setup = scenario.explore?.setup;
-    }
+      // Reusing a scenario is what makes this usable against a logged-in app: the scenario
+      // already knows how to log in, so no storage state file is needed.
+      if (o.scenario) {
+        const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+        const scenario = yield* importScenario(o.scenario);
+        config = resolveConfig(scenario.config, yield* parseOverrides(o));
+        base = scenario.explore?.baseUrl ?? base;
+        setup = scenario.explore?.setup;
+      }
 
-    const session = readSession();
-    const useSession = !o.noSession && session && (await sessionAlive(session));
-    // A live session already knows its origin, so a path needs no --base. A session URL that
-    // does not parse (about:blank) knows no origin, which the check below reports.
-    if (!base && useSession && session?.url && URL.canParse(session.url)) base = new URL(session.url).origin;
+      const session = yield* store.currentSession();
+      const useSession = !o.noSession && session !== null && (yield* store.isSessionAlive(session));
+      // A live session already knows its origin, so a path needs no --base. A session URL that
+      // does not parse (about:blank) knows no origin, which the check below reports.
+      if (!base && useSession && session?.url && URL.canParse(session.url)) base = new URL(session.url).origin;
 
-    const target = /^https?:/.test(url) ? url : `${base}${url}`;
-    if (!/^https?:/.test(target)) {
-      throw new Error("Pass --base <url>, --scenario <file> with a baseUrl, a full URL, or start a session with an --url.");
-    }
-    const launched = useSession
-      ? await connectToSession(session!.port, config.browser)
-      : await launchBrowser(config.browser, config.viewport, log);
-    try {
-      const page = launched.context.pages()[0] ?? (await launched.context.newPage());
-      if (setup && !useSession) await setup(page);
-      await page.goto(target, { waitUntil: "domcontentloaded" });
-      // A page that keeps polling never goes idle; searching it as it is beats failing.
-      await page.waitForLoadState("networkidle", { timeout: 20000 }).catch((e: Error) => {
-        if (e.name !== "TimeoutError") throw e;
-      });
-      if (o.waitFor) await page.locator(o.waitFor).first().waitFor({ state: "visible" });
-      if (o.settle) await page.waitForTimeout(Number(o.settle));
-      const name = o.name ? new RegExp(o.name, "i") : undefined;
-      const { findAllRoleTargets } = await import("./resolver.js");
-      const matches = await findAllRoleTargets(page, { role: o.role, name, within: o.within } as any);
-      // Matches without a box are not on screen; listing them as x:-1 only misleads.
-      const visible = matches.filter((m) => m.width > 0 && m.height > 0);
-      console.log(JSON.stringify({ url: page.url(), count: visible.length, hidden: matches.length - visible.length, matches: visible }, null, 2));
-      if (!visible.length) process.exitCode = 1;
-    } finally {
-      await launched.close();
-    }
-  },
+      const target = /^https?:/.test(url) ? url : `${base}${url}`;
+      if (!/^https?:/.test(target)) {
+        return yield* new UsageError({ message: "Pass --base <url>, --scenario <file> with a baseUrl, a full URL, or start a session with an --url." });
+      }
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { context } = useSession ? yield* acquireSessionBrowser(session!.port, config.browser) : yield* acquireBrowser(config.browser, config.viewport, log);
+          const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+          if (setup && !useSession) {
+            const login = setup;
+            yield* Effect.tryPromise({ try: () => login(page), catch: (cause) => new StepError({ step: "explore.setup", message: messageOf(cause), cause }) });
+          }
+          yield* tryBrowser(() => page.goto(target, { waitUntil: "domcontentloaded" }));
+          // A page that keeps polling never goes idle; searching it as it is beats failing.
+          yield* tryBrowser(() => page.waitForLoadState("networkidle", { timeout: 20000 })).pipe(Effect.catchIf(timedOut, () => Effect.void));
+          const waitFor = o.waitFor;
+          if (waitFor) yield* tryBrowser(() => page.locator(waitFor).first().waitFor({ state: "visible" }));
+          if (o.settle) yield* tryBrowser(() => page.waitForTimeout(Number(o.settle)));
+          const name = o.name ? new RegExp(o.name, "i") : undefined;
+          const { findAllRoleTargetsEffect } = yield* Effect.promise(() => import("./resolver.js"));
+          // No name lists every element with the role.
+          const matches = yield* findAllRoleTargetsEffect(page, { role: o.role, name, within: o.within } as RoleTarget);
+          // Matches without a box are not on screen; listing them as x:-1 only misleads.
+          const visible = matches.filter((m) => m.width > 0 && m.height > 0);
+          console.log(JSON.stringify({ url: page.url(), count: visible.length, hidden: matches.length - visible.length, matches: visible }, null, 2));
+          if (!visible.length) process.exitCode = 1;
+        }),
+      );
+    }),
 );
 
 const explore = command(
@@ -454,57 +462,58 @@ const explore = command(
     noSession: off("no-session", "ignore a running screenplay session and launch a fresh browser"),
     list: on("list", "print the inventory to stdout as text instead of writing files"),
   },
-  async (o) => {
-    const target = o.target;
-    const isScenario = /\.(ts|mts|cts|tsx|js|mjs|cjs)$/.test(target);
-    const overrides = parseOverrides(o);
-    let pages: { path: string; waitFor?: string; settle?: number }[];
-    let baseUrl = o.base;
-    let setup: ((page: import("playwright").Page) => Promise<void>) | undefined;
+  (o) =>
+    Effect.gen(function* () {
+      const target = o.target;
+      const isScenario = /\.(ts|mts|cts|tsx|js|mjs|cjs)$/.test(target);
+      const overrides = yield* parseOverrides(o);
+      let pages: { path: string; waitFor?: string; settle?: number }[];
+      let baseUrl = o.base;
+      let setup: ((page: Page) => Promise<void>) | undefined;
 
-    if (isScenario) {
-      const { loadScenario } = await import("./load-scenario.js");
-      const scenario = await loadScenario(target);
-      const plan = scenario.explore;
-      if (!plan) throw new Error(`${target} does not export an \`explore\` plan. Add one, or pass a URL to inventory directly.`);
-      pages = plan.pages;
-      baseUrl = baseUrl ?? plan.baseUrl;
-      setup = plan.setup;
-      overrides.name = undefined;
-      for (const p of o.path) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined });
-    } else {
-      if (!baseUrl) throw new Error("Pass --base <url> when inventorying a URL directly, or use a scenario file.");
-      pages = [{ path: target, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined }];
-      for (const p of o.path) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined });
-    }
+      if (isScenario) {
+        const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+        const scenario = yield* importScenario(target);
+        const plan = scenario.explore;
+        if (!plan) return yield* new ScenarioLoadError({ file: target, message: `${target} does not export an \`explore\` plan. Add one, or pass a URL to inventory directly.` });
+        pages = plan.pages;
+        baseUrl = baseUrl ?? plan.baseUrl;
+        setup = plan.setup;
+        overrides.name = undefined;
+        for (const p of o.path) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined });
+      } else {
+        if (!baseUrl) return yield* new UsageError({ message: "Pass --base <url> when inventorying a URL directly, or use a scenario file." });
+        pages = [{ path: target, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined }];
+        for (const p of o.path) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle ? Number(o.settle) : undefined });
+      }
 
-    const outDir = o.out ?? join("recordings", `explore-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`);
-    const { exploreScenario } = await import("./runner/explore.js");
-    const res = await exploreScenario({ pages, outDir, baseUrl, setup, config: overrides, log, html: !o.noHtml, noSession: o.noSession });
+      const outDir = o.out ?? join("recordings", `explore-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`);
+      const { explore: inventory } = yield* Effect.promise(() => import("./runner/explore.js"));
+      const res = yield* inventory({ pages, outDir, baseUrl, setup, config: overrides, log, html: !o.noHtml, noSession: o.noSession });
 
-    if (o.list) {
-      for (const page of res.bundle.pages) {
-        console.log(`\n${page.url}`);
-        for (const el of page.elements) {
-          console.log(`  ${el.handle.padEnd(6)} ${el.role.padEnd(9)} ${JSON.stringify(el.name).slice(0, 70)}${el.disabled ? " (disabled)" : ""}`);
+      if (o.list) {
+        for (const page of res.bundle.pages) {
+          console.log(`\n${page.url}`);
+          for (const el of page.elements) {
+            console.log(`  ${el.handle.padEnd(6)} ${el.role.padEnd(9)} ${JSON.stringify(el.name).slice(0, 70)}${el.disabled ? " (disabled)" : ""}`);
+          }
         }
       }
-    }
-    console.log(
-      JSON.stringify(
-        {
-          outDir: res.outDir,
-          index: res.indexPath,
-          pages: res.bundle.pages.map((p) => ({ url: p.url, elements: p.elements.length, ambiguous: p.ambiguous.length })),
-          total: res.bundle.pages.reduce((n, p) => n + p.elements.length, 0),
-          pagesSheet: res.sheets[0],
-          html: res.html,
-        },
-        null,
-        2,
-      ),
-    );
-  },
+      console.log(
+        JSON.stringify(
+          {
+            outDir: res.outDir,
+            index: res.indexPath,
+            pages: res.bundle.pages.map((p) => ({ url: p.url, elements: p.elements.length, ambiguous: p.ambiguous.length })),
+            total: res.bundle.pages.reduce((n, p) => n + p.elements.length, 0),
+            pagesSheet: res.sheets[0],
+            html: res.html,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
 );
 
 const render = command(
@@ -517,11 +526,13 @@ const render = command(
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
   },
-  async (o) => {
-    const { renderRecording } = await import("./compositor/render.js");
-    const res = await renderRecording({ recordingDir: o.recordingDir, outFile: o.out, config: parseOverrides(o), resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
-    console.log(JSON.stringify({ video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
+      const config = yield* parseOverrides(o);
+      const res = yield* renderTake({ recordingDir: o.recordingDir, outFile: o.out, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+      console.log(JSON.stringify({ video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
+    }),
 );
 
 const dryRun = command(
@@ -537,46 +548,61 @@ const dryRun = command(
     noContactSheet: off("no-contact-sheet", "keep individual screenshots only"),
     noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
   },
-  async (o) => {
-    const [{ loadScenario }, { dryRunScenario }] = await Promise.all([import("./load-scenario.js"), import("./runner/index.js")]);
-    const file = o.scenario;
-    const scenario = await loadScenario(file);
-    const overrides = parseOverrides(o);
-    overrides.dryRun = { ...(overrides.dryRun ?? {}) };
-    if (o.scale) overrides.dryRun.scale = Number(o.scale);
-    if (o.columns) overrides.dryRun.columns = Number(o.columns);
-    if (o.noContactSheet) overrides.dryRun.contactSheet = false;
-    const outDir = o.out ?? defaultOutDir(file, scenario.config.name);
-    const res = await dryRunScenario(scenario, { outDir, config: overrides, log, fast: o.fast || undefined, session: !o.noSession });
-    console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
-    if (res.error) process.exitCode = 1;
-  },
-  { waitOnSignal: true },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ importScenario }, runner] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js")]));
+      const file = o.scenario;
+      const scenario = yield* importScenario(file);
+      const overrides = yield* parseOverrides(o);
+      overrides.dryRun = { ...(overrides.dryRun ?? {}) };
+      if (o.scale) overrides.dryRun.scale = Number(o.scale);
+      if (o.columns) overrides.dryRun.columns = Number(o.columns);
+      if (o.noContactSheet) overrides.dryRun.contactSheet = false;
+      const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      const res = yield* runner.dryRun(scenario, { outDir, config: overrides, log, fast: o.fast || undefined, session: !o.noSession });
+      console.log(JSON.stringify({ outDir: res.outDir, contactSheet: res.contactSheet, steps: res.steps.length, error: res.error, ...warn(res.warnings) }, null, 2));
+      if (res.error) process.exitCode = 1;
+    }),
 );
 
 /**
  * Wait until the login is over: Enter on stdin, a page URL matching `url`, the last window
  * closing, or `timeoutSec` passing. A closed window is caught when its last page closes, while
- * the context is still alive.
+ * the context is still alive. Once it is over, stdin and the timer are let go, so nothing keeps
+ * the process waiting.
  */
-function loginEnded(context: BrowserContext, url?: RegExp, timeoutSec?: number) {
-  return new Promise<{ how: "enter" | "url" | "closed" | "timeout"; page?: Page }>((r) => {
-    process.stdin.once("data", () => r({ how: "enter" }));
-    if (timeoutSec) setTimeout(() => r({ how: "timeout" }), timeoutSec * 1000);
+const loginEnded = (context: BrowserContext, url?: RegExp, timeoutSec?: number) =>
+  Effect.callback<{ how: "enter" | "url" | "closed" | "timeout"; page?: Page }>((resume) => {
+    const enter = () => end({ how: "enter" });
+    const timer = timeoutSec ? setTimeout(() => end({ how: "timeout" }), timeoutSec * 1000) : undefined;
     const watch = (page: Page) => {
       page.on("close", () => {
-        if (!context.pages().length) r({ how: "closed" });
+        if (!context.pages().length) end({ how: "closed" });
       });
       if (!url) return;
       page.on("framenavigated", (f) => {
-        if (f === page.mainFrame() && url.test(f.url())) r({ how: "url", page });
+        if (f === page.mainFrame() && url.test(f.url())) end({ how: "url", page });
       });
-      if (url.test(page.url())) r({ how: "url", page });
+      if (url.test(page.url())) end({ how: "url", page });
     };
+    const release = () => {
+      process.stdin.off("data", enter);
+      process.stdin.pause();
+      clearTimeout(timer);
+      context.off("page", watch);
+    };
+    let over = false;
+    function end(how: { how: "enter" | "url" | "closed" | "timeout"; page?: Page }) {
+      if (over) return;
+      over = true;
+      release();
+      resume(Effect.succeed(how));
+    }
+    process.stdin.once("data", enter);
     context.pages().forEach(watch);
     context.on("page", watch);
+    return Effect.sync(release);
   });
-}
 
 const login = command(
   "login",
@@ -589,54 +615,54 @@ const login = command(
     chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
     profile: value("profile", "dir", "persistent Chromium user data dir to reuse"),
   },
-  async (o) => {
-    const { launchBrowser } = await import("./browser.js");
-    const url = o.waitForUrl ? new RegExp(o.waitForUrl) : undefined;
-    const timeout = o.timeout === undefined ? undefined : Number(o.timeout);
-    if (timeout !== undefined && !(timeout > 0)) throw new Error(`--timeout takes a number of seconds, not "${o.timeout}".`);
-    const out = resolve(o.out);
-    const cfg = resolveConfig({ browser: { headless: false, executablePath: o.chromium, userDataDir: o.profile } });
-    const launched = await launchBrowser(cfg.browser, { width: 1280, height: 800, deviceScaleFactor: 1 }, log);
-    const fail = async (msg: string, code = 1) => {
-      log(msg);
-      // The login already failed and says so; a browser that will not close changes nothing.
-      await launched.close().catch((e: Error) => log(`(the browser did not close cleanly: ${e.message})`));
-      process.exit(code);
-    };
-    // A normal context outlives its windows. A --profile browser does not: once its last window
-    // closes, Chromium unloads the profile (and quits on Linux and Windows), so its state can't be read.
-    const closeSaves = !o.profile;
-    const page = launched.context.pages()[0] ?? (await launched.context.newPage());
-    await page.goto(o.url);
-    if (url) log(`Log in in the browser window. The state is saved once a page URL matches "${o.waitForUrl}"...`);
-    else if (process.stdin.isTTY) log(`Log in in the browser window, then press Enter here${closeSaves ? " or close the window" : ""} to save the state...`);
-    else if (closeSaves) log("Log in in the browser window, then close the window to save the state. (stdin is not a terminal, so Enter can't save it. To save without closing the window, run with --wait-for-url <regex>, a URL the app shows once you are logged in.)");
-    else log("stdin is not a terminal, so Enter can't save the state, and with --profile closing the window can't either. Run with --wait-for-url <regex>, a URL the app shows once you are logged in.");
-    const ended = await loginEnded(launched.context, url, timeout);
-    if (ended.how === "timeout") {
-      await fail(`screenplay login gave up after ${timeout}s: ${url ? `no page reached a URL matching "${o.waitForUrl}"` : "the login was not finished"}. Nothing was saved.`, 124);
-    }
-    if (ended.how === "closed" && url) await fail(`The browser window was closed before any page reached a URL matching "${o.waitForUrl}". Nothing was saved.`);
-    // The page the login landed on may still be storing its tokens. One that never goes idle has had 10s.
-    await ended.page?.waitForLoadState("networkidle", { timeout: 10000 }).catch((e: Error) => {
-      if (e.name !== "TimeoutError") throw e;
-    });
-    if (!closeSaves && !launched.context.pages().length) {
-      await fail("The browser window was closed before the state was saved, and a --profile browser can't be read after that. Nothing was saved. Keep the window open, and press Enter or pass --wait-for-url.");
-    }
-    // storageState has no timeout of its own, and a browser that is going away may never answer it.
-    // Either way nothing can be saved, which the next line reports.
-    const state = await Promise.race([
-      launched.context.storageState({ indexedDB: true }),
-      new Promise<undefined>((r) => setTimeout(r, 30000)),
-    ]).catch((): undefined => undefined);
-    if (!state) await fail("The browser closed or stopped responding before its state could be read. Nothing was saved.");
-    mkdirSync(dirname(out), { recursive: true });
-    writeFileSync(out, JSON.stringify(state, null, 2));
-    await launched.close();
-    console.log(JSON.stringify({ state: out }));
-    process.exit(0);
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const { acquireBrowser, tryBrowser } = yield* Effect.promise(() => import("./browser.js"));
+      const url = o.waitForUrl ? new RegExp(o.waitForUrl) : undefined;
+      const timeout = o.timeout === undefined ? undefined : Number(o.timeout);
+      if (timeout !== undefined && !(timeout > 0)) return yield* new UsageError({ message: `--timeout takes a number of seconds, not "${o.timeout}".` });
+      const out = resolve(o.out);
+      const cfg = resolveConfig({ browser: { headless: false, executablePath: o.chromium, userDataDir: o.profile } });
+      // The exit code when nothing was saved, after saying why. The browser closes after the message, as the scope ends.
+      const failed = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { context } = yield* acquireBrowser(cfg.browser, { width: 1280, height: 800, deviceScaleFactor: 1 }, log);
+          const fail = (msg: string, code = 1) => Effect.sync(() => (log(msg), code));
+          // A normal context outlives its windows. A --profile browser does not: once its last window
+          // closes, Chromium unloads the profile (and quits on Linux and Windows), so its state can't be read.
+          const closeSaves = !o.profile;
+          const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+          yield* tryBrowser(() => page.goto(o.url));
+          if (url) log(`Log in in the browser window. The state is saved once a page URL matches "${o.waitForUrl}"...`);
+          else if (process.stdin.isTTY) log(`Log in in the browser window, then press Enter here${closeSaves ? " or close the window" : ""} to save the state...`);
+          else if (closeSaves) log("Log in in the browser window, then close the window to save the state. (stdin is not a terminal, so Enter can't save it. To save without closing the window, run with --wait-for-url <regex>, a URL the app shows once you are logged in.)");
+          else log("stdin is not a terminal, so Enter can't save the state, and with --profile closing the window can't either. Run with --wait-for-url <regex>, a URL the app shows once you are logged in.");
+          const ended = yield* loginEnded(context, url, timeout);
+          if (ended.how === "timeout") {
+            return yield* fail(`screenplay login gave up after ${timeout}s: ${url ? `no page reached a URL matching "${o.waitForUrl}"` : "the login was not finished"}. Nothing was saved.`, 124);
+          }
+          if (ended.how === "closed" && url) return yield* fail(`The browser window was closed before any page reached a URL matching "${o.waitForUrl}". Nothing was saved.`);
+          // The page the login landed on may still be storing its tokens. One that never goes idle has had 10s.
+          const landed = ended.page;
+          if (landed) yield* tryBrowser(() => landed.waitForLoadState("networkidle", { timeout: 10000 })).pipe(Effect.catchIf(timedOut, () => Effect.void));
+          if (!closeSaves && !context.pages().length) {
+            return yield* fail("The browser window was closed before the state was saved, and a --profile browser can't be read after that. Nothing was saved. Keep the window open, and press Enter or pass --wait-for-url.");
+          }
+          const state = yield* tryBrowser(() => context.storageState({ indexedDB: true })).pipe(
+            // storageState has no timeout of its own, and a browser that is going away may never
+            // answer it. Either way nothing can be saved, which the next line reports.
+            Effect.timeoutOrElse({ duration: 30000, orElse: () => Effect.succeed(undefined) }),
+            Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+          );
+          if (!state) return yield* fail("The browser closed or stopped responding before its state could be read. Nothing was saved.");
+          mkdirSync(dirname(out), { recursive: true });
+          writeFileSync(out, JSON.stringify(state, null, 2));
+          return 0;
+        }),
+      );
+      if (failed) process.exitCode = failed;
+      else console.log(JSON.stringify({ state: out }));
+    }),
 );
 
 /** Videos render on Skia alone: without it nothing renders, so both checks say so plainly. */
@@ -646,20 +672,25 @@ const doctor = command(
   "doctor",
   "Check Chromium, ffmpeg and the renderer",
   { chromium: value("chromium", "path", "Chromium/Chrome executable to use") },
-  async (o) => {
-    const [{ chromiumInfo }, { ffmpegVersion }, { nativeRendererError }] = await Promise.all([import("./browser.js"), import("./ffmpeg.js"), import("./compositor/render.js")]);
-    const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
-    let chromium: { path: string; version?: string } | { error: string };
-    try {
-      chromium = chromiumInfo(cfg.browser);
-    } catch (e) {
-      // Reported in the JSON, which is what doctor is for.
-      chromium = { error: (e as Error).message };
-    }
-    const nativeErr = await nativeRendererError();
-    const renderer = nativeErr ? { error: `Skia canvas did not load (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` } : "skia";
-    console.log(JSON.stringify({ chromium, ffmpeg: ffmpegVersion() ?? "missing", renderer, node: process.version, platform: process.platform }, null, 2));
-  },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ chromiumInfo }, { nativeRendererError }] = yield* Effect.promise(() => Promise.all([import("./browser.js"), import("./compositor/render.js")]));
+      const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
+      const chromium = yield* Effect.try({ try: () => chromiumInfo(cfg.browser), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) }).pipe(
+        // Reported in the JSON, which is what doctor is for.
+        Effect.catchTag("BrowserError", (e) => Effect.succeed({ error: e.message })),
+      );
+      const nativeErr = yield* Effect.promise(nativeRendererError);
+      const renderer = nativeErr ? { error: `Skia canvas did not load (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` } : "skia";
+      const ffmpeg = yield* ffmpegLine;
+      console.log(JSON.stringify({ chromium, ffmpeg: ffmpeg ?? "missing", renderer, node: process.version, platform: process.platform }, null, 2));
+    }),
+);
+
+/** The first line of `ffmpeg -version`, or undefined: `doctor` and `setup` report a missing ffmpeg and one that does not run alike, as missing. */
+const ffmpegLine = Effect.flatMap(
+  Effect.promise(() => import("./ffmpeg.js")),
+  ({ ffmpegVersionLine }) => ffmpegVersionLine.pipe(Effect.catchTag("FfmpegError", () => Effect.succeed(undefined))),
 );
 
 const setup = command(
@@ -669,66 +700,70 @@ const setup = command(
     withDeps: on("with-deps", "also install the system libraries Chromium needs on Linux (uses sudo when not root)"),
     chromium: value("chromium", "path", "use this Chromium/Chrome instead of downloading one"),
   },
-  async (o) => {
-    const steps: { step: string; ok: boolean; detail: string }[] = [];
-    const say = (step: string, ok: boolean, detail: string) => {
-      steps.push({ step, ok, detail });
-      console.log(`${ok ? "✓" : "✗"} ${step}: ${detail}`);
-    };
-    const major = Number(process.versions.node.split(".")[0]);
-    say("node", major >= 20, major >= 20 ? process.version : `${process.version} is too old; install Node 20 or newer`);
+  (o) =>
+    Effect.gen(function* () {
+      const steps: { step: string; ok: boolean; detail: string }[] = [];
+      const say = (step: string, ok: boolean, detail: string) => {
+        steps.push({ step, ok, detail });
+        console.log(`${ok ? "✓" : "✗"} ${step}: ${detail}`);
+      };
+      const major = Number(process.versions.node.split(".")[0]);
+      say("node", major >= 20, major >= 20 ? process.version : `${process.version} is too old; install Node 20 or newer`);
 
-    const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
-    const browser = await import("./browser.js");
-    if (o.withDeps && process.platform === "linux") {
-      const { spawnSync } = await import("node:child_process");
-      const cli = browser.playwrightCli();
-      const root = process.getuid?.() === 0;
-      const res = spawnSync(root ? process.execPath : "sudo", root ? [cli, "install-deps", "chromium"] : [process.execPath, cli, "install-deps", "chromium"], { stdio: "inherit" });
-      say("system libraries", res.status === 0, res.status === 0 ? "installed" : "install-deps failed; run it with sudo yourself");
-    }
-    try {
-      browser.ensureChromium(cfg.browser, log);
-      const info = browser.chromiumInfo(cfg.browser);
-      say("chromium", true, `${info.version ?? "installed"} at ${info.path}`);
-    } catch (e) {
-      say("chromium", false, (e as Error).message);
-    }
-    const { ffmpegVersion } = await import("./ffmpeg.js");
-    const ff = ffmpegVersion();
-    say("ffmpeg", !!ff, ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary");
-    const { nativeRendererError } = await import("./compositor/render.js");
-    const nativeErr = await nativeRendererError();
-    say("native renderer", !nativeErr, nativeErr ? `unavailable (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` : "Skia canvas loads; videos render without a browser");
+      const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
+      const browser = yield* Effect.promise(() => import("./browser.js"));
+      if (o.withDeps && process.platform === "linux") {
+        const { spawnSync } = yield* Effect.promise(() => import("node:child_process"));
+        const cli = browser.playwrightCli();
+        const root = process.getuid?.() === 0;
+        const res = spawnSync(root ? process.execPath : "sudo", root ? [cli, "install-deps", "chromium"] : [process.execPath, cli, "install-deps", "chromium"], { stdio: "inherit" });
+        say("system libraries", res.status === 0, res.status === 0 ? "installed" : "install-deps failed; run it with sudo yourself");
+      }
+      const chromium = yield* browser.installChromium(cfg.browser, log).pipe(
+        Effect.andThen(Effect.try({ try: () => browser.chromiumInfo(cfg.browser), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) })),
+        Effect.result,
+      );
+      if (Result.isSuccess(chromium)) say("chromium", true, `${chromium.success.version ?? "installed"} at ${chromium.success.path}`);
+      else say("chromium", false, chromium.failure.message);
+      const ff = yield* ffmpegLine;
+      say("ffmpeg", !!ff, ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary");
+      const { nativeRendererError } = yield* Effect.promise(() => import("./compositor/render.js"));
+      const nativeErr = yield* Effect.promise(nativeRendererError);
+      say("native renderer", !nativeErr, nativeErr ? `unavailable (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` : "Skia canvas loads; videos render without a browser");
 
-    // The real test: can a headless browser start and render a page here?
-    try {
-      const { chromium } = await import("playwright");
-      const launchedBrowser = await chromium.launch({ headless: true, executablePath: browser.resolveExecutablePath(cfg.browser) });
-      const page = await launchedBrowser.newPage();
-      await page.setContent("<h1>screenplay</h1>");
-      await launchedBrowser.close();
-      say("headless launch", true, "Chromium starts and renders a page");
-    } catch (e) {
-      const msg = (e as Error).message.split("\n").slice(0, 3).join(" ");
-      const missingLibs = /shared librar|error while loading|install-deps|dependencies/i.test(msg);
-      say("headless launch", false, missingLibs && process.platform === "linux" ? `system libraries are missing. Run \`npx screenplay setup --with-deps\` (needs sudo). ${msg}` : msg);
-    }
-    const ok = steps.every((s) => s.ok);
-    console.log(ok ? "\nReady. Next: npx screenplay do goto <url>" : "\nNot ready: fix the ✗ lines above and run setup again.");
-    if (!ok) process.exitCode = 1;
-  },
+      // The real test: can a headless browser start and render a page here?
+      const launched = yield* Effect.tryPromise({
+        try: async () => {
+          const { chromium } = await import("playwright");
+          const launchedBrowser = await chromium.launch({ headless: true, executablePath: browser.resolveExecutablePath(cfg.browser) });
+          const page = await launchedBrowser.newPage();
+          await page.setContent("<h1>screenplay</h1>");
+          await launchedBrowser.close();
+        },
+        catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
+      }).pipe(Effect.result);
+      if (Result.isSuccess(launched)) say("headless launch", true, "Chromium starts and renders a page");
+      else {
+        const msg = launched.failure.message.split("\n").slice(0, 3).join(" ");
+        const missingLibs = /shared librar|error while loading|install-deps|dependencies/i.test(msg);
+        say("headless launch", false, missingLibs && process.platform === "linux" ? `system libraries are missing. Run \`npx screenplay setup --with-deps\` (needs sudo). ${msg}` : msg);
+      }
+      const ok = steps.every((s) => s.ok);
+      console.log(ok ? "\nReady. Next: npx screenplay do goto <url>" : "\nNot ready: fix the ✗ lines above and run setup again.");
+      if (!ok) process.exitCode = 1;
+    }),
 );
 
 const init = command(
   "init",
   "Write an example scenario file",
   { file: Argument.String("file").pipe(Argument.withDescription('file to create (default: "scenario.ts")'), Argument.withDefault("scenario.ts")) },
-  async (o) => {
-    const file = o.file;
-    writeFileSync(
-      resolve(file),
-      `import { defineScenario } from "${packageImport(file)}";
+  (o) =>
+    Effect.sync(() => {
+      const file = o.file;
+      writeFileSync(
+        resolve(file),
+        `import { defineScenario } from "${packageImport(file)}";
 
 export default defineScenario(
   {
@@ -751,9 +786,9 @@ export default defineScenario(
   },
 );
 `,
-    );
-    console.log(`Wrote ${resolve(file)}`);
-  },
+      );
+      console.log(`Wrote ${resolve(file)}`);
+    }),
 );
 
 const GUIDE = `screenplay in one screen
@@ -866,10 +901,7 @@ const Version = GlobalFlag.Action({
 });
 
 /** The CLI as an Effect: parses argv and runs the command. */
-const main = (argv: ReadonlyArray<string>): Effect.Effect<void, unknown> =>
-  Command.runWith(cli, { version: pkg.version })(argv).pipe(
-    Effect.provide(Layer.mergeAll(NodeServices.layer, CliConfig.layer({ builtIns: [GlobalFlag.Help, Version] }))),
-  );
+const main = (argv: ReadonlyArray<string>): Effect.Effect<void, unknown, Layer.Success<typeof MainLayer>> => Command.runWith(cli, { version: pkg.version })(argv);
 
 // No discovery command may hang silently: a stuck page is a failure, reported as one.
 const BUDGETS: Record<string, number> = { find: 60, explore: 120, look: 60 };
@@ -881,5 +913,35 @@ if (budget > 0) {
   }, budget * 1000).unref();
 }
 
+/**
+ * The signal that stopped the CLI. `runMain` interrupts on SIGINT and SIGTERM alike, so this
+ * listener, added before its own, keeps the name: a take says which one stopped it, and SIGTERM
+ * exits 143 rather than 130.
+ */
+let stoppedBy: NodeJS.Signals | undefined;
+const noteSignal = (signal: NodeJS.Signals) => void (stoppedBy ??= signal);
+process.on("SIGINT", noteSignal);
+process.on("SIGTERM", noteSignal);
+
+/** What every command runs with, provided once. */
+const MainLayer = Layer.mergeAll(
+  NodeServices.layer,
+  CliConfig.layer({ builtIns: [GlobalFlag.Help, Version] }),
+  // `render`'s services: compositor/render.ts's RenderLayer, built from these modules because
+  // importing render.ts here would load Playwright on every start, `--version` included.
+  Ffmpeg.layer,
+  NodeWorkerPlatform.layerPlatform,
+  Layer.succeed(StoppedBy, () => stoppedBy),
+  // Signals interrupt the command, whose scope closes the browser after the take is saved.
+  Layer.succeed(PlaywrightSignals, false),
+);
+
 // Failures print themselves above: the CLI's own messages, or the stack of a failed command.
-NodeRuntime.runMain(main(process.argv.slice(2)), { disableErrorReporting: true });
+NodeRuntime.runMain(main(process.argv.slice(2)).pipe(Effect.provide(MainLayer)), {
+  disableErrorReporting: true,
+  teardown: (exit, onExit) => {
+    process.off("SIGINT", noteSignal);
+    process.off("SIGTERM", noteSignal);
+    Runtime.defaultTeardown(exit, (code) => onExit(code === 130 && stoppedBy === "SIGTERM" ? 143 : code));
+  },
+});

@@ -2,15 +2,14 @@ import type { Page } from "playwright";
 import { mkdirSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Cause, Effect, Exit, Fiber, Queue, Schema, Scope, Stream } from "effect";
+import { Cause, Effect, Exit, Fiber, Queue, Scope, Stream } from "effect";
 import type { CaptureConfig, FrameIndexEntry } from "../types.js";
-import { FrameIndexEntry as FrameEntry } from "../schema/manifest.js";
-import { describeIssue } from "../schema/issue.js";
-import { BrowserError, CaptureError, SessionError, SessionNotRunning, messageOf } from "../errors.js";
+import { BrowserError, CaptureError, SessionError, messageOf } from "../errors.js";
 import { tryBrowser } from "../browser.js";
-import { sendCommand, type SessionInfo } from "./session-store.js";
+import { reaching, sessionClient, type SessionInfo } from "./session-store.js";
+import type { RpcClientError } from "effect/rpc/RpcClientError";
 
-/** What a take needs from its frame source: a local screencast, or one the session daemon runs. */
+/** A screencast as code outside Effect drives it: the session daemon's capture command. */
 export interface Capture {
   readonly frameSize: { width: number; height: number } | null;
   start(): Promise<void>;
@@ -232,30 +231,8 @@ export class FrameCapture implements Capture {
   }
 }
 
-const CaptureReply = Schema.Struct({
-  ok: Schema.Boolean,
-  lines: Schema.optional(Schema.Array(Schema.String)),
-  id: Schema.optional(Schema.String),
-  origin: Schema.optional(Schema.Number),
-  frames: Schema.optional(Schema.mutable(Schema.Array(FrameEntry))),
-  frameSize: Schema.optional(Schema.NullOr(Schema.Struct({ width: Schema.Number, height: Schema.Number }))),
-});
-const decodeCaptureReply = Schema.decodeUnknownEffect(CaptureReply);
-
-/** One `/capture` command to the session daemon. */
-const captureCommand = (info: SessionInfo, body: Record<string, unknown>) =>
-  Effect.tryPromise({
-    try: () => sendCommand(info, "/capture", body),
-    catch: (cause) =>
-      cause instanceof SessionError ? cause : new SessionError({ reason: new SessionNotRunning({ message: messageOf(cause), port: info.port }) }),
-  }).pipe(
-    Effect.flatMap((reply) =>
-      decodeCaptureReply(reply).pipe(
-        Effect.mapError((e) => new CaptureError({ message: `The session's capture reply is not valid: ${describeIssue(e.issue).text}.` })),
-      ),
-    ),
-    Effect.flatMap((reply) => (reply.ok ? Effect.succeed(reply) : Effect.fail(new CaptureError({ message: `Session capture failed: ${(reply.lines ?? []).join(" ")}` })))),
-  );
+/** How long the daemon has to answer a capture call. One that has stopped answering cannot hold a take, or a Ctrl-C, open. */
+const CAPTURE_CALL_MS = 15_000;
 
 /**
  * The screencast of a tab in the session's browser, run by the session daemon. Its pipe to
@@ -276,16 +253,25 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
     await cdp.detach();
     return targetInfo.targetId;
   });
-  const started = yield* captureCommand(info, { action: "start", target, dir, cfg });
-  const id = started.id ?? "";
-  const origin = started.origin ?? 0;
+  const client = yield* sessionClient(info);
+  /** One capture call. The daemon refusing it (its tab or capture is gone) fails the capture. */
+  const call = <A>(what: string, rpc: Effect.Effect<A, BrowserError | RpcClientError>) =>
+    rpc.pipe(
+      reaching(info),
+      Effect.catchTag("BrowserError", (e) => Effect.fail(new CaptureError({ message: `Session capture failed: ${e.message}`, cause: e }))),
+      Effect.timeoutOrElse({
+        duration: CAPTURE_CALL_MS,
+        orElse: () => Effect.fail(new CaptureError({ message: `Session capture failed: the session did not answer the capture's ${what} within ${CAPTURE_CALL_MS / 1000}s.` })),
+      }),
+    );
+  const { id, origin } = yield* call("start", client.CaptureStart({ target, dir, cfg }));
   let frameSize: { width: number; height: number } | null = null;
 
   const stop = yield* Effect.cached(
-    captureCommand(info, { action: "stop", id }).pipe(
+    call("stop", client.CaptureStop({ id })).pipe(
       Effect.map((r) => {
-        frameSize = r.frameSize ?? null;
-        return r.frames ?? [];
+        frameSize = r.frameSize;
+        return r.frames;
       }),
     ),
   );
@@ -295,9 +281,9 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
     stopped
       ? Effect.void
       : stopOnce.pipe(
-          // A daemon that no longer answers has no capture left to stop. One that does also stops
-          // it when the tab closes, which the take's scope does next.
-          Effect.catchTag("SessionError", () => Effect.void),
+          // A daemon that no longer answers, or no longer knows this capture, has none left to
+          // stop. One that does also stops it when the tab closes, which the take's scope does next.
+          Effect.catchTag(["SessionError", "CaptureError"], () => Effect.void),
           Effect.orDie,
         ),
   );
@@ -313,53 +299,7 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
      * frame on screen as each one starts. Skipping the paused ones only saved disk writes.
      */
     setWriting() {},
-    written: captureCommand(info, { action: "written", id }).pipe(Effect.map((r) => r.frames ?? [])),
+    written: call("written", client.CaptureWritten({ id })).pipe(Effect.map((r) => r.frames)),
     stop: stopOnce,
   };
 });
-
-/** {@link sessionScreencast} for code outside Effect. */
-export class SessionCapture implements Capture {
-  private running?: { capture: TakeCapture; scope: Scope.Closeable };
-
-  constructor(
-    private info: SessionInfo,
-    private page: Page,
-    private dir: string,
-    private cfg: CaptureConfig,
-  ) {
-    mkdirSync(dir, { recursive: true });
-  }
-
-  get frameSize() {
-    return this.running?.capture.frameSize ?? null;
-  }
-
-  async start() {
-    if (this.running) return;
-    const scope = Effect.runSync(Scope.make());
-    const capture = await Effect.runPromise(
-      sessionScreencast(this.info, this.page, this.dir, this.cfg).pipe(
-        Scope.provide(scope),
-        Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
-      ),
-    );
-    this.running = { capture, scope };
-  }
-
-  now() {
-    return Date.now() - (this.running?.capture.origin ?? 0);
-  }
-
-  setWriting() {}
-
-  async written(): Promise<FrameIndexEntry[]> {
-    return this.running ? Effect.runPromise(this.running.capture.written) : [];
-  }
-
-  async stop(): Promise<FrameIndexEntry[]> {
-    if (!this.running) return [];
-    const { capture, scope } = this.running;
-    return Effect.runPromise(capture.stop.pipe(Effect.ensuring(Scope.close(scope, Exit.void))));
-  }
-}

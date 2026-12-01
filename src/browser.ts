@@ -3,8 +3,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { Context, Effect, Exit, Scope } from "effect";
+import { Effect, Scope } from "effect";
 import { BrowserError, ConfigError, messageOf } from "./errors.js";
+import { PlaywrightSignals } from "./signals.js";
 import type { BrowserConfig, ViewportConfig } from "./types.js";
 
 /** A Playwright call. Its rejection becomes a `BrowserError` carrying Playwright's own message. */
@@ -86,10 +87,6 @@ export interface OpenBrowser {
   page?: Page;
 }
 
-export interface LaunchedBrowser extends OpenBrowser {
-  close: () => Promise<void>;
-}
-
 /**
  * The storage state file, resolved from the folder screenplay was run in. A missing file stops
  * the run: going on without it would rehearse or record the app logged out.
@@ -105,17 +102,6 @@ export const storageStateFile = Effect.fnUntraced(function* (cfg: BrowserConfig)
     });
   return file;
 });
-
-/** {@link storageStateFile} for code outside Effect. Throws the `ConfigError`. */
-export const resolveStorageState = (cfg: BrowserConfig): string | undefined => Effect.runSync(storageStateFile(cfg));
-
-/**
- * Whether Playwright closes the browsers it launched on Ctrl-C (exiting the process) and on
- * SIGTERM. An entry point that turns those signals into interruption sets it to false, so the
- * scope closes the browser after the finalizers that still need it, such as the one that saves a
- * take's manifest. Left on, Playwright closes the browser under them and exits first.
- */
-export const PlaywrightSignals = Context.Reference<boolean>("screenplay/browser/PlaywrightSignals", { defaultValue: () => true });
 
 const prepareContext = (context: BrowserContext, cfg: BrowserConfig) =>
   tryBrowser(async () => {
@@ -221,30 +207,6 @@ export const acquireSessionTab = Effect.fn("Browser.acquireSessionTab")(function
   });
   return { browser, context, page };
 });
-
-/**
- * A scoped browser as a handle whose `close()` closes the scope, for callers outside Effect. A
- * failure part way closes what was already open.
- */
-const asHandle = <A extends OpenBrowser, E>(acquire: Effect.Effect<A, E, Scope.Scope>): Promise<A & { close: () => Promise<void> }> =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const scope = yield* Scope.make();
-      const open = yield* acquire.pipe(Scope.provide(scope), Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))));
-      return { ...open, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
-    }),
-  );
-
-/** {@link acquireBrowser} for code outside Effect. */
-export const launchBrowser = (cfg: BrowserConfig, viewport: ViewportConfig, log?: (s: string) => void): Promise<LaunchedBrowser> =>
-  asHandle(acquireBrowser(cfg, viewport, log));
-
-/** {@link acquireSessionBrowser} for code outside Effect. The handle never closes the browser. */
-export const connectToSession = (port: number, cfg: BrowserConfig): Promise<LaunchedBrowser> => asHandle(acquireSessionBrowser(port, cfg));
-
-/** {@link acquireSessionTab} for code outside Effect. Closing the handle closes only the tab. */
-export const openSessionTab = (cdpUrl: string, cfg: BrowserConfig, viewport: ViewportConfig): Promise<LaunchedBrowser & { page: Page }> =>
-  asHandle(acquireSessionTab(cdpUrl, cfg, viewport));
 
 export function chromiumInfo(cfg: BrowserConfig): { path: string; version?: string } {
   const path = resolveExecutablePath(cfg) ?? chromium.executablePath();

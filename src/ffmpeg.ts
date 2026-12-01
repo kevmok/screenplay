@@ -52,15 +52,6 @@ export const ffmpegVersionLine: Effect.Effect<string, FfmpegError> = Effect.flat
   }),
 );
 
-export function ffmpegVersion(): string | undefined {
-  return Effect.runSync(
-    ffmpegVersionLine.pipe(
-      // `doctor` reports a missing ffmpeg and one that does not run alike: as missing.
-      Effect.catchTag("FfmpegError", () => Effect.undefined),
-    ),
-  );
-}
-
 /** How much of ffmpeg's stderr an error keeps: the end, where it says why it stopped. */
 const STDERR_TAIL = 4000;
 
