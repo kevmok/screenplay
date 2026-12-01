@@ -11,9 +11,11 @@
 import { SourceMap } from "node:module";
 import { format } from "node:util";
 import vm from "node:vm";
-import { Clock, Context, Effect, Layer, Predicate, Result } from "effect";
-import { SessionError, SessionNotRunning } from "../errors.js";
-import { sendCommand, type CommandReply, type SessionInfo } from "../runner/session-store.js";
+import { Clock, Context, Effect, Layer, Predicate, Result, Schema } from "effect";
+import type { SessionError } from "../errors.js";
+import { DoRequest, LookRequest } from "../protocol.js";
+import { answered, reaching, sessionClient, type CommandReply, type SessionInfo } from "../runner/session-store.js";
+import { describeIssue } from "../schema/issue.js";
 import { buildApi, requestFor, type Request, type Verb } from "./api.js";
 
 /** Where the script's commands go: the session daemon. */
@@ -23,16 +25,28 @@ export class Rehearsal extends Context.Service<
     readonly send: (request: Request) => Effect.Effect<CommandReply, SessionError>;
   }
 >()("screenplay/code-mode/Rehearsal") {
-  /** The daemon of a running session, through the same `sendCommand` the CLI uses. */
+  /**
+   * The daemon of a running session, through one client for the whole run. A request the
+   * daemon's schema refuses is answered like a failed step, without a call.
+   */
   static readonly layer = (info: SessionInfo) =>
-    Layer.succeed(
+    Layer.effect(
       Rehearsal,
-      Rehearsal.of({
-        send: (request) =>
-          Effect.tryPromise({
-            try: () => sendCommand(info, request.path, request.body),
-            catch: (e) => new SessionError({ reason: new SessionNotRunning({ message: (e as Error).message, port: info.port }) }),
-          }),
+      Effect.gen(function* () {
+        const client = yield* sessionClient(info);
+        const call = (request: Request) =>
+          request.path === "/look"
+            ? Effect.flatMap(Schema.decodeUnknownEffect(LookRequest)(request.body, { errors: "all" }), (req) => client.Look(req))
+            : Effect.flatMap(Schema.decodeUnknownEffect(DoRequest)(request.body, { errors: "all" }), (req) => client.Do(req));
+        return Rehearsal.of({
+          send: (request) =>
+            answered(call(request)).pipe(
+              reaching(info),
+              Effect.catchTag("SchemaError", (e) =>
+                Effect.succeed<CommandReply>({ ok: false, lines: [`✗ The ${request.path} command is not valid: ${describeIssue(e.issue).text}.`] }),
+              ),
+            ),
+        });
       }),
     );
 }
@@ -177,10 +191,6 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
   lines.push(...view.lines);
   return { ok: outcome._tag === "Done", lines, view: view.view } satisfies CommandReply;
 });
-
-/** The run as a Promise, for callers outside Effect. */
-export const runCodePromise = (info: SessionInfo, code: string, options: { readonly timeoutMs?: number } = {}): Promise<CommandReply> =>
-  Effect.runPromise(runCode(code, options).pipe(Effect.provide(Rehearsal.layer(info))));
 
 /** The script as the body of an async function, types stripped. The wrapper is one line, so line n of the script is line n + 1 here. */
 async function compile(code: string): Promise<{ code: string; map: string }> {

@@ -6,25 +6,37 @@
  *
  * The protocol is Effect's McpServer. Tools are added raw rather than as a Toolkit, because a
  * Toolkit's failures carry text only, and a failed step's screenshot is the most useful part of
- * its reply. Rehearsal tools talk to the session daemon in this process; dry-run and record run
- * the CLI, whose signal handling and output belong in a process of their own.
+ * its reply. Every tool runs in this process: rehearsal tools talk to the session daemon, and
+ * dry-run and record drive the browser themselves. The server runs inside the CLI's `runMain`,
+ * so a signal, or the client closing stdin, interrupts a take in progress, and the take's
+ * finalizer saves what was captured.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { spawn } from "node:child_process";
 import { resolve, basename, dirname, relative, join } from "node:path";
 import { NodeStdio } from "@effect/platform-node";
 import { Context, Effect, Layer, Logger, Schema, SchemaParser, Result } from "effect";
+import type * as Worker from "effect/workers/Worker";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
-import { clearSession, ensureSession, readSession, sendCommand, sessionAlive, stopSessionDaemon, type CommandReply, type SessionInfo } from "./runner/session-store.js";
+import {
+  clearSession,
+  currentSession,
+  ensureSessionInfo,
+  isSessionAlive,
+  sessionCommand,
+  stopDaemon,
+  type CommandReply,
+  type SessionInfo,
+} from "./runner/session-store.js";
 import type { UserScenarioConfig } from "./types.js";
-import { distFile, packageRoot } from "./paths.js";
+import type { Ffmpeg } from "./ffmpeg.js";
+import { failureText } from "./errors.js";
+import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { apiInterface } from "./code-mode/api.js";
-import { DEFAULT_TIMEOUT_MS } from "./code-mode/run.js";
+import { DEFAULT_TIMEOUT_MS, Rehearsal, runCode } from "./code-mode/run.js";
 
 const PackageJson = Schema.Struct({ name: Schema.String, version: Schema.String });
 const pkg = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")));
-const cliPath = distFile("cli.js");
 
 // stdout is the protocol channel. Anything else goes to stderr.
 const log = (s: string) => process.stderr.write(`${s}\n`);
@@ -214,21 +226,21 @@ type Args<N extends Tool["name"]> = Extract<Tool, { name: N }>["input"]["Type"];
 /** Sessions this server started, so it can close them when the client goes away. */
 let startedPid: number | undefined;
 
-async function session(opts: { scenario?: string; url?: string; config?: UserScenarioConfig } = {}): Promise<SessionInfo> {
-  const before = readSession();
-  const info = await ensureSession({ ...opts, log });
+const session = Effect.fnUntraced(function* (opts: { scenario?: string; url?: string; config?: UserScenarioConfig } = {}) {
+  const before = yield* currentSession();
+  const info = yield* ensureSessionInfo({ ...opts, log });
   if (info.pid !== before?.pid) startedPid = info.pid;
   return info;
-}
+});
 
-async function stopSession(): Promise<boolean> {
-  const info = readSession();
+const stopSession = Effect.gen(function* () {
+  const info = yield* currentSession();
   if (!info) return false;
-  await stopSessionDaemon(info.pid);
+  yield* stopDaemon(info.pid);
   clearSession();
   if (info.pid === startedPid) startedPid = undefined;
   return true;
-}
+});
 
 function image(file: string | undefined): Content[] {
   if (!file || !existsSync(file)) return [];
@@ -242,112 +254,144 @@ function reply(r: CommandReply, withShot = true): ToolResult {
   return { content: [{ type: "text", text: lines.filter(Boolean).join("\n") }, ...(withShot ? image(r.view) : [])], isError: !r.ok };
 }
 
-/** Run the CLI for the long jobs (dry-run, record) and read the JSON it prints last. */
-function runCli(args: string[]): Promise<{ code: number; json?: Record<string, unknown>; stderr: string }> {
-  return new Promise((done) => {
-    const child = spawn(process.execPath, [cliPath, ...args], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });
-    let out = "", err = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err += d));
-    child.on("close", (code) => {
-      const start = out.lastIndexOf("\n{") >= 0 ? out.lastIndexOf("\n{") + 1 : out.indexOf("{");
-      // A CLI that died before printing its result leaves no JSON. That is reported from the exit code and stderr, below.
-      const parsed = start >= 0 ? Result.try(() => JSON.parse(out.slice(start)) as unknown) : undefined;
-      const json = parsed && Result.isSuccess(parsed) && parsed.success && typeof parsed.success === "object" ? (parsed.success as Record<string, unknown>) : undefined;
-      // Progress lines rewrite themselves with \r; keep only what each line ended as.
-      done({ code: code ?? 1, json, stderr: err.split("\n").map((l) => l.split("\r").pop()).join("\n") });
-    });
-  });
-}
-
 const tail = (s: string, n = 30) => s.trim().split("\n").slice(-n).join("\n");
 
-const handlers: { [N in Tool["name"]]: (a: Args<N>) => Promise<ToolResult> } = {
-  async screenplay_start(a) {
-    await stopSession();
-    const config: UserScenarioConfig = {};
-    if (a.headed) config.browser = { headless: false };
-    if (a.viewport) {
-      const [width, height] = String(a.viewport).split("x").map(Number);
-      config.viewport = { width, height };
-    }
-    const info = await session({ scenario: a.scenario ? resolve(a.scenario) : undefined, url: a.url, config });
-    const r = await sendCommand(info, "/look", {});
-    const head = `Session started${a.scenario ? ` (logged in via ${a.scenario})` : ""}${info.setupError ? `. Login setup FAILED: ${info.setupError}` : ""}.`;
-    const out = reply(r);
-    out.content[0] = { type: "text", text: `${head}\n${(out.content[0] as { text: string }).text}` };
-    if (info.setupError) out.isError = true;
-    return out;
-  },
-  async screenplay_look(a) {
-    const info = await session();
-    return reply(await sendCommand(info, "/look", { filter: a.filter, role: a.role, all: a.all }), a.screenshot !== false);
-  },
-  async screenplay_do(a) {
-    const verb = a.verb;
-    const args: string[] = [];
-    if (a.target !== undefined && a.target !== null && a.target !== "") args.push(String(a.target));
-    if (verb === "type") {
-      if (a.text === undefined) return { content: [{ type: "text", text: "type needs text." }], isError: true };
-      args.push(a.text);
-    }
-    const isWait = verb === "wait-for" || verb === "wait-url";
-    const info = await session();
-    const r = await sendCommand(info, "/do", {
-      verb, args, role: a.role, nth: a.nth, gone: a.gone,
-      timeout: isWait ? Number(a.timeout ?? 30000) : undefined,
-    });
-    return reply(r, a.screenshot !== false);
-  },
-  async screenplay_run(a) {
-    const info = await session();
-    const { runCodePromise } = await import("./code-mode/run.js");
-    return reply(await runCodePromise(info, a.code, { timeoutMs: a.timeout }), a.screenshot !== false);
-  },
-  async screenplay_mark(a) {
-    const info = await session();
-    return reply(await sendCommand(info, "/do", { verb: "mark", args: [String(a.name)] }), false);
-  },
-  async screenplay_journal(a) {
-    const info = await session();
-    return reply(await sendCommand(info, "/journal", { action: a.action, ids: a.ids ?? [] }), false);
-  },
-  async screenplay_export(a) {
-    const info = await session();
-    const file = resolve(a.file);
-    const r = await sendCommand(info, "/export", {
-      file, name: a.name ?? basename(file).replace(/\.[^.]+$/, ""), from: a.from ? resolve(a.from) : undefined,
-      verify: a.verify, force: a.force, pkg: packageImport(file), budget: 180000,
-    });
-    // The CLI's next-step hint, in tool terms.
-    r.lines = r.lines.map((l) => (l.startsWith("Next: screenplay record") ? `Next: screenplay_record {file: ${JSON.stringify(a.file)}}, then read its warnings and step sheet.` : l));
-    return reply(r, false);
-  },
-  async screenplay_dry_run(a) {
-    const args = ["dry-run", resolve(a.file)];
-    if (a.fast) args.push("--fast");
-    if (a.scale) args.push("--scale", String(a.scale));
-    const r = await runCli(args);
-    const sheet = r.json?.contactSheet as string | undefined;
-    const text = r.json
-      ? `${r.json.error ? `✗ failed: ${r.json.error}` : `✓ ${r.json.steps} steps ran`}\n${tail(r.stderr, 40)}\ncontact sheet: ${sheet ?? "none"}`
-      : `✗ dry-run did not finish (exit ${r.code})\n${tail(r.stderr, 40)}`;
-    return { content: [{ type: "text", text }, ...image(sheet)], isError: r.code !== 0 };
-  },
-  async screenplay_record(a) {
-    const args = ["record", resolve(a.file)];
-    if (a.render === false) args.push("--no-render");
-    const r = await runCli(args);
-    const keyframes = r.json?.keyframes as string | undefined;
-    const steps = r.json?.steps as string | undefined;
-    const text = r.json
-      ? `${JSON.stringify(r.json, null, 2)}\n${tail(r.stderr, 12)}\nImages: the step sheet (one labelled frame per step), then the keyframe sheet of the finished video.`
-      : `✗ record did not finish (exit ${r.code})\n${tail(r.stderr, 40)}`;
-    return { content: [{ type: "text", text }, ...image(steps), ...image(keyframes)], isError: r.code !== 0 };
-  },
-  async screenplay_stop() {
-    return { content: [{ type: "text", text: (await stopSession()) ? "Session stopped." : "No session was running." }] };
-  },
+/** Warnings go in the result only when there are some, as the CLI prints them. */
+const warn = (w: string[]) => (w.length ? { warnings: w } : {});
+
+/**
+ * A long job's log: written to stderr as it runs, where the client keeps the server's log, and
+ * kept for the reply, whose text ends with it. A render's progress counts up on one line; the
+ * reply keeps where it ended.
+ */
+function jobLog() {
+  const lines: string[] = [];
+  const say = (s: string) => {
+    lines.push(s);
+    log(s);
+  };
+  const progress = (done: number, total: number) => {
+    if (done === total) lines.push(`  frame ${done}/${total}`);
+  };
+  return { lines, say, progress };
+}
+
+/** The scenario file, and the runner. Loaded by the tools that run a scenario: they bring in Playwright and tsx. */
+const scenarioAt = (file: string) =>
+  Effect.gen(function* () {
+    const [{ importScenario }, runner] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js")]));
+    const path = resolve(file);
+    const scenario = yield* importScenario(path);
+    return { runner, path, scenario };
+  });
+
+/** What a tool does with its arguments. A failure is the tool's error result, with its message. */
+type Handler<N extends Tool["name"]> = (a: Args<N>) => Effect.Effect<ToolResult, Error, Ffmpeg | Worker.WorkerPlatform>;
+
+const handlers: { [N in Tool["name"]]: Handler<N> } = {
+  screenplay_start: (a) =>
+    Effect.gen(function* () {
+      yield* stopSession;
+      const config: UserScenarioConfig = {};
+      if (a.headed) config.browser = { headless: false };
+      if (a.viewport) {
+        const [width, height] = String(a.viewport).split("x").map(Number);
+        config.viewport = { width, height };
+      }
+      const info = yield* session({ scenario: a.scenario ? resolve(a.scenario) : undefined, url: a.url, config });
+      const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));
+      const head = `Session started${a.scenario ? ` (logged in via ${a.scenario})` : ""}${info.setupError ? `. Login setup FAILED: ${info.setupError}` : ""}.`;
+      const out = reply(r);
+      out.content[0] = { type: "text", text: `${head}\n${(out.content[0] as { text: string }).text}` };
+      if (info.setupError) out.isError = true;
+      return out;
+    }),
+  screenplay_look: (a) =>
+    Effect.gen(function* () {
+      const info = yield* session();
+      return reply(yield* sessionCommand(info, (daemon) => daemon.Look({ filter: a.filter, role: a.role, all: a.all })), a.screenshot !== false);
+    }),
+  screenplay_do: (a) =>
+    Effect.gen(function* () {
+      const verb = a.verb;
+      const args: string[] = [];
+      if (a.target !== undefined && a.target !== null && a.target !== "") args.push(String(a.target));
+      if (verb === "type") {
+        if (a.text === undefined) return { content: [{ type: "text", text: "type needs text." }], isError: true } satisfies ToolResult;
+        args.push(a.text);
+      }
+      const isWait = verb === "wait-for" || verb === "wait-url";
+      const info = yield* session();
+      const r = yield* sessionCommand(info, (daemon) =>
+        daemon.Do({
+          verb, args, role: a.role, nth: a.nth, gone: a.gone,
+          timeout: isWait ? Number(a.timeout ?? 30000) : undefined,
+        }),
+      );
+      return reply(r, a.screenshot !== false);
+    }),
+  screenplay_run: (a) =>
+    Effect.gen(function* () {
+      const info = yield* session();
+      return reply(yield* runCode(a.code, { timeoutMs: a.timeout }).pipe(Effect.provide(Rehearsal.layer(info))), a.screenshot !== false);
+    }),
+  screenplay_mark: (a) =>
+    Effect.gen(function* () {
+      const info = yield* session();
+      return reply(yield* sessionCommand(info, (daemon) => daemon.Do({ verb: "mark", args: [String(a.name)] })), false);
+    }),
+  screenplay_journal: (a) =>
+    Effect.gen(function* () {
+      const info = yield* session();
+      return reply(yield* sessionCommand(info, (daemon) => daemon.Journal({ action: a.action, ids: a.ids ?? [] })), false);
+    }),
+  screenplay_export: (a) =>
+    Effect.gen(function* () {
+      const info = yield* session();
+      const file = resolve(a.file);
+      const r = yield* sessionCommand(info, (daemon) =>
+        daemon.Export({
+          file, name: a.name ?? basename(file).replace(/\.[^.]+$/, ""), from: a.from ? resolve(a.from) : undefined,
+          verify: a.verify, force: a.force, pkg: packageImport(file), budget: 180000,
+        }),
+      );
+      // The CLI's next-step hint, in tool terms.
+      r.lines = r.lines.map((l) => (l.startsWith("Next: screenplay record") ? `Next: screenplay_record {file: ${JSON.stringify(a.file)}}, then read its warnings and step sheet.` : l));
+      return reply(r, false);
+    }),
+  screenplay_dry_run: (a) =>
+    Effect.gen(function* () {
+      const job = jobLog();
+      const ran = yield* Effect.gen(function* () {
+        const { runner, path, scenario } = yield* scenarioAt(a.file);
+        const config: UserScenarioConfig = { dryRun: a.scale ? { scale: a.scale } : {} };
+        return yield* runner.dryRun(scenario, { outDir: runner.defaultOutDir(path, scenario.config.name), config, log: job.say, fast: a.fast || undefined });
+      }).pipe(Effect.result);
+      // A run that could not start or finish says why under what it logged.
+      if (Result.isFailure(ran)) return text(`✗ dry-run did not finish\n${tail([...job.lines, failureText(ran.failure)].join("\n"), 40)}`);
+      const res = ran.success;
+      const sheet = res.contactSheet;
+      const summary = `${res.error ? `✗ failed: ${res.error}` : `✓ ${res.steps.length} steps ran`}\n${tail(job.lines.join("\n"), 40)}\ncontact sheet: ${sheet ?? "none"}`;
+      return { content: [{ type: "text", text: summary }, ...image(sheet)], isError: !!res.error } satisfies ToolResult;
+    }),
+  screenplay_record: (a) =>
+    Effect.gen(function* () {
+      const job = jobLog();
+      const took = yield* Effect.gen(function* () {
+        const { runner, path, scenario } = yield* scenarioAt(a.file);
+        const rec = yield* runner.record(scenario, { outDir: runner.defaultOutDir(path, scenario.config.name), log: job.say });
+        if (a.render === false) return { outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) };
+        const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
+        const res = yield* render({ recordingDir: rec.outDir, contactSheet: true, log: job.say, onProgress: job.progress });
+        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) };
+      }).pipe(Effect.result);
+      // A take that failed is still saved; its error says so, under what it logged.
+      if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);
+      const result = took.success;
+      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: the step sheet (one labelled frame per step), then the keyframe sheet of the finished video.`;
+      return { content: [{ type: "text", text: summary }, ...image(result.steps), ...image("keyframes" in result ? result.keyframes : undefined)] } satisfies ToolResult;
+    }),
+  screenplay_stop: () => Effect.map(stopSession, (stopped) => ({ content: [{ type: "text", text: stopped ? "Session stopped." : "No session was running." }] }) satisfies ToolResult),
 };
 
 /** What an exported scenario should import: the package, or this repo's source when run from inside it. */
@@ -372,10 +416,13 @@ const text = (t: string, isError = true): ToolResult => ({ content: [{ type: "te
 export const callTool = Effect.fn("Mcp.callTool")(function* (tool: Tool, args: unknown) {
   const decoded = SchemaParser.decodeUnknownResult(tool.input as Schema.Codec<unknown, unknown>)(args ?? {}, { errors: "all", reportInput: true });
   if (Result.isFailure(decoded)) return text(`✗ ${tool.name}: ${describeIssue(decoded.failure).text}.`);
-  const run = handlers[tool.name] as (a: unknown) => Promise<ToolResult>;
-  return yield* Effect.tryPromise({ try: () => run(decoded.success), catch: (e) => e }).pipe(
-    // Every failure is reported to the agent as the tool's result: that is how MCP says a call failed.
-    Effect.catch((e) => Effect.succeed(text(`✗ ${(e as Error).message}`))),
+  const run = handlers[tool.name] as Handler<Tool["name"]>;
+  return yield* run(decoded.success as never).pipe(
+    // Every failure is reported to the agent as the tool's result: that is how MCP says a call
+    // failed. A handler that throws is reported the same way. An interruption is not a result:
+    // the server is stopping, and the call's finalizers do the rest.
+    Effect.catch((e) => Effect.succeed(text(`✗ ${e.message}`))),
+    Effect.catchDefect((defect) => Effect.succeed(text(`✗ ${failureText(defect)}`))),
   );
 });
 
@@ -383,13 +430,16 @@ export const callTool = Effect.fn("Mcp.callTool")(function* (tool: Tool, args: u
 export const McpTools = Layer.effectDiscard(
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    // What the tools run with (the renderer's services), from the CLI's `runMain`. A call runs in
+    // the server's own context, so each is given it.
+    const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform>();
     for (const tool of TOOLS) {
       const { input: _input, ...definition } = tool;
       yield* server.addTool({
         tool: new McpSchema.Tool(definition as ConstructorParameters<typeof McpSchema.Tool>[0]),
         annotations: Context.empty(),
         handle: (payload: unknown) =>
-          callTool(tool, payload).pipe(Effect.map((r) => new McpSchema.CallToolResult({ content: r.content as McpSchema.CallToolResult["content"], isError: r.isError }))),
+          callTool(tool, payload).pipe(Effect.provide(services), Effect.map((r) => new McpSchema.CallToolResult({ content: r.content as McpSchema.CallToolResult["content"], isError: r.isError }))),
       });
     }
   }),
@@ -405,13 +455,22 @@ export const McpServerLayer = McpServer.layerStdio({
 }).pipe(Layer.provide(NodeStdio.layer), Layer.provide(Layer.succeed(Logger.LogToStderr, true)));
 
 /** When the client goes away, close the browser this server opened. */
-const closeStartedSession = Effect.promise(async () => {
+const closeStartedSession = Effect.gen(function* () {
   if (!startedPid) return;
-  const info = readSession();
-  if (info?.pid === startedPid && (await sessionAlive(info))) await stopSession();
+  const info = yield* currentSession();
+  if (info?.pid === startedPid && (yield* isSessionAlive(info))) yield* stopSession;
+});
+
+/**
+ * The client closing stdin. That is how an MCP client shuts a stdio server down: it then waits
+ * for the server to exit, and kills it if it does not. So a take in progress stops and is saved
+ * now, rather than run on for minutes with nobody to answer.
+ */
+const clientGone = Effect.callback<void>((resume) => {
+  const gone = () => resume(Effect.void);
+  process.stdin.once("end", gone);
+  return Effect.sync(() => void process.stdin.off("end", gone));
 });
 
 /** Serve until stdin closes or the process is told to stop. */
-export const mcpServer = Layer.launch(McpServerLayer).pipe(Effect.ensuring(closeStartedSession));
-
-export const runMcpServer = (): Promise<void> => Effect.runPromise(mcpServer);
+export const mcpServer = Effect.raceFirst(Layer.launch(McpServerLayer), clientGone).pipe(Effect.ensuring(closeStartedSession));

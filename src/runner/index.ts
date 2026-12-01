@@ -1,16 +1,17 @@
 import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
-import { Cause, Context, Effect, Exit, Scope } from "effect";
+import { Cause, Effect, Exit, Scope } from "effect";
 import type { FrameIndexEntry, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig } from "../config.js";
-import { acquireBrowser, acquireSessionTab, PlaywrightSignals, tryBrowser, type OpenBrowser } from "../browser.js";
-import { readSession, sessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
+import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
+import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
 import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
 import { Session } from "./session.js";
 import type { Scenario } from "../scenario.js";
-import { makeContactSheet } from "../contact-sheet.js";
+import { contactSheet as drawContactSheet } from "../contact-sheet.js";
 import { BrowserError, CaptureError, ConfigError, RenderError, SessionError, StepError, messageOf } from "../errors.js";
+import { PlaywrightSignals, StoppedBy } from "../signals.js";
 
 export interface RecordOptions {
   /** Directory to write frames and manifest into. */
@@ -43,8 +44,8 @@ const openTarget = Effect.fnUntraced(function* (
   log: (s: string) => void,
 ): Effect.fn.Return<Target, BrowserError | ConfigError, Scope.Scope> {
   if (useSession !== false) {
-    const info = readSession();
-    if (info && (yield* Effect.promise(() => sessionAlive(info)))) {
+    const info = yield* currentSession();
+    if (info && (yield* isSessionAlive(info))) {
       const why = yield* Effect.try({
         try: () => sessionMismatch(info, config.browser, capture ? viewport.deviceScaleFactor : undefined),
         catch: (cause) => (cause instanceof BrowserError ? cause : new BrowserError({ message: messageOf(cause), cause })),
@@ -79,12 +80,6 @@ export interface RecordResult {
 }
 
 export type RecordError = BrowserError | ConfigError | CaptureError | SessionError | StepError | RenderError;
-
-/**
- * What a take says stopped it when it is interrupted. The Promise facade sets it to the signal it
- * caught; an entry point that turns signals into interruption can do the same.
- */
-export const StoppedBy = Context.Reference<() => string | undefined>("screenplay/runner/StoppedBy", { defaultValue: () => () => undefined });
 
 /** A take while it runs and once its scope has closed. */
 interface Take {
@@ -281,10 +276,12 @@ function save(
 /**
  * {@link record} for code outside Effect.
  *
- * Ctrl-C or a kill mid-take keeps what was captured, the way a failed run does. The signal
- * interrupts the take, whose finalizer saves the manifest and closes the tab or browser, and the
- * process then exits with the signal's code. Playwright's own Ctrl-C handling is off for the
- * take's browser, since it would close the browser under that finalizer and exit first.
+ * Ctrl-C or a kill mid-take keeps what was captured, the way a failed run does, as it does under
+ * the CLI. A library call has no `runMain` to turn the signal into interruption, so this does it
+ * for the length of the take: the signal interrupts the take, whose finalizer saves the manifest
+ * and closes the tab or browser, and the process then exits with the signal's code. Playwright's
+ * own Ctrl-C handling is off for the take's browser, since it would close the browser under that
+ * finalizer and exit first.
  */
 export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise<RecordResult> {
   let stoppedBy: NodeJS.Signals | undefined;
@@ -295,13 +292,11 @@ export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise
     ),
   );
   const interrupt = (signal: NodeJS.Signals) => {
-    // A second Ctrl-C waits for the first to finish saving, or for the deadline below.
+    // A second Ctrl-C waits for the first to finish saving. A session that has stopped answering
+    // cannot hold it: the take's capture calls give up after 15s.
     if (stoppedBy) return;
     stoppedBy = signal;
-    const exit = () => process.exit(signal === "SIGINT" ? 130 : 143);
-    // A session capture answers over HTTP; one that does not answer soon still lets the process go.
-    setTimeout(exit, 3000).unref();
-    fiber.addObserver(exit);
+    fiber.addObserver(() => process.exit(signal === "SIGINT" ? 130 : 143));
     fiber.interruptUnsafe();
   };
   process.on("SIGINT", interrupt);
@@ -384,8 +379,9 @@ const takeSheet = Effect.fnUntraced(function* (
   return sheet;
 });
 
-const contactSheet = (items: Parameters<typeof makeContactSheet>[0], file: string, opts: Parameters<typeof makeContactSheet>[2], outDir: string) =>
-  Effect.tryPromise({ try: () => makeContactSheet(items, file, opts), catch: (cause) => new RenderError({ message: messageOf(cause), recording: outDir, cause }) });
+/** A contact sheet for the run in `outDir`. Failing to draw one fails as a `RenderError` about that run. */
+const contactSheet = (items: Parameters<typeof drawContactSheet>[0], file: string, opts: Parameters<typeof drawContactSheet>[2], outDir: string) =>
+  drawContactSheet(items, file, opts).pipe(Effect.mapError((cause) => new RenderError({ message: cause.message, recording: outDir, cause })));
 
 /** Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never opted in. */
 export function recordingSegments(events: RecordingManifest["events"], duration: number): [number, number][] {
@@ -520,6 +516,12 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
   }
   return { outDir, steps, contactSheet: contactSheetPath, error, warnings };
 });
+
+/** Where a run of `scenarioFile` goes when no folder is given: `recordings/<name>-<time>`. */
+export function defaultOutDir(scenarioFile: string, name?: string) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  return join("recordings", `${name ?? basename(scenarioFile).replace(/\.[^.]+$/, "")}-${stamp}`);
+}
 
 /** {@link dryRun} for code outside Effect. */
 export const dryRunScenario = (scenario: Scenario, opts: DryRunOptions): Promise<DryRunResult> => Effect.runPromise(dryRun(scenario, opts));
