@@ -13,8 +13,9 @@
  */
 import { readFileSync, existsSync } from "node:fs";
 import { resolve, basename, dirname, relative, join } from "node:path";
-import { NodeStdio } from "@effect/platform-node";
-import { Context, Effect, Layer, Logger, Schema, SchemaParser, Result } from "effect";
+import { Writable } from "node:stream";
+import { NodeSink, NodeStdio } from "@effect/platform-node";
+import { Context, Effect, Layer, Logger, PlatformError, Schema, SchemaParser, SchemaTransformation, Result, Stdio } from "effect";
 import type * as Worker from "effect/workers/Worker";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import {
@@ -34,13 +35,15 @@ import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { apiInterface } from "./code-mode/api.js";
 import { DEFAULT_TIMEOUT_MS, Rehearsal, runCode } from "./code-mode/run.js";
-import { Millis, Nth } from "./protocol.js";
 
 const PackageJson = Schema.Struct({ name: Schema.String, version: Schema.String });
 const pkg = Schema.decodeUnknownSync(PackageJson)(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")));
 
 // stdout is the protocol channel. Anything else goes to stderr.
 const log = (s: string) => process.stderr.write(`${s}\n`);
+
+/** Who else hears what reaches stdout other than the protocol: the jobs running (see jobLog). */
+const strayOutput = new Set<(text: string) => void>();
 
 type Content = { type: "text"; text: string } | { type: "image"; data: Uint8Array; mimeType: string };
 interface ToolResult {
@@ -72,9 +75,22 @@ const RUN_DESCRIPTION = `Run several steps as one script, in JavaScript or TypeS
 
 ${apiInterface()}`;
 
-/** An optional key. Loose numbers are accepted where a model might send 12 for "12". */
+/** An optional key. */
 const opt = Schema.optional;
-const StrOrNum = Schema.Union([Schema.String, Schema.Finite]);
+/** Text, or a number a model sent for it: 12 for "12". */
+const Text = Schema.Union([Schema.String, Schema.Finite.pipe(Schema.decodeTo(Schema.String, SchemaTransformation.transform({ decode: String, encode: Number })))]).annotate({ expected: "string" });
+/**
+ * A number, or the numeric string a model sent for it: "2" for 2. A string that does not read as a
+ * number is refused rather than passed on as NaN: "NaN", "Infinity", and "", which Number reads as 0.
+ */
+const Num = Schema.Union([
+  Schema.Finite,
+  Schema.String.check(Schema.isPattern(/^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$/i, { expected: "number" })).pipe(Schema.decodeTo(Schema.Finite, SchemaTransformation.numberFromString)),
+]).annotate({ expected: "number" });
+/** A wait. A negative one, like NaN, would give up before it started. */
+const Millis = Num.check(Schema.isGreaterThanOrEqualTo(0, { expected: "0 or more milliseconds" }));
+/** Which of several equally good matches: 1 is the best one. */
+const Nth = Num.check(Schema.isInt({ expected: "a whole number" }), Schema.isGreaterThanOrEqualTo(1, { expected: "1 or more" }));
 
 // Each tool's inputSchema, as the client sees it, next to the schema its arguments are decoded
 // with. Unknown keys are ignored, as they always were.
@@ -91,7 +107,7 @@ export const TOOLS = [
         viewport: { type: "string", description: "Browser size, e.g. 1920x1080" },
       },
     },
-    input: Schema.Struct({ scenario: opt(Schema.String), url: opt(Schema.String), headed: opt(Schema.Boolean), viewport: opt(Schema.String) }),
+    input: Schema.Struct({ scenario: opt(Text), url: opt(Text), headed: opt(Schema.Boolean), viewport: opt(Text) }),
   },
   {
     name: "screenplay_look",
@@ -105,7 +121,7 @@ export const TOOLS = [
         screenshot: { type: "boolean", description: "Include the numbered screenshot (default true)" },
       },
     },
-    input: Schema.Struct({ filter: opt(Schema.String), role: opt(Schema.String), all: opt(Schema.Boolean), screenshot: opt(Schema.Boolean) }),
+    input: Schema.Struct({ filter: opt(Text), role: opt(Text), all: opt(Schema.Boolean), screenshot: opt(Schema.Boolean) }),
   },
   {
     name: "screenplay_do",
@@ -126,10 +142,10 @@ export const TOOLS = [
     },
     input: Schema.Struct({
       verb: Schema.Literals(VERBS),
-      target: opt(Schema.NullOr(StrOrNum)),
-      text: opt(Schema.String),
+      target: opt(Schema.NullOr(Text)),
+      text: opt(Text),
       nth: opt(Nth),
-      role: opt(Schema.String),
+      role: opt(Text),
       timeout: opt(Millis),
       gone: opt(Schema.Boolean),
       screenshot: opt(Schema.Boolean),
@@ -153,7 +169,7 @@ export const TOOLS = [
     name: "screenplay_mark",
     description: 'Mark a point in the journal. "start": the recording begins here; steps before it were looking around. "setup": unrecorded preparation begins (before "start"). Any other name is a labelled beat.',
     inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
-    input: Schema.Struct({ name: StrOrNum }),
+    input: Schema.Struct({ name: Text }),
   },
   {
     name: "screenplay_journal",
@@ -165,7 +181,7 @@ export const TOOLS = [
         ids: { type: "array", items: { type: "number" }, description: "Step ids (the #N in each step's first line)" },
       },
     },
-    input: Schema.Struct({ action: opt(Schema.Literals(["drop", "keep", "setup", "clear"])), ids: opt(Schema.Array(Schema.Finite)) }),
+    input: Schema.Struct({ action: opt(Schema.Literals(["drop", "keep", "setup", "clear"])), ids: opt(Schema.Array(Num)) }),
   },
   {
     name: "screenplay_export",
@@ -181,7 +197,7 @@ export const TOOLS = [
       },
       required: ["file"],
     },
-    input: Schema.Struct({ file: Schema.String, name: opt(Schema.String), from: opt(Schema.String), verify: opt(Schema.Boolean), force: opt(Schema.Boolean) }),
+    input: Schema.Struct({ file: Text, name: opt(Text), from: opt(Text), verify: opt(Schema.Boolean), force: opt(Schema.Boolean) }),
   },
   {
     name: "screenplay_dry_run",
@@ -195,7 +211,7 @@ export const TOOLS = [
       },
       required: ["file"],
     },
-    input: Schema.Struct({ file: Schema.String, fast: opt(Schema.Boolean), scale: opt(Schema.Finite) }),
+    input: Schema.Struct({ file: Text, fast: opt(Schema.Boolean), scale: opt(Num) }),
   },
   {
     name: "screenplay_record",
@@ -208,7 +224,7 @@ export const TOOLS = [
       },
       required: ["file"],
     },
-    input: Schema.Struct({ file: Schema.String, render: opt(Schema.Boolean) }),
+    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean) }),
   },
   {
     name: "screenplay_stop",
@@ -264,6 +280,10 @@ const warn = (w: string[]) => (w.length ? { warnings: w } : {});
  * A long job's log: written to stderr as it runs, where the client keeps the server's log, and
  * kept for the reply, whose text ends with it. A render's progress counts up on one line; the
  * reply keeps where it ended.
+ *
+ * `capture` keeps what the scenario prints to stdout as well, line by line among the job's own
+ * lines, as a terminal would show them: an agent that adds a console.log to its scenario reads it
+ * in the reply. The server's stderr has it too (see ProtocolStdio).
  */
 function jobLog() {
   const lines: string[] = [];
@@ -274,7 +294,25 @@ function jobLog() {
   const progress = (done: number, total: number) => {
     if (done === total) lines.push(`  frame ${done}/${total}`);
   };
-  return { lines, say, progress };
+  let open = "";
+  // A line rewritten with \r, as progress is, is kept as it ended.
+  const keep = (line: string) => lines.push(line.split("\r").pop()!);
+  const printed = (text: string) => {
+    const parts = (open + text).split("\n");
+    open = parts.pop()!;
+    parts.forEach(keep);
+  };
+  const capture = <A, E, R>(job: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => strayOutput.add(printed)),
+      () => job,
+      () =>
+        Effect.sync(() => {
+          strayOutput.delete(printed);
+          if (open) keep(open);
+        }),
+    );
+  return { lines, say, progress, capture };
 }
 
 /** The scenario file, and the runner. Loaded by the tools that run a scenario: they bring in Playwright and tsx. */
@@ -296,7 +334,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const config: UserScenarioConfig = {};
       if (a.headed) config.browser = { headless: false };
       if (a.viewport) {
-        const [width, height] = String(a.viewport).split("x").map(Number);
+        const [width, height] = a.viewport.split("x").map(Number);
         config.viewport = { width, height };
       }
       const info = yield* session({ scenario: a.scenario ? resolve(a.scenario) : undefined, url: a.url, config });
@@ -316,7 +354,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
     Effect.gen(function* () {
       const verb = a.verb;
       const args: string[] = [];
-      if (a.target !== undefined && a.target !== null && a.target !== "") args.push(String(a.target));
+      if (a.target !== undefined && a.target !== null && a.target !== "") args.push(a.target);
       if (verb === "type") {
         if (a.text === undefined) return { content: [{ type: "text", text: "type needs text." }], isError: true } satisfies ToolResult;
         args.push(a.text);
@@ -326,7 +364,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const r = yield* sessionCommand(info, (daemon) =>
         daemon.Do({
           verb, args, role: a.role, nth: a.nth, gone: a.gone,
-          timeout: isWait ? Number(a.timeout ?? 30000) : undefined,
+          timeout: isWait ? (a.timeout ?? 30000) : undefined,
         }),
       );
       return reply(r, a.screenshot !== false);
@@ -339,7 +377,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
   screenplay_mark: (a) =>
     Effect.gen(function* () {
       const info = yield* session();
-      return reply(yield* sessionCommand(info, (daemon) => daemon.Do({ verb: "mark", args: [String(a.name)] })), false);
+      return reply(yield* sessionCommand(info, (daemon) => daemon.Do({ verb: "mark", args: [a.name] })), false);
     }),
   screenplay_journal: (a) =>
     Effect.gen(function* () {
@@ -367,7 +405,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         const { runner, path, scenario } = yield* scenarioAt(a.file);
         const config: UserScenarioConfig = { dryRun: a.scale ? { scale: a.scale } : {} };
         return yield* runner.dryRun(scenario, { outDir: runner.defaultOutDir(path, scenario.config.name), config, log: job.say, fast: a.fast || undefined });
-      }).pipe(Effect.result);
+      }).pipe(job.capture, Effect.result);
       // A run that could not start or finish says why under what it logged.
       if (Result.isFailure(ran)) return text(`✗ dry-run did not finish\n${tail([...job.lines, failureText(ran.failure)].join("\n"), 40)}`);
       const res = ran.success;
@@ -385,7 +423,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
         const res = yield* render({ recordingDir: rec.outDir, contactSheet: true, log: job.say, onProgress: job.progress });
         return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) };
-      }).pipe(Effect.result);
+      }).pipe(job.capture, Effect.result);
       // A take that failed is still saved; its error says so, under what it logged.
       if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);
       const result = took.success;
@@ -446,6 +484,50 @@ export const McpTools = Layer.effectDiscard(
   }),
 );
 
+/**
+ * The process's stdio, with stdout kept for the protocol. Scenarios run in this process, so their
+ * console.log and process.stdout.write, and whatever a library prints, would otherwise land between
+ * two replies and break the client's parse of them. While the server runs, every other write to
+ * stdout goes to stderr, and to the jobs running. The transport writes through the stream's own
+ * write, taken before the swap.
+ */
+const ProtocolStdio = Layer.effect(
+  Stdio.Stdio,
+  Effect.gen(function* () {
+    const stdio = yield* Stdio.Stdio;
+    const stdout = process.stdout;
+    const write = stdout.write;
+    const protocol = new Writable({ write: (chunk, encoding, done) => void write.call(stdout, chunk, encoding, done) });
+    // The transport used to listen on stdout itself, and a closed pipe still has to end it: stdout
+    // with no listener throws the error instead.
+    const broken = (e: Error) => protocol.destroy(e);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        stdout.on("error", broken);
+        stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+          const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString();
+          for (const hear of strayOutput) hear(text);
+          return (process.stderr.write as (...args: unknown[]) => boolean)(chunk, ...rest);
+        }) as typeof stdout.write;
+      }),
+      () =>
+        Effect.sync(() => {
+          stdout.write = write;
+          stdout.off("error", broken);
+        }),
+    );
+    return Stdio.make({
+      ...stdio,
+      stdout: (options) =>
+        NodeSink.fromWritable({
+          evaluate: () => protocol,
+          onError: (cause) => PlatformError.systemError({ module: "Stdio", method: "stdout", _tag: "Unknown", cause }),
+          endOnDone: options?.endOnDone ?? false,
+        }),
+    });
+  }),
+).pipe(Layer.provide(NodeStdio.layer));
+
 /** The server over stdio, until the client closes it. */
 export const McpServerLayer = McpServer.layerStdio({
   name: "screenplay",
@@ -453,7 +535,7 @@ export const McpServerLayer = McpServer.layerStdio({
   instructions: INSTRUCTIONS,
   protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26, McpProtocol.v2024_11_05],
   registrations: McpTools,
-}).pipe(Layer.provide(NodeStdio.layer), Layer.provide(Layer.succeed(Logger.LogToStderr, true)));
+}).pipe(Layer.provide(ProtocolStdio), Layer.provide(Layer.succeed(Logger.LogToStderr, true)));
 
 /** When the client goes away, close the browser this server opened. */
 const closeStartedSession = Effect.gen(function* () {

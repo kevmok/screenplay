@@ -1,10 +1,12 @@
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire, register } from "node:module";
 import { Effect, Predicate } from "effect";
 import type { Scenario } from "./scenario.js";
 import { ConfigError, ScenarioLoadError, messageOf } from "./errors.js";
 import { decodeUserConfig } from "./schema/config.js";
+import { packageRoot } from "./paths.js";
 
 /**
  * Import a .ts/.js scenario file and return its default (or `scenario`) export, with its config
@@ -16,12 +18,9 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
   yield* checkSessionCalls(abs);
   const mod: unknown = yield* Effect.tryPromise({
     try: async () => {
-      // The MCP server records in its own process, which outlives the agent's edits to the file.
-      // Node keeps a module for the process's life, so each load asks for a new one; tsx loads
-      // each call in a namespace of its own already.
-      if (!/\.(ts|mts|cts|tsx)$/.test(abs)) return import(`${pathToFileURL(abs).href}?load=${Date.now()}`);
-      const { tsImport } = await import("tsx/esm/api");
-      return tsImport(pathToFileURL(abs).href, import.meta.url);
+      await (loader ??= setUpLoader());
+      for (const key of Object.keys(moduleCache)) if (!isShared(key)) delete moduleCache[key];
+      return import(`${pathToFileURL(abs).href}?${LOAD_PARAM}=${++loads}`);
     },
     catch: (cause) => new ScenarioLoadError({ file: abs, message: messageOf(cause), cause }),
   });
@@ -38,6 +37,51 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
 
 /** {@link importScenario} for code outside Effect. */
 export const loadScenario = (file: string): Promise<Scenario> => Effect.runPromise(importScenario(file));
+
+/*
+ * The MCP server loads a scenario in its own process on every call that runs one, and that
+ * process outlives the agent's edits to the scenario and to the helpers it imports. Node keeps a
+ * module for the life of the process, by URL for ES modules and by path for CommonJS, so each load
+ * reads every file again except the shared ones: packages, and screenplay's own code. Those load
+ * once.
+ *
+ * Each load gets a number, which its URL carries as a query, and a resolve hook passes the number
+ * on to every file that URL imports, so the whole graph is new. CommonJS ignores the query, so
+ * its cache is cleared of the same files before each load. tsx is registered for the process, not
+ * per load: per load, it gave each load its own copy of every package too (about 27 MB a load for
+ * a scenario that imports screenplay) and added another loader hook each time. Node never frees an
+ * ES module, so each load still leaves its own files' modules behind, about 10 KB for a small
+ * scenario.
+ */
+const LOAD_PARAM = "screenplay-load";
+let loads = 0;
+let loader: Promise<void> | undefined;
+const moduleCache = createRequire(import.meta.url).cache;
+const sharedDirs = [join(packageRoot, "src"), join(packageRoot, "dist")];
+const isShared = (path: string) => path.includes(`${sep}node_modules${sep}`) || sharedDirs.some((dir) => path.startsWith(dir + sep));
+
+// Runs in the loader's thread, so it is plain JavaScript that reaches nothing in this module.
+const RESOLVE_HOOK = `
+let shared = [];
+export function initialize(data) { shared = data.shared; }
+export async function resolve(specifier, context, next) {
+  const resolved = await next(specifier, context);
+  const load = context.parentURL && URL.canParse(context.parentURL) ? new URL(context.parentURL).searchParams.get(${JSON.stringify(LOAD_PARAM)}) : null;
+  if (!load || !resolved.url.startsWith("file:") || resolved.url.includes("/node_modules/") || shared.some((dir) => resolved.url.startsWith(dir))) return resolved;
+  const url = new URL(resolved.url);
+  url.searchParams.set(${JSON.stringify(LOAD_PARAM)}, load);
+  return { ...resolved, url: url.href };
+}`;
+
+async function setUpLoader() {
+  // tsx goes first: hooks run newest first, so the resolve hook sees the file tsx resolved
+  // (helper.ts for "./helper.js"). Its CommonJS half lets a .ts file loaded as CommonJS
+  // require other .ts files.
+  const [esm, cjs] = await Promise.all([import("tsx/esm/api"), import("tsx/cjs/api")]);
+  esm.register();
+  cjs.register();
+  register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK)}`, { data: { shared: sharedDirs.map((dir) => `${pathToFileURL(dir).href}/`) } });
+}
 
 /**
  * Catch a misspelled session method before a browser launches. Without this, a typo such

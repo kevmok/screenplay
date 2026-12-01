@@ -21,6 +21,9 @@ Requires Node 22.19 or later (0.2.0 ran on Node 20).
 - `s.look()`, `s.find()` and `s.findAll()` return the page's elements as data, so a script can pick its own targets, such as the row whose status is Failed. A found element is journaled by role and name, never by number.
 - A `do` step that runs out of time stops in the page, so it can no longer overlap the next command.
 - A flag that takes a number refuses a value that is not one, naming the flag and the value: `--timeout abc` used to run with the default timeout, and `--nth 0` with the first match.
+- The MCP server keeps stdout for the protocol. A scenario's `console.log` used to break the client's reply; it now appears in the `screenplay_dry_run` or `screenplay_record` reply.
+- The MCP server reloads a scenario's helper files after an edit, where it used to run the old copy. A CommonJS `.ts` scenario that imports a `.ts` helper loads, in the CLI too.
+- MCP tools accept `"2"` where they take a number and `42` where they take text.
 - The session says when its session cookies did not save or restore, which means a lost login.
 - The CLI starts in about 60ms, down from about 190ms.
 
