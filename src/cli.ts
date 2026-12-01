@@ -130,7 +130,7 @@ const shared = {
   profile: value("profile", "dir", "persistent Chromium user data dir"),
 };
 
-const scenarioLogin = value("scenario", "file", "when no session is running, start one using this scenario's login setup");
+const scenarioLogin = value("scenario", "file", "when no session is running, start one with this scenario's browser config and login setup");
 
 /**
  * A command. A failure prints what went wrong and where (`failureText`), as the CLI always has,
