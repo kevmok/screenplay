@@ -103,7 +103,8 @@ export const FrameConfig = Schema.Struct({
   ]),
   /**
    * `contain` (default) shows the whole page inside the padded frame. `fill` crops the page to
-   * fill the output and pans to follow the action: use it for 9:16 and 1:1 cuts of a 16:9 capture.
+   * fill the output and pans to follow the cursor, or holds on a zoom's target while one is on: use
+   * it for 9:16 and 1:1 cuts of a 16:9 capture.
    */
   fit: Schema.Literals(["contain", "fill"]),
 });
@@ -190,7 +191,7 @@ export const ZoomConfig = Schema.Struct({
   maxScale: Schema.Number,
   /** Margin, as a fraction of the viewport, kept around an element when zooming onto it. Default 0.12. */
   margin: Schema.Number,
-  /** Keep the cursor in view by panning while zoomed. Default true. */
+  /** Keep the cursor in view by panning while an automatic zoom is on. Default true. A zoom from `s.zoom()` pans only with `{ follow: true }`. */
   followCursor: Schema.Boolean,
 });
 export interface ZoomConfig extends Types.DeepMutable<typeof ZoomConfig.Type> {}

@@ -248,6 +248,8 @@ export interface CameraKeyframe {
   duration: number;
   easing: Easing;
   follow: boolean;
+  /** A manual zoom: it frames a target, which the camera keeps in view. */
+  framed?: boolean;
 }
 
 const FULL = (vw: number, vh: number): CameraTarget => ({ cx: vw / 2, cy: vh / 2, scale: 1 });
@@ -295,7 +297,8 @@ export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): Ca
         else autoActive = null;
       }
       manualActive = true;
-      zoomTo({ t: ev.t, target: ev.target, duration: ev.duration, easing: ev.easing, follow: ev.follow ?? z.followCursor });
+      // A manual zoom framed its target, so it follows the cursor only when it says so.
+      zoomTo({ t: ev.t, target: ev.target, duration: ev.duration, easing: ev.easing, follow: ev.follow ?? false, framed: true });
       continue;
     }
     if (ev.type === "zoomOut") {
@@ -344,13 +347,14 @@ export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): Ca
 
 export interface CameraState extends CameraTarget {
   follow: boolean;
+  framed: boolean;
 }
 
 /** Evaluates camera state at any source time from keyframes, interpolating from wherever the camera was. */
 export function makeCameraEvaluator(keys: CameraKeyframe[], vw: number, vh: number) {
   const froms: CameraTarget[] = [];
   const evalAt = (t: number, upto = keys.length): CameraState => {
-    let state: CameraState = { ...FULL(vw, vh), follow: false };
+    let state: CameraState = { ...FULL(vw, vh), follow: false, framed: false };
     for (let i = 0; i < upto; i++) {
       const k = keys[i];
       if (k.t > t) break;
@@ -359,7 +363,7 @@ export function makeCameraEvaluator(keys: CameraKeyframe[], vw: number, vh: numb
       const e = resolveEasing(k.easing)(p);
       // Interpolate in "log scale" so zoom feels linear.
       const scale = Math.exp(lerp(Math.log(from.scale), Math.log(k.target.scale), e));
-      state = { cx: lerp(from.cx, k.target.cx, e), cy: lerp(from.cy, k.target.cy, e), scale, follow: k.follow };
+      state = { cx: lerp(from.cx, k.target.cx, e), cy: lerp(from.cy, k.target.cy, e), scale, follow: k.follow, framed: k.framed ?? false };
     }
     return state;
   };

@@ -11,7 +11,7 @@ import type { Scope } from "effect";
 import { chromium } from "playwright";
 import { resolveExecutablePath, installChromium, resolveStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
-import { BrowserError, ConfigError, ScenarioLoadError, SessionError, SessionFileInvalid, SessionNotRunning, SessionOlderBuild, SessionTimeout } from "../errors.js";
+import { BrowserError, ConfigError, SessionError, SessionFileInvalid, SessionNotRunning, SessionOlderBuild, SessionTimeout } from "../errors.js";
 import { distFile } from "../paths.js";
 import { makeSessionClient, type Reply, type SessionRpcClient } from "../protocol.js";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
@@ -212,12 +212,13 @@ const loadScenarioFile = (file: string) =>
     ({ importScenario }) => importScenario(resolve(file)),
   );
 
-/** Load a setup callback from a scenario file, so a session can log in the same way. */
-export const loadSessionSetup = Effect.fn("SessionStore.loadSessionSetup")(function* (file: string, required = true) {
+/**
+ * A scenario file's login, its `explore.setup`, so a session can log in the same way. A scenario
+ * with none, such as one that only sets the browser up, has no login to run.
+ */
+export const loadSessionSetup = Effect.fn("SessionStore.loadSessionSetup")(function* (file: string) {
   const scenario = yield* loadScenarioFile(file);
-  const setup = scenario.explore?.setup;
-  if (!setup && required) return yield* new ScenarioLoadError({ file, message: `${file} has no explore.setup to run. Add one, or log in with browser.storageState.` });
-  return setup;
+  return scenario.explore?.setup;
 });
 
 export type { BrowserConfig };
@@ -352,7 +353,8 @@ export const ensureSessionInfo = Effect.fn("SessionStore.ensureSessionInfo")(fun
     yield* stopDaemon(existing.pid);
     clearSession();
   }
-  opts.log?.(`Starting a browser session${opts.scenario ? ` (logging in via ${opts.scenario})` : ""}…`);
+  // A scenario may only set the browser up, so this does not promise a login.
+  opts.log?.(`Starting a browser session${opts.scenario ? ` with ${opts.scenario}` : ""}…`);
   let config = opts.config;
   if (opts.scenario) {
     const sc = yield* loadScenarioFile(opts.scenario);

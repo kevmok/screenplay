@@ -25,8 +25,8 @@ export default withExplore(
       // screenplay:steps-begin
       await s.caption("A 20 second build, as an 8x time-lapse", { hold: 60000 });
       await s.click({ role: "button", name: "Redeploy" });
-      // A caption's hold counts recorded time, and the time-lapse plays 20 seconds in 2.5,
-      // so each caption holds until the next one replaces it or the recording ends.
+      // A long hold keeps each caption up until the next one replaces it, through the time-lapse
+      // and across the trim's cut.
       await s.lapse(8, () => s.waitFor(deployed, { timeout: 60000 }));
       await s.wait(1200);
       await s.caption("The same build, trimmed", { hold: 60000 });

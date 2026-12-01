@@ -2,7 +2,26 @@
 
 ## Unreleased
 
+### Recording and rendering
+
+- `s.zoom()` holds still on its target. It used to pan toward the cursor by default, which could push half of a dialog out of frame, so a zoom needed `{ follow: false }`. `{ follow: true }` still pans, but only as far as keeps the target in frame, and so does a zoom in a take recorded with 0.3.0 when it is rendered again. `zoom.followCursor` now applies to automatic zooms.
+- With `frame.fit: "fill"`, the crop holds on a zoom's target while the zoom is on, centred when the target is wider than the crop. It used to follow the cursor through the zoom, so a vertical cut of a zoom onto a group could show only the group's right edge.
+- A caption's `hold`, and its reading time, count time in the video. A caption with `{ hold: 4200 }` inside `s.lapse(8, …)` used to vanish partway through the time-lapse, because the hold counted recorded time, which the lapse plays 8x faster. One before an `s.trim()` ended at the cut.
+- A spotlight or zoom on a group of cards takes in the cards edge to edge: a box inside the target with a background, a shadow or a border all the way round counts as drawn. It used to frame only the cards' text and controls, so their edges stayed dimmed or cut off. A paragraph in a wide column, or a row with a divider, still frames only its text.
+- A take's loading warning leaves out a progress bar that has finished, and steps the viewer never sees, before `startRecording()` or while paused. It used to warn about a bar at 100%, and about the `goto` and `ready` before the recording. Failed requests and page errors off camera are no longer listed either, and `steps.jpg` shows only the steps on camera. An HTML `<progress>` partway through counts as loading, as a `role=progressbar` does.
+
+### For agents
+
+- A session started with a scenario that has no `explore.setup`, such as one that only sets the viewport, takes that scenario's browser settings, and takes record in its tab. It used to report "Login setup failed", so `record` launched a fresh browser, and a `--url` (or `screenplay_start {url}`) was never opened. A login that throws now says `explore.setup in <file> threw: …`, and the session still opens the URL.
+- Element names in the view leave out hidden text, as Playwright's `getByRole` does. A project card read `link "A docs acme/docs …"`, with the letter of an `aria-hidden` avatar, so the card picked with `s.find` was journaled as `{ text }` instead of by role and name. It now reads `link "docs acme/docs …"`, and is journaled by role and name.
+- Roles in the view are the ones `getByRole` matches. A search field was listed as `textbox`, so `do type 2` on it was journaled as a CSS selector. A search field is now a `searchbox` and a number field a `spinbutton`, and both are journaled by role and name.
+- A checkbox or radio styled through its label, with the input itself transparent or a pixel wide, used to be missing from the view. It is now listed, as `radio "Astro" [off]`, and a click on it lands on the label, where the viewer sees it.
+- With a dialog open, the view said "Only what is inside it is listed" and then listed elements behind the dialog whose centre fell inside the dialog's box. It now lists what is in the dialog or on top of it, such as a listbox the dialog opened, and says "What is behind it is left out (23 elements)".
+- A take of only `caption`, `spotlight`, `zoom` and `wait` steps after `mark start` exports, starting on the page they were drawn over. It used to say "Nothing to export: no recorded steps" although `screenplay journal` listed them as `record`.
+- A rehearsal script takes a scenario's own targets: `s.zoom({ role: "group", name: "Live deployment" })`, `s.click({ text: "Deploy" })` and `s.waitFor({ text: "Deployed in" })` act on them and journal them as written, and `s.caption(null)` clears the caption. They used to fail with "target.number is missing" and "text must be string". A RegExp name is refused with the form to use, since it cannot reach the session.
+- Plain words act only on an element whose name has every word of them, apart from "the" and a word for its role ("the create button"). Otherwise the step fails and lists the closest elements. `do click "new project"`, sent before a New project button existed, used to click the link "Projects".
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
+- The `screenplay_start` description no longer says `screenplay_do` starts a session, since code mode does not list `screenplay_do`.
 
 ## 0.3.0
 
