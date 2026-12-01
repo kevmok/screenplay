@@ -8,8 +8,8 @@
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { chromium, type Page } from "playwright";
-import { resolveExecutablePath, ensureChromium, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
+import { chromium, type Page, type Request } from "playwright";
+import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import type { ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { writeSession, daemonBuild } from "./session-store.js";
@@ -17,6 +17,7 @@ import { Session } from "./session.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
 import { ViewWriter } from "./view.js";
+import { FrameCapture } from "./capture.js";
 import {
   addressFor,
   coveredBy,
@@ -70,6 +71,7 @@ const context = await chromium.launchPersistentContext(userDataDir, {
     `--remote-debugging-port=${port}`,
     "--hide-scrollbars",
     "--disable-smooth-scrolling",
+    ...captureArgs(cfg.viewport.deviceScaleFactor, cfg.browser.args),
     ...(cfg.browser.args ?? []),
   ],
 }).catch((e: Error) => {
@@ -97,7 +99,17 @@ const page = context.pages()[0] ?? (await context.newPage());
 
 let problems: string[] = [];
 let crashed = false;
+/** Requests in flight on the session page, with when they started. */
+const inflight = new Map<Request, number>();
+
 function watch(p: Page) {
+  if (p === page) {
+    // Streams and long polls never finish; a request older than this is treated as one.
+    const LONG_LIVED = /^(websocket|eventsource|media|manifest|other)$/;
+    p.on("request", (r) => { if (!LONG_LIVED.test(r.resourceType())) inflight.set(r, Date.now()); });
+    p.on("requestfinished", (r) => inflight.delete(r));
+    p.on("requestfailed", (r) => inflight.delete(r));
+  }
   p.on("pageerror", (e) => problems.push(`pageerror: ${e.message.split("\n")[0]}`));
   p.on("console", (m) => {
     if (m.type() === "error") problems.push(`console.error: ${m.text().split("\n")[0].slice(0, 200)}`);
@@ -142,7 +154,14 @@ const publish = (extra: Record<string, unknown> = {}) =>
   writeSession(
     {
       pid: process.pid, port, controlPort, cdpUrl: `http://127.0.0.1:${port}`, userDataDir,
-      startedAt: new Date().toISOString(), scenario: setupFile, url: page.url(), build, ...extra,
+      startedAt: new Date().toISOString(), scenario: setupFile, url: page.url(), build,
+      browser: {
+        executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
+        deviceScaleFactor: cfg.viewport.deviceScaleFactor,
+        locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
+        storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
+      },
+      ...extra,
     },
     sessionPath,
   );
@@ -184,25 +203,59 @@ function byNumber(obs: Observation, n: number, notes: string[]): InventoryElemen
   notes.push(`the page changed since the last view; found ${n} again by its name`);
   return same[0];
 }
-const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true });
+const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true, rehearsal: true });
 
-/** Wait for the page to stop changing after an action, without guessing a fixed sleep. */
+/**
+ * Wait for the page to stop changing after an action, without guessing a fixed sleep: no DOM
+ * mutation for a short quiet window, no animation still running, and no request in flight
+ * except long-lived ones. Returns false when the page was still busy at the deadline.
+ */
 async function settle(maxMs = 5000): Promise<boolean> {
   const deadline = Date.now() + maxMs;
   await page.waitForLoadState("domcontentloaded", { timeout: maxMs }).catch(() => {});
-  await page.waitForLoadState("networkidle", { timeout: Math.min(2500, maxMs) }).catch(() => {});
-  let prev = "";
-  let same = 0;
+  const networkBusy = () => {
+    const now = Date.now();
+    for (const [r, t] of inflight) {
+      if (now - t > 3000) inflight.delete(r);
+      else return true;
+    }
+    return false;
+  };
   while (Date.now() < deadline) {
-    const fp = await observe(page).then((o) => o.fingerprint).catch(() => "");
-    if (fp && fp === prev) {
-      if (++same >= 2) return true;
-    } else same = 0;
-    prev = fp;
-    await page.waitForTimeout(200);
+    const quiet = await page.evaluate(pageQuiet, { quiet: 150, max: Math.max(50, deadline - Date.now()) }).catch(() => false);
+    // A navigation tears the page down mid-wait; the next round waits on the new one.
+    if (!quiet) {
+      await page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, deadline - Date.now()) }).catch(() => {});
+      continue;
+    }
+    if (!networkBusy()) return true;
+    await page.waitForTimeout(50);
   }
   return false;
 }
+
+/** Runs inside the page. Resolves true once nothing has changed for `quiet` ms, false after `max` ms. */
+const pageQuiet = ({ quiet, max }: { quiet: number; max: number }) =>
+  new Promise<boolean>((resolve) => {
+    let last = performance.now();
+    const mo = new MutationObserver(() => { last = performance.now(); });
+    mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    const start = performance.now();
+    const animating = () =>
+      document.getAnimations().some((a) => {
+        if (a.playState !== "running") return false;
+        const end = a.effect?.getComputedTiming().endTime;
+        // Infinite animations (spinners, shimmer) would never let the page settle; ignore them.
+        return typeof end === "number" && Number.isFinite(end);
+      });
+    const tick = () => {
+      const now = performance.now();
+      if (now - last >= quiet && !animating()) { mo.disconnect(); resolve(true); }
+      else if (now - start >= max) { mo.disconnect(); resolve(false); }
+      else setTimeout(tick, 25);
+    };
+    setTimeout(tick, 25);
+  });
 
 interface Reply {
   ok: boolean;
@@ -290,6 +343,15 @@ async function buildStep(req: DoRequest, obs: Observation, notes: string[]): Pro
       return { verb: "wait", ms: Number(need(a, "milliseconds")) };
     case "zoom-out":
       return { verb: "zoomOut" };
+    case "spotlight":
+      return { verb: "spotlight", target: await resolveQuery(obs, need(a, "a target"), "zoom", req, notes) };
+    case "spotlight-off":
+      return { verb: "spotlightOff" };
+    case "caption":
+      // No text clears the caption on screen.
+      return { verb: "caption", text: a === undefined || a === "" ? null : a };
+    case "sound":
+      return { verb: "sound", file: need(a, "a sound file") };
     case "mark":
       return { verb: "mark", name: need(a, "a name") };
     case "wait-url":
@@ -303,7 +365,7 @@ async function buildStep(req: DoRequest, obs: Observation, notes: string[]): Pro
       return { verb: "waitFor", target, gone: req.gone, timeout: req.timeout };
     }
     default:
-      throw new Error(`Unknown verb "${req.verb}". Verbs: goto click type press hover scroll scroll-to wait-for wait-url wait zoom zoom-out mark.`);
+      throw new Error(`Unknown verb "${req.verb}". Verbs: goto click type press hover scroll scroll-to wait-for wait-url wait zoom zoom-out spotlight spotlight-off caption sound mark.`);
   }
 }
 
@@ -327,19 +389,25 @@ async function doCommand(req: DoRequest, signal: AbortSignal): Promise<Reply> {
   } catch (e) {
     failure = (e as Error).message;
   }
+  for (const n of live.drainNotes()) notes.push(`warning: ${n}`);
+  const zoomed = step.verb === "zoom" && !failure ? [...live.events].reverse().find((e) => e.type === "zoom") : undefined;
+  if (zoomed?.type === "zoom") notes.push(`camera: x${zoomed.target.scale.toFixed(2)} centred on ${Math.round(zoomed.target.cx)},${Math.round(zoomed.target.cy)}`);
   signal.throwIfAborted();
   const camera = isCameraStep(step);
   let settled = camera ? true : await settle();
   let after = await observe(page);
   // A click or key whose effect is late (a slow client-side navigation) looks like nothing
   // happened. Give it a moment before saying so.
-  if (!failure && (step.verb === "click" || step.verb === "press") && after.fingerprint === before.fingerprint) {
+  // Focus moving to the clicked button changes the fingerprint but nothing the viewer sees, so
+  // this asks whether anything visible changed.
+  const unchanged = () => after.fingerprint === before.fingerprint || !diffObservations(before, after).length;
+  if (!failure && (step.verb === "click" || step.verb === "press") && unchanged()) {
     const until = Date.now() + 3000;
-    while (Date.now() < until && after.fingerprint === before.fingerprint) {
-      await page.waitForTimeout(250);
+    while (Date.now() < until && unchanged()) {
+      await page.waitForTimeout(150);
       after = await observe(page);
     }
-    if (after.fingerprint !== before.fingerprint) {
+    if (!unchanged()) {
       settled = await settle();
       after = await observe(page);
     }
@@ -507,12 +575,60 @@ async function exportCommand(req: { file: string; name?: string; from?: string; 
   return { ok, lines };
 }
 
+/**
+ * Screencasts of record tabs, by id. `screenplay record` drives a tab of this browser over its
+ * own connection and asks for the capture here, where frames come over the pipe.
+ */
+const captures = new Map<string, FrameCapture>();
+let captureIds = 0;
+
+async function pageForTarget(targetId: string): Promise<Page | undefined> {
+  for (const p of context.pages()) {
+    const cdp = await context.newCDPSession(p).catch(() => null);
+    if (!cdp) continue;
+    const info = await cdp.send("Target.getTargetInfo").catch(() => null);
+    await cdp.detach().catch(() => {});
+    if (info?.targetInfo.targetId === targetId) return p;
+  }
+  return undefined;
+}
+
+async function captureCommand(req: { action: "start" | "written" | "stop"; id?: string; target?: string; dir?: string; cfg?: ScenarioConfig["capture"] }): Promise<Reply & Record<string, unknown>> {
+  if (req.action === "start") {
+    const tab = await pageForTarget(req.target ?? "");
+    if (!tab) return { ok: false, lines: [`No tab ${req.target} in the session browser.`] };
+    const cap = new FrameCapture(tab, req.dir!, req.cfg ?? cfg.capture);
+    await cap.start();
+    const id = String(++captureIds);
+    captures.set(id, cap);
+    // A take that dies without stopping still closes its tab, which ends the capture.
+    tab.once("close", () => { void cap.stop().catch(() => {}); captures.delete(id); });
+    return { ok: true, lines: [], id, origin: cap.originTime };
+  }
+  const cap = captures.get(req.id ?? "");
+  if (!cap) return { ok: false, lines: [`No capture ${req.id}.`] };
+  if (req.action === "written") return { ok: true, lines: [], frames: cap.written() };
+  captures.delete(req.id!);
+  const frames = await cap.stop();
+  return { ok: true, lines: [], frames, frameSize: cap.frameSize };
+}
+
 // One command at a time: they share a page.
 let queue: Promise<unknown> = Promise.resolve();
 const server = createServer((req, res) => {
   let raw = "";
   req.on("data", (c) => (raw += c));
   req.on("end", () => {
+    // Capture runs beside commands: a take records while `do` and `look` stay usable.
+    if (req.url === "/capture") {
+      captureCommand(raw ? JSON.parse(raw) : {})
+        .catch((e): Reply => ({ ok: false, lines: [(e as Error).message] }))
+        .then((reply) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(reply));
+        });
+      return;
+    }
     const run = async (): Promise<Reply> => {
       const body = raw ? JSON.parse(raw) : {};
       const budget = (body.timeout ?? 0) + (body.budget ?? 45000);

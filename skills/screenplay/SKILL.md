@@ -7,13 +7,12 @@ description: Record polished Screen Studio style videos of web apps (smooth curs
 
 screenplay records web apps headlessly. You rehearse the video in a live browser, the rehearsal becomes a scenario file, and the scenario is replayed on its own clock to record. Your thinking time never shows in the video, and the cursor, zoom and frame are applied afterwards, so a take can be restyled without recording again.
 
-The workflow has five stages, in this order:
+The workflow has four stages, in this order:
 
 1. **Rehearse.** Click through the app live. Every step shows you the page.
 2. **Mark** where the video starts.
 3. **Export.** screenplay replays the path to prove it works, then writes the scenario.
-4. **Dry run.** Runs at recording pace and returns a contact sheet (one image with a frame per step).
-5. **Record.** Captures and renders the video.
+4. **Record.** Captures and renders the video, and reviews the take: a sheet with one labelled frame per step, a keyframe sheet of the finished video, and a list of warnings.
 
 ## Install and set up
 
@@ -57,11 +56,11 @@ To update later, run `npm i -D screenplay-video@latest`, then `npx screenplay se
 | Mark | `screenplay_mark {name: "start"}` | `npx screenplay mark start` |
 | Journal | `screenplay_journal {action, ids}` | `npx screenplay journal [drop\|keep\|setup] 3-5` |
 | Export | `screenplay_export {file}` | `npx screenplay session export demo.ts` |
-| Dry run | `screenplay_dry_run {file}` | `npx screenplay dry-run demo.ts` |
 | Record | `screenplay_record {file}` | `npx screenplay record demo.ts` |
+| Dry run (optional) | `screenplay_dry_run {file}` | `npx screenplay dry-run demo.ts` |
 | Stop the browser | `screenplay_stop` | `npx screenplay session stop` |
 
-Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`.
+Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`, `spotlight`, `spotlight-off`, `caption`, `sound`.
 
 ## Plan the video before opening the browser
 
@@ -116,8 +115,10 @@ Every line in the view is read from markup. screenplay never clicks anything to 
 | Waiting for the app: a save, a deploy, provisioning | `wait-for "<text that appears>"` with a `--timeout` long enough for it | `wait <ms>`, which guesses |
 | Giving the viewer a beat to read | `wait 800` to `wait 1500` | nothing: steps back to back feel rushed |
 | Showing a result up close | `zoom <n>`, then `zoom-out` | zooming on every click, since automatic zoom already follows clicks |
+| Pointing the viewer at one thing without zooming | `spotlight <n>`, then `spotlight-off` | a zoom on something large, which crops its surroundings |
+| Saying what the viewer is looking at | `caption "Deploys in seconds"` (no text clears it) | a long caption: keep it under about 10 words |
 | Checking the path before export | `journal` | exporting and hoping |
-| Checking the whole video before recording | `dry-run`, then read the contact sheet | `record` first: a failed take costs minutes |
+| Checking the whole video | `record`, then read its warnings and `steps.jpg` | a separate `dry-run`: a take reviews itself and costs about as much |
 | A quick path check while editing the scenario | `dry-run --fast` | treating a fast pass as proof the recording will pass |
 | Changing only the look (background, cursor, size) | `render <recording-dir>` with other config | recording again |
 | Finished, or after updating screenplay | `session stop` | leaving the browser running |
@@ -131,7 +132,7 @@ Every line in the view is read from markup. screenplay never clicks anything to 
 - **Type what the viewer should read.** Use realistic names and values ("acme-prod", not "test123"). They end up on screen.
 - **When a step fails, read the error before retrying.** It says what the page showed: a login page means the session isn't authenticated; "not found" means the URL or an ID is wrong. Retrying the same step rarely helps.
 - **Re-rehearse when the path changes, and edit the file when only timing changes.** Waits, typing speed, zoom scale and extra beats are one-line edits in the exported scenario. A different click order needs a new rehearsal and a new export.
-- **Review before you call it done.** Check the dry-run contact sheet and the keyframe sheet that `record` writes: did every beat land, is anything cut off, are there loading states on camera?
+- **Review before you call it done.** Read the take's warnings, then check `steps.jpg` and the keyframe sheet: did every beat land, is anything cut off, are there loading states on camera?
 
 ## From rehearsal to video
 
@@ -142,8 +143,9 @@ Every line in the view is read from markup. screenplay never clicks anything to 
    - The exported file uses role and name addresses, never view numbers.
    - Names that include a live count or badge are written as patterns. For example, `"Issues 157"` becomes `/^Issues(?![\w.])/`.
    - Exporting into an existing file replaces only the block between `// screenplay:steps-begin` and `// screenplay:steps-end`, so your edits outside it are kept.
-5. **Dry run before recording.** It paces the page exactly as the recording will, so a dry run that passes means a recording that passes. Look at the contact sheet: it is the cheapest review of the whole video.
-6. **Record.** The result is `recordings/<name>-<time>/output.mp4`, plus a keyframe sheet for checking the take.
+5. **Record.** The result is `recordings/<name>-<time>/output.mp4`, with `steps.jpg` (one labelled frame per step) and `output-keyframes.jpg` (the finished video, about one frame a second). Rendering takes a few seconds, so a take is the cheapest full check. Read the `warnings` in the result first: they name zooms that could not fit, typing that went nowhere, loading indicators and page errors on camera, and long stretches where nothing moves. Fix those in the scenario and record again.
+   With a session running, `record` uses a new tab of the session's browser, so the take sees the same login and data as the rehearsal. If its log says "Not using the session browser", the scenario's browser settings differ from the session's; that take starts logged out unless the scenario logs in itself.
+6. **Dry run only when a take is expensive to repeat**, for example when it creates data that must be cleaned up first. `dry-run` paces the page exactly like a recording without capturing it.
 
 The exported file is ordinary TypeScript. Edit its timing (`s.wait`), typing speed and zooms by hand when that is faster than rehearsing again. `references/scenario-api.md` lists every method and option.
 
@@ -180,8 +182,12 @@ A login saved with `screenplay login` works too. Set `browser.storageState` in t
 
 - **Zoom for the viewer, not for every click.** Automatic zoom already follows clicks and typing, and `zoom.auto` controls it. Add an explicit `zoom` when the viewer needs to read something: a result, a status, a value that changed. Hold it for about 1.5 s, then `zoom-out` before the cursor travels far. Two to four deliberate zooms per minute reads better than constant motion. To turn automatic zoom off for a section, call `s.autoZoom(false)`.
 - **Show slow steps honestly.** A wait plays in real time by default. `s.lapse(8, () => …)` shows a long wait as a time-lapse; `s.trim(() => …)` cuts it down.
-- **Capture crisp.** The default is a 1920x1080 viewport at `deviceScaleFactor: 2`, which keeps zooms sharp. Output size is set separately (`output.width`, `output.height`, `output.fps`); for 4K output, capture at `deviceScaleFactor: 3`. Restyle an existing take without recording again: `screenplay render <recording-dir>` with other `frame`, `cursor` or `output` settings. The take keeps that look for later renders; `--reset-look` goes back to the recorded one.
+- **Capture crisp.** The default is a 1920x1080 viewport at `deviceScaleFactor: 2`, captured as real 3840x2160 frames, which keeps zooms sharp. Output size is set separately (`output.width`, `output.height`, `output.fps`); for 4K output, capture at `deviceScaleFactor: 3`. Restyle an existing take without recording again: `screenplay render <recording-dir>` with other `frame`, `cursor` or `output` settings. The take keeps that look for later renders; `--reset-look` goes back to the recorded one.
 - **Prefer short takes.** Several short scenarios are easier to get right than one long one. `record --no-render` followed by `render` separates capturing from styling.
+- **Guide the eye.** `s.spotlight(target)` dims everything else, which suits a large element a zoom would crop. `s.caption("…")` says what the viewer is looking at; one short line per beat, not a paragraph.
+- **Frame it like a product video.** `frame.window: "macos"` draws a browser window with the page's address in its bar. `cards.intro` and `cards.outro` add title cards. `audio.music` lays a music bed under the video, and `s.sound(file)` adds a cue at a step.
+- **Cut for social without recording again.** `render <dir> --width 1080 --height 1920 --config '{"frame":{"fit":"fill"}}'` crops the 16:9 take to a vertical video that pans to follow the cursor. Square works the same way.
+- **Motion blur is on by default.** Fast zooms and cursor moves blur like a camera's. Turn it off with `output.motionBlur.enabled: false` if a crisp look matters more.
 
 ## Things that cost time if you don't know them
 
@@ -190,6 +196,8 @@ A login saved with `screenplay login` works too. Set `browser.storageState` in t
 - **Key sequences are fast in the recording.** In a rehearsal, two separate `press` calls can miss a shortcut's timing window, for example `g` then `i`. The exported scenario runs them back to back, so check with a dry run before assuming the app is broken.
 - **Page problems appear as `!` lines.** A 401 or a crash is shown as `! HTTP 401 …` in the step output. A "login page" or "not found" in an error means the URL or the authentication is wrong, not the element name.
 - **Nothing hangs.** Every command gives up with an error instead of waiting forever, so don't wrap commands in long timeouts. Named targets wait up to `browser.timeout` (15 s) for the element to appear.
+- **`type` needs a text field.** Typing into something else (a heading, a card) fails the step during a rehearsal, because the keys would go nowhere. Pick the input itself, or type with no target when the app reads keys directly.
+- **A zoom fits what is drawn.** Zooming onto a paragraph or row fits its text, not its full-width box. When even that is too big, the step warns and zooms to the usual scale on its centre. Each zoom reports the scale it chose (`camera: x2.10`).
 - **Two agents on one machine need separate sessions.** Set `SCREENPLAY_SESSION_PORT=9322` for the second one; it gets its own browser, profile and journal, even in the same folder.
 - **An updated screenplay doesn't reach a running session.** A session started before an update keeps running the old code. The CLI warns about this. Run `screenplay session stop` to restart it.
 
