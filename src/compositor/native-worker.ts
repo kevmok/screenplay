@@ -4,6 +4,10 @@
  * one encoder, which uses every core far better than one encoder per worker.
  */
 import { parentPort, workerData } from "node:worker_threads";
+// Subpaths, not the "effect" index: every worker loads these before it draws, and the index loads all of Effect.
+import * as Effect from "effect/Effect";
+import { WorkerRunnerPlatform } from "effect/workers/WorkerRunner";
+import * as NodeWorkerRunner from "@effect/platform-node/NodeWorkerRunner";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
@@ -23,6 +27,9 @@ export interface NativeBatch {
   batch: number;
   instructions: FrameInstruction[];
 }
+
+/** A batch drawn, its frames in order, or why it could not be. */
+export type NativeReply = { batch: number; frames: ArrayBuffer[] } | { error: string };
 
 /**
  * RGBA to planar YUV 4:2:0, BT.709 limited range: what H.264 players assume for HD video.
@@ -46,7 +53,8 @@ export function rgbaToI420(src: Uint8Array, W: number, H: number, out: Uint8Arra
   }
 }
 
-function start(init: NativeWorkerInit) {
+/** Set up the canvas, fonts and background once, and return what draws one batch. */
+function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => ArrayBuffer[] {
   for (const f of overlayFontFiles()) GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: String(f.weight) });
   const { width: W, height: H } = init.setup;
   const canvas = createCanvas(W, H);
@@ -82,28 +90,46 @@ function start(init: NativeWorkerInit) {
     return im;
   };
 
-  parentPort!.on("message", (msg: NativeBatch) => {
-    try {
-      const frames: ArrayBuffer[] = [];
-      for (const ins of msg.instructions) {
-        env.img = load(ins.file);
-        drawComposite(env, ins);
-        const yuv = new Uint8Array((W * H * 3) / 2);
-        rgbaToI420(canvas.data(), W, H, yuv);
-        frames.push(yuv.buffer);
-      }
-      parentPort!.postMessage({ batch: msg.batch, frames }, frames);
-    } catch (e) {
-      parentPort!.postMessage({ error: e instanceof Error ? e.message : String(e) });
+  return (instructions) => {
+    const frames: ArrayBuffer[] = [];
+    for (const ins of instructions) {
+      env.img = load(ins.file);
+      drawComposite(env, ins);
+      const yuv = new Uint8Array((W * H * 3) / 2);
+      rgbaToI420(canvas.data(), W, H, yuv);
+      frames.push(yuv.buffer);
     }
-  });
-  parentPort!.postMessage({ ready: true });
+    return frames;
+  };
 }
 
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 if (parentPort && workerData) {
+  // A setup that fails (a background it cannot draw) answers every batch with why, so the render
+  // stops with that message rather than with a worker that died.
+  let draw: ((instructions: FrameInstruction[]) => ArrayBuffer[]) | undefined;
+  let setupError = "";
   try {
-    start(workerData as NativeWorkerInit);
+    draw = start(workerData as NativeWorkerInit);
   } catch (e) {
-    parentPort.postMessage({ error: e instanceof Error ? e.message : String(e) });
+    setupError = message(e);
   }
+  const serve = Effect.gen(function* () {
+    const runner = yield* (yield* WorkerRunnerPlatform).start<NativeReply, NativeBatch>();
+    // Drawn right in the message handler: a batch is plain synchronous work, and the frames go
+    // back transferred, not copied.
+    yield* runner.run<void, never, never>((port, msg) => {
+      if (!draw) return runner.sendUnsafe(port, { error: setupError });
+      let frames: ArrayBuffer[];
+      try {
+        frames = draw(msg.instructions);
+      } catch (e) {
+        return runner.sendUnsafe(port, { error: message(e) });
+      }
+      runner.sendUnsafe(port, { batch: msg.batch, frames }, frames);
+    });
+  });
+  // A runner that cannot start rejects here, which fails the worker and so the render.
+  void Effect.runPromise(serve.pipe(Effect.provide(NodeWorkerRunner.layer)));
 }
