@@ -50,11 +50,31 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   let error: unknown;
   // Each step's moment, so the take can be reviewed as one labelled sheet without a dry run.
   const stepTimes: { t: number; name: string; detail?: string }[] = [];
+  // What the take showed that the author probably did not want on camera.
+  const review: string[] = [];
+  const busyAt = async (when: string) => {
+    const busy = await page.evaluate(loadingIndicator).catch(() => null);
+    if (busy && review.filter((r) => r.includes("loading indicator")).length < 3)
+      review.push(`${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`);
+  };
+  const stamp = () => {
+    const t = Math.max(0, capture.now() - (session.events.find((e) => e.type === "recording")?.t ?? 0));
+    return `${Math.floor(t / 60000)}:${String(Math.floor((t / 1000) % 60)).padStart(2, "0")}`;
+  };
+  const pageProblems = new Set<string>();
+  page.on("pageerror", (e) => { if (session.isRecording) pageProblems.add(`${stamp()} page error: ${e.message.split("\n")[0].slice(0, 160)}`); });
+  page.on("response", (r) => {
+    const type = r.request().resourceType();
+    if (session.isRecording && r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.add(`${stamp()} HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+  });
   const session = new Session(page, config, () => capture.now(), { dry: false }, {
     onStep: async (name, detail) => {
-      if (session.isRecording && name !== "mark") stepTimes.push({ t: capture.now(), name, detail });
+      if (!session.isRecording || name === "mark") return;
+      stepTimes.push({ t: capture.now(), name, detail });
+      if (!/^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name)) await busyAt(`step ${stepTimes.length} (${name}${detail ? ` ${detail.slice(0, 40)}` : ""})`);
     },
   }, async (state) => {
+    if (state === "start") setTimeout(() => void busyAt("the first frame"), 0);
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
   });
@@ -119,7 +139,7 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
     if (kept.length) e.message += `\n\nThe ${kept.length} frames captured before the failure were kept. \`screenplay render ${opts.outDir}\` renders them as a partial video.`;
     throw e;
   }
-  const warnings = session.drainNotes();
+  const warnings = [...session.drainNotes(), ...review, ...[...pageProblems].slice(0, 6), ...(await stillStretches(manifest))];
   for (const w of warnings) log(`! ${w}`);
   const stepSheet = await takeSheet(manifest, stepTimes, outDir, config).catch((e) => {
     log(`Step sheet failed: ${(e as Error).message}`);
@@ -127,6 +147,50 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   });
   if (stepSheet) log(`Step sheet -> ${stepSheet}`);
   return { outDir, manifestPath, manifest, warnings, stepSheet };
+}
+
+/** Runs inside the page. A visible loading indicator's description, or null. */
+const loadingIndicator = () => {
+  const sel = '[aria-busy="true"], [role="progressbar"], .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
+  for (const el of Array.from(document.querySelectorAll(sel))) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) < 0.1) continue;
+    const role = el.getAttribute("role");
+    return role ? `role=${role}` : el.getAttribute("aria-busy") ? "aria-busy" : `.${String(el.className).split(/\s+/)[0]}`;
+  }
+  return null;
+};
+
+/**
+ * Stretches of the finished video where nothing moves: no repaint, cursor, camera or overlay
+ * change. A long one reads as the video having frozen.
+ */
+async function stillStretches(manifest: RecordingManifest): Promise<string[]> {
+  const { planRender } = await import("../compositor/render.js");
+  const fps = 10;
+  const cfg = resolveConfig(manifest.config, { output: { fps, motionBlur: { enabled: false } }, cards: { intro: false, outro: false } });
+  let plan;
+  try {
+    plan = planRender(manifest, cfg);
+  } catch {
+    return [];
+  }
+  const key = (f: (typeof plan.instructions)[number]) =>
+    JSON.stringify([f.file, Math.round(f.cam.px), Math.round(f.cam.py), f.cam.scale.toFixed(3), f.cursor && [Math.round(f.cursor.x), Math.round(f.cursor.y), f.cursor.pressed], f.caption?.text, f.hud?.groups, f.spotlight && Math.round(f.spotlight.x)]);
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 1; i <= plan.instructions.length; i++) {
+    if (i < plan.instructions.length && key(plan.instructions[i]) === key(plan.instructions[start])) continue;
+    const secs = (i - start) / fps;
+    if (secs >= 4) {
+      const at = start / fps;
+      out.push(`${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, "0")}: ${secs.toFixed(1)}s with nothing moving. Shorten the wait, wrap it in s.trim(), or give the viewer something to look at (a zoom, a caption).`);
+    }
+    start = i;
+  }
+  return out.slice(0, 4);
 }
 
 /**

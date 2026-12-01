@@ -14,6 +14,7 @@
   <h1>Create a project</h1>
   <label>Project name <input id="name"></label>
   <button id="create">Create project</button>
+  <button id="deploy">Deploy</button>
   <div id="out"></div>
   <ul class="list" id="list"></ul>
 </main>
@@ -26,5 +27,13 @@
     p.textContent = "Created " + document.getElementById("name").value;
     document.getElementById("out").append(p);
   }, 300);
+  document.getElementById("deploy").onclick = () => {
+    const bar = document.createElement("div");
+    bar.setAttribute("role", "progressbar");
+    bar.style.cssText = "width:200px;height:8px;background:#36f";
+    document.getElementById("out").append(bar);
+    fetch("missing.json").catch(() => {});
+    setTimeout(() => { bar.remove(); const p = document.createElement("p"); p.setAttribute("role", "status"); p.textContent = "Deployed"; document.getElementById("out").append(p); }, 1500);
+  };
 </script>
 </body></html>
