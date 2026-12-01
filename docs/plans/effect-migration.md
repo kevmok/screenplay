@@ -132,3 +132,11 @@ From A (merged at d4179c4):
 - `contact-sheet.ts` falls back to Chromium when Skia does not load. Skia is required to render at all now, so remove the fallback.
 - Importing `render.js` unbundled (library users) costs about 100ms more, from the `effect` index. Check whether deep imports (`effect/Stream` and so on) bring it back.
 - Re-measure render time on a quiet machine: wave 1 medians were within noise (−8% to +9%). Recordings and the old build are in `/tmp/screenplay-wave1-A/`. The merged bundled CLI renders frame-identical to the old build (checked at d4179c4).
+
+From C (merged after 8a3ea81):
+- When E's Session runs its methods as Effects, check that a failed step still prints the scenario's own line (`at async Object.run (scenario.ts:4:3)`). An error made inside a fiber has no async frames from the awaiting scenario, so the facade may need to capture its caller's stack on entry and attach it. The CLI already prints the wrapped error's frames (`failureText` in cli.ts).
+- `SessionCapture` decodes the `/capture` reply with its own small schema; replace it with B's RPC client.
+- The inventory index (`AvrIndex`, resolver.ts) is still parsed with a cast.
+- `ensureChromium` downloads with a blocking `spawnSync`, because it has synchronous callers.
+- `StoppedBy` names the signal in "Stopped by SIGINT…"; provide it from `runMain`.
+- Re-measure capture cadence (p95 frame gap ≤ ~18ms) on a quiet machine. Under load 12–20 the old and new builds both measured 34–50ms.
