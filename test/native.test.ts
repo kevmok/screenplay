@@ -30,6 +30,20 @@ test("colours, layers and radial gradients draw; unknown CSS is refused", () => 
   assert.ok(paintBackground(ctx, "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)", 10, 10));
   assert.equal(paintBackground(ctx, "conic-gradient(red, blue)", 10, 10), false);
   assert.equal(paintBackground(ctx, "notacolour", 10, 10), false);
+  // Stops the canvas cannot take, and sizes it does not draw, go to Chromium instead of throwing.
+  assert.equal(paintBackground(ctx, "linear-gradient(#000 10px, #fff)", 10, 10), false);
+  assert.equal(paintBackground(ctx, "linear-gradient(red 0% 50%, blue)", 10, 10), false);
+  assert.equal(paintBackground(ctx, "linear-gradient(red, 30%, blue)", 10, 10), false);
+  assert.equal(paintBackground(ctx, "radial-gradient(circle 200px at 50% 50%, #fff, #000)", 10, 10), false);
+});
+
+test("a corner gradient runs corner to corner on a wide frame, as in CSS", () => {
+  const W = 400, H = 100;
+  const c = createCanvas(W, H);
+  assert.ok(paintBackground(c.getContext("2d"), "linear-gradient(to bottom right, #000, #fff)", W, H));
+  // The 50% line joins the other two corners, so those corners get the middle colour.
+  const tr = pixel(c, W - 1, 0)[0], bl = pixel(c, 0, H - 1)[0];
+  assert.ok(Math.abs(tr - 128) < 12 && Math.abs(bl - 128) < 12, `corners ${tr} ${bl}`);
 });
 
 test("YUV conversion matches BT.709 reference values", () => {

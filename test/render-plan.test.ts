@@ -105,6 +105,13 @@ test("sound cues land at their output time", () => {
   assert.deepEqual(planRender(m, cfg).sounds, [{ at: 2500, file: "ding.wav", volume: 1 }]);
 });
 
+test("a sound cued before the recording starts is left out", () => {
+  const cfg = resolveConfig();
+  const m = manifest([{ type: "sound", t: 500, file: "early.wav" }, { type: "sound", t: 1500, file: "on.wav" }], { config: cfg });
+  m.events = m.events.map((e) => (e.type === "recording" && e.state === "start" ? { ...e, t: 1000 } : e));
+  assert.deepEqual(planRender(m, cfg).sounds.map((x) => x.file), ["on.wav"]);
+});
+
 test("the title bar shows the address without the scheme", () => {
   assert.equal(displayUrl("https://www.acme.dev/projects/?tab=1"), "acme.dev/projects");
   assert.equal(displayUrl("http://localhost:3000/"), "localhost:3000");

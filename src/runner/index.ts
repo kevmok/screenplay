@@ -52,6 +52,8 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
   const stepTimes: { t: number; name: string; detail?: string }[] = [];
   // What the take showed that the author probably did not want on camera.
   const review: string[] = [];
+  // A scenario that never calls startRecording() records the whole run, so all of it is on camera.
+  const onCamera = () => session.isRecording || !session.events.some((e) => e.type === "recording");
   const busyAt = async (when: string) => {
     const busy = await page.evaluate(loadingIndicator).catch(() => null);
     if (busy && review.filter((r) => r.includes("loading indicator")).length < 3)
@@ -62,14 +64,14 @@ export async function recordScenario(scenario: Scenario, opts: RecordOptions): P
     return `${Math.floor(t / 60000)}:${String(Math.floor((t / 1000) % 60)).padStart(2, "0")}`;
   };
   const pageProblems = new Set<string>();
-  page.on("pageerror", (e) => { if (session.isRecording) pageProblems.add(`${stamp()} page error: ${e.message.split("\n")[0].slice(0, 160)}`); });
+  page.on("pageerror", (e) => { if (onCamera()) pageProblems.add(`${stamp()} page error: ${e.message.split("\n")[0].slice(0, 160)}`); });
   page.on("response", (r) => {
     const type = r.request().resourceType();
-    if (session.isRecording && r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.add(`${stamp()} HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+    if (onCamera() && r.status() >= 400 && /^(document|xhr|fetch)$/.test(type)) pageProblems.add(`${stamp()} HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
   });
   const session = new Session(page, config, () => capture.now(), { dry: false }, {
     onStep: async (name, detail) => {
-      if (!session.isRecording || name === "mark") return;
+      if (!onCamera() || name === "mark") return;
       stepTimes.push({ t: capture.now(), name, detail });
       if (!/^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name)) await busyAt(`step ${stepTimes.length} (${name}${detail ? ` ${detail.slice(0, 40)}` : ""})`);
     },

@@ -48,24 +48,32 @@ function resolveStops(stops: Stop[]): { color: string; pos: number }[] {
   return out.map((s) => ({ color: s.color, pos: Math.min(1, Math.max(0, s.pos!)) }));
 }
 
-const sideAngles: Record<string, number> = {
-  "to top": 0, "to right": 90, "to bottom": 180, "to left": 270,
-  "to top right": 45, "to right top": 45, "to bottom right": 135, "to right bottom": 135,
-  "to bottom left": 225, "to left bottom": 225, "to top left": 315, "to left top": 315,
-};
-
-function angleOf(s: string): number | null {
-  const m = s.match(/^(-?[\d.]+)(deg|turn|rad)$/);
+/**
+ * A gradient direction in CSS degrees (0 is up, 90 is right). A corner keyword depends on the box:
+ * its 50% line runs through the other two corners, so on a wide box "to top right" is under 45.
+ */
+function angleOf(s: string, W: number, H: number): number | null {
+  const m = s.match(/^(-?[\d.]+)(deg|turn|rad|grad)$/);
   if (m) {
     const v = Number(m[1]);
-    return m[2] === "deg" ? v : m[2] === "turn" ? v * 360 : (v * 180) / Math.PI;
+    return m[2] === "deg" ? v : m[2] === "turn" ? v * 360 : m[2] === "grad" ? v * 0.9 : (v * 180) / Math.PI;
   }
-  return sideAngles[s.replace(/\s+/g, " ")] ?? null;
+  const k = s.trim().replace(/\s+/g, " ");
+  const corner = (Math.atan2(H, W) * 180) / Math.PI;
+  const sides: Record<string, number> = { "to top": 0, "to right": 90, "to bottom": 180, "to left": 270 };
+  if (k in sides) return sides[k];
+  const words = new Set(k.replace(/^to /, "").split(" "));
+  if (!k.startsWith("to ") || words.size !== 2) return null;
+  if (words.has("top") && words.has("right")) return corner;
+  if (words.has("bottom") && words.has("right")) return 180 - corner;
+  if (words.has("bottom") && words.has("left")) return 180 + corner;
+  if (words.has("top") && words.has("left")) return 360 - corner;
+  return null;
 }
 
 function linear(ctx: any, args: string[], W: number, H: number): boolean {
   let angle = 180;
-  const first = angleOf(args[0]);
+  const first = angleOf(args[0], W, H);
   if (first !== null) { angle = first; args = args.slice(1); }
   const stops = args.map(parseStop);
   if (stops.length < 2 || stops.some((s) => !s)) return false;
@@ -89,14 +97,15 @@ function radial(ctx: any, args: string[], W: number, H: number): boolean {
     const at = shape.match(/at\s+(-?[\d.]+)%\s+(-?[\d.]+)%/);
     if (at) { cx = (Number(at[1]) / 100) * W; cy = (Number(at[2]) / 100) * H; }
     else if (/at\s/.test(shape) && !/at\s+center/.test(shape)) return false;
-    if (/closest/.test(shape)) return false;
+    // Only the default size, farthest-corner, is drawn here; a length or another extent goes to Chromium.
+    const size = shape.split(/\sat\s/)[0];
+    if (/closest|farthest-side|\d/.test(size)) return false;
     args = args.slice(1);
   }
   const stops = args.map(parseStop);
   if (stops.length < 2 || stops.some((s) => !s)) return false;
   // farthest-corner, the CSS default.
   const rx = Math.max(cx, W - cx), ry = Math.max(cy, H - cy);
-  const r = circle ? Math.hypot(rx, ry) : Math.hypot(rx, ry);
   ctx.save();
   if (!circle) {
     // An ellipse is a circle squashed to the box's proportions.
@@ -104,7 +113,7 @@ function radial(ctx: any, args: string[], W: number, H: number): boolean {
     ctx.scale(1, ry / rx);
     ctx.translate(-cx, -cy);
   }
-  const radius = circle ? r : rx * Math.SQRT2;
+  const radius = circle ? Math.hypot(rx, ry) : rx * Math.SQRT2;
   const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
   for (const s of resolveStops(stops as Stop[])) g.addColorStop(s.pos, s.color);
   ctx.fillStyle = g;
@@ -115,6 +124,15 @@ function radial(ctx: any, args: string[], W: number, H: number): boolean {
 
 /** Paint `css` over the whole canvas. Returns false when it is not something this can draw. */
 export function paintBackground(ctx: any, css: string, W: number, H: number): boolean {
+  try {
+    return paint(ctx, css, W, H);
+  } catch {
+    // A stop the canvas cannot parse ("#000 10px", a bare "30%" hint) throws in addColorStop.
+    return false;
+  }
+}
+
+function paint(ctx: any, css: string, W: number, H: number): boolean {
   const layers = splitTop(css.trim());
   // CSS draws the first layer on top.
   for (const layer of layers.reverse()) {

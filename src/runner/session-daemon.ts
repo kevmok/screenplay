@@ -194,7 +194,7 @@ function byNumber(obs: Observation, n: number, notes: string[]): InventoryElemen
   notes.push(`the page changed since the last view; found ${n} again by its name`);
   return same[0];
 }
-const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true });
+const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true, rehearsal: true });
 
 /**
  * Wait for the page to stop changing after an action, without guessing a fixed sleep: no DOM
