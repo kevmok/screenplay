@@ -1,0 +1,117 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import { defaultConfig, resolveConfig } from "../src/config.js";
+import { SessionError, SessionTimeout } from "../src/errors.js";
+import { decodeUserConfig, ScenarioConfig } from "../src/schema/config.js";
+import { decodeManifest, decodeManifestSync } from "../src/schema/manifest.js";
+import { decodeSessionInfo } from "../src/schema/session.js";
+import { manifest } from "./helpers.js";
+
+describe("config", () => {
+  it("the defaults are a valid config", () => {
+    assert.isTrue(Schema.is(ScenarioConfig)(defaultConfig));
+    assert.isTrue(Schema.is(ScenarioConfig)(resolveConfig({ frame: { window: { dark: true } }, cards: { intro: { title: "Acme" } } })));
+  });
+
+  it("resolveConfig merges key by key, and replaces arrays and non-objects whole", () => {
+    const cfg = resolveConfig(
+      { output: { motionBlur: { enabled: false } }, browser: { args: ["--a"] }, frame: { window: "macos" } },
+      { output: { fps: 30 }, browser: { args: ["--b"], executablePath: undefined }, frame: { window: { dark: true } } },
+    );
+    assert.deepStrictEqual(cfg.output.motionBlur, { enabled: false, samples: 16, shutter: 0.35 });
+    assert.strictEqual(cfg.output.fps, 30);
+    assert.strictEqual(cfg.output.width, 1920);
+    assert.deepStrictEqual(cfg.browser.args, ["--b"]);
+    assert.isFalse("executablePath" in cfg.browser);
+    assert.deepStrictEqual(cfg.frame.window, { dark: true });
+    // With nothing to merge it hands back the defaults themselves, as it always has.
+    assert.strictEqual(resolveConfig(), defaultConfig);
+  });
+
+  it.effect("decoding drops unknown keys and keeps the rest", () =>
+    Effect.gen(function* () {
+      const config = yield* decodeUserConfig({ output: { fps: 30, nope: 1 }, zoom: { easing: [0.2, 0, 0, 1] } });
+      assert.deepStrictEqual(config, { output: { fps: 30 }, zoom: { easing: [0.2, 0, 0, 1] } });
+    }));
+
+  it.effect("bad config names the key, what it must be and what it was", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(decodeUserConfig({ output: { fps: "60" }, frame: { window: { style: "linux" } } }, "--config"));
+      assert.strictEqual(error._tag, "ConfigError");
+      assert.strictEqual(error.path, "output.fps");
+      assert.strictEqual(
+        error.message,
+        `--config is not valid: output.fps must be number, not "60"; frame.window.style must be "macos" or "minimal", not "linux".`,
+      );
+    }));
+});
+
+describe("manifest", () => {
+  it.effect("a recorded manifest decodes to itself", () =>
+    Effect.gen(function* () {
+      const m = manifest([
+        { type: "zoom", t: 100, target: { cx: 1, cy: 2, scale: 2 }, duration: 700, easing: [0.2, 0, 0, 1], source: "manual" },
+        { type: "idle", t: 1000, end: 3000, reason: "wait", edit: 4 },
+        { type: "spotlight", t: 1200, rect: null },
+        { type: "caption", t: 1300, text: "Hi", hold: 900 },
+      ]);
+      assert.deepStrictEqual(yield* decodeManifest(JSON.parse(JSON.stringify(m))), m);
+    }));
+
+  it("a manifest from before a config key existed gets today's default for it", () => {
+    const m = JSON.parse(JSON.stringify(manifest([])));
+    delete m.config.captions;
+    m.config.output = { fps: 30 };
+    const decoded = decodeManifestSync(m);
+    assert.deepStrictEqual(decoded.config.captions, defaultConfig.captions);
+    assert.strictEqual(decoded.config.output.fps, 30);
+    assert.strictEqual(decoded.config.output.width, defaultConfig.output.width);
+  });
+
+  it.effect("a hand edit that breaks an event is named by its index", () =>
+    Effect.gen(function* () {
+      const m = JSON.parse(JSON.stringify(manifest([{ type: "idle", t: 1000, end: 3000, reason: "wait" }])));
+      m.events[1].edit = "fast";
+      m.events.push({ type: "bogus", t: 5 });
+      const error = yield* Effect.flip(decodeManifest(m, "rec/manifest.json"));
+      assert.strictEqual(error._tag, "RenderError");
+      assert.strictEqual(
+        error.message,
+        `rec/manifest.json is not valid: events[1].edit must be "trim", "keep" or a number, not "fast"; events[3] must be an event with a known type, not {"type":"bogus","t":5}.`,
+      );
+    }));
+});
+
+describe("session file", () => {
+  const info = { pid: 42, port: 9222, cdpUrl: "http://127.0.0.1:9222", userDataDir: "/tmp/p", startedAt: "2026-12-01T00:00:00.000Z", ready: true, browser: { headless: true, args: [], deviceScaleFactor: 2 } };
+
+  it.effect("a session file the daemon wrote decodes", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* decodeSessionInfo(info), info);
+    }));
+
+  it.effect("a broken one fails with a reason that can be caught on its own", () =>
+    Effect.gen(function* () {
+      const broken = decodeSessionInfo({ ...info, pid: "42" }, ".screenplay/session.json");
+      const error = yield* Effect.flip(broken);
+      assert.strictEqual(error.reason._tag, "SessionFileInvalid");
+      assert.strictEqual(error.message, `.screenplay/session.json is not valid: pid must be number, not "42". Delete it to start a new session.`);
+      const file = yield* broken.pipe(Effect.catchReason("SessionError", "SessionFileInvalid", (r) => Effect.succeed(r.file)));
+      assert.strictEqual(file, ".screenplay/session.json");
+    }));
+});
+
+describe("errors", () => {
+  it("a session error reads as its reason", () => {
+    const error = new SessionError({ reason: new SessionTimeout({ message: "Session did not become ready within 90s.", timeoutMs: 90000 }) });
+    assert.instanceOf(error, Error);
+    assert.strictEqual(error.message, "Session did not become ready within 90s.");
+    assert.strictEqual(error.reason._tag, "SessionTimeout");
+  });
+
+  it("a failed Promise facade rejects with the tagged error itself", async () => {
+    const failed = await Effect.runPromise(decodeUserConfig({ output: { fps: "60" } })).catch((e: unknown) => e);
+    assert.instanceOf(failed, Error);
+    assert.strictEqual((failed as { _tag?: string })._tag, "ConfigError");
+  });
+});

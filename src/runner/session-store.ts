@@ -11,43 +11,9 @@ import { chromium } from "playwright";
 import { resolveExecutablePath, ensureChromium, resolveStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import type { BrowserConfig, UserScenarioConfig } from "../types.js";
+import type { SessionBrowser, SessionInfo } from "../schema/session.js";
 
-export interface SessionInfo {
-  pid: number;
-  port: number;
-  cdpUrl: string;
-  userDataDir: string;
-  startedAt: string;
-  /** URL the session is currently on. */
-  url?: string;
-  note?: string;
-  /** Port of the daemon's command server (`screenplay do`, `look`, journal). */
-  controlPort?: number;
-  /** Scenario file the session took its login setup from. */
-  scenario?: string;
-  /** False while login setup is still running. */
-  ready?: boolean;
-  setupError?: string;
-  /** Why the browser did not start, left by a daemon that exited during startup. */
-  startError?: string;
-  /** Build of the daemon that runs this session, to notice a session left over from an older screenplay. */
-  build?: string;
-  /** What the session's browser was launched with, so `record` can tell whether a tab of it records the same way. */
-  browser?: SessionBrowser;
-}
-
-export interface SessionBrowser {
-  executablePath?: string;
-  headless: boolean;
-  args: string[];
-  /** Forced on the whole browser, so frames come at device pixels; a tab cannot change it. */
-  deviceScaleFactor: number;
-  locale?: string;
-  timezoneId?: string;
-  colorScheme?: "light" | "dark";
-  /** Absolute path of the storage state file loaded at start. */
-  storageState?: string;
-}
+export type { SessionInfo, SessionBrowser };
 
 /**
  * Why a scenario with this browser config cannot record in a tab of the session's browser, or
