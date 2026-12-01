@@ -106,3 +106,26 @@ export class SessionError extends Schema.TaggedError<SessionError>()("SessionErr
     return this.reason.message;
   }
 }
+
+// Why a target did not give a step one element to act on. A step that fails on one fails with a
+// StepError carrying its message.
+
+/** Nothing on the page answers to a target, or nothing a step can act on. A page still rendering may yet show it. */
+export class TargetNotFound extends Schema.TaggedError<TargetNotFound>()("TargetNotFound", {
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** Several elements answer to a target and it does not pick one. Waiting will not change that. */
+export class TargetAmbiguous extends Schema.TaggedError<TargetAmbiguous>()("TargetAmbiguous", {
+  message: Schema.String,
+  /** How many elements matched. */
+  count: Schema.Number,
+}) {}
+
+/** The inventory `screenplay explore` writes could not be read, so its `@eNN` handles do not resolve. */
+export class InventoryError extends Schema.TaggedError<InventoryError>()("InventoryError", {
+  message: Schema.String,
+  file: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
