@@ -341,7 +341,8 @@ export interface EnsureSessionOptions {
  * browser call this, so an agent never has to remember `screenplay session start`.
  */
 export const ensureSessionInfo = Effect.fn("SessionStore.ensureSessionInfo")(function* (opts: EnsureSessionOptions = {}) {
-  const existing = yield* readSessionInfo();
+  // A file that does not parse is no session, so a fresh one starts and writes over it.
+  const existing = yield* currentSession();
   if (existing && existing.controlPort && (yield* isSessionAlive(existing))) {
     if (existing.build !== daemonBuild())
       opts.log?.("note: this session was started by an older screenplay build, so it runs the old code. `screenplay session stop` picks up the update (the journal starts over).");
