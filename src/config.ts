@@ -4,7 +4,6 @@ export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
   output: {
     width: 1920, height: 1080, fps: 60, format: "mp4", crf: 18, lossless: false,
-    renderer: "auto",
     motionBlur: { enabled: true, samples: 16, shutter: 0.35 },
   },
   frame: {
