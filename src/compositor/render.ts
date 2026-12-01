@@ -122,7 +122,7 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
   const keyToasts = planKeyToasts(manifest.events, cfg);
   const events = [...manifest.events].sort((a, b) => a.t - b.t);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
-  const captions = planCaptions(events);
+  const captions = planCaptions(events, ranges);
   const spots = planSpotlights(events);
 
   const { content, window, bar } = layout(cfg, vw, vh);
@@ -175,7 +175,7 @@ export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): Re
       : [];
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
-    const cap = captionAt(captions, tSrc);
+    const cap = captionAt(captions, tBody);
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
@@ -231,16 +231,26 @@ function rectToComp(r: { x: number; y: number; width: number; height: number }, 
   return { x: p.x, y: p.y, w: r.width * k, h: r.height * k };
 }
 
+/** A caption's time on screen, in ms of the body of the video. */
 interface CaptionSpan { start: number; end: number; text: string }
 
-function planCaptions(events: RecordedEvent[]): CaptionSpan[] {
-  const caps = events.filter((e): e is Extract<RecordedEvent, { type: "caption" }> => e.type === "caption");
+/**
+ * Captions in video time: a hold and a reading time are time the viewer has to read, so a
+ * time-lapse or a cut under a caption must not shorten it.
+ */
+function planCaptions(events: RecordedEvent[], ranges: KeptRange[]): CaptionSpan[] {
+  const caps = events.flatMap((e) => {
+    if (e.type !== "caption") return [];
+    // One set before the recording starts comes up with its first frame; one after it ends never does.
+    const at = ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t);
+    return at === null ? [] : [{ ...e, at }];
+  });
   const out: CaptionSpan[] = [];
   caps.forEach((c, i) => {
     if (!c.text) return;
     const next = caps[i + 1];
-    const end = Math.min(c.t + (c.hold ?? readingTime(c.text)), next ? next.t : Infinity);
-    out.push({ start: c.t, end, text: c.text });
+    const end = Math.min(c.at + (c.hold ?? readingTime(c.text)), next ? next.at : Infinity);
+    out.push({ start: c.at, end, text: c.text });
   });
   return out;
 }

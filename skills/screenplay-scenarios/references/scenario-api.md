@@ -84,7 +84,7 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `autoZoom(on)` | Automatic zoom toward clicks and typing, from here on. Not awaited |
 | `spotlight(target, { wait })` | Dims everything but the target until `spotlightOff()`, and follows it when the page moves. `wait` (300) ms after. A second `spotlight()` glides to the new target |
 | `spotlightOff()` | |
-| `caption(text, { hold })` | Text over the video until the next caption, or its reading time (about 300 ms a word), or `hold` ms. `caption(null)` clears it. Does not wait |
+| `caption(text, { hold })` | Text over the video until the next caption, or its reading time (about 300 ms a word), or `hold` ms. Both count time in the video, so a lapse or trim under the caption doesn't cut it short. `caption(null)` clears it. Does not wait |
 | `sound(file, { volume })` | Plays an audio file from this moment. A relative path is read from the folder screenplay runs in |
 | `keep(fn)`, `lapse(n, fn)`, `trim(fn)`, `hold(edit, fn)` | How the waits inside `fn` play in the video. `hold` takes `"keep"`, `"trim"` or a speed-up number |
 | `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()` | The video's boundaries. Without `startRecording()`, the whole run is recorded |

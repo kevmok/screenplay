@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
+- A caption's `hold`, and its reading time, count time in the video. A caption with `{ hold: 4200 }` inside `s.lapse(8, …)` used to vanish partway through the time-lapse, because the hold counted recorded time, which the lapse plays 8x faster. One before an `s.trim()` ended at the cut.
 
 ## 0.3.0
 
