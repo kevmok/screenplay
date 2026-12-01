@@ -1,0 +1,176 @@
+---
+name: screenplay-scenarios
+description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, captions, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight or pause, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
+---
+
+# screenplay scenarios
+
+A scenario is a TypeScript module that screenplay replays to record a take. Most start as an export from a live rehearsal, then get edited by hand for timing, camera and overlays. Every method, option and config key is in `references/scenario-api.md`.
+
+## Edit, re-rehearse, or re-render
+
+```
+What has to change?
+├── Which elements, or their order → rehearse that part again and export.
+│   A rehearsed target is proven by the export's replay, and a typed one is a guess.
+├── Timing, typing speed, zoom, spotlight, caption, sound, a pause, a time-lapse
+│   → edit the file (this skill), then record again
+└── Only background, window, cursor, size, cards, music or a vertical cut
+    → render the existing take again; never edit and re-record for the look
+```
+
+Write a scenario from scratch only when you already know every target as a role and name, as in a scenario for CI or a page you control. Otherwise rehearse it, because the export checks each step against the real page.
+
+## The exported file
+
+```ts
+import { defineScenario, withExplore } from "screenplay-video";
+import base from "./login.js";                      // only when the session logged in with a scenario
+
+export default withExplore(
+  defineScenario({ ...base.config, name: "create" }, async (s) => {
+    await s.run(base.explore!.setup!, "setup");     // the same login, unrecorded
+    await s.goto("http://localhost:3000/projects");
+    await s.ready();
+
+    await s.startRecording();
+    await s.wait(800);
+    // screenplay:steps-begin 83bd61e970 (replaced by `screenplay session export`; …)
+    await s.type({ role: "textbox", name: "Project name" }, "acme-prod");
+    await s.wait(600);
+    await s.click({ role: "button", name: "Create project" });
+    await s.wait(800);
+    await s.waitFor({ text: "Created acme-prod", exact: false }, { timeout: 30000 });
+    // screenplay:steps-end
+    await s.wait(1200);
+    await s.stopRecording();
+  }),
+  base.explore ?? { pages: [] },
+);
+```
+
+- **Edit outside the steps block when the path may be re-exported.** A re-export replaces only the block between `// screenplay:steps-begin` and `// screenplay:steps-end`, and refuses to touch a block edited by hand since the last export. Config, steps before `startRecording()` and steps after `steps-end` are kept. Setup steps have their own `// screenplay:setup-begin` and `// screenplay:setup-end` pair, before `startRecording()`.
+- **Edit inside the block when the path is final.** Then a later export needs a new file name, or `--force`, which overwrites the whole file.
+- **Anything before `startRecording()` stays out of the video.** A scenario with no `startRecording()` records the whole run. `pauseRecording()` and `resumeRecording()` cut a stretch out. Text typed while recording is paused or stopped still reaches the page but is logged as `•`, so a password typed off camera stays out of `manifest.json` and the sheets.
+
+## Targets
+
+```
+What are you pointing at?
+├── A control with a name → { role: "button", name: "Create project" }
+├── A name with a live count or badge → a RegExp: { role: "link", name: /^Issues(?![\w.])/ }
+├── One of several with the same name → near: the text next to it, such as the row's id.
+│   Use nth only when no text sets them apart, because nth breaks when the order changes.
+├── Status or alert text → { text: "Deployed" }. It also matches a longer text that
+│   contains it ("Not deployed yet"), so add exact: true or an anchored RegExp.
+├── An element with no accessible name → a CSS selector string: ".monaco-editor"
+└── A canvas or video → a point { x: "50%", y: 200 }, or a rect for a zoom
+```
+
+An element that shows only sometimes, such as a cookie banner, gets dismissed before `startRecording()` with a check, never with a plain step. An exported step always runs and fails the take when the element is missing:
+
+```ts
+await s.run(async (page) => {
+  const banner = page.getByRole("button", { name: "Dismiss" });
+  if (await banner.isVisible()) await banner.click();
+}, "dismiss banner");
+```
+
+A role target always needs `name`, because a role alone doesn't say which element: `{ role: "list" }` fails the step. Use a selector for an element without a name. A named target waits up to `browser.timeout` (15000 ms) to appear, so never add a wait before a step only to let the page render.
+
+## Pacing
+
+- **Between steps:** the export puts `s.wait(800)` between steps and `s.wait(600)` after typing. Leave those. Raise one to 1200 to 1500 ms where the viewer has to read a result. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
+- **After navigation:** `s.ready()`, never a fixed wait. It waits for the network to go quiet and the element count to settle, which a single-page app needs after `load`.
+- **Typing:** `motion.wpm` is 220 by default. Slow text the viewer must read with `{ wpm: 120 }`. Type long filler text with `{ instant: true }`. `{ mistakes: 0.03 }` adds typos that are corrected at once.
+- **Waiting for the app:** `waitFor` the text that appears when it is done, with a `timeout` above the slowest real run. Then choose how the wait plays:
+
+```
+Is the wait part of the story?
+├── Yes, and under 4 s → leave it: waits play in real time by default
+├── Yes, and 4 s or longer (a deploy, a build) → s.lapse(8, () => s.waitFor(…)):
+│   an 8x time-lapse. 4 s is where a take warns that nothing moves.
+└── No, it's dead time → s.trim(() => s.waitFor(…)): cut to idleTrim.keep (600 ms)
+```
+
+A cut never lands inside a zoom, and a time-lapse slows to normal speed for one, so a camera move is never broken.
+
+## Camera and overlays
+
+All of these are drawn after capture, and the page is never touched. Pick one per beat:
+
+```
+What should the viewer notice?
+├── Something small they must read: a status, an id, a value
+│   → s.zoom(target); s.wait(1500); s.zoomOut()
+├── A large region a zoom would crop: a panel, a table, a form
+│   → s.spotlight(target) … s.spotlightOff()
+├── What the beat means → s.caption("Deploys in seconds")
+├── A click or typing they already follow → nothing: auto zoom follows clicks and typing
+└── A moment to hear → s.sound("chime.wav")
+```
+
+- **Zoom two to four times a minute.** Constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. A zoom fits what is drawn, so zoom onto the text itself, not its full-width row. The take warns when the target is too big to fit. `s.autoZoom(false)` turns off the automatic zoom for a section with many clicks close together, and `s.autoZoom(true)` turns it back on.
+- **A spotlight** dims everything else and stays on through the following steps, following its element when the page scrolls, until `spotlightOff()`. A second `spotlight()` glides to the new target. Spotlight what stays on the page: if the page removes the element, the spotlight ends and the take warns.
+- **A caption** is one line of eight words or fewer. It stays until the next caption, or for its reading time (about 300 ms a word), or for `{ hold: ms }`, and `s.caption(null)` clears it. It doesn't wait: the next steps play under it. On a page where nothing else happens, follow it with `s.wait` for its reading time.
+- **A sound** plays from that moment. A relative path is read from the folder screenplay runs in, not the scenario's folder. `{ volume: 0.5 }` mixes it lower. A music bed for the whole video is a look setting: see the screenplay-look skill.
+- **`s.mark("name")`** labels a beat in the dry-run sheet and in `manifest.json`. It changes nothing in the video and is left off a take's `steps.jpg`.
+
+## Logged-in apps
+
+```
+How does the app log in?
+├── A form the scenario can fill → withExplore(…, { pages: [], setup }) with
+│   credentials from environment variables. The session and every exported
+│   scenario run the same setup.
+└── SSO, 2FA or a captcha → save a real login with `npx screenplay login`
+    and point browser.storageState at the file
+```
+
+```ts
+export default withExplore(defineScenario({ name: "login" }, async () => {}), {
+  pages: [],
+  setup: async (page) => {           // a Playwright Page
+    await page.goto("http://localhost:3000/login");
+    await page.fill('input[name="email"]', process.env.DEMO_EMAIL!);
+    await page.fill('input[name="password"]', process.env.DEMO_PASSWORD!);
+    await page.click('button[type="submit"]');
+    await page.waitForURL(/dashboard/);
+    await page.evaluate(() => localStorage.setItem("theme", "dark"));   // state the app keeps itself
+  },
+});
+```
+
+- Never write a credential into a scenario file.
+- `npx screenplay login --url <app> -o state.json` opens a visible browser, so it needs a display: run it on a laptop. Log in, then press Enter or close the window. An agent can't press Enter, so add `--wait-for-url <regex>` to save once a tab reaches a logged-in URL, and `--timeout <seconds>` to give up instead of waiting forever. Then set `browser: { storageState: "state.json" }`. A relative path is read from the folder screenplay runs in, and a missing file is an error.
+- `browser.colorScheme: "dark"` sets only the browser's `prefers-color-scheme`. If the app stores its own theme, set it in `setup`, as above.
+
+## Check the edit
+
+```
+Which run?
+├── Default → record it. The take reviews itself, and rendering takes seconds.
+├── The take creates data that is slow to reset → dry-run first. It paces the page
+│   exactly like a recording without capturing, so a pass means the take will pass.
+└── Only targets changed → dry-run --fast checks that they resolve. Never treat it
+    as proof: it skips waits and types instantly, so a timing problem passes.
+```
+
+`npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `recordings/<name>-<time>/dry-run/contact-sheet.jpg`, one screenshot per step. `--scale 0.35` makes a cheaper sheet. The sheet shows the raw page only: zooms, spotlights and captions appear only on a recorded take's `output-keyframes.jpg`, so check overlays there. With a session running, a dry run or take uses a tab of the session's browser; `--no-session` launches a fresh one. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
+
+## Recording from code
+
+```ts
+import { recordScenario, renderRecording, dryRunScenario } from "screenplay-video";
+import scenario from "./demo.js";
+
+const dry = await dryRunScenario(scenario, { outDir: "out/demo-dry" });           // { steps, contactSheet, error, warnings }
+const rec = await recordScenario(scenario, { outDir: "out/demo" });               // { outDir, warnings, stepSheet, manifest }
+const out = await renderRecording({ recordingDir: rec.outDir, config: { frame: { background: "#0b0b0f" } } });
+```
+
+`recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`. `renderRecording` takes `{ recordingDir, outFile, config, resetLook, contactSheet, log, onProgress }` and returns `{ outFile, contactSheet, durationMs, frames }`. A failed step rejects `recordScenario`, but the take up to it is saved. Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself. The scenario API is Promise-based.
+
+## Reference
+
+`references/scenario-api.md`: every session method and its options, target forms, how waits play in the video, the full config with defaults, and the `record` and `dry-run` flags.

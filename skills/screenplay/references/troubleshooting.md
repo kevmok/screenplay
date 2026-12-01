@@ -1,0 +1,95 @@
+# Troubleshooting screenplay
+
+Read the section that matches what you see. Each fix says why, so you can apply it to a case this file doesn't list.
+
+## Contents
+
+- [Take warnings](#take-warnings)
+- [A step failed](#a-step-failed)
+- [Interrupted takes](#interrupted-takes)
+- [Setup and doctor](#setup-and-doctor)
+- [Sessions](#sessions)
+- [MCP hosts](#mcp-hosts)
+
+## Take warnings
+
+`record` lists these in `warnings` (and as `!` lines in its log). A take with warnings still renders. These are the 0.3.0 texts:
+
+| Warning starts with | What happened | Fix |
+|---|---|---|
+| `… is not a text field: after clicking it, … has focus, so the typing goes nowhere` | `type` aimed at something that isn't an input: a heading, a card, a label | Aim at the input itself. For an editor or terminal that reads keys directly, click it, then `type(null, text)` |
+| `… is WxHpx, too big to zoom onto whole; zoomed x1.6 on its centre` | The zoom target is about the size of the viewport, so fitting it would barely move the camera | Zoom onto the smaller thing inside it the viewer should read (a status, a value), or pass `{ scale: 2 }` in the scenario |
+| `zoom x1.0… barely moves the camera` | The same, with a scale you gave or a target that already fills the frame | As above |
+| `step N (…): a loading indicator (…) was on screen` | A spinner, skeleton or progress bar was on camera after that step | Add `waitFor` for the text that appears after it, so the video moves on when the app does. Leave it if the loading is part of the story |
+| `M:SS HTTP 4xx/5xx GET /path` | A request failed while recording, at that time in the video | Check the frame at that time on the keyframe sheet. Fix the app or the data when an error shows on screen. A background request the viewer never sees can stay |
+| `M:SS page error: …` | The page threw while recording | The same: fix it if it shows on screen |
+| `M:SS: N.Ns with nothing moving` | Four seconds or more of a frozen frame | Shorten the `wait`, wrap a slow wait in `s.trim(() => …)` or `s.lapse(8, () => …)`, or give the viewer something to read: a zoom, a caption |
+| `the spotlit element went away, so the spotlight ended with it` | The page removed the spotlit element | End the spotlight before the step that removes it, or spotlight its container |
+| `easing … is not linear, smooth, …; used smooth` | A misspelt easing name | Use `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or four bezier numbers |
+
+A record log line `Not using the session browser: <why>. Launching a fresh one.` is not a warning but explains a logged-out take: see [Sessions](#sessions).
+
+## A step failed
+
+The error shows the closest matches and what the page says: its headings, alerts and text. Read it before retrying: the same step sent again fails the same way.
+
+```
+Does the error say "This looks like a login page"?
+├── Yes → the browser isn't authenticated. Start the session with a login scenario
+│         (screenplay_start {scenario} or --scenario on the first command).
+└── Does it say "This looks like an error page"?
+    ├── Yes → the URL or an id in it is wrong, not the element's name.
+    └── "Nothing on the page matches …"
+        ├── The element is off screen or on a long page → look --filter <text>
+        │   (s.look({ filter })), then scrollTo it.
+        ├── The page changed since the view you read → look again; numbers are stale.
+        └── It has no accessible name → css=… or "x,y".
+```
+
+- **`… matched N elements`.** The error lists what sets each apart. Use the view number, `s.find(role, name, { within: row })`, or in a scenario `near: "<that text>"`, which keeps working when the order changes. `nth` is the last resort for the same reason.
+- **`… is not a text field …` during a rehearsal** stops the step, so it never reaches the scenario. Aim at the input.
+- **Code editors (Monaco) and terminals (xterm)** take input through a hidden text box the view doesn't list. Click the editor, then `s.type(null, "text")` to type into whatever has focus.
+- **Key sequences** (`g` then `i`) can miss a shortcut's timing window in a rehearsal, because each step waits on a round trip. The exported scenario runs them back to back. Check with a dry run before you decide the app is broken.
+- **`target must be string, number or object`** in a script: a step got `null`, usually from an `s.find` that matched nothing. Check the find's result before passing it on.
+- **`s.page`, `s.ready` or `s.run` "which s does not have"**: those exist only in scenario files. A rehearsal script has the methods in `code-mode-api.md`.
+- **A role target with no name** (`{ role: "list" }`) fails the step. 0.3.0 reports it as `Cannot read properties of undefined (reading 'trim')`; later versions say it "has no name". Add the name the view shows, or use `css=…` or a selector string for an element without one.
+- **Nothing hangs.** Every command gives up with a non-zero exit and says why, so never wrap screenplay in a long shell timeout of your own. Named targets wait up to `browser.timeout` (15000 ms) to appear. `look`, `find` and `explore` give up after 60, 60 and 120 s on a page that never settles; `SCREENPLAY_BUDGET=<seconds>` raises that for a really slow app.
+- **A flag given a non-number** (`--timeout abc`) is refused with the flag and the value. Pass digits.
+
+## Interrupted takes
+
+- **Ctrl-C** (exit 130) or SIGTERM (exit 143) during `record` keeps the take and closes the browser within a few seconds, even when the browser or session has stopped answering. The log says how many frames were kept and the `screenplay render <dir>` that renders them as a partial video.
+- **A second Ctrl-C** exits at once. The take is then saved from the frames already on disk, and any still being written are left out.
+- **An interrupted dry run** writes `steps.json` and the contact sheet for the steps that ran.
+- **A step that fails mid-take** keeps the frames captured before it, and the error ends with the same `render` line.
+- Ctrl-C on a take that ran in a session tab closes only that tab. The session keeps running.
+
+## Setup and doctor
+
+`npx screenplay setup` and `npx screenplay doctor` print one line per check. For each `✗`:
+
+| Check | Fix |
+|---|---|
+| node | Install Node 22.19 or later. 0.3.0 does not run on Node 20 |
+| chromium | Run `npx screenplay setup` again (it downloads Chromium), or point `--chromium <path>` (or `SCREENPLAY_CHROMIUM_PATH`) at a Chrome you have |
+| ffmpeg | ffmpeg ships with the package. If it is still missing, set `FFMPEG_PATH` to an ffmpeg binary |
+| native renderer | The Skia canvas binary didn't load, so nothing can render. Reinstall screenplay so `@napi-rs/canvas` fetches its binary for this platform |
+| headless launch on Linux | System libraries are missing: `npx screenplay setup --with-deps` (needs sudo). Without sudo, give the user that command |
+
+Off macOS, headless Chromium composites in software, and a 2x capture of a scrolling page drops to about 40 fps. Capture at `--dpr 1.5` to keep 60 fps, or pass the GPU's flags in `browser.args`.
+
+## Sessions
+
+- **"This session was started by an older screenplay. Run `screenplay session stop` and start it again."** A session keeps the code it started with, so stop it after every update. A 0.2.0 session always needs this.
+- **A take is logged out, or `record` says `Not using the session browser: <why>`.** Either the command ran on another port (set the same `SCREENPLAY_SESSION_PORT` on every command), or the scenario's browser settings differ from the session's: the reason names which (scale, locale, timezone, colour scheme, Chromium, args, its own profile or storage state). Make them match, or let the scenario log in itself through `explore.setup`, as exported scenarios do.
+- **"the session's login failed (…)"** The login scenario's `explore.setup` threw. Fix it and start the session again with it.
+- **The session says its session cookies did not save or restore.** The next session will be logged out. Log in again through the login scenario, or save a state file with `npx screenplay login`.
+- **`npx screenplay session status`** prints the port, profile, page and whether it is ready.
+
+## MCP hosts
+
+- **The tools don't appear** after `claude mcp add` or `codex mcp add`. MCP servers load when a session starts, so they appear in the next session. Use the CLI until then.
+- **The host calls `screenplay_do`, `screenplay_look`, `screenplay_mark`, `screenplay_journal` or `screenplay_export` and gets "unknown tool".** Since 0.3.0 those are listed only with `screenplay mcp --tools all`. Register it with that flag.
+- **A scenario's `console.log`** shows in the `screenplay_dry_run` and `screenplay_record` replies, not on the server's stdout, which carries the protocol.
+- **An edited helper file** (the login a scenario imports) is reloaded on the next dry run or record. Restarting the server is not needed.
+- **A tool given `"2"` where it takes a number**, or `42` where it takes text, accepts it.
