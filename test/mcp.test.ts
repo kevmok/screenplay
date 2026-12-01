@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { apiInterface } from "../src/code-mode/api.js";
+import { MAX_TIMEOUT_MS } from "../src/code-mode/run.js";
 import { callTool, INSTRUCTIONS, TOOLS, toolDefinitions } from "../src/mcp.js";
 
 const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
@@ -63,5 +64,14 @@ describe("mcp tools", () => {
       }
       const ids = yield* callTool(tool("screenplay_journal"), { action: "drop", ids: ["3", "x"] });
       assert.deepStrictEqual(ids.content, [{ type: "text", text: '✗ screenplay_journal: ids[1] must be number, not "x".' }]);
+    }));
+
+  it.effect("a run's timeout that is not whole milliseconds is refused before a session starts", () =>
+    Effect.gen(function* () {
+      for (const timeout of [0, -5, 1.5, 1e12]) {
+        const r = yield* callTool(tool("screenplay_run"), { code: "1", timeout });
+        assert.isTrue(r.isError);
+        assert.deepStrictEqual(r.content, [{ type: "text", text: `✗ timeout takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not ${timeout}.` }]);
+      }
     }));
 });
