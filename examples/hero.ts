@@ -28,7 +28,7 @@ export default withExplore(
       await s.wait(700);
       // screenplay:steps-begin
       await s.click({ role: "button", name: "Promote dark-mode" });
-      await s.zoom({ role: "dialog", name: "Promote dark-mode to production?" }, { follow: false });
+      await s.zoom({ role: "dialog", name: "Promote dark-mode to production?" });
       await s.wait(900);
       await s.click({ role: "button", name: "Promote to production" });
       await s.zoomOut();

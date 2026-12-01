@@ -397,7 +397,7 @@ const loadingIndicator = () => {
       const max = parseFloat(el.getAttribute("aria-valuemax") ?? "");
       if (parseFloat(el.getAttribute("aria-valuenow") ?? "") >= (Number.isNaN(max) ? 100 : max)) continue;
     }
-    return role ? `role=${role}` : busy ? "aria-busy" : el instanceof HTMLProgressElement ? "<progress>" : `.${String(el.className).split(/\s+/)[0]}`;
+    return role ? `role=${role}` : busy ? "aria-busy" : el instanceof HTMLProgressElement ? "<progress>" : `.${(el.getAttribute("class") ?? "").trim().split(/\s+/)[0]}`;
   }
   return null;
 };
