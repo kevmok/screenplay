@@ -16,7 +16,10 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
   yield* checkSessionCalls(abs);
   const mod: unknown = yield* Effect.tryPromise({
     try: async () => {
-      if (!/\.(ts|mts|cts|tsx)$/.test(abs)) return import(pathToFileURL(abs).href);
+      // The MCP server records in its own process, which outlives the agent's edits to the file.
+      // Node keeps a module for the process's life, so each load asks for a new one; tsx loads
+      // each call in a namespace of its own already.
+      if (!/\.(ts|mts|cts|tsx)$/.test(abs)) return import(`${pathToFileURL(abs).href}?load=${Date.now()}`);
       const { tsImport } = await import("tsx/esm/api");
       return tsImport(pathToFileURL(abs).href, import.meta.url);
     },

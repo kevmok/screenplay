@@ -7,6 +7,24 @@ import { Predicate, Schema } from "effect";
 /** An error's own message, for a failure screenplay passes on under one of these tags. */
 export const messageOf = (cause: unknown): string => (Predicate.isError(cause) ? cause.message : String(cause));
 
+/** Frames of Effect's own run loop, which say nothing about where a failure came from. */
+const RUN_LOOP = /~effect\/|\bFiberImpl\b|\bMixedScheduler\b|\brunFiber\b|\brunPromise\b/;
+
+/**
+ * A failure as the CLI prints it: what went wrong, then where. A tagged error is made inside a
+ * fiber, so its own stack is Effect's run loop. The error it wraps still has the stack that runs
+ * through the scenario's line, which is the line an agent goes and fixes; the run loop's frames
+ * around it are left out.
+ */
+export function failureText(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  let origin: Error = e;
+  while (origin.cause instanceof Error) origin = origin.cause;
+  if (origin !== e) return [e.message, ...(origin.stack ?? "").split("\n").filter((l) => /^\s+at /.test(l) && !RUN_LOOP.test(l))].join("\n");
+  // A tagged error with nothing under it is screenplay's own sentence, and complete without the fiber's frames.
+  return "_tag" in e ? e.message : (e.stack ?? e.message);
+}
+
 /** Chromium did not start, connect or answer. */
 export class BrowserError extends Schema.TaggedError<BrowserError>()("BrowserError", {
   message: Schema.String,
@@ -57,6 +75,11 @@ export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError"
   message: Schema.String,
   /** The first key that was wrong, such as `frame.window.style`. */
   path: Schema.optional(Schema.String),
+}) {}
+
+/** A command was given arguments it cannot use. The message says what it takes instead. */
+export class UsageError extends Schema.TaggedError<UsageError>()("UsageError", {
+  message: Schema.String,
 }) {}
 
 // Why a session cannot be used. Each says so in its message, so after `Effect.unwrapReason` a

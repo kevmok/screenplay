@@ -7,7 +7,7 @@ import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { makeSessionClient, SessionRpcs } from "../src/protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort as port } from "../src/protocol-server.js";
-import { awaitSession, readSession, readSessionInfo, sendCommand, type SessionInfo } from "../src/runner/session-store.js";
+import { awaitSession, currentSession, readSessionInfo, sessionCommand, type SessionInfo } from "../src/runner/session-store.js";
 
 /** What each command did, in order, so a test can see whether two of them overlapped. */
 const trace: string[] = [];
@@ -47,19 +47,19 @@ const session = (controlPort: number, build?: string): SessionInfo => ({
 });
 
 describe("the session protocol", () => {
-  it.live("answers a command over HTTP, and through the sendCommand facade", () =>
+  it.live("answers a command over HTTP, and through sessionCommand", () =>
     Effect.gen(function* () {
       const controlPort = yield* port;
       const client = yield* makeSessionClient(controlPort);
       const reply = yield* client.Do({ verb: "click", args: ["Create", "0"] });
       assert.deepStrictEqual(reply, { ok: true, lines: ["✓ click Create 0"] });
-      const look = yield* Effect.promise(() => sendCommand(session(controlPort), "/look", { role: "button" }));
+      const look = yield* sessionCommand(session(controlPort), (daemon) => daemon.Look({ role: "button" }));
       assert.deepStrictEqual(look, { ok: true, lines: ["looked for button"] });
-      // A session take reads its capture's fields beside `ok`.
-      const started = yield* Effect.promise(() => sendCommand(session(controlPort), "/capture", { action: "start", target: "abc", dir: "/tmp/x" }));
-      assert.deepStrictEqual<unknown>(started, { ok: true, lines: [], id: "1", origin: 1003 });
-      const stopped = yield* Effect.promise(() => sendCommand(session(controlPort), "/capture", { action: "stop", id: "1" }));
-      assert.deepStrictEqual<unknown>(stopped, { ok: true, lines: [], frames: [{ t: 0, file: "000001.jpg" }], frameSize: { width: 3840, height: 2160 } });
+      // A session take's capture, as `sessionScreencast` calls it.
+      const started = yield* client.CaptureStart({ target: "abc", dir: "/tmp/x" });
+      assert.deepStrictEqual(started, { id: "1", origin: 1003 });
+      const stopped = yield* client.CaptureStop({ id: "1" });
+      assert.deepStrictEqual(stopped, { frames: [{ t: 0, file: "000001.jpg" }], frameSize: { width: 3840, height: 2160 } });
     }).pipe(Effect.provide(server), Effect.scoped));
 
   it.live("stops a command that runs out of time with a SessionTimeout", () =>
@@ -71,8 +71,8 @@ describe("the session protocol", () => {
       if (error._tag !== "SessionError") return;
       assert.strictEqual(error.reason._tag, "SessionTimeout");
       assert.strictEqual(error.message, "✗ wait-for ran out of time after 100ms and was stopped.\n! pageerror: boom");
-      // The facade answers it as a failed reply, the way the daemon always has.
-      const reply = yield* Effect.promise(() => sendCommand(session(controlPort), "/do", { verb: "wait", args: ["slow", "5000"], budget: 100 }));
+      // A command answers it as a failed reply, the way the daemon always has.
+      const reply = yield* sessionCommand(session(controlPort), (daemon) => daemon.Do({ verb: "wait", args: ["slow", "5000"], budget: 100 }));
       assert.deepStrictEqual(reply, { ok: false, lines: ["✗ wait ran out of time after 100ms and was stopped.", "! pageerror: boom"] });
     }).pipe(Effect.provide(server), Effect.scoped));
 
@@ -96,11 +96,13 @@ describe("the session protocol", () => {
         () => Effect.sync(() => old.close()),
       );
       const oldPort = (old.address() as { port: number }).port;
-      const older = yield* Effect.flip(Effect.tryPromise(() => sendCommand(session(oldPort, "1"), "/do", { verb: "click", args: ["x"] })));
-      assert.match(String(older.cause), /older screenplay\. Run `screenplay session stop` and start it again/);
+      const older = yield* Effect.flip(sessionCommand(session(oldPort, "1"), (daemon) => daemon.Do({ verb: "click", args: ["x"] })));
+      assert.strictEqual(older.reason._tag, "SessionOlderBuild");
+      assert.match(older.message, /older screenplay\. Run `screenplay session stop` and start it again/);
       old.close();
-      const gone = yield* Effect.flip(Effect.tryPromise(() => sendCommand(session(oldPort, "1"), "/do", { verb: "click", args: ["x"] })));
-      assert.match(String(gone.cause), /The session on port 9302 did not answer \(.*ECONNREFUSED.*\)/);
+      const gone = yield* Effect.flip(sessionCommand(session(oldPort, "1"), (daemon) => daemon.Do({ verb: "click", args: ["x"] })));
+      assert.strictEqual(gone.reason._tag, "SessionNotRunning");
+      assert.match(gone.message, /The session on port 9302 did not answer \(.*ECONNREFUSED.*\)/);
     }).pipe(Effect.scoped));
 
   it.live("answers an older screenplay's command in the reply shape it reads", () =>
@@ -134,8 +136,8 @@ describe("the session file", () => {
       const wrong = yield* Effect.flip(readSessionInfo(file));
       assert.strictEqual(wrong.reason._tag, "SessionFileInvalid");
       assert.strictEqual(wrong.message, `${file} is not valid: port must be number, not "9302". Delete it to start a new session.`);
-      // The Promise facade every command uses counts it as no session, so `session start` can write over it.
-      assert.strictEqual(readSession(file), null);
+      // Every command counts it as no session, so `session start` can write over it.
+      assert.strictEqual(yield* currentSession(file), null);
     }));
 
   it.effect("waiting for a session that never gets ready ends in a SessionTimeout", () =>
