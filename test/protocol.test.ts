@@ -7,7 +7,7 @@ import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { makeSessionClient, SessionRpcs } from "../src/protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort as port } from "../src/protocol-server.js";
-import { awaitSession, readSessionInfo, sendCommand, type SessionInfo } from "../src/runner/session-store.js";
+import { awaitSession, readSession, readSessionInfo, sendCommand, type SessionInfo } from "../src/runner/session-store.js";
 
 /** What each command did, in order, so a test can see whether two of them overlapped. */
 const trace: string[] = [];
@@ -134,6 +134,8 @@ describe("the session file", () => {
       const wrong = yield* Effect.flip(readSessionInfo(file));
       assert.strictEqual(wrong.reason._tag, "SessionFileInvalid");
       assert.strictEqual(wrong.message, `${file} is not valid: port must be number, not "9302". Delete it to start a new session.`);
+      // The Promise facade every command uses counts it as no session, so `session start` can write over it.
+      assert.strictEqual(readSession(file), null);
     }));
 
   it.effect("waiting for a session that never gets ready ends in a SessionTimeout", () =>
