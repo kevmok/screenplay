@@ -26,12 +26,11 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
     catch: (cause) => new ScenarioLoadError({ file: abs, message: messageOf(cause), cause }),
   });
   const exports = Predicate.isObject(mod) ? mod : {};
-  const sc = exports.default ?? exports.scenario;
-  if (!Predicate.isObject(sc) || !Predicate.isFunction(sc.run)) {
-    // A .ts file outside an ESM package is loaded as CommonJS, which hides the default export.
-    const cjs = exports["module.exports"] ? ` The file was loaded as CommonJS: add a package.json containing {"type":"module"} next to it, or rename it to .mts.` : "";
-    return yield* new ScenarioLoadError({ file: abs, message: `${file} must export a scenario created with defineScenario().${cjs}` });
-  }
+  // A .ts file in a package without {"type":"module"} is loaded as CommonJS, and its exports
+  // arrive one level down, as the default export's fields.
+  const cjs = Predicate.isObject(exports.default) ? exports.default : {};
+  const sc = [exports.default, exports.scenario, cjs.default, cjs.scenario].find((c) => Predicate.isObject(c) && Predicate.isFunction(c.run));
+  if (!sc) return yield* new ScenarioLoadError({ file: abs, message: `${file} must export a scenario created with defineScenario().` });
   const scenario = sc as unknown as Scenario;
   const config = yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`);
   return { ...scenario, config };
