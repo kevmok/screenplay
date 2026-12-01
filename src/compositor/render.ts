@@ -1,24 +1,31 @@
-import { readFileSync, existsSync, mkdirSync, writeFileSync, rmSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute } from "node:path";
 import { cpus } from "node:os";
 import { pathToFileURL } from "node:url";
-import { Worker } from "node:worker_threads";
-import { chromium, type Browser } from "playwright";
+import { Worker as NodeWorker } from "node:worker_threads";
+import { chromium } from "playwright";
+import { Deferred, Effect, Layer, ManagedRuntime, Queue, Stream } from "effect";
+import * as Worker from "effect/workers/Worker";
+import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent } from "../types.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveWindow } from "../config.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
-import { spawnFfmpeg, runFfmpeg } from "../ffmpeg.js";
+import { BrowserError, RenderError, type FfmpegError } from "../errors.js";
+import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
-import { compositorHtml } from "./page.js";
-import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
+import { decodeManifest } from "../schema/manifest.js";
+import { OVERLAY_FAMILY } from "./fonts.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
-import type { BackgroundSpec, NativeBatch, NativeWorkerInit } from "./native-worker.js";
+import type { BackgroundSpec, NativeBatch, NativeReply, NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
+import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
   frameIndexAt, crossesCut, planKeyToasts, keyHudAt, type KeptRange,
 } from "./plan.js";
+
+export { nativeRendererError } from "./canvas.js";
 
 export interface RenderOptions {
   /** Directory containing manifest.json and frames/. */
@@ -43,8 +50,8 @@ export interface RenderResult {
   contactSheet?: string;
   durationMs: number;
   frames: number;
-  /** Which renderer drew the frames. */
-  renderer: "native" | "chromium";
+  /** Which renderer drew the frames. Skia is the only one now. */
+  renderer: "native";
 }
 
 /** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
@@ -345,30 +352,40 @@ function addMotionBlur(ins: FrameInstruction[], cuts: boolean[], cfg: ScenarioCo
   ins.splice(0, ins.length, ...blurred);
 }
 
+/** A BT.709-tagged stream, so players do not guess the colours. */
+const COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+
 /**
  * Render the final video: background frame, camera zoom, synthetic cursor, click ripples,
  * overlays, idle trimming. Deterministic and re-runnable with different looks.
+ *
+ * Interrupted or failed, it stops ffmpeg and the workers and leaves things as they were when it
+ * stopped: the video ffmpeg had written so far, the scratch folder, and the look not saved.
  */
-export async function renderRecording(opts: RenderOptions): Promise<RenderResult> {
+export const render = Effect.fn("render.render")(function* (
+  opts: RenderOptions,
+): Effect.fn.Return<RenderResult, RenderError | FfmpegError | BrowserError, Ffmpeg | Worker.WorkerPlatform> {
   const log = opts.log ?? (() => {});
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
-  if (!existsSync(manifestPath)) throw new Error(`No manifest.json in ${dir}`);
-  const manifest: RecordingManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (!existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
+  const manifest = yield* readManifest(manifestPath);
   const saved = opts.resetLook ? undefined : manifest.renderConfig;
   if (saved) log("Using the look saved by earlier renders (renderConfig in manifest.json; --reset-look drops it)");
   const cfg: ScenarioConfig = resolveConfig(manifest.config, saved, opts.config);
   const { width: W, height: H, fps } = cfg.output;
   const outFile = resolve(opts.outFile ?? join(dir, `output.${cfg.output.format}`));
   mkdirSync(dirname(outFile), { recursive: true });
-  if (!manifest.frames.length) throw new Error("Recording has no frames. Did the scenario call startRecording() and do something visible?");
+  if (!manifest.frames.length) {
+    return yield* new RenderError({ message: "Recording has no frames. Did the scenario call startRecording() and do something visible?", recording: dir });
+  }
 
   const plan = planRender(manifest, cfg);
   const totalFrames = plan.instructions.length;
   const workers = clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
-  const renderer = await pickRenderer(cfg.output.renderer, log);
-  if (renderer === "native" && (W % 2 || H % 2)) throw new Error(`Output size ${W}x${H} must be even in both directions for H.264/VP9.`);
-  log(`Rendering ${totalFrames} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} ${renderer} worker${workers > 1 ? "s" : ""}`);
+  yield* nativeCanvas;
+  if (W % 2 || H % 2) return yield* new RenderError({ message: `Output size ${W}x${H} must be even in both directions for H.264/VP9.`, recording: dir });
+  log(`Rendering ${totalFrames} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}`);
 
   const segDir = join(dir, ".segments");
   rmSync(segDir, { recursive: true, force: true });
@@ -378,73 +395,30 @@ export async function renderRecording(opts: RenderOptions): Promise<RenderResult
   // Audio is mixed in afterwards with the picture copied, so with audio the picture goes to a scratch file first.
   const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
   const picture = hasAudio ? join(segDir, `picture.${cfg.output.format}`) : outFile;
+  const ffmpeg = yield* Ffmpeg;
 
   const start = Date.now();
   let done = 0;
   const report = () => opts.onProgress?.(done, totalFrames);
-  if (renderer === "native") {
-    const background = await nativeBackground(cfg, segDir);
-    // One encoder using every core: the frames are already BT.709 YUV, so it only encodes, and the
-    // stream is tagged so players do not guess the colours.
-    const color = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
-    const encoder = isWebm
-      ? ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(cfg.output.crf), "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
-      : ["-c:v", "libx264", "-preset", "medium", "-crf", String(cfg.output.crf), "-pix_fmt", "yuv420p"];
-    const ff = spawnFfmpeg([
-      "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-",
-      ...encoder, ...color, "-r", String(fps), ...faststart, picture,
-    ]);
-    await renderNative(plan, { setup: plan.setup, framesDir: join(dir, "frames"), background }, workers, async (frame) => {
-      await ff.write(frame);
-      done++;
-      if (done % 30 === 0) report();
-    });
-    await ff.end();
-    await ff.done;
-  } else {
-    const perWorker = Math.ceil(totalFrames / workers);
-    const chunks: [number, number][] = [];
-    for (let s = 0; s < totalFrames; s += perWorker) chunks.push([s, Math.min(totalFrames, s + perWorker)]);
-    const segFiles = chunks.map((_, idx) => join(segDir, `seg-${String(idx).padStart(3, "0")}.${cfg.output.format}`));
-    const encoderArgs = isWebm
-      ? ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(cfg.output.crf), "-row-mt", "1", "-threads", "2"]
-      : ["-c:v", "libx264", "-preset", "medium", "-crf", String(cfg.output.crf), "-pix_fmt", "yuv420p", "-threads", "2"];
-    ensureChromium(cfg.browser);
-    const bg = cfg.frame.background;
-    const page = {
-      ...plan.setup,
-      background: typeof bg === "string" ? bg : "#000",
-      backgroundImage: typeof bg === "object" ? "/bg/" + encodeURIComponent(isAbsolute(bg.image) ? bg.image : resolve(bg.image)) : undefined,
-      backgroundFit: typeof bg === "object" ? bg.fit : undefined,
-    };
-    const lossless = cfg.output.lossless;
-    await Promise.all(chunks.map(async ([from, to], idx) => {
-      const browser = await chromium.launch({ headless: true, executablePath: resolveExecutablePath(cfg.browser), args: ["--hide-scrollbars"] });
-      try {
-        const tab = await openCompositorPage(browser, dir, page);
-        const ff = spawnFfmpeg(["-f", "image2pipe", "-vcodec", lossless ? "png" : "mjpeg", "-framerate", String(fps), "-i", "-", ...encoderArgs, "-r", String(fps), segFiles[idx]]);
-        for (let i = from; i < to; i++) {
-          const b64: string = await tab.evaluate(({ ins, lossless }) => (window as any).__render(ins, lossless), { ins: plan.instructions[i], lossless });
-          await ff.write(Buffer.from(b64, "base64"));
-          done++;
-          if (done % 30 === 0) report();
-        }
-        await ff.end();
-        await ff.done;
-      } finally {
-        await browser.close().catch(() => {});
-      }
-    }));
-    if (segFiles.length === 1) {
-      await runFfmpeg(["-i", segFiles[0], "-c", "copy", ...faststart, picture]);
-    } else {
-      const list = join(segDir, "list.txt");
-      writeFileSync(list, segFiles.map((s) => `file '${s.replace(/'/g, "'\\''")}'`).join("\n"));
-      await runFfmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", ...faststart, picture]);
-    }
-  }
+  const background = yield* nativeBackground(cfg, segDir);
+  // One encoder using every core: the frames are already BT.709 YUV, so it only encodes.
+  const encoder = isWebm
+    ? ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(cfg.output.crf), "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
+    : ["-c:v", "libx264", "-preset", "medium", "-crf", String(cfg.output.crf), "-pix_fmt", "yuv420p"];
+  const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: join(dir, "frames"), background }, workers).pipe(
+    Stream.tap(() =>
+      Effect.sync(() => {
+        done++;
+        if (done % 30 === 0) report();
+      }),
+    ),
+  );
+  yield* ffmpeg.run(
+    ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-", ...encoder, ...COLOR, "-r", String(fps), ...faststart, picture],
+    frames,
+  );
   report();
-  if (hasAudio) await mixAudio(picture, outFile, plan, cfg, dir, log);
+  if (hasAudio) yield* mixAudio(picture, outFile, plan, cfg, dir, log);
   rmSync(segDir, { recursive: true, force: true });
   const took = Date.now() - start;
   log(`Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${outFile}`);
@@ -452,7 +426,7 @@ export async function renderRecording(opts: RenderOptions): Promise<RenderResult
   // Remember this look, so a later render without overrides still looks like this one.
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
   if (JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
-    saveLook(manifestPath, look);
+    yield* saveLook(manifestPath, look);
     log(Object.keys(look).length ? `Saved the look in ${manifestPath}; later renders start from it` : `Dropped the saved look from ${manifestPath}`);
   }
 
@@ -460,151 +434,202 @@ export async function renderRecording(opts: RenderOptions): Promise<RenderResult
   if (opts.contactSheet !== false) {
     // Named after the video (output.mp4 -> output-keyframes.jpg), so a render to another file keeps
     // the earlier sheet.
-    contactSheet = `${outFile.replace(/\.[^./\\]+$/, "")}-keyframes.jpg`;
+    const sheet = `${outFile.replace(/\.[^./\\]+$/, "")}-keyframes.jpg`;
     const secs = plan.outDuration / 1000;
     const every = Math.max(1, Math.round(secs / 12));
     const tiles = Math.max(1, Math.ceil(secs / every));
     const cols = Math.min(4, tiles);
-    await runFfmpeg([
-      "-i", outFile, "-vf", `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`,
-      "-frames:v", "1", "-q:v", "4", contactSheet,
-    ]).catch((e) => {
-      log(`Keyframe sheet failed: ${e.message}`);
-      // A sheet at that path is from an earlier render, not this video.
-      contactSheet = undefined;
-    });
+    contactSheet = yield* ffmpeg
+      .run(["-i", outFile, "-vf", `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`, "-frames:v", "1", "-q:v", "4", sheet])
+      .pipe(
+        Effect.as(sheet),
+        // The video is done and good; a missing sheet is only a warning. A sheet at that path is
+        // from an earlier render, not this video, so none is reported.
+        Effect.catchTag("FfmpegError", (e) => Effect.sync(() => void log(`Keyframe sheet failed: ${e.message}`))),
+      );
   }
-  return { outFile, contactSheet, durationMs: plan.outDuration, frames: totalFrames, renderer };
+  return { outFile, contactSheet, durationMs: plan.outDuration, frames: totalFrames, renderer: "native" };
+});
+
+/** What `render` needs: ffmpeg, and worker threads to draw in. */
+export const RenderLayer = Layer.mergeAll(Ffmpeg.layer, NodeWorkerPlatform.layerPlatform);
+
+let runtime: ManagedRuntime.ManagedRuntime<Layer.Success<typeof RenderLayer>, never> | undefined;
+
+/** {@link render} as a Promise. It rejects with the `RenderError`, `FfmpegError` or `BrowserError`. */
+export function renderRecording(opts: RenderOptions): Promise<RenderResult> {
+  runtime ??= ManagedRuntime.make(RenderLayer);
+  return runtime.runPromise(render(opts));
 }
 
-let nativeAvailable: Promise<string | null> | undefined;
+const readManifestJson = (file: string) =>
+  Effect.try({
+    try: (): unknown => JSON.parse(readFileSync(file, "utf8")),
+    catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${cause instanceof Error ? cause.message : String(cause)}`, recording: dirname(file), cause }),
+  });
 
-/** Null when the native canvas module loads here, otherwise why it does not. */
-export function nativeRendererError(): Promise<string | null> {
-  nativeAvailable ??= import("@napi-rs/canvas").then(
-    (m) => {
-      // Loading is not enough: the platform binary is fetched separately and can be missing.
-      m.createCanvas(2, 2).getContext("2d").fillRect(0, 0, 1, 1);
-      return null;
-    },
-    (e) => (e instanceof Error ? e.message : String(e)),
-  ).catch((e) => (e instanceof Error ? e.message : String(e)));
-  return nativeAvailable;
-}
-
-async function pickRenderer(want: ScenarioConfig["output"]["renderer"], log: (m: string) => void): Promise<"native" | "chromium"> {
-  if (want === "chromium") return "chromium";
-  const err = await nativeRendererError();
-  if (!err) return "native";
-  if (want === "native") throw new Error(`The native renderer is not available on this machine: ${err}`);
-  log(`Native renderer unavailable (${err.split("\n")[0]}); rendering in Chromium instead`);
-  return "chromium";
-}
+/** The manifest, checked: one that does not decode fails with a `RenderError` that names the key. */
+const readManifest = (file: string) => Effect.flatMap(readManifestJson(file), (json) => decodeManifest(json, file));
 
 /**
  * The background as the native workers should draw it. A CSS background they cannot draw
  * themselves is rasterised once in Chromium and handed over as an image.
  */
-async function nativeBackground(cfg: ScenarioConfig, segDir: string): Promise<BackgroundSpec> {
+const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDir: string) {
   const bg = cfg.frame.background;
-  if (typeof bg === "object") return { image: isAbsolute(bg.image) ? bg.image : resolve(bg.image), fit: bg.fit };
-  const { createCanvas } = await import("@napi-rs/canvas");
+  if (typeof bg === "object") return { image: isAbsolute(bg.image) ? bg.image : resolve(bg.image), fit: bg.fit } satisfies BackgroundSpec;
+  const { createCanvas } = yield* nativeCanvas;
   const probe = createCanvas(4, 4).getContext("2d");
-  if (paintBackground(probe, bg, 4, 4)) return { css: bg };
+  if (paintBackground(probe, bg, 4, 4)) return { css: bg } satisfies BackgroundSpec;
   const png = join(segDir, "background.png");
-  ensureChromium(cfg.browser);
-  const browser = await chromium.launch({ headless: true, executablePath: resolveExecutablePath(cfg.browser) });
-  try {
-    const page = await browser.newPage({ viewport: { width: cfg.output.width, height: cfg.output.height }, deviceScaleFactor: 1 });
-    await page.setContent(`<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:${bg.replace(/"/g, "&quot;")}"></body></html>`);
-    await page.screenshot({ path: png, type: "png" });
-  } finally {
-    await browser.close().catch(() => {});
-  }
-  return { image: png, fit: "cover" };
-}
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* Effect.acquireRelease(
+        Effect.tryPromise({
+          try: () => {
+            ensureChromium(cfg.browser);
+            return chromium.launch({ headless: true, executablePath: resolveExecutablePath(cfg.browser) });
+          },
+          catch: (cause) => new BrowserError({ message: `Could not start Chromium to draw the background: ${cause instanceof Error ? cause.message : String(cause)}`, cause }),
+        }),
+        // Closing a browser that already went away has nothing left to close.
+        (b) => Effect.promise(() => b.close().catch(() => {})),
+      );
+      yield* Effect.tryPromise({
+        try: async () => {
+          const page = await browser.newPage({ viewport: { width: cfg.output.width, height: cfg.output.height }, deviceScaleFactor: 1 });
+          await page.setContent(`<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:${bg.replace(/"/g, "&quot;")}"></body></html>`);
+          await page.screenshot({ path: png, type: "png" });
+        },
+        catch: (cause) => new BrowserError({ message: `Could not draw the background ${bg}: ${cause instanceof Error ? cause.message : String(cause)}`, cause }),
+      });
+    }),
+  );
+  return { image: png, fit: "cover" } satisfies BackgroundSpec;
+});
 
 /**
  * A render worker. Built, it is the script next to this file. Run from source through tsx (inside
  * this repo), the worker registers tsx itself first: a worker does not inherit the loader.
  */
-function spawnWorker(init: NativeWorkerInit): Worker {
-  if (!fromSource) return new Worker(distFile("compositor/native-worker.js"), { workerData: init });
+function spawnWorker(init: NativeWorkerInit): NodeWorker {
+  if (!fromSource) return new NodeWorker(distFile("compositor/native-worker.js"), { workerData: init });
   const target = pathToFileURL(join(packageRoot, "src/compositor/native-worker.ts")).href;
   const boot = `import("tsx/esm/api").then((m) => { m.register(); return import(${JSON.stringify(target)}); });`;
-  return new Worker(boot, { eval: true, workerData: init });
+  return new NodeWorker(boot, { eval: true, workerData: init });
+}
+
+/** Frames per message to a worker: enough to amortise the round trip, few enough to share out a slow stretch. */
+const BATCH = 4;
+
+interface RenderWorker {
+  worker: Worker.Worker<NativeReply, NativeBatch>;
+  /** The batch it is drawing. A worker draws one at a time. */
+  reply?: Deferred.Deferred<ArrayBuffer[], RenderError>;
 }
 
 /**
- * Draw every frame in native workers and hand them to `write` in order. Workers take small
- * batches from a queue, so a slow stretch (motion blur) does not hold the others up, and only a
- * bounded number of frames is ever waiting to be written.
+ * Every frame of the plan drawn in native workers, as YUV, in order. Workers take small batches
+ * as they come free, so a slow stretch (motion blur) holds up only the worker drawing it, while
+ * the others draw ahead. How far ahead is bounded, so only so many frames wait to be written.
+ * The workers stop with the stream, however it ends.
  */
-async function renderNative(plan: RenderPlan, init: NativeWorkerInit, workers: number, write: (frame: Buffer) => Promise<void>) {
-  const BATCH = 4;
-  const batches: FrameInstruction[][] = [];
-  for (let i = 0; i < plan.instructions.length; i += BATCH) batches.push(plan.instructions.slice(i, i + BATCH));
-  const pool = Array.from({ length: Math.min(workers, batches.length) }, () => spawnWorker(init));
-  const ready = new Map<number, ArrayBuffer[]>();
-  let next = 0; // next batch to hand out
-  let written = 0; // next batch to write
-  let failed: Error | null = null;
-  let wake: (() => void) | null = null;
-  const poke = () => { const w = wake; wake = null; w?.(); };
-  const maxAhead = pool.length * 3;
-
-  const feed = (w: Worker) => {
-    if (failed || next >= batches.length || next - written >= maxAhead) return false;
-    const batch = next++;
-    w.postMessage({ batch, instructions: batches[batch] } satisfies NativeBatch);
-    return true;
-  };
-  const idle: Worker[] = [];
-  for (const w of pool) {
-    w.on("message", (m: { ready?: boolean; batch?: number; frames?: ArrayBuffer[]; error?: string }) => {
-      if (m.error) { failed ??= new Error(m.error); poke(); return; }
-      if (m.batch !== undefined && m.frames) { ready.set(m.batch, m.frames); poke(); }
-      if (!feed(w)) idle.push(w);
-    });
-    w.on("error", (e) => { failed ??= e instanceof Error ? e : new Error(String(e)); poke(); });
-    w.on("exit", (code) => { if (code !== 0) { failed ??= new Error(`Render worker exited with code ${code}`); poke(); } });
-  }
-  try {
-    while (written < batches.length) {
-      if (failed) throw failed;
-      const frames = ready.get(written);
-      if (!frames) { await new Promise<void>((r) => (wake = r)); continue; }
-      ready.delete(written);
-      written++;
-      for (const f of frames) await write(Buffer.from(f));
-      // Writing made room ahead: wake workers that stopped for lack of it.
-      while (idle.length && feed(idle[0])) idle.shift();
-    }
-  } finally {
-    await Promise.all(pool.map((w) => w.terminate()));
-  }
-}
+export const nativeFrames = (
+  instructions: FrameInstruction[],
+  init: NativeWorkerInit,
+  workers: number,
+): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const batches: FrameInstruction[][] = [];
+      for (let i = 0; i < instructions.length; i += BATCH) batches.push(instructions.slice(i, i + BATCH));
+      const platform = yield* Worker.WorkerPlatform;
+      const exitCodes = new Map<number, number>();
+      const spawn = (id: number) => {
+        const w = spawnWorker(init);
+        w.on("exit", (code) => exitCodes.set(id, code));
+        return w;
+      };
+      // The first worker to fail fails every batch, not only the one it was drawing.
+      const failed = yield* Deferred.make<never, RenderError>();
+      const idle = yield* Queue.unbounded<RenderWorker>();
+      const size = Math.min(workers, batches.length);
+      for (let id = 0; id < size; id++) {
+        const worker = yield* platform.spawn<NativeReply, NativeBatch>(id).pipe(
+          Effect.provideService(Worker.Spawner, spawn),
+          Effect.mapError((e) => new RenderError({ message: `Could not start a render worker: ${e.message}`, cause: e })),
+        );
+        const slot: RenderWorker = { worker };
+        yield* worker
+          .run((m) => {
+            const reply = slot.reply;
+            slot.reply = undefined;
+            if (!reply) return Effect.void;
+            return "error" in m ? Deferred.fail(reply, new RenderError({ message: m.error })) : Deferred.succeed(reply, m.frames);
+          })
+          .pipe(
+            Effect.catch((e) => {
+              // A crash reports the error it threw; a worker that only exited reports its exit code.
+              const cause = e.reason.cause;
+              const code = exitCodes.get(id);
+              const message = cause instanceof Error ? cause.message : code !== undefined ? `Render worker exited with code ${code}` : e.message;
+              return Deferred.fail(failed, new RenderError({ message, cause: e }));
+            }),
+            Effect.forkScoped,
+          );
+        yield* Queue.offer(idle, slot);
+      }
+      const draw = (instructions: FrameInstruction[], batch: number) =>
+        Effect.acquireUseRelease(
+          Queue.take(idle),
+          (slot) =>
+            Effect.gen(function* () {
+              const reply = Deferred.makeUnsafe<ArrayBuffer[], RenderError>();
+              slot.reply = reply;
+              yield* slot.worker
+                .send({ batch, instructions })
+                .pipe(Effect.mapError((e) => new RenderError({ message: `Could not reach a render worker: ${e.message}`, cause: e })));
+              return yield* Deferred.await(reply);
+            }),
+          (slot) => Queue.offer(idle, slot),
+        ).pipe(Effect.raceFirst(Deferred.await(failed)));
+      return Stream.fromIterable(batches).pipe(
+        // In order, and up to three batches per worker in flight: the ones waiting for a worker
+        // keep every worker busy while the next batch to write is still being drawn.
+        Stream.mapEffect(draw, { concurrency: Math.max(2, size * 3) }),
+        Stream.flattenIterable,
+        Stream.map((frame) => new Uint8Array(frame)),
+      );
+    }),
+  );
 
 /** Lay the music bed and sound cues under the video. The picture is copied, not re-encoded. */
-async function mixAudio(video: string, outFile: string, plan: RenderPlan, cfg: ScenarioConfig, dir: string, log: (m: string) => void) {
+const mixAudio = Effect.fnUntraced(function* (
+  video: string,
+  outFile: string,
+  plan: RenderPlan,
+  cfg: ScenarioConfig,
+  dir: string,
+  log: (m: string) => void,
+): Effect.fn.Return<void, RenderError | FfmpegError, Ffmpeg> {
   const dur = plan.outDuration / 1000;
   const inputs: string[] = ["-i", video];
   const chains: string[] = [];
   const labels: string[] = [];
   let n = 1;
   const find = (file: string) => {
-    for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)]) if (existsSync(p)) return p;
-    throw new Error(`Sound file not found: ${file}`);
+    for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)]) if (existsSync(p)) return Effect.succeed(p);
+    return Effect.fail(new RenderError({ message: `Sound file not found: ${file}`, recording: dir }));
   };
   if (cfg.audio.music) {
-    inputs.push("-stream_loop", "-1", "-i", find(cfg.audio.music));
+    inputs.push("-stream_loop", "-1", "-i", yield* find(cfg.audio.music));
     const fo = Math.min(cfg.audio.fadeOut / 1000, dur / 2);
     chains.push(`[${n}:a]atrim=0:${dur.toFixed(3)},volume=${cfg.audio.musicVolume},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`);
     labels.push("[m]");
     n++;
   }
   for (const s of plan.sounds) {
-    inputs.push("-i", find(s.file));
+    inputs.push("-i", yield* find(s.file));
     const ms = Math.round(s.at);
     chains.push(`[${n}:a]volume=${s.volume},adelay=${ms}|${ms}[s${n}]`);
     labels.push(`[s${n}]`);
@@ -612,13 +637,13 @@ async function mixAudio(video: string, outFile: string, plan: RenderPlan, cfg: S
   }
   const mix = labels.length > 1 ? `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest[a]` : `${labels[0]}anull[a]`;
   const isWebm = cfg.output.format === "webm";
-  await runFfmpeg([
+  yield* (yield* Ffmpeg).run([
     ...inputs, "-filter_complex", [...chains, mix].join(";"), "-map", "0:v", "-map", "[a]",
     "-c:v", "copy", "-c:a", isWebm ? "libopus" : "aac", "-b:a", "192k", "-t", dur.toFixed(3),
     ...(isWebm ? [] : ["-movflags", "+faststart"]), outFile,
   ]);
   log(`Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video`);
-}
+});
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
 const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio"] as const;
@@ -638,50 +663,18 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
 }
 
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */
-function saveLook(manifestPath: string, look: UserScenarioConfig) {
-  const manifest: RecordingManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  delete manifest.renderConfig;
-  const { version, createdAt, config, ...rest } = manifest;
-  // Next to `config`, where someone editing the manifest sees what overrides it.
-  const next = Object.keys(look).length ? { version, createdAt, config, renderConfig: look, ...rest } : manifest;
-  writeFileSync(`${manifestPath}.tmp`, JSON.stringify(next, null, 2));
-  renameSync(`${manifestPath}.tmp`, manifestPath);
-}
-
-async function openCompositorPage(browser: Browser, dir: string, setup: Record<string, unknown>) {
-  const framesDir = join(dir, "frames");
-  const page = await browser.newPage({ viewport: { width: setup.width as number, height: setup.height as number }, deviceScaleFactor: 1 });
-  await page.route("**/*", async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname.startsWith("/frames/")) {
-      const file = join(framesDir, url.pathname.slice("/frames/".length));
-      return route.fulfill({ body: readFileSync(file), contentType: file.endsWith(".png") ? "image/png" : "image/jpeg" });
-    }
-    if (url.pathname === "/") return route.fulfill({ body: compositorHtml, contentType: "text/html" });
-    if (url.pathname.startsWith("/bg/")) return route.fulfill({ body: readFileSync(decodeURIComponent(url.pathname.slice(4))) });
-    const font = fonts.find((f) => url.pathname === `/fonts/${f.weight}`);
-    if (font) return route.fulfill({ body: readFileSync(font.path), contentType: "font/woff2" });
-    return route.abort();
+const saveLook = (manifestPath: string, look: UserScenarioConfig) =>
+  Effect.gen(function* () {
+    const json = yield* readManifestJson(manifestPath);
+    yield* decodeManifest(json, manifestPath);
+    // Checked, but written back as read rather than as decoded, so keys this version does not know survive.
+    const raw = json as RecordingManifest;
+    delete raw.renderConfig;
+    const { version, createdAt, config, ...rest } = raw;
+    // Next to `config`, where someone editing the manifest sees what overrides it.
+    const next = Object.keys(look).length ? { version, createdAt, config, renderConfig: look, ...rest } : raw;
+    writeFileSync(`${manifestPath}.tmp`, JSON.stringify(next, null, 2));
+    renameSync(`${manifestPath}.tmp`, manifestPath);
   });
-  const fonts = overlayFontFiles();
-  await page.goto("http://screenplay.local/");
-  // Canvas text only uses a web font once it has loaded; drawing first would fall back for good.
-  await page.evaluate(async ({ family, weights }) => {
-    for (const w of weights) {
-      const face = new FontFace(family, `url(/fonts/${w})`, { weight: String(w) });
-      document.fonts.add(await face.load());
-    }
-  }, { family: OVERLAY_FAMILY, weights: fonts.map((f) => f.weight) });
-  await page.evaluate((c) => (window as any).__setup(c), setup);
-  // Rasterise the CSS background (gradient or image) once and hand it to the canvas as a layer.
-  await page.evaluate(() => (window as any).__showCanvas(false));
-  if (setup.backgroundImage) await page.waitForLoadState("networkidle").catch(() => {});
-  const cdp = await page.context().newCDPSession(page);
-  const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
-  await cdp.detach();
-  await page.evaluate((d) => (window as any).__setBackground(d), "data:image/png;base64," + shot.data);
-  await page.evaluate(() => (window as any).__showCanvas(true));
-  return page;
-}
 
 export type { KeptRange };
