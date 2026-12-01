@@ -9,6 +9,10 @@
 - A caption's `hold`, and its reading time, count time in the video. A caption with `{ hold: 4200 }` inside `s.lapse(8, …)` used to vanish partway through the time-lapse, because the hold counted recorded time, which the lapse plays 8x faster. One before an `s.trim()` ended at the cut.
 - A spotlight or zoom on a group of cards takes in the cards edge to edge: a box inside the target with a background, a shadow or a border all the way round counts as drawn. It used to frame only the cards' text and controls, so their edges stayed dimmed or cut off. A paragraph in a wide column, or a row with a divider, still frames only its text.
 - `s.zoom()` holds still on its target. It used to pan toward the cursor by default, which could push half of a dialog out of frame, so a zoom needed `{ follow: false }`. `{ follow: true }` still pans, but only as far as keeps the target in frame, and so does a zoom in a take recorded with 0.3.0 when it is rendered again. `zoom.followCursor` now applies to automatic zooms.
+- Element names in the view leave out hidden text, as Playwright's `getByRole` does. A project card read `link "A docs acme/docs …"`, with the letter of an `aria-hidden` avatar, so the card picked with `s.find` was journaled as `{ text }` instead of by role and name. It now reads `link "docs acme/docs …"`, and is journaled by role and name.
+- Roles in the view are the ones `getByRole` matches. A search field was listed as `textbox`, so `do type 2` on it was journaled as a CSS selector. A search field is now a `searchbox` and a number field a `spinbutton`, and both are journaled by role and name.
+- A checkbox or radio styled through its label, with the input itself transparent or a pixel wide, used to be missing from the view. It is now listed, as `radio "Astro" [off]`, and a click on it lands on the label, where the viewer sees it.
+- With a dialog open, the view said "Only what is inside it is listed" and then listed elements behind the dialog whose centre fell inside the dialog's box. It now lists what is in the dialog or on top of it, such as a listbox the dialog opened, and says "What is behind it is left out (23 elements)".
 
 ## 0.3.0
 

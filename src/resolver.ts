@@ -627,7 +627,8 @@ export const nearMissReportEffect = Effect.fnUntraced(function* (page: Page, wan
   // A missing element is often a wrong page (login redirect, "not found", error boundary),
   // which only the page's text reveals.
   const { pageGist, formatGist } = yield* Effect.promise(() => import("./observe.js"));
-  const gist = formatGist(page_inv.url, yield* Effect.promise(() => pageGist(page)));
+  const said = yield* Effect.promise(() => pageGist(page));
+  const gist = formatGist(page_inv.url, said && { ...said, dialog: page_inv.dialog ?? null });
   if (!scored.length) {
     return `  Nothing similar is on ${page_inv.url}.\n${gist}`;
   }
