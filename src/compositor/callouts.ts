@@ -133,8 +133,8 @@ export interface Surroundings {
 
 /** The page under a frame, in output px. */
 export interface PageView {
-  /** The named elements on screen: each one's whole box, and what of it is drawn. */
-  elements: { box: Box; ink: Box }[];
+  /** The named elements on screen: each one's role, its whole box, and what of it is drawn. */
+  elements: { role: string; box: Box; ink: Box }[];
   /** The share, 0 to 1, of a box over which the source frame shows something; absent when its frames can't be read. */
   busy?: (b: Box) => number;
 }
@@ -148,6 +148,15 @@ const CLEAN = 0.02;
 
 /** Room round a label that counts as under it: text right up against a label reads as covered. */
 const PAD = 0.3;
+
+/**
+ * What a step along a side costs, against the share of the page covered: a label slid away from
+ * its element reads as about something else, so it has to clear five points more for each step.
+ */
+const SLIDE = 0.05;
+
+/** Roles that sit over the page, hiding what the log still has under them. */
+const MODAL = new Set(["dialog", "alertdialog"]);
 
 /**
  * Picks each callout's side frame by frame, keeping the side it had while it still fits, so the
@@ -211,11 +220,16 @@ export function calloutPlacer(W: number, H: number, fs: number, maxW: number) {
 /**
  * Of the places a label fits, the one that covers least of the page round it: the named
  * elements other than its own and those holding it, and the busy share of the frame. The first
- * that is clean wins, unmoved places before moved ones.
+ * that is clean wins, unmoved places before moved ones; failing that, the least covered, each
+ * step along a side counting against it.
  */
 function leastCovering(page: PageView, own: Box, fs: number, at: (side: Side, k: number) => Box | null, step: (side: Side) => number) {
+  const m = fs * 0.15;
+  const holders = page.elements.filter((e) => contains(e.box, own, m));
+  // In a dialog, the log still has the page under it, which the dialog hides: only the dialog's own elements count.
+  const modal = holders.filter((e) => MODAL.has(e.role)).sort((a, b) => a.box.w * a.box.h - b.box.w * b.box.h)[0];
   // A label sits inside the elements that hold its own (the page's main region, its card), so they don't count.
-  const content = page.elements.filter((e) => !contains(e.box, own, fs * 0.15)).map((e) => e.ink);
+  const content = page.elements.filter((e) => !holders.includes(e) && (!modal || contains(modal.box, e.box, m))).map((e) => e.ink);
   const cost = (b: Box) => {
     const r = { x: b.x - fs * PAD, y: b.y - fs * PAD, w: b.w + 2 * fs * PAD, h: b.h + 2 * fs * PAD };
     const area = r.w * r.h;
@@ -229,7 +243,8 @@ function leastCovering(page: PageView, own: Box, fs: number, at: (side: Side, k:
       if (!b) continue;
       const c = cost(b);
       if (c < CLEAN) return { side, shift: k * step(side) };
-      if (!best || c < best.cost) best = { side, shift: k * step(side), cost: c };
+      const slid = c + SLIDE * Math.abs(k);
+      if (!best || slid < best.cost) best = { side, shift: k * step(side), cost: slid };
     }
   }
   return best && { side: best.side, shift: best.shift };
@@ -335,7 +350,7 @@ export function pageView(snapshot: LayoutSnapshot | null, toOut: (p: Point) => P
   const sx = u.x - o.x, sy = u.y - o.y;
   const out = (b: { x: number; y: number; width: number; height: number }): Box => ({ x: o.x + b.x * sx, y: o.y + b.y * sy, w: b.width * sx, h: b.height * sy });
   return {
-    elements: (snapshot?.elements ?? []).map((e) => ({ box: out(e.box), ink: out(e.ink ?? e.box) })),
+    elements: (snapshot?.elements ?? []).map((e) => ({ role: e.role, box: out(e.box), ink: out(e.ink ?? e.box) })),
     ...(grid ? { busy: (b: Box) => busyShare(grid, { x: (b.x - o.x) / sx, y: (b.y - o.y) / sy, w: b.w / sx, h: b.h / sy }) } : {}),
   };
 }
