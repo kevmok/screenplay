@@ -1,7 +1,7 @@
 /**
- * Caption and spotlight edits: what is drawn over a take, changed at render time the way its
- * zooms are (see edits.ts). Captions and spotlights are numbered in the order they come
- * up, as the render's `captions` and `spotlights` lists number them.
+ * Caption, spotlight and callout edits: what is drawn over a take, changed at render time the way
+ * its zooms are (see edits.ts). Each kind is numbered in the order they come up, as the render's
+ * `captions`, `spotlights` and `callouts` lists number them.
  */
 import type { Edit, PageBox, RecordedEvent, Rect } from "../types.js";
 import { drawnBox, findIn, type LayoutElement } from "../layout-log.js";
@@ -331,4 +331,177 @@ export function spotlightEdits(ctx: EditContext, edits: Labelled[], notes: strin
   });
   checkOverlaps(ctx, fixed);
   return { list: [...list, ...added], changes };
+}
+
+// ----------------------------------------------------------------------
+// Callouts
+// ----------------------------------------------------------------------
+
+type CalloutEvent = Extract<RecordedEvent, { type: "callout" }>;
+type CalloutOffEvent = Extract<RecordedEvent, { type: "calloutOff" }>;
+type TrackEvent = Extract<RecordedEvent, { type: "track" }>;
+
+/** One callout as a render lists it, timed in seconds into the video, with its words and where its element was as it came on. */
+export interface CalloutInfo {
+  callout?: number;
+  edit?: string;
+  removed?: true;
+  at: number;
+  until: number;
+  text: string;
+  style: "arrow" | "box";
+  /** The side its label was given. Without one, the render puts it where it covers least of the page. */
+  side?: "top" | "bottom" | "left" | "right";
+  /** Its element's box as it came on, in viewport CSS px; absent when the element was off screen then. */
+  box?: PageBox;
+  /** The element an edit put it on, as the layout log names it. */
+  element?: string;
+}
+
+/** One `s.callout()`: the event that put it on, the moves of its element, and the `calloutOff()` that ended it, if one did. */
+interface CalloutSpan {
+  start: CalloutEvent;
+  tracks: TrackEvent[];
+  off?: CalloutOffEvent;
+  end: number;
+}
+
+/** The take's callouts in the order they came on. A redaction's moves have ids of their own, so they are left out. */
+function calloutSpans(events: RecordedEvent[], duration: number): CalloutSpan[] {
+  const byId = new Map<string, CalloutSpan>();
+  for (const e of [...events].sort((a, b) => a.t - b.t)) {
+    if (e.type === "callout") byId.set(e.id, { start: e, tracks: [], end: duration });
+    else if (e.type === "calloutOff") {
+      const s = byId.get(e.id);
+      if (s && !s.off) Object.assign(s, { off: e, end: e.t });
+    } else if (e.type === "track") byId.get(e.id)?.tracks.push(e);
+  }
+  return [...byId.values()];
+}
+
+/** The callouts of a take with its edits made, and which callout each id in the edited take is. */
+export interface CalloutList {
+  list: CalloutInfo[];
+  changes: EventChanges;
+  byId: Map<string, CalloutInfo>;
+}
+
+export function calloutEdits(ctx: EditContext, edits: Labelled[]): CalloutList {
+  const { ref, manifest, cfg } = ctx;
+  const first = ref.ranges[0]?.srcStart ?? 0;
+  const last = ref.ranges.at(-1)?.srcEnd ?? manifest.duration;
+  // Numbered when the video shows them, as spotlights are.
+  const spans = calloutSpans(manifest.events, manifest.duration).filter((s) => s.end > first && s.start.t < last);
+  const styleOf = (e: CalloutEvent) => e.style ?? (cfg.callouts ? cfg.callouts.style : "arrow");
+  const firstBox = (tracks: TrackEvent[]) => {
+    const r = tracks.find((t) => t.rects.length)?.rects[0];
+    return r ? { box: asBox(r) } : {};
+  };
+  const list: CalloutInfo[] = spans.map((s, i) => ({
+    callout: i + 1, at: ctx.videoTime(s.start.t), until: ctx.videoTime(s.end), text: s.start.text, style: styleOf(s.start),
+    ...(s.start.side ? { side: s.start.side } : {}), ...firstBox(s.tracks),
+  }));
+  const byId = new Map(spans.map((s, i) => [s.start.id, list[i]]));
+  const changes = noChanges();
+  if (!edits.length) return { list, changes, byId };
+  const { drop, replace, add } = changes;
+  const added: CalloutInfo[] = [];
+  const edited = new Map<number, string>();
+  const words = (text: string, label: string) => {
+    if (!text.trim()) throw new EditError(`${label} gives a callout no words. To take a callout out, give "callout": n with remove: true.`);
+    return text;
+  };
+
+  /**
+   * The moves that point callout `id` at `target` from `start` until `stop`: where it is then
+   * and, for an element, each time the layout log has it somewhere else, as the recording follows
+   * a called-out element. Gone from the log, its label goes, and comes back with it.
+   */
+  const follow = (target: NonNullable<Edit["box"]>, id: string, start: number, stop: number, label: string) => {
+    const { box, found } = ctx.target(target, start, label);
+    const tracks: TrackEvent[] = [{ type: "track", t: start, id, rects: [box] }];
+    if (found && ctx.layout && isNamed(target)) {
+      let at: PageBox | null = box;
+      for (const snap of ctx.layout.snapshots) {
+        if (snap.t <= start || snap.t >= stop) continue;
+        const el = findIn(snap, target);
+        const now = el ? drawnBox(el) : null;
+        if (now ? !at || moved(now, at) : at) tracks.push({ type: "track", t: snap.t, id, rects: now ? [now] : [] });
+        at = now;
+      }
+    }
+    return { tracks, box: asBox(box), element: found?.label };
+  };
+  /** The look an edit gives a callout, over the one it had. */
+  const looks = (e: Edit, was?: CalloutEvent) => {
+    const style = e.style ?? was?.style;
+    const side = e.side ?? was?.side;
+    return { ...(style ? { style } : {}), ...(side ? { side } : {}) };
+  };
+
+  for (const { e, label } of edits) {
+    if (typeof e.callout !== "number") {
+      if (e.remove || e.box) throw new EditError(`${label} adds a callout onto ${isNamed(e.callout!) ? "an element" : "a box"}, so it takes no ${e.remove ? "remove" : "box"}. To change callout n, give "callout": n.`);
+      if (e.text === undefined) throw new EditError(`${label} adds a callout, which needs text: the words of its label.`);
+      const text = words(e.text, label);
+      const start = ctx.start(e, label);
+      if (start === undefined) throw new EditError(`${label} adds a callout, which needs at or step for when it comes on.`);
+      const stop = ctx.stop(e, start, label);
+      if (stop === undefined) throw new EditError(`${label} adds a callout, which needs until or hold for when it goes off.`);
+      const on = follow(e.callout!, label, start, stop, label);
+      const event: CalloutEvent = { type: "callout", t: start, id: label, target: on.element ?? `box ${on.box.x},${on.box.y} ${on.box.width}x${on.box.height}`, text, ...looks(e) };
+      add.push(event, ...on.tracks, { type: "calloutOff", t: stop, id: label });
+      const info: CalloutInfo = { edit: label, at: ctx.videoTime(start), until: ctx.videoTime(stop), text, style: styleOf(event), ...(event.side ? { side: event.side } : {}), box: on.box, ...(on.element ? { element: on.element } : {}) };
+      added.push(info);
+      byId.set(label, info);
+      continue;
+    }
+
+    const n = e.callout;
+    const span = spans[n - 1];
+    if (!span) throw new EditError(`${label} names callout ${n}, but the take has ${spans.length ? `${spans.length} callout${spans.length > 1 ? "s" : ""}, numbered in the render's callouts list` : "no callouts"}.`);
+    const earlier = edited.get(n);
+    if (earlier) throw new EditError(`${earlier} and ${label} both change callout ${n}. Make it one edit.`);
+    edited.set(n, label);
+    const info = list[n - 1];
+
+    if (e.remove) {
+      if (e.at !== undefined || e.step !== undefined || e.until !== undefined || e.hold !== undefined || e.box || e.text !== undefined || e.style || e.side) {
+        throw new EditError(`${label} removes callout ${n}, so it takes nothing else.`);
+      }
+      Object.assign(info, { edit: label, removed: true });
+      drop.add(span.start);
+      for (const t of span.tracks) drop.add(t);
+      if (span.off) drop.add(span.off);
+      continue;
+    }
+    if (e.at === undefined && e.step === undefined && e.until === undefined && e.hold === undefined && !e.box && e.text === undefined && !e.style && !e.side) {
+      throw new EditError(`${label} names callout ${n} but changes nothing: give text, style, side, at, step, until, hold or box, or remove: true.`);
+    }
+    const start = ctx.start(e, label) ?? span.start.t;
+    const given = ctx.stop(e, start, label);
+    // Without an end of its own it still goes where it did: at its calloutOff, or with the take.
+    const stop = given ?? span.end;
+    if (stop <= start) throw new EditError(`${label} moves callout ${n} to come on at ${ctx.secs(start)}, after it goes off at ${ctx.secs(stop)}. Give until as well.`);
+    const text = e.text !== undefined ? words(e.text, label) : span.start.text;
+    const { style: _style, side: _side, ...rest } = span.start;
+    const event: CalloutEvent = { ...rest, t: start, text, ...looks(e, span.start) };
+    replace.set(span.start, event);
+    if (given !== undefined) {
+      if (span.off) replace.set(span.off, { ...span.off, t: stop });
+      else add.push({ type: "calloutOff", t: stop, id: span.start.id });
+    }
+    let moves: { box?: PageBox; element?: string } = {};
+    if (e.box) {
+      // Onto another element or box: the moves of the one it pointed at go.
+      for (const t of span.tracks) drop.add(t);
+      const on = follow(e.box, span.start.id, start, stop, label);
+      add.push(...on.tracks);
+      moves = { box: on.box, ...(on.element ? { element: on.element } : {}) };
+    }
+    // Its side is now the edit's, or none.
+    delete info.side;
+    Object.assign(info, { edit: label, at: ctx.videoTime(start), until: ctx.videoTime(stop), text, style: styleOf(event), ...(event.side ? { side: event.side } : {}), ...moves });
+  }
+  return { list: [...list, ...added], changes, byId };
 }

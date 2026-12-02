@@ -9,7 +9,7 @@ import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
-import { applyEdits, editManifest, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
+import { applyEdits, editManifest, introLength, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
 import { readLayoutLog, snapshotAt, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
@@ -106,9 +106,10 @@ export interface RenderResult {
   warnings: string[];
   /** The take's zooms, numbered as `edits` name them, with the edits made. */
   zooms: ZoomInfo[];
-  /** The take's captions and spotlights, numbered and timed like its zooms. */
+  /** The take's captions, spotlights and callouts, numbered and timed like its zooms. */
   captions: CaptionInfo[];
   spotlights: SpotlightInfo[];
+  callouts: CalloutInfo[];
   /** The take's steps, numbered and timed like its zooms. */
   timeline: StepInfo[];
   /** A take recorded in chapters: each chapter in the video, and where it starts. */
@@ -761,7 +762,7 @@ export const render = Effect.fn("render.render")(function* (
     }
   }
   for (const w of warnings) log(`! ${w}`);
-  const { zooms, captions, spotlights, timeline } = edits[0];
+  const { zooms, captions, spotlights, callouts, timeline } = edits[0];
   // A render of subtitles alone plans nothing to draw, and reports its first subtitle file as its file.
   // Cast, because `??` folds ChapteredPlan into the RenderPlan it extends.
   const first = (plans.find((p) => p.group.includes(targets[0]))?.plan ?? planOf(subtitleTargets[0].cfg)) as RenderPlan | ChapteredPlan;
@@ -770,7 +771,7 @@ export const render = Effect.fn("render.render")(function* (
   return {
     outFile: outputs[0]?.file ?? subtitles[0].file, contactSheet: outputs[0]?.contactSheet, durationMs: plans[0]?.plan.outDuration ?? first.outDuration,
     frames: totalFrames, renderer: "native", outputs, subtitles,
-    warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, timeline,
+    warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, callouts, timeline,
     ...(starts ? { chapters: starts, youtube } : {}),
   };
 });
