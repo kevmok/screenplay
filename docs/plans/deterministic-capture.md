@@ -103,7 +103,8 @@ Measured in the spike (`advance` policy, light page, so page time kept up with t
 - **WebSockets and server-sent events** arrive on the wall clock, like requests.
 - **Web workers** were not tested. Virtual time belongs to the page's main-thread scheduler, so a worker's own timers likely keep the wall clock.
 - **The session daemon's tab** can't switch to begin-frame control: the flag is given when the tab is created, and `--deterministic-mode` when the browser starts. A deterministic take launches its own browser and says so, like a 3x take in a 2x session. It logs in only if the scenario does, as exported scenarios do.
-- **Playwright's `page.clock`** (the clean-page work may freeze the page clock with it) installs fake timers in the page that run off the page's own timers. Under virtual time those run on page time, so `pauseAt` and `setFixedTime` freeze what the page sees as they do today. Not tested together.
+- **Playwright's `page.clock`**, which `clean` installs to start the page's clock at a fixed moment, fakes `Date`, the timers and requestAnimationFrame in the page's JavaScript, the same things virtual time fakes inside Blink. The two must not both run. A deterministic take applies `clean` without its clock and starts virtual time at `clean`'s moment instead (`initialVirtualTime`).
+- **Page clocks read by Node.** The loading watcher and the redaction tracker convert the page's `Date.now()` stamps to the take's clock by measuring the page's clock against this process's. In a deterministic take both measure against the take's Clock, which is page time, so a page whose clock runs at page speed, or starts at `clean`'s moment, lines up.
 
 ## Measurements
 
@@ -115,7 +116,8 @@ WebGL page (a fragment shader at 24 iterations a pixel, every frame):
 |---|---|---|---|---|---|---|---|
 | Linux | screencast | 55 (5.5 fps) | 55 | 0 | 1, 0, 0 | 33 / 117 / 350 ms | 10 s |
 | Linux | real-time begin frames, screenshots | 46 (4.6 fps) | 46 | 0 | 0 | 217 / 250 / 467 ms | 10 s |
-| Linux | **deterministic** (virtual time, screencast) | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 127 s (4.7 fps on the wall clock) |
+| Linux | virtual time, images through the screencast (dropped: see above) | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 127 s |
+| Linux | **deterministic**: virtual time, each frame's own screenshot | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 111 s (5.4 fps on the wall clock) |
 | macOS | screencast | 599 (60 fps) | 402 | 187 | 1, 2, 1 | 16.7 / 50 / 100 ms | 10 s |
 
 2D canvas page (6,000 particles, every frame):
@@ -124,10 +126,11 @@ WebGL page (a fragment shader at 24 iterations a pixel, every frame):
 |---|---|---|---|---|---|---|---|
 | Linux | screencast | 262 (26 fps) | 254 | 7 | 0, 0, 4 | 33 / 83 / 233 ms | 10 s |
 | Linux | real-time begin frames, screenshots | 127 (12.7 fps) | 127 | 0 | 0 | 83 / 100 / 150 ms | 10 s |
-| Linux | **deterministic** (virtual time, screencast) | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 22 s (27 fps on the wall clock) |
+| Linux | virtual time, images through the screencast (dropped: see above) | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 22 s |
+| Linux | **deterministic**: virtual time, each frame's own screenshot | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 43 s (14 fps on the wall clock) |
 | macOS | screencast | 597 (60 fps) | 445 | 147 | 21, 6, 0 | 16.7 / 67 / 167 ms | 10 s |
 
-"Frames kept" counts distinct page frames; the screencast also sends frames where only the CSS animation moved. "Out of order" is a frame whose page number is lower than the one before it, by timestamp: the screencast's timestamps don't always follow what it painted.
+The deterministic rows were measured again, three runs each at load average 4 to 13, once frames came from the begin frame's reply. "Frames kept" counts distinct page frames; the screencast also sends frames where only the CSS animation moved. "Out of order" is a frame whose page number is lower than the one before it, by timestamp: the screencast's timestamps don't always follow what it painted.
 
 Real takes through `screenplay record`, median of three (load average 10 to 28 for the screencast takes, 4 to 14 for the deterministic ones, which were recorded again once frames came from the begin frame's reply). The hero take is `examples/hero.ts` (1280x720 at 2x, 2560x1440 frames, about 27 s recorded, with the 20 s build as a time-lapse); the heavy take is `test/fixtures/heavy-take.ts` (the WebGL page at 1920x1080 and 2x, about 5.4 s recorded). "Gaps" counts consecutive frames more than one frame (17 ms) apart while the take ran: the page stood still for none of them on the hero take, whose build animates throughout.
 
@@ -152,7 +155,7 @@ Chromium says a begin frame's screenshot "can fail, for example, during renderer
 - `capture.mode`: `"screencast"` (default) or `"deterministic"`. `capture.fps`: frames a second of page time, default 60. Both are capture settings, so they are saved in the manifest's config like the rest, and a take recorded before them reads as a screencast take.
 - A deterministic take launches its own headless shell with `--deterministic-mode`, creates its tab over CDP (`beginFrameTab`) and closes the others. It never uses the session browser. On macOS, or with `browser.headless: false`, it fails before launching anything and says why. A Chromium without begin-frame control fails at the first frame with Chromium's own reason.
 - `deterministic()` in `src/runner/capture.ts` is a `TakeCapture` like the screencast, so the manifest, the frames and the compositor stay as they are. It shares the screencast's frame writer. A pump fiber, scoped to the take, runs the page's clock for a frame, begins the frame with its screenshot in the reply, and waits for the wall clock to catch up when it is ahead. Frame files are named on the frame grid, floored to the millisecond, so the compositor shows each frame at its own tick.
-- It also gives the take a `Clock`. The record path passes it to the `Session`, whose runtime provides it, so the steps' sleeps and deadlines run on page time. When the frames stop, the clock runs on at the wall clock's pace, so a scenario still running after Ctrl-C ends as it does today.
+- It also gives the take a `Clock`. The record path passes it to the `Session`, whose runtime provides it, so the steps' sleeps and deadlines run on page time. The loading watcher and the Session's redaction tracking read the page's clock against it too. When the frames stop, the clock runs on at the wall clock's pace, so a scenario still running after Ctrl-C ends as it does today.
 - An interrupted take saves its frames the way a screencast take does: the take's finalizer stops the capture, which stops the pump and drains the writer.
 - The record log says what the capture held: "Deterministic capture: 354 frames for 5.9s of page time, drawn in 65.3s (5 fps on the wall clock)." Frames that brought back no image are counted on that line, and past 1 in 100 they become a take warning.
 - `screenplay doctor` reports `deterministicCapture`: `"works"`, or Chromium's reason. It asks Chromium by drawing a frame, rather than deciding from the platform.

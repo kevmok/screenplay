@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, quick drafts (--draft) for trying a look, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, a local voiceover that speaks the captions (macOS say or a local TTS command such as Piper, never a cloud voice), output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, narration or spoken captions, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, quick drafts (--draft) for trying a look, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, a local voiceover that speaks the captions (macOS say or a local TTS command such as Piper, never a cloud voice), output size and fps, 4K capture at a higher device scale, deterministic capture that keeps every frame of a heavy page or a Linux machine without a GPU, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, narration or spoken captions, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
@@ -25,8 +25,8 @@ What do you want to change?
 │   words, not wanted, or one a moment lacks
 │   → render with edits (Fix a zoom, caption or spotlight, below)
 ├── Private data showing, or the redaction's style → render with redact (Hide private data, below)
-├── The capture: viewport size, device scale (sharpness, 4K), browser settings,
-│   cursor speed and typing pace (motion)
+├── The capture: viewport size, device scale (sharpness, 4K), capture mode (frames dropped),
+│   browser settings, cursor speed and typing pace (motion)
 │   → record again with the new config
 └── What happens on the page: a step, a callout, a sound cue, a pause, and the zooms,
     captions and spotlights of takes still to record
@@ -329,7 +329,36 @@ npx screenplay render <take> -c '{"voiceover":{"command":"piper --model ~/voices
 
 - Capture runs at the device scale: the default 1920x1080 viewport at `deviceScaleFactor: 2` records 3840x2160 frames, which keeps a zoom sharp in a 1080p video.
 - **For 4K output,** record again with `output: { width: 3840, height: 2160 }` and `--dpr 3` (`viewport.deviceScaleFactor: 3`), so zooms still have pixels to show. Device scale is capture, so a render alone can't raise it. A session runs at the scale it started with (2x by default), so a 3x take in a 2x session runs in a fresh browser. That take logs in only if the scenario logs in itself, as exported scenarios do.
-- Off macOS, headless Chromium composites in software and a 2x capture of a scrolling page drops to about 40 fps. Capture at `--dpr 1.5` to keep 60.
+- Off macOS, headless Chromium composites in software and a 2x capture of a scrolling page drops to about 40 fps. Record with deterministic capture (next section) to keep every frame, or capture at `--dpr 1.5` to keep 60.
+
+## Screencast or deterministic capture
+
+`capture.mode` is capture: set it in the scenario's config, or `record --config '{"capture":{"mode":"deterministic"}}'`, and changing it means recording again. The default screencast takes the frames Chromium paints on its own clock, and loses the ones it can't encode in time. Deterministic capture has Chromium draw one frame for every 1/60 s of the page's time, and runs the page's timers, animations and video only between frames, so no frame is lost and the take records slower instead.
+
+```
+Which capture mode?
+├── The take records on macOS, with --headed, or with --chromium / browser.executablePath
+│   → "screencast". Only Chromium's headless shell on Linux draws frames on demand: `record`
+│     refuses "deterministic" anywhere else, and `npx screenplay doctor` reports
+│     `deterministicCapture` for the machine.
+├── Linux, and the take shows motion that runs on its own: scrolling, a progress bar, a canvas,
+│   WebGL, a video, a CSS animation
+│   ├── The video shows a wait on a real server (a deploy, an upload) at its real length
+│   │   → "screencast". In a deterministic take a request takes its wall-clock time, which is
+│   │     less page time while frames are slow: recorded at half speed, a 20 s wait plays as 10 s.
+│   └── Otherwise → "deterministic". Without a GPU the screencast left gaps of up to 133 ms in
+│       the hero take at 2560x1440 and caught a WebGL page at 5.5 fps; deterministic capture kept
+│       a frame for every 1/60 s of both.
+└── Linux, and the page only changes when the cursor acts on it (forms, menus, dialogs)
+    → "screencast". It records in real time, and a page that holds still between steps loses
+      nothing to it.
+```
+
+- **Tell the user how long a deterministic take records before it starts.** In a Linux container on 18 cores it took 1.4 times the take's length for the hero take (1280x720 at 2x), 4.3 times for a canvas page redrawn every frame at 1920x1080 at 2x, and 11 times for a WebGL scene drawn in software at the same size. Chromium draws one frame at a time and the take waits for each. The record log's `Deterministic capture: … frames for …s of page time, drawn in …s` line says what a take held.
+- **Set `capture.fps: 30` when every file of the take is 30 fps or less** (`--preset github`, a GIF). It draws half the frames: the WebGL take recorded in 49.6 s instead of 65.4 s. 60 is the default because the default video is 60 fps.
+- **Give a deterministic scenario its own login** (`explore.setup` or `browser.storageState`). It launches its own browser and never uses the session's tab, because begin-frame control is set as Chromium starts and as a tab is made. Exported scenarios already log in themselves.
+- **A deterministic take that warns "Chromium drew … frames without an image" gets recorded again once.** The video holds the frame before at those moments, which shows as stutter. Chromium says a frame's image can fail, such as while a new page starts; none of the seven deterministic takes measured for this mode warned. If the second take warns too, record with `"screencast"`, because the page is one Chromium can't draw images of.
+- **Wait on role and text targets in a deterministic take, never on a CSS selector.** `s.waitFor({ text: … }, { timeout: 60000 })` counts 60 s of the page's time, as the video does. A CSS-selector `waitFor`, `waitForURL` and `goto` count the wall clock, which runs ahead of page time while frames are slow, so their timeout ends early.
 
 ## Masters and motion blur
 
