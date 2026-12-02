@@ -115,11 +115,13 @@ await s.trim(() => s.waitFor({ text: "Deployed" }));         // cut down to idle
 await s.waitFor({ text: "Deployed" }, { edit: "trim" });     // the same, as an option
 ```
 
+A loading indicator on screen for 1 s or more plays 4x faster, easing in and out, inside a plain wait or between steps; the config's `loading` key sets how (below). A wait given an edit of its own (`lapse`, `trim`, `keep`, `hold`, `edit:`) keeps it where it overlaps one, so `s.keep(() => s.waitFor(…))` shows a spinner in real time.
+
 A wait that times out or throws is edited the same way as one that passes. When `fn` contains no wait of its own, such as `s.wait(ms)` or a loop that polls `s.page`, all of `fn` counts as the wait. A cut never lands inside a zoom: the wait plays through the camera move, and only the dead time around it is dropped. A time-lapse also slows to normal speed for a zoom.
 
 ## Config
 
-Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`, `chapters`) can also change at render time without recording again: the screenplay-look skill covers them.
+Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `loading`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`, `chapters`) can also change at render time without recording again: the screenplay-look skill covers them.
 
 ```ts
 {
@@ -142,6 +144,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
               maxMoveDuration: 1600, easing: "smooth", clickHold: 90, wpm: 220, typingJitter: 0.35,
               scrollDuration: 600 },
   idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
+  loading:  { speed: 4, minDuration: 1000, ramp: 250 } /* or false */,
   browser:  { headless: true, timeout: 15000, sameTabLinks: true,
               storageState /* "state.json" or the state object */, userDataDir, executablePath, args,
               locale, timezoneId, colorScheme /* "light" | "dark" */ },
@@ -168,6 +171,7 @@ Notes on the keys a scenario author changes most:
 - `zoom.maxScale` caps every zoom, fitted or given.
 - `motion.wpm` and `typingJitter` are the defaults a `type` step's `wpm` and `jitter` override.
 - `idleTrim` governs only waits wrapped in `trim()` or given `edit: "trim"`. Waits play in full otherwise.
+- `loading` plays the take's loading spans faster: those of `minDuration` ms or more at `speed`, rising to it and falling back over `ramp` ms of video. `false` plays them in real time.
 - `browser.timeout` is how long a named target waits to appear, and the default navigation timeout.
 - `browser.sameTabLinks` rewrites `target=_blank` links so navigation stays in the recorded tab.
 - `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.

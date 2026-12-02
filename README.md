@@ -216,7 +216,7 @@ npx screenplay record demo.ts            # recordings/demo-<time>/output.mp4, pl
 
 Steps that bring the page back to an earlier state, like opening a menu and closing it again, are dropped from the export automatically. `npx screenplay journal` shows where every step landed and lets you keep or drop any of them. `npx screenplay mark setup` marks unrecorded setup that brings the app to where the video starts.
 
-Every take reviews itself. Next to the video, `record` writes `steps.jpg`, one labelled frame per step, and a keyframe sheet of the finished video. Its result lists warnings in plain text: a zoom that could not fit, typing that went nowhere, a loading spinner or a failed request on camera, a long stretch where nothing moves. Rendering takes seconds, so recording again is the quickest fix. `npx screenplay dry-run` paces the page like a recording without capturing it. It is only worth it when a take creates data that is slow to reset.
+Every take reviews itself. Next to the video, `record` writes `steps.jpg`, one labelled frame per step, and a keyframe sheet of the finished video. Its result lists warnings in plain text: a zoom that could not fit, typing that went nowhere, a loading spinner (and whether the video speeds it up) or a failed request on camera, a long stretch where nothing moves. Rendering takes seconds, so recording again is the quickest fix. `npx screenplay dry-run` paces the page like a recording without capturing it. It is only worth it when a take creates data that is slow to reset.
 
 <details>
 <summary>Which browser <code>record</code> uses</summary>
@@ -343,6 +343,8 @@ npx screenplay render recordings/demo-<time> -o demo.mp4 --preset readme --prese
 The recording also remembers the look of its latest render, so a later `render` without flags, say after editing `manifest.json`, keeps that look. `--reset-look` goes back to the look it was recorded with.
 
 Waits play in real time by default, because a 20 second deploy is part of the story. `s.lapse(8, () => …)` shows a long wait as a time-lapse. `s.trim(() => …)` cuts it short. A cut never lands in the middle of a zoom, and a time-lapse plays zooms at normal speed.
+
+A loading spinner speeds up on its own. While a take records, the page notes every moment a spinner, a skeleton, an `aria-busy` element or an unfinished progress bar is on screen, and the render plays each stretch of 1 s or more 4x faster, easing into the faster pace and back out so it never jumps. A camera move inside one still plays at normal speed, and a wait wrapped in `s.lapse`, `s.trim` or `s.keep` keeps its own edit. `--config '{"loading":false}'` plays spinners in real time, and `loading: { speed, minDuration, ramp }` tunes it.
 
 Every look key, with its default, is in [`skills/screenplay-look/references/look-config.md`](skills/screenplay-look/references/look-config.md).
 

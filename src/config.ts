@@ -1,4 +1,4 @@
-import type { DeviceConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, WindowConfig } from "./types.js";
+import type { DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
@@ -47,6 +47,7 @@ export const defaultConfig: ScenarioConfig = {
     scrollDuration: 600,
   },
   idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
+  loading: { speed: 4, minDuration: 1000, ramp: 250 },
   browser: { headless: true, timeout: 15000, sameTabLinks: true },
   capture: { format: "jpeg", quality: 92 },
   keys: { mode: "shortcuts", hold: 1200, gap: 900, platform: "mac", position: "bottom", offset: 0.1, fontSize: 34 },
@@ -141,5 +142,7 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
   }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.
   if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
+  // Likewise a loading setting given in part over `loading: false`.
+  if (cfg.loading) cfg.loading = { ...(defaultConfig.loading as LoadingConfig), ...cfg.loading };
   return cfg;
 }

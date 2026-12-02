@@ -35,6 +35,7 @@ export type {
   MotionConfig,
   WaitEdit,
   IdleTrimConfig,
+  LoadingConfig,
   BrowserConfig,
   CaptureConfig,
   KeysConfig,

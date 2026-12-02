@@ -247,6 +247,8 @@ export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m
 
   const instructions: FrameInstruction[] = [];
   const sounds: RenderPlan["sounds"] = [];
+  // Each on its own chapter's clock: the render only counts them, for its log.
+  const loading: RenderPlan["loading"] = [];
   const chapterStarts: ChapteredPlan["chapterStarts"] = [];
   let setup: RenderPlan["setup"] | undefined;
   for (const [i, { ch, edited }] of each.entries()) {
@@ -267,9 +269,10 @@ export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m
     if (transition === "cut") glideCursor(before, frames, fps);
     const offset = (instructions.length * 1000) / fps;
     for (const s of plan.sounds) sounds.push({ ...s, at: s.at + offset });
+    loading.push(...plan.loading);
     instructions.push(...frames);
   }
-  return { setup: setup!, instructions, outDuration: (instructions.length * 1000) / fps, sounds, chapterStarts };
+  return { setup: setup!, instructions, outDuration: (instructions.length * 1000) / fps, sounds, loading, chapterStarts };
 }
 
 /** `75` -> `1:15`, `3725` -> `1:02:05`: a timestamp as YouTube reads it. */
