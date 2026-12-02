@@ -20,7 +20,7 @@ The e2e files are the slow ones (an e2e file takes 2 s to 74 s on a CI runner, a
 
 ## Setup and caches
 
-`.github/actions/setup` restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
+`.github/actions/setup` restores Node 22.19 into the runner's tool cache before `actions/setup-node` looks there: the images carry only the newest Node 22, so it would download 22.19, the lowest version `engines` allows, on every run. Then it restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
 
 A cache entry belongs to the branch whose run saved it. A pull request reads its own entries and `main`'s, never another pull request's, so the runs on `main` are the ones that seed every new pull request. A pull request that changes `bun.lock` saves its own entry on its first green run.
 
