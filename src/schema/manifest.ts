@@ -72,6 +72,8 @@ export const RecordedEvent = Schema.Union([
   event("spotlight", { rect: Schema.NullOr(Rect) }),
   /** Show a caption, or (text null) clear it. Without a hold it stays until the next caption or its reading time passes. */
   event("caption", { text: Schema.NullOr(Schema.String), hold: Schema.optional(Schema.Finite) }),
+  /** A line for the voiceover to speak from this moment, with no caption on screen. Silent unless the look turns `voiceover` on. */
+  event("say", { text: Schema.String }),
   /** Play a sound file from this moment. */
   event("sound", { file: Schema.String, volume: Schema.optional(Schema.Finite) }),
   /**

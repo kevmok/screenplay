@@ -22,6 +22,7 @@ import { Writable } from "node:stream";
 import { NodeSink, NodeStdio } from "@effect/platform-node";
 import { Context, Effect, Layer, Logger, PlatformError, Schema, SchemaParser, SchemaTransformation, Result, Stdio } from "effect";
 import type * as Worker from "effect/workers/Worker";
+import type { ChildProcessSpawner } from "effect/process";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import {
   clearSession,
@@ -97,9 +98,9 @@ Zooms are camera moves only: screenplay_do {verb:"zoom", target:"7"} / {verb:"zo
 REDACT any real customer data on screen: {verb:"redact", target:"css=.customer-name"} or target:"text=Acme Corp" hides every match in the video, the sheets and the screenshots, following it as it moves, until {verb:"unredact"}.
 Nothing hangs: every call gives up with an error instead.`;
 
-const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). sound: a sound file path. lapse: how many times faster, such as "8". redact: what to hide; css=… or text=… hides every match. unredact, callout-off: omit to end every one.';
+const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). say: the words the voiceover speaks, with no caption. sound: a sound file path. lapse: how many times faster, such as "8". redact: what to hide; css=… or text=… hides every match. unredact, callout-off: omit to end every one.';
 
-const VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "dblclick", "drag", "select", "upload", "lapse", "trim", "end", "redact", "unredact", "callout", "callout-off"] as const;
+const VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "say", "sound", "dblclick", "drag", "select", "upload", "lapse", "trim", "end", "redact", "unredact", "callout", "callout-off"] as const;
 
 const RUN_DESCRIPTION = `Drive the live browser with a script, for every page interaction: the body of an async function, in JavaScript or TypeScript. With no code, only the numbered view of the page and its screenshot.
 
@@ -423,7 +424,7 @@ const scenarioAt = (file: string) =>
   });
 
 /** What a tool does with its arguments. A failure is the tool's error result, with its message. */
-type Handler<N extends Tool["name"]> = (a: Args<N>) => Effect.Effect<ToolResult, Error, Ffmpeg | Worker.WorkerPlatform>;
+type Handler<N extends Tool["name"]> = (a: Args<N>) => Effect.Effect<ToolResult, Error, Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner>;
 
 const handlers: { [N in Tool["name"]]: Handler<N> } = {
   screenplay_start: (a) =>
@@ -611,7 +612,7 @@ export const McpTools = (set: ToolSet) =>
       const server = yield* McpServer.McpServer;
       // What the tools run with (the renderer's services), from the CLI's `runMain`. A call runs in
       // the server's own context, so each is given it.
-      const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform>();
+      const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner>();
       for (const tool of toolsFor(set)) {
         const { input: _input, ...definition } = tool;
         yield* server.addTool({

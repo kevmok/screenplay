@@ -177,6 +177,13 @@ export function chapterEdits(ct: ChapteredTake, cfg: ScenarioConfig): Edited | {
   };
 }
 
+/** Each chapter's manifest with the look's edits made, as `planChapters` plans it: what a voiceover speaks. */
+export function editedChapters(ct: ChapteredTake, cfg: ScenarioConfig): RecordingManifest[] {
+  const each = editEach(ct, cfg);
+  // render checks the edits first, so an edit that can't be made never gets here.
+  return "error" in each ? [] : each.map((c) => c.edited.manifest);
+}
+
 /** In a single take, an edit that names a chapter can't be made. */
 export function singleTakeEditError(cfg: ScenarioConfig): string | undefined {
   const i = (cfg.camera ?? []).findIndex((e) => e.chapter !== undefined);

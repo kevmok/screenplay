@@ -198,7 +198,7 @@ const waitOnTarget = (wait: () => Promise<void>): Effect.Effect<void, TargetNotF
 const pause = (ms: number): Effect.Effect<void> => Effect.sleep(Math.max(0, ms));
 
 /** Steps that only add to what is drawn over the video, so a spotlight need not be re-measured after them. */
-const OVERLAY_STEPS = new Set(["spotlight", "spotlightOff", "caption", "sound", "mark", "redact", "unredact", "callout", "calloutOff"]);
+const OVERLAY_STEPS = new Set(["spotlight", "spotlightOff", "caption", "say", "sound", "mark", "redact", "unredact", "callout", "calloutOff"]);
 
 /**
  * A redaction or callout the session follows. Page rules are matched by the page itself; a
@@ -1639,6 +1639,21 @@ export class Session {
    */
   async caption(text: string | null, opts: { hold?: number } = {}) {
     return this.runtime.runPromise(this.captionEffect(text, opts));
+  }
+
+  readonly sayEffect = Effect.fn("Session.say")({ self: this }, function* (text: string) {
+    this.log({ type: "say", t: this.now(), text });
+    yield* this.step("say", text);
+  });
+
+  /**
+   * A line for the voiceover to speak from here, with no caption on screen. The voiceover speaks
+   * captions too, so this is for narration that is not shown. It is silent unless the look turns
+   * `voiceover` on, and like a caption it does not wait: the video holds still at render time if
+   * the line needs longer than the steps after it leave.
+   */
+  async say(text: string) {
+    return this.runtime.runPromise(this.sayEffect(text));
   }
 
   readonly soundEffect = Effect.fn("Session.sound")({ self: this }, function* (file: string, opts: { volume?: number } = {}) {
