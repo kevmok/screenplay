@@ -556,6 +556,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           ...(res.zooms.length ? { zooms: res.zooms } : {}),
           ...(res.captions.length ? { captions: res.captions } : {}),
           ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+          ...(res.callouts.length ? { callouts: res.callouts } : {}),
           ...(res.timeline.length ? { timeline: res.timeline } : {}),
         };
         // A take in chapters: where each starts in the video, its step sheet if recorded this time, and the YouTube list.

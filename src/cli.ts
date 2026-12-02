@@ -161,10 +161,11 @@ const renderedJson = (res: RenderResult) => ({
     ? { outputs: res.outputs.map((o) => ({ video: o.file, keyframes: o.contactSheet, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) }
     : res.outputs.length ? { bytes: res.outputs[0].bytes } : {}),
   ...(res.subtitles.length ? { subtitles: res.subtitles } : {}),
-  // Numbered and timed as edits name them, so a wrong zoom, caption or spotlight is fixed at render time.
+  // Numbered and timed as edits name them, so a wrong zoom, caption, spotlight or callout is fixed at render time.
   ...(res.zooms.length ? { zooms: res.zooms } : {}),
   ...(res.captions.length ? { captions: res.captions } : {}),
   ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+  ...(res.callouts.length ? { callouts: res.callouts } : {}),
   ...(res.timeline.length ? { timeline: res.timeline } : {}),
   // A take recorded in chapters: where each starts in the video, and the YouTube list.
   ...(res.chapters ? { chapters: res.chapters, youtube: res.youtube } : {}),

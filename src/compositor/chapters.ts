@@ -13,7 +13,7 @@ import { RenderError, messageOf } from "../errors.js";
 import { lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
 import { chapterList, decodeTake, findChapter, readTake, TAKE_FILE, type TakeManifest } from "../schema/take.js";
-import { applyEdits, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
+import { applyEdits, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import type { FrameInstruction } from "./draw.js";
 import type { RenderPlan } from "./render.js";
@@ -38,10 +38,11 @@ export interface ChapterStart {
   at: number;
 }
 
-/** A zoom, caption, spotlight or step of a chaptered take: numbered, and timed in seconds into its chapter. */
+/** A zoom, caption, spotlight, callout or step of a chaptered take: numbered, and timed in seconds into its chapter. */
 export type ChapterZoom = ZoomInfo & { chapter: number };
 export type ChapterCaption = CaptionInfo & { chapter: number };
 export type ChapterSpotlight = SpotlightInfo & { chapter: number };
+export type ChapterCallout = CalloutInfo & { chapter: number };
 export type ChapterStep = StepInfo & { chapter: number };
 
 /** The YouTube chapter list a render wrote, or why it wrote none. */
@@ -162,8 +163,8 @@ function editEach(ct: ChapteredTake, cfg: ScenarioConfig): { ch: TakeChapterFoot
 }
 
 /**
- * The look's edits made to every chapter, as a render lists them: each zoom, caption, spotlight
- * and step with its chapter, numbered and timed within it, and each note naming its chapter. Or
+ * The look's edits made to every chapter, as a render lists them: each zoom, caption, spotlight,
+ * callout and step with its chapter, numbered and timed within it, and each note naming its chapter. Or
  * why an edit can't be made.
  */
 export function chapterEdits(ct: ChapteredTake, cfg: ScenarioConfig): Edited | { error: string } {
@@ -176,6 +177,7 @@ export function chapterEdits(ct: ChapteredTake, cfg: ScenarioConfig): Edited | {
     zooms: each.flatMap(({ ch, edited, labels }) => tag(edited.zooms, ch.index, labels)),
     captions: each.flatMap(({ ch, edited, labels }) => tag(edited.captions, ch.index, labels)),
     spotlights: each.flatMap(({ ch, edited, labels }) => tag(edited.spotlights, ch.index, labels)),
+    callouts: each.flatMap(({ ch, edited, labels }) => tag(edited.callouts, ch.index, labels)),
     timeline: each.flatMap(({ ch, edited }) => edited.timeline.map((step) => ({ chapter: ch.index, ...step }))),
     notes: each.flatMap(({ ch, edited, labels }) => edited.notes.map((n) => `chapter ${ch.index} ${JSON.stringify(ch.name)}: ${relabel(n, labels)}`)),
   };
@@ -246,7 +248,11 @@ function glideCursor(from: FrameInstruction | undefined, frames: FrameInstructio
  * first, so it is the title card a single take has. A `fade` holds both frames and dissolves one
  * into the other, so neither chapter loses time.
  */
-export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m: RecordingManifest, cfg: ScenarioConfig, unedited: Unedited) => RenderPlan): ChapteredPlan {
+export function planChapters(
+  ct: ChapteredTake,
+  cfg: ScenarioConfig,
+  planOne: (m: RecordingManifest, cfg: ScenarioConfig, unedited: Unedited, ch: TakeChapterFootage) => RenderPlan,
+): ChapteredPlan {
   const { fps } = cfg.output;
   const each = editEach(ct, cfg);
   // render checks the edits before it plans, so this is for callers that don't.
@@ -270,7 +276,7 @@ export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m
     } satisfies ScenarioConfig["cards"];
     // Edits are timed in the chapter without cards, so they were made before the cards are added.
     // The look's redaction boxes are timed the same way, so the plan gets that clock too.
-    const plan = planOne(edited.manifest, { ...cfg, edits: [], cards }, unedited);
+    const plan = planOne(edited.manifest, { ...cfg, edits: [], cards }, unedited, ch);
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
     const before = instructions.at(-1);

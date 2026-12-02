@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style, brand fonts and colours (theme), title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption or spotlight moved, reworded, removed or added (the look's edits, screenplay frame); a name or figure hidden after the fact; loading spinners played faster or slower; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
+description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style (or no callouts), brand fonts and colours (theme), title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption, spotlight or callout moved, reworded, removed or added (edits, screenplay frame); a name or figure hidden after the fact; spinners sped up or slowed; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
 ---
 
 # screenplay looks
@@ -144,11 +144,11 @@ What size was the take recorded at? (manifest.json "viewport")
 - **Leave `cursor.style` at `"auto"`**: a take recorded with touch gets a touch indicator, because an arrow on a phone's screen tells the viewer it is a desktop browser pretending.
 - **Show a phone take's GIF 320 px wide in a README** (`<img src="…" width="320">`), because a full-width 9:16 GIF fills two screens.
 
-## Fix a zoom, caption or spotlight
+## Fix a zoom, caption, spotlight or callout
 
-When the user says a zoom, caption or spotlight of a recorded take is wrong, fix it with an edit in the look's `edits`. Never record again for it: the frames hold the whole page, and `layout.jsonl` says where every named element was after each step. Always these three steps:
+When the user says a zoom, caption, spotlight or callout of a recorded take is wrong, fix it with an edit in the look's `edits`. Never record again for it: the frames hold the whole page, and `layout.jsonl` says where every named element was after each step. Always these three steps:
 
-1. **Look.** `npx screenplay frame <take> --at <seconds>` at the moment the user means. It writes `<take>/frame-<at>s.png` (the page as captured, a grid in CSS pixels, the camera's view dashed in cyan, the spotlight in yellow) and prints the numbered `zooms`, `captions` and `spotlights`, the `timeline` of steps, and the `elements` on screen, as an edit names them: `group "Live deployment" 295,223 566x70`. Every render prints the same lists, without `elements`.
+1. **Look.** `npx screenplay frame <take> --at <seconds>` at the moment the user means. It writes `<take>/frame-<at>s.png` (the page as captured, a grid in CSS pixels, the camera's view dashed in cyan, the spotlight in yellow, each callout's element in orange) and prints the numbered `zooms`, `captions`, `spotlights` and `callouts`, the `timeline` of steps, and the `elements` on screen, as an edit names them: `group "Live deployment" 295,223 566x70`. Its `callouts` are the ones on screen then, each with its element's box at that moment. Every render prints the same lists, all its callouts among them, without `elements`.
 2. **Edit.** One entry in the look's `edits` list for each change:
 
 ```
@@ -165,20 +165,28 @@ What is wrong?
 │   ├── wrong moment or length     → { "caption": 1, "step": 2, "hold": 3 }, or "at" and "until"
 │   ├── shouldn't be there         → { "caption": 1, "remove": true }
 │   └── missing                    → { "caption": "Promote a preview to production", "step": 1 }
-└── A spotlight
-    ├── lights the wrong thing     → { "spotlight": 2, "box": { "role": "region", "name": "Preview deployments" } }
-    ├── wrong moment or length     → { "spotlight": 2, "at": 5, "until": 7.4 }
-    ├── shouldn't be there         → { "spotlight": 2, "remove": true }
-    └── missing                    → { "spotlight": { "role": "group", "name": "Build results" }, "at": 5.2, "until": 7.5 }
+├── A spotlight
+│   ├── lights the wrong thing     → { "spotlight": 2, "box": { "role": "region", "name": "Preview deployments" } }
+│   ├── wrong moment or length     → { "spotlight": 2, "at": 5, "until": 7.4 }
+│   ├── shouldn't be there         → { "spotlight": 2, "remove": true }
+│   └── missing                    → { "spotlight": { "role": "group", "name": "Build results" }, "at": 5.2, "until": 7.5 }
+└── A callout
+    ├── wrong words                → { "callout": 1, "text": "Your balance" }
+    ├── label covers something     → { "callout": 1, "side": "bottom" }
+    ├── arrow should be a box      → { "callout": 1, "style": "box" }
+    ├── points at the wrong thing  → { "callout": 1, "box": { "role": "button", "name": "Redeploy" } }
+    ├── wrong moment or length     → { "callout": 1, "step": 3, "hold": 2 }, or "at" and "until"
+    ├── shouldn't be there         → { "callout": 1, "remove": true }
+    └── missing                    → { "callout": { "role": "button", "name": "Redeploy" }, "text": "Ship it again", "step": 4, "hold": 2 }
 ```
 
-3. **Render again**, as a draft first, then check: `screenplay frame --at` in the middle of each zoom's hold (`at` + 0.7 s or later) and of each spotlight, and the keyframe sheet for captions.
+3. **Render again**, as a draft first, then check: `screenplay frame --at` in the middle of each zoom's hold (`at` + 0.7 s or later) and of each spotlight, and the keyframe sheet for captions and callouts' labels.
 
 ```bash
 npx screenplay render <take> --draft --config '{"edits":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},"at":8,"until":10.5}]}'
 ```
 
-- **Name an element, never a box, when `frame` lists `elements`.** A named zoom is fitted as `s.zoom()` fits one, and a named spotlight follows its element; a box is a measurement you can get wrong. Copy the role and name exactly, with `nth` when it has one. A box is for a take without `layout.jsonl` (0.3.0 and earlier) or for part of an element; read it from `frame`, edge to edge within 10 px.
+- **Name an element, never a box, when `frame` lists `elements`.** A named zoom is fitted as `s.zoom()` fits one, and a named spotlight or callout follows its element; a box is a measurement you can get wrong. Copy the role and name exactly, with `nth` when it has one. A box is for a take without `layout.jsonl` (0.3.0 and earlier) or for part of an element; read it from `frame`, edge to edge within 10 px.
 - **Start at a `step` when the moment is a step** (its number, a mark's name, or words of it), because the step's time is exact. Use `at` for a moment inside a wait.
 - **`hold` and times are seconds of video**, unlike `s.caption()`'s ms. A zoom the user wants for N seconds gets `until` = `at` + 0.7 + N, because the camera takes 0.7 s to move in, and never less than 1.5 s after `at`.
 - **Read times from the JSON, never from an edited or voiced video's keyframe sheet.** Times are seconds into the video as it renders without edits or a voiceover, the clock the JSON lists and `frame --at` use; edits and a voiceover can lengthen the video itself.
@@ -241,8 +249,10 @@ How does the spinner look in the video?
 - **No frame** (the page edge to edge): `padding: 0, borderRadius: 0, shadow: false`.
 - **Cursor `large` for any video watched on a phone**, because the default 36 px at 1080p is a speck there. The crop presets already set it.
 - **Keys `platform: "windows"` when the app's users are on Windows**, so the overlay reads Ctrl and Alt, not ⌘ and ⌥.
-- **Captions `position: "top"` when the action sits in the bottom third**, because a bottom caption covers it. Caption and callout text are scenario steps, not look keys.
+- **Captions `position: "top"` when the action sits in the bottom third**, because a bottom caption covers it. Caption and callout text are scenario steps, not look keys; in a recorded take, change them with an edit ("Fix a zoom, caption, spotlight or callout").
 - **Callouts `fontSize` 34 or more for a phone**, because 28 px at 1080p is about 8 px tall there.
+- **Leave a label's side to the render** unless the user says one covers something: without a `side`, it goes where it covers the least of the page, which only a take with `layout.jsonl` can tell. Then give that callout a `side` with an edit, because a side is kept whenever it fits.
+- **`callouts: false` when the user will add labels in their own editor**, because drawn-in labels can't be moved there. It is saved with the look, and `callouts: {}` brings them back.
 
 ## A brand's font and colours
 
