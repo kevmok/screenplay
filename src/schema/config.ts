@@ -660,14 +660,36 @@ export interface RedactConfig extends Types.DeepMutable<typeof RedactConfig.Type
 export const CalloutsConfig = Schema.Struct({
   /** `arrow` (default) points at the element from its label; `box` draws round it, the label on its edge. */
   style: CalloutStyle,
-  /** The arrow's or the box's colour. Default "#ffb020". */
-  color: Schema.String,
+  /** The arrow's or the box's colour. Default the theme's `accent`, "#ffb020". */
+  color: Schema.optional(Schema.String),
   /** The label's font size in output px at 1080p. Default 28. */
   fontSize: Schema.Finite.check(Schema.isGreaterThan(0)),
 });
 export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.Type> {}
 
 const Callouts = Schema.Union([CalloutsConfig, Schema.Literal(false)]);
+
+/**
+ * One brand look for every overlay: callouts, captions, key pills, title cards and the window
+ * bar's title. Each key is optional, and an overlay's own setting (`callouts.color`) wins over it.
+ */
+export const ThemeConfig = Schema.Struct({
+  /**
+   * A font file (.ttf, .otf, .woff or .woff2) for every overlay's text. A relative path in a
+   * scenario's config is found from the scenario's folder, and anywhere else from the folder
+   * screenplay runs in; it is saved absolute. Default the bundled Inter.
+   */
+  font: Schema.optional(Schema.String),
+  /** The callout's arrow or box. Default "#ffb020". */
+  accent: Schema.optional(Schema.String),
+  /** Behind a label's text: callouts, captions and key pills. Default their dark glass, about rgba(14,14,18,0.84). */
+  surface: Schema.optional(Schema.String),
+  /** A label's text, and a key cap's outline. Default "#ffffff". */
+  text: Schema.optional(Schema.String),
+  /** A label's corner radius, in output px at 1080p. Default round ends. */
+  radius: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export interface ThemeConfig extends Types.DeepMutable<typeof ThemeConfig.Type> {}
 
 /**
  * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
@@ -744,6 +766,8 @@ export const ScenarioConfig = Schema.Struct({
    * later; it is saved with the look, and a later `callouts: {…}` brings them back.
    */
   callouts: Callouts,
+  /** The brand every overlay is drawn in: font, accent, label surface and text, corner radius. */
+  theme: ThemeConfig,
   /** How a take recorded in chapters joins them. Saved with the look like any other. */
   chapters: ChaptersConfig,
   /**

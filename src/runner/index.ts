@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
 import { Cause, Clock, Effect, Exit, Scope } from "effect";
 import type { FrameIndexEntry, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
-import { resolveConfig } from "../config.js";
+import { resolveConfig, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
 import { DETERMINISTIC_ARGS, beginFrameTab, deterministic, deterministicUnsupported, screencast, sessionScreencast, type TakeCapture } from "./capture.js";
@@ -221,7 +221,8 @@ const reason = (cause: Cause.Cause<unknown>) => messageOf(Cause.squash(cause));
  */
 export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, opts: RecordOptions): Effect.fn.Return<RecordResult, RecordError> {
   const log = opts.log ?? (() => {});
-  const config = resolveConfig(scenario.config, opts.config);
+  // Saved absolute in the manifest, so a later render finds a theme's font from anywhere.
+  const config = withThemeFontFrom(resolveConfig(scenario.config, opts.config));
   const outDir = resolve(opts.outDir);
   const framesDir = join(outDir, "frames");
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
@@ -671,7 +672,8 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
   opts: DryRunOptions,
 ): Effect.fn.Return<DryRunResult, BrowserError | ConfigError | RenderError> {
   const log = opts.log ?? (() => {});
-  const config = resolveConfig(scenario.config, opts.config);
+  // Saved absolute in the manifest, so a later render finds a theme's font from anywhere.
+  const config = withThemeFontFrom(resolveConfig(scenario.config, opts.config));
   const outDir = resolve(opts.outDir);
   const shotsDir = join(outDir, "dry-run");
   if (existsSync(shotsDir)) rmSync(shotsDir, { recursive: true, force: true });
