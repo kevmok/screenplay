@@ -3,7 +3,8 @@ import { OVERLAY_FAMILY, overlayFontFiles } from "./compositor/fonts.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { nativeCanvas } from "./compositor/canvas.js";
 import { RenderError, messageOf } from "./errors.js";
-import { redactStill, type RedactRect } from "./compositor/redact.js";
+import type { RedactRect } from "./compositor/redact.js";
+import { redactStill } from "./compositor/redact-pixels.js";
 
 export interface SheetItem {
   file: string;

@@ -15,7 +15,8 @@ import { applyEdits, boxOf, sourceAt, videoLength, type CaptionInfo, type Edited
 import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
 import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
 import { readManifest } from "./render.js";
-import { clip, drawPatch, makePatch, planRedactions } from "./redact.js";
+import { planRedactions } from "./redact.js";
+import { clip, drawPatch, makePatch } from "./redact-pixels.js";
 import { chapterSource, openChapters } from "./chapters.js";
 
 export interface FrameResult {

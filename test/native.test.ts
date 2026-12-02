@@ -7,6 +7,8 @@ import { drawComposite, type DrawEnv } from "../src/compositor/draw.js";
 import { planRender } from "../src/compositor/render.js";
 import { resolveConfig } from "../src/config.js";
 import { Path2D } from "@napi-rs/canvas";
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
 import { manifest } from "./helpers.js";
 
 const pixel = (c: ReturnType<typeof createCanvas>, x: number, y: number) => Array.from(c.getContext("2d").getImageData(x, y, 1, 1).data);
@@ -113,4 +115,15 @@ test("a drawn frame has the background, the page, and the cursor where planned",
   // The arrow's tip sits on the cursor point; just inside it is the black fill.
   const cur = plan.instructions[0].cursor!;
   assert.ok(pixel(canvas, Math.round(cur.x + 2), Math.round(cur.y + 6))[0] < 100, "the cursor is drawn");
+});
+
+test("a render worker loads no Effect, which would hold up every worker's first frame", async () => {
+  // Every package the worker's own modules import, as a bundle of it would leave them to Node.
+  const { metafile } = await build({
+    entryPoints: [fileURLToPath(new URL("../src/compositor/native-worker.ts", import.meta.url))],
+    bundle: true, write: false, metafile: true, platform: "node", format: "esm", packages: "external", logLevel: "silent",
+  });
+  const packages = Object.values(metafile.inputs).flatMap((input) => input.imports.filter((i) => i.external).map((i) => i.path));
+  assert.ok(packages.includes("@napi-rs/canvas"), packages.join(", "));
+  assert.deepEqual(packages.filter((p) => /^(effect|@effect\/)/.test(p)), []);
 });

@@ -654,7 +654,8 @@ const keepShot = Effect.fnUntraced(function* (session: Session, jpeg: Buffer, fi
   const rects = session.redacting ? yield* session.redactedRectsEffect() : [];
   if (!rects.length) return writeFileSync(file, jpeg);
   const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
-  const { redactJpeg, stillRects } = yield* Effect.promise(() => import("../compositor/redact.js"));
+  const { stillRects } = yield* Effect.promise(() => import("../compositor/redact.js"));
+  const { redactJpeg } = yield* Effect.promise(() => import("../compositor/redact-pixels.js"));
   const native = yield* nativeCanvas;
   writeFileSync(file, redactJpeg(native, jpeg, stillRects(rects, config), config.viewport.width));
 });
