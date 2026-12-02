@@ -1,0 +1,31 @@
+# CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`. `bun run validate` runs the same checks on your machine: lint, typecheck, test and build.
+
+## Where the time goes
+
+`node scripts/ci-audit.mjs [count]` splits each job of the last runs into **waiting** (from the job being queued to a runner picking it up), **setup** (the runner's own preparation, checkout, `.github/actions/setup`), **running** (the checks) and **post** (cache saves and cleanup). The last column is the time from the run being created to that job ending, which is what a pull request waits for.
+
+These are the runs before the pipeline was split up, when one `validate` job per OS ran `bun run validate` with test files one at a time:
+
+| run | commit | job | result | waiting | setup | running | post | job | run start to job end |
+|---|---|---|---|--:|--:|--:|--:|--:|--:|
+| 46900478292 | 018d7b2 | validate (ubuntu-latest) | success | 2s | 39s | 6m36s | 1s | 7m20s | 7m23s |
+| 46900478292 | 018d7b2 | validate (macos-latest) | success | 2s | 30s | 7m44s | 6s | 8m25s | 8m28s |
+| 46898264193 | 70fbb07 | validate (macos-latest) | success | 3s | 43s | 8m35s | 27s | 9m49s | 9m53s |
+| 46898264193 | 70fbb07 | validate (ubuntu-latest) | success | 4s | 2m46s | 5m13s | 10s | 8m12s | 8m17s |
+| 46852639517 | 9da7b04 | validate (macos-latest) | success | 5m04s | 40s | 8m18s | 26s | 9m27s | 14m32s |
+| 46852639517 | 9da7b04 | validate (ubuntu-latest) | success | 2s | 30s | 6m29s | 1s | 7m04s | 7m07s |
+| 46841551693 | b783161 | validate (macos-latest) | failure | 5m12s | 42s | 9m28s | 6s | 10m19s | 15m31s |
+| 46841551693 | b783161 | validate (ubuntu-latest) | failure | 2s | 28s | 3m54s | 0s | 4m25s | 4m27s |
+| 46839135599 | 588d909 | validate (ubuntu-latest) | success | 2s | 36s | 3m12s | 12s | 4m04s | 4m08s |
+| 46839135599 | 588d909 | validate (macos-latest) | failure | 3s | 6m44s | 6m17s | 13s | 13m19s | 13m24s |
+| 46837842803 | a7aed0b | validate (ubuntu-latest) | failure | 2s | 34s | 3m26s | 0s | 4m04s | 4m07s |
+| 46837842803 | a7aed0b | validate (macos-latest) | cancelled | | | | | | |
+
+Before 9da7b04, Linux ran test files side by side (and so did macOS before b783161), and a different file timed out each run. 9da7b04 and 70fbb07 run them one at a time on both. In those runs:
+
+- **Running is the biggest bucket the workflow controls.** On Linux, vitest took 384 s of the 389 s step: 49 files, one at a time. Lint took 1.1 s, typecheck 1.0 s and build 3.1 s. On macOS, vitest took 491 s.
+- **macOS waited 5 minutes for a runner** in two of four runs. No other job of the account was running then, so that is GitHub's queue for macOS runners, not this repository's concurrency.
+- **Setup took 28 s on Linux**: Node 22.19 download 4.3 s, Bun 1.2 s, Bun's package cache 3.1 s, `bun install` with the `prepare` build 4.0 s, Chromium cache 3.2 s, and Chromium's system libraries 10.4 s (`apt-get update`, then nine font packages). On macOS a cold Bun cache once stalled `bun install` on the npm registry for 6 minutes.
+- **Every cache belonged to the pull request.** Nothing had run on `main`, so all six cache entries were scoped to `refs/pull/10/merge`, and a new pull request starts with none of them. 70fbb07, the first run of pull request #11, found no cache: installing Chromium with its system libraries took 153 s of its 2m46s Linux setup.
