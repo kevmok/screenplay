@@ -4,7 +4,8 @@ export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
   output: {
     width: 1920, height: 1080, fps: 60, format: "mp4", crf: 18, lossless: false,
-    gif: { size: 960, fps: 20, colors: 256, loop: true },
+    gif: { size: 960, fps: 20, colors: 256, loop: true, encoder: "ffmpeg" },
+    webp: { size: 960, fps: 20, quality: 85, lossless: false, loop: true },
     motionBlur: { enabled: true, samples: 16, shutter: 0.35 },
   },
   frame: {
