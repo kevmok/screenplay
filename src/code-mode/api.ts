@@ -4,9 +4,10 @@
  * the check of the names a script uses, the argument checks and the requests are all read from
  * it, so what the model is told and what runs cannot drift apart.
  */
+import { resolve } from "node:path";
 import { inspect, types } from "node:util";
 import { Predicate, Result, Schema, SchemaParser } from "effect";
-import { ExportWritten, JOURNAL_LANDS, JournalLine, LookPage, PageElement, RoleTargetRef, TextTargetRef, type ElementRef, type TargetRef } from "../protocol.js";
+import { ExportWritten, JOURNAL_LANDS, JournalLine, LookPage, PageElement, RoleTargetRef, SelectOptionRef, TextTargetRef, type ElementRef, type TargetRef } from "../protocol.js";
 import type { CommandReply } from "../runner/session-store.js";
 import { describeIssue } from "../schema/issue.js";
 
@@ -90,6 +91,11 @@ export interface Verb {
   /** What the call resolves to, as the interface writes it. A step resolves to what it reported. */
   readonly returns?: string;
   readonly request: (...args: any[]) => Request;
+  /**
+   * The method takes its steps last, as a function, and runs them as one group: the call sends
+   * `request` before them and `END_GROUP` after. The function never leaves the script's thread.
+   */
+  readonly wraps?: true;
   /**
    * For a call that is not a step: its value, from the daemon's reply and its text. It throws
    * when the call failed. Such a call is not a step: it is neither counted nor listed as one.
@@ -216,6 +222,21 @@ function dataOf<A>(reply: CommandReply, method: string, field: string, schema: S
 
 const read = (reply: CommandReply, text: string) => lookResult(pageOf(reply, "s.look"), text);
 
+/** What closes the lapse or trim a wrapping method opened, once its steps are done. */
+export const END_GROUP: Request = { path: "/do", body: { verb: "end", args: [] } };
+
+const Option = named("SelectOption", kind("string | { label: string } | { value: string } | { index: number }", SelectOptionRef));
+const Files = kind("string | string[]", Schema.Union([Schema.String, Schema.Array(Schema.String)]));
+const Factor = kind("number", Schema.Finite.check(Schema.isGreaterThan(1)));
+
+/** A drag's two ends, each sent as `aimed` sends a target: the start as the step's own, the end beside it. */
+const dragged = (from: Parameters<typeof aimed>[1], to: Parameters<typeof aimed>[1]): Request => {
+  const start = aimed("drag", from, []).body;
+  const end = aimed("drag", to, []).body;
+  const args = [...(start.args as string[]), ...(end.args as string[])];
+  return { path: "/do", body: { verb: "drag", args, element: start.element, target: start.target, toElement: end.element, toTarget: end.target } };
+};
+
 /** The daemon's own default, as `screenplay do wait-for` sends it. */
 const WAIT_TIMEOUT = 30000;
 
@@ -256,6 +277,39 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
   { name: "spotlightOff", doc: "End the spotlight.", params: [], request: () => step("spotlight-off", []) },
   { name: "caption", doc: "Put text over the video. null, or no text, clears it.", params: [p("text", Caption, true)], request: (text) => step("caption", [text]) },
   { name: "sound", doc: "Play a sound file at this point.", params: [p("file", Str)], request: (file) => step("sound", [file]) },
+  { name: "dblclick", doc: "Double-click an element.", params: [p("target", Target), p("opts", Pick, true)], request: (t, o) => aimed("dblclick", t, [], o) },
+  { name: "drag", doc: "Press on one element, drag to another, and release there.", params: [p("from", Target), p("to", Target)], request: dragged },
+  {
+    name: "select",
+    doc: "Pick an option of a <select>, a listbox, or a control that opens one: its value or label, { label }, { value } or { index } (from 0). A listbox that is not native is opened with a click and the option clicked.",
+    params: [p("target", Target), p("option", Option)],
+    request: (t, option) => {
+      const sent = aimed("select", t, [typeof option === "string" ? option : JSON.stringify(option)]);
+      return { ...sent, body: { ...sent.body, option } };
+    },
+  },
+  {
+    name: "upload",
+    doc: "Set the files of a file input. target: the input, or the control that shows for it: its label, a dropzone, a button that opens a file chooser. A relative path is from the working directory; the export writes it relative to the scenario.",
+    params: [p("target", Target), p("files", Files)],
+    request: (t, files) => aimed("upload", t, (typeof files === "string" ? [files] : files).map((f: string) => resolve(f))),
+  },
+  {
+    name: "lapse",
+    doc: "Run the steps inside as one group, whose waits play factor times faster in the video. Journaled and exported as s.lapse(factor, async () => { … }). Resolves to what steps returns.",
+    params: [p("factor", Factor)],
+    wraps: true,
+    returns: "T",
+    request: (factor) => step("lapse", [factor]),
+  },
+  {
+    name: "trim",
+    doc: "Run the steps inside as one group, whose waits are shortened to idleTrim.keep in the video. Journaled and exported as s.trim(async () => { … }). Resolves to what steps returns.",
+    params: [],
+    wraps: true,
+    returns: "T",
+    request: () => step("trim", []),
+  },
   { name: "mark", doc: '"start": the recording begins here. "setup": unrecorded preparation begins. Any other name is a beat.', params: [p("name", Str)], request: (name) => step("mark", [name]) },
   {
     name: "look",
@@ -364,6 +418,8 @@ const ELEMENT_FIELDS: { readonly [K in keyof PageElement]-?: { readonly ts: stri
   href: { ts: "string", doc: "Where a link goes." },
   covered: { ts: "string", doc: "What sits on top of it and would take a click." },
   offscreen: { ts: '"above" | "below" | "left" | "right"', doc: "Scrolled out of view; scrollTo(element) brings it back." },
+  options: { ts: "number", doc: "How many options a native select has. value is the one chosen." },
+  upload: { ts: "boolean", doc: "A file input, or the control that shows for one: s.upload(element, file) takes it." },
 };
 const OPTIONAL_FIELDS = new Set(Object.entries(PageElement.fields).filter(([, f]) => f.ast.context?.isOptional).map(([k]) => k));
 
@@ -390,12 +446,14 @@ export function apiInterface(): string {
     Pick.declares,
     "/** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */",
     Within.declares,
+    "/** A value or a label; or by label, by value, or by place from 0. */",
+    Option.declares,
     "/** Each step resolves to what it reported. look, find and findAll only read the page. */",
     "interface S {",
     ...methodsOf(VERBS),
     "}",
-    "/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. */",
-    `interface JournalEntry { id: number; code: string; lands: ${JOURNAL_LANDS.map((l) => JSON.stringify(l)).join(" | ")} }`,
+    "/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. group: for a step inside s.lapse or s.trim, the id of the step that opened it. */",
+    `interface JournalEntry { id: number; code: string; lands: ${JOURNAL_LANDS.map((l) => JSON.stringify(l)).join(" | ")}; group?: number }`,
     "/** The file written, its setup and recorded step counts, whether the replay proved it, and what the export said. */",
     "interface Exported { file: string; setup: number; steps: number; verified: boolean; notes: string[] }",
     "/** The journal and its export. These calls are not steps and are not journaled. */",
@@ -443,4 +501,7 @@ function meantWrong(verb: Verb, args: unknown[]): string | undefined {
   return undefined;
 }
 
-const signature = (v: Verb) => `${v.name}(${v.params.map((x) => `${x.name}${x.optional ? "?" : ""}: ${x.kind.ts}`).join(", ")})`;
+const signature = (v: Verb) => {
+  const params = v.params.map((x) => `${x.name}${x.optional ? "?" : ""}: ${x.kind.ts}`);
+  return v.wraps ? `${v.name}<T>(${[...params, "steps: () => Promise<T>"].join(", ")})` : `${v.name}(${params.join(", ")})`;
+};

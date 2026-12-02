@@ -46,7 +46,7 @@ export const Nth = Schema.Number.check(Schema.isInt().abort(), Schema.isGreaterT
 const budget = Schema.optional(Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThan(0)));
 
 /** The verbs `screenplay do` takes, in the order its "Unknown verb" message lists them. */
-export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "mark"] as const;
+export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "mark", "dblclick", "drag", "select", "upload", "lapse", "trim", "end"] as const;
 export type DoVerb = (typeof DO_VERBS)[number];
 export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly string[]).includes(verb);
 
@@ -83,6 +83,14 @@ export const TextTargetRef = Schema.Struct({
 export const TargetRef = Schema.Union([RoleTargetRef, TextTargetRef]);
 export type TargetRef = typeof TargetRef.Type;
 
+/** Which option `select` picks: its value or label, or by label, value or place from 0. */
+export const SelectOptionRef = Schema.Union([
+  Schema.String,
+  Schema.Struct({ label: Schema.String }),
+  Schema.Struct({ value: Schema.String }),
+  Schema.Struct({ index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
+]);
+
 /** `screenplay do <verb> [args...]`. */
 export const DoRequest = Schema.Struct({
   verb: Schema.String,
@@ -96,6 +104,11 @@ export const DoRequest = Schema.Struct({
   /** For wait-for and wait-url. It extends the budget by as much. */
   timeout: Schema.optional(Millis),
   gone: Schema.optional(Schema.Boolean),
+  /** For drag: where it ends, as `element` and `target` say where it starts. */
+  toElement: Schema.optional(ElementRef),
+  toTarget: Schema.optional(TargetRef),
+  /** For select: the option, which then takes the place of the second arg. */
+  option: Schema.optional(SelectOptionRef),
   budget,
 });
 export type DoRequest = typeof DoRequest.Type;
@@ -134,6 +147,10 @@ export const PageElement = Schema.Struct({
   /** What sits on top of its centre and would take a click there. */
   covered: Schema.optional(Schema.String),
   offscreen: Schema.optional(Schema.Literals(["above", "below", "left", "right"])),
+  /** How many options a native select has. */
+  options: Schema.optional(Schema.Finite),
+  /** It is a file input, or the control that shows for one: s.upload takes it. */
+  upload: Schema.optional(Schema.Boolean),
 });
 export type PageElement = typeof PageElement.Type;
 
@@ -162,7 +179,13 @@ export type JournalRequest = typeof JournalRequest.Type;
 export const JOURNAL_LANDS = ["explore", "setup", "record", "detour", "drop", "failed", "mark"] as const;
 
 /** One journaled step, as data: the line `screenplay journal` prints for it, in fields. */
-export const JournalLine = Schema.Struct({ id: Schema.Finite, code: Schema.String, lands: Schema.Literals(JOURNAL_LANDS) });
+export const JournalLine = Schema.Struct({
+  id: Schema.Finite,
+  code: Schema.String,
+  lands: Schema.Literals(JOURNAL_LANDS),
+  /** For a step inside a lapse or a trim: the id of the step that opened it. */
+  group: Schema.optional(Schema.Finite),
+});
 export type JournalLine = typeof JournalLine.Type;
 
 /** The journal's reply: its lines, and the same steps as data, which older clients do not read. */

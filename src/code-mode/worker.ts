@@ -38,6 +38,8 @@ export interface ScriptInit {
   readonly source: string;
   /** The methods of `s` (one per verb) and of `journal`. */
   readonly methods: Readonly<Record<Owner, ReadonlyArray<string>>>;
+  /** The methods of `s` that take their steps last, as a function, and run them as a group: lapse and trim. */
+  readonly wraps: ReadonlyArray<string>;
   /** What the script finds on `state`. */
   readonly state: unknown;
 }
@@ -56,7 +58,8 @@ export interface Failure {
 
 export type FromScript =
   | { readonly _tag: "Print"; readonly text: string }
-  | { readonly _tag: "Call"; readonly id: number; readonly of: Owner; readonly verb: string; readonly args: ReadonlyArray<unknown>; readonly site?: Site }
+  /** A call of a method. `closes`: the steps of a lapse or trim are done, and its group ends. */
+  | { readonly _tag: "Call"; readonly id: number; readonly of: Owner; readonly verb: string; readonly args: ReadonlyArray<unknown>; readonly site?: Site; readonly closes?: true }
   /** The answer to a Ping, and the sleep the script is in, if any. */
   | { readonly _tag: "Pong"; readonly sleeping?: Site }
   /**
@@ -197,13 +200,13 @@ if (parentPort && workerData) {
     end();
   });
 
-  const call = (of: Owner, verb: string, args: unknown[]): Promise<unknown> => {
+  const call = (of: Owner, verb: string, args: unknown[], at?: { readonly site?: Site; readonly closes?: true }): Promise<unknown> => {
     // After the end the thread is about to stop; nothing more goes to the session.
     if (ended) return new Promise(() => {});
-    const site = siteOf(new Error().stack);
+    const site = at ? at.site : siteOf(new Error().stack);
     const id = ++lastId;
     try {
-      tell({ _tag: "Call", id, of, verb, args, site });
+      tell({ _tag: "Call", id, of, verb, args, site, ...(at?.closes ? { closes: true as const } : {}) });
     } catch (e) {
       // A function or a class instance cannot travel to the main thread.
       const error = new TypeError(`${of}.${verb} was called wrong: ${describe(e)} Pass strings, numbers, RegExps, elements from s.find and s.look, and plain objects of those.`);
@@ -238,7 +241,28 @@ if (parentPort && workerData) {
     },
   });
 
-  const methods = (of: Owner) => Object.freeze(Object.fromEntries(init.methods[of].map((verb) => [verb, (...args: unknown[]) => call(of, verb, args)])));
+  /**
+   * `s.lapse(8, async () => { … })`: the group opens, the steps run here, and the group closes
+   * however they end. The function cannot travel to the main thread, so it never leaves this one.
+   */
+  const group = (verb: string) => async (...args: unknown[]): Promise<unknown> => {
+    const site = siteOf(new Error().stack);
+    const steps = args.at(-1);
+    if (typeof steps !== "function") {
+      const error = new TypeError(`s.${verb} takes its steps last, as a function: s.${verb}(${verb === "lapse" ? "8, " : ""}async () => { await s.click(…); await s.waitFor(…); })`);
+      failures.set(error, { site, detail: [error.message] });
+      throw error;
+    }
+    await call("s", verb, args.slice(0, -1), { site });
+    try {
+      return await (steps as () => unknown)();
+    } finally {
+      await call("s", verb, [], { site, closes: true });
+    }
+  };
+
+  const methods = (of: Owner) =>
+    Object.freeze(Object.fromEntries(init.methods[of].map((verb) => [verb, of === "s" && init.wraps.includes(verb) ? group(verb) : (...args: unknown[]) => call(of, verb, args)])));
   const context = vm.createContext({
     s: methods("s"),
     journal: methods("journal"),

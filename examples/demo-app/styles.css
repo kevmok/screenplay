@@ -321,6 +321,33 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .segmented .fw { width: 18px; height: 18px; font-size: 9px; border-radius: 5px; }
 .dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
+.field > .label { font-size: 14px; font-weight: 550; }
+.combo { position: relative; }
+.combo-button {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; height: 40px; padding: 0 12px;
+  border-radius: 9px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 16px; text-align: left;
+}
+.combo-button svg { width: 16px; height: 16px; fill: none; stroke: var(--text-2); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.combo-button[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px oklch(54% 0.2 262 / 0.15); }
+.listbox {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 2; margin: 0; padding: 6px; list-style: none;
+  border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-pop);
+  transform-origin: top; visibility: hidden; opacity: 0; scale: 0.97; translate: 0 -4px;
+  transition: opacity 100ms var(--ease-in), scale 100ms var(--ease-in), translate 100ms var(--ease-in), visibility 0s 100ms;
+}
+.listbox[data-open] {
+  visibility: visible; opacity: 1; scale: 1; translate: 0 0;
+  transition: opacity 150ms var(--ease-out), scale 150ms var(--ease-out), translate 150ms var(--ease-out);
+}
+.listbox [role="option"] { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 7px; font-size: 14px; cursor: default; }
+.listbox [role="option"] svg { width: 14px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.listbox [aria-selected="true"] { font-weight: 550; }
+.listbox [aria-selected="true"] svg { visibility: visible; }
+.logo-row { display: flex; align-items: center; gap: 12px; }
+.logo-preview { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 11px; overflow: hidden; background: var(--sunken); }
+.logo-preview .fw { width: 44px; height: 44px; font-size: 15px; border-radius: 11px; }
+.logo-preview img, img.logo { width: 44px; height: 44px; border-radius: 11px; object-fit: cover; }
+.logo-row label { cursor: pointer; }
 
 /* Toast: rises 16px from the bottom edge, leaves faster with a smaller drop. */
 .toast {
@@ -343,6 +370,7 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
   .card:hover { border-color: var(--border-strong); box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 6px 16px rgb(15 23 42 / 0.07); }
   .preview:hover { background: var(--sunken); }
   .menu [role="menuitem"]:hover { background: var(--sunken); }
+  .listbox [role="option"]:hover { background: var(--sunken); }
   .live-text a:hover { text-decoration: underline; }
 }
 

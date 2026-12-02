@@ -31,6 +31,8 @@ export interface Scenario {
   run: (s: Session) => Promise<void>;
   /** Optional exploration plan consumed by `screenplay explore`. */
   explore?: ExplorePlan;
+  /** The file it was loaded from, set by the loader. A relative `s.upload` path is read from its folder. */
+  file?: string;
 }
 
 /**

@@ -186,6 +186,8 @@ screenplay reads each element's purpose from the page's markup. It never clicks 
 
 You can also name targets in plain words (`click "promote to production"`), as `role:name` (`button:Create`), with `text=…` or `css=…`, or as a point (`640,360`).
 
+Besides `click`, `type` and `press`, a rehearsal has `dblclick`, `drag <from> <to>`, `select <target> <option>` and `upload <target> <file>`. `select` sets a native `<select>` directly and opens a list the app draws with a click, so the viewer sees it. `upload` takes the file input, its label or dropzone, or a button that opens a file chooser. A slow step is wrapped where it happens, with `do lapse 8`, the steps, and `do end`, and the export writes the same `s.lapse(8, async () => { … })` around them.
+
 ### Several steps at once
 
 Once the next few targets are known, an agent sends them as one script: `npx screenplay run script.ts`, or `screenplay_run` over MCP. A CLI script has `journal` too; its `state` starts empty on every run. Each `s` call is the same journaled step as `do`, so one call replaces a model turn per step. `s.find`, `s.findAll` and `s.look` return the page's elements as data, so a script can pick its own targets:

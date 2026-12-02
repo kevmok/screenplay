@@ -96,7 +96,7 @@ Is the wait part of the story?
 └── No, it's dead time → s.trim(() => s.waitFor(…)): cut to idleTrim.keep (600 ms)
 ```
 
-A cut never lands inside a zoom, and a time-lapse slows to normal speed for one, so a camera move is never broken.
+A cut never lands inside a zoom, and a time-lapse slows to normal speed for one, so a camera move is never broken. A rehearsal writes these wrappers itself (the screenplay skill, "Wrap slow steps"), so add one by hand only to a wait the rehearsal left bare.
 
 ## Camera and overlays
 

@@ -29,6 +29,8 @@ function elementData(e: InventoryElement): PageElement {
     ...(e.href ? { href: e.href } : {}),
     ...(e.covered ? { covered: e.covered } : {}),
     ...(e.offscreen ? { offscreen: e.offscreen } : {}),
+    ...(e.options !== undefined ? { options: e.options } : {}),
+    ...(e.upload ? { upload: true } : {}),
   };
 }
 
