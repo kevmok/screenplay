@@ -21,10 +21,10 @@ import { BrowserError, RenderError, messageOf, type FfmpegError } from "../error
 import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
-import { OVERLAY_FAMILY } from "./fonts.js";
+import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
-import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeReply, type NativeWorkerInit } from "./native-worker.js";
+import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeLook, type NativeReply, type NativeWorkerData } from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { planRedactions, typingHidden } from "./redact.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
@@ -512,7 +512,8 @@ interface Target {
  *
  * It writes every output asked for. Outputs whose frames look the same, such as an MP4 and a WebM
  * of one look, are drawn once and the frames handed to each encoder as they are drawn; the
- * others are drawn one after another, each with every worker.
+ * others are drawn one after another, each with every worker. The workers start once and draw
+ * every look, since starting one costs more than drawing a short look.
  *
  * Interrupted or failed, it stops ffmpeg and the workers and leaves things as they were when it
  * stopped: the videos ffmpeg had written so far, the scratch folder, and the look not saved.
@@ -637,36 +638,42 @@ export const render = Effect.fn("render.render")(function* (
   const deviceNotes = targets.flatMap((t) => deviceWarning(t.cfg, manifest.viewport) ?? []);
   const warnings: string[] = [...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes])];
 
-  for (const [g, { group, plan }] of plans.entries()) {
-    const cfg = group[0].cfg;
-    const { width: W, height: H, fps } = cfg.output;
-    const workers = clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
-    const names = group.map((t) => basename(t.file)).join(", ");
-    log(`Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
-    if (plan.loading.length) log(loadingLine(plan.loading));
-    const segDir = join(root, `draw-${g}`);
-    mkdirSync(segDir, { recursive: true });
-    const background = yield* nativeBackground(cfg, segDir);
-    const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
-    // A chaptered plan names each frame by its chapter's folder.
-    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers, opts.profile).pipe(
-      Stream.tap(() =>
-        Effect.sync(() => {
-          done++;
-          if (done % 30 === 0) report();
-        }),
-      ),
-    );
-    const encodeAll = (streams: ReadonlyArray<Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>>) =>
-      Effect.forEach(group, (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log), { concurrency: "unbounded" });
-    // One output takes the frames as they come. Several share them: the drawing waits for the
-    // slowest encoder, so no frame piles up in memory.
-    const results = group.length === 1 ? yield* encodeAll([frames]) : yield* Effect.scoped(Effect.flatMap(Stream.broadcastN(frames, { n: group.length, capacity: 4 }), encodeAll));
-    for (const [i, r] of results.entries()) {
-      written.set(group[i], r.output);
-      if (r.warning) warnings.push(r.warning);
+  const workersOf = (cfg: ScenarioConfig) => clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
+  // As many workers as the busiest look can use.
+  const poolSize = Math.max(0, ...plans.map(({ group, plan }) => workersFor(plan.instructions.length, workersOf(group[0].cfg))));
+  yield* Effect.scoped(Effect.gen(function* () {
+    const pool = yield* renderPool(poolSize, opts.profile);
+    for (const [g, { group, plan }] of plans.entries()) {
+      const cfg = group[0].cfg;
+      const { width: W, height: H, fps } = cfg.output;
+      const workers = workersOf(cfg);
+      const names = group.map((t) => basename(t.file)).join(", ");
+      log(`Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
+      if (plan.loading.length) log(loadingLine(plan.loading));
+      const segDir = join(root, `draw-${g}`);
+      mkdirSync(segDir, { recursive: true });
+      const background = yield* nativeBackground(cfg, segDir);
+      const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
+      // A chaptered plan names each frame by its chapter's folder.
+      const frames = pool.frames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }).pipe(
+        Stream.tap(() =>
+          Effect.sync(() => {
+            done++;
+            if (done % 30 === 0) report();
+          }),
+        ),
+      );
+      const encodeAll = (streams: ReadonlyArray<Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>>) =>
+        Effect.forEach(group, (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log), { concurrency: "unbounded" });
+      // One output takes the frames as they come. Several share them: the drawing waits for the
+      // slowest encoder, so no frame piles up in memory.
+      const results = group.length === 1 ? yield* encodeAll([frames]) : yield* Effect.scoped(Effect.flatMap(Stream.broadcastN(frames, { n: group.length, capacity: 4 }), encodeAll));
+      for (const [i, r] of results.entries()) {
+        written.set(group[i], r.output);
+        if (r.warning) warnings.push(r.warning);
+      }
     }
-  }
+  }));
   report();
   rmSync(root, { recursive: true, force: true });
   const took = Date.now() - start;
@@ -876,111 +883,134 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
  * A render worker. Built, it is the script next to this file. Run from source through tsx (inside
  * this repo), the worker registers tsx itself first: a worker does not inherit the loader.
  */
-function spawnWorker(init: NativeWorkerInit): NodeWorker {
-  if (!fromSource) return new NodeWorker(distFile("compositor/native-worker.js"), { workerData: init });
+function spawnWorker(data: NativeWorkerData): NodeWorker {
+  if (!fromSource) return new NodeWorker(distFile("compositor/native-worker.js"), { workerData: data });
   const target = pathToFileURL(join(packageRoot, "src/compositor/native-worker.ts")).href;
   const boot = `import("tsx/esm/api").then((m) => { m.register(); return import(${JSON.stringify(target)}); });`;
-  return new NodeWorker(boot, { eval: true, workerData: init });
+  return new NodeWorker(boot, { eval: true, workerData: data });
 }
 
 /** Frames per message to a worker: enough to amortise the round trip, few enough to share out a slow stretch. */
 const BATCH = 4;
 
+/** The workers a look of `frames` frames can keep busy, of the `workers` asked for. */
+export const workersFor = (frames: number, workers: number) => Math.min(workers, Math.ceil(frames / BATCH));
+
 interface RenderWorker {
   worker: Worker.Worker<NativeReply, NativeBatch>;
   /** The batch it is drawing. A worker draws one at a time. */
   reply?: Deferred.Deferred<ArrayBuffer[], RenderError>;
+  /** The look it was sent last, by its number in the pool. */
+  look?: number;
+}
+
+/** Render workers that draw the looks of one render, one look after another. */
+export interface RenderPool {
+  /**
+   * Every frame of a look's plan, as YUV or RGBA, in order. A run of equal frames is drawn once
+   * and its pixels sent for each frame of it (`collapseRepeats`). Workers take small batches as
+   * they come free, so a slow stretch (motion blur) holds up only the worker drawing it, while the
+   * others draw ahead. How far ahead is bounded, so only so many frames wait to be written.
+   */
+  readonly frames: (instructions: FrameInstruction[], look: NativeLook) => Stream.Stream<Uint8Array, RenderError>;
 }
 
 /**
- * Every frame of the plan drawn in native workers, as YUV, in order. A run of equal frames is
- * drawn once and its pixels sent for each frame of it (`collapseRepeats`). Workers take small
- * batches as they come free, so a slow stretch (motion blur) holds up only the worker drawing it,
- * while the others draw ahead. How far ahead is bounded, so only so many frames wait to be
- * written. The workers stop with the stream, however it ends. What the frames cost is added to
- * `stats`.
+ * `size` native workers, which stop with the scope, however it ends. Starting a worker costs more
+ * than drawing a short look, so they draw every look of a render: each is sent a look with its
+ * first batch of it. What the frames cost is added to `stats`.
  */
+export const renderPool = Effect.fnUntraced(function* (size: number, stats?: DrawStats) {
+  const platform = yield* Worker.WorkerPlatform;
+  const exitCodes = new Map<number, number>();
+  const data: NativeWorkerData = { fonts: overlayFontFiles() };
+  const spawn = (id: number) => {
+    const w = spawnWorker(data);
+    w.on("exit", (code) => exitCodes.set(id, code));
+    return w;
+  };
+  // The first worker to fail fails every batch, not only the one it was drawing.
+  const failed = yield* Deferred.make<never, RenderError>();
+  const idle = yield* Queue.unbounded<RenderWorker>();
+  for (let id = 0; id < size; id++) {
+    const worker = yield* platform.spawn<NativeReply, NativeBatch>(id).pipe(
+      Effect.provideService(Worker.Spawner, spawn),
+      Effect.mapError((e) => new RenderError({ message: `Could not start a render worker: ${e.message}`, cause: e })),
+    );
+    const slot: RenderWorker = { worker };
+    yield* worker
+      .run((m) => {
+        const reply = slot.reply;
+        slot.reply = undefined;
+        if (!reply) return Effect.void;
+        if ("error" in m) return Deferred.fail(reply, new RenderError({ message: m.error }));
+        if (stats) addStats(stats, m.stats);
+        return Deferred.succeed(reply, m.frames);
+      })
+      .pipe(
+        Effect.catch((e) => {
+          // A crash reports the error it threw; a worker that only exited reports its exit code.
+          const cause = e.reason.cause;
+          const code = exitCodes.get(id);
+          const message = cause instanceof Error ? cause.message : code !== undefined ? `Render worker exited with code ${code}` : e.message;
+          return Deferred.fail(failed, new RenderError({ message, cause: e }));
+        }),
+        Effect.forkScoped,
+      );
+    yield* Queue.offer(idle, slot);
+  }
+  let looks = 0;
+  const frames = (instructions: FrameInstruction[], look: NativeLook) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const id = looks++;
+        // For the first look, found while the workers start, which takes about as long.
+        const { drawn, repeats } = yield* Effect.try({
+          try: () => collapseRepeats(instructions, look.framesDir),
+          catch: (cause) => new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
+        });
+        const batches: { from: number; instructions: FrameInstruction[] }[] = [];
+        for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
+        const draw = (instructions: FrameInstruction[], batch: number) =>
+          Effect.acquireUseRelease(
+            Queue.take(idle),
+            (slot) =>
+              Effect.gen(function* () {
+                const reply = Deferred.makeUnsafe<ArrayBuffer[], RenderError>();
+                slot.reply = reply;
+                yield* slot.worker
+                  .send(slot.look === id ? { batch, instructions } : { batch, instructions, look })
+                  .pipe(Effect.mapError((e) => new RenderError({ message: `Could not reach a render worker: ${e.message}`, cause: e })));
+                slot.look = id;
+                return yield* Deferred.await(reply);
+              }),
+            (slot) => Queue.offer(idle, slot),
+          ).pipe(Effect.raceFirst(Deferred.await(failed)));
+        // Each frame drawn, as many times as the frames it stands for. The copies are the same
+        // bytes, which no encoder changes.
+        const repeated = (batch: (typeof batches)[number], i: number) =>
+          Effect.map(draw(batch.instructions, i), (frames) =>
+            frames.flatMap((frame, k) => Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame))),
+          );
+        return Stream.fromIterable(batches).pipe(
+          // In order, and up to three batches per worker in flight: the ones waiting for a worker
+          // keep every worker busy while the next batch to write is still being drawn.
+          Stream.mapEffect(repeated, { concurrency: Math.max(2, size * 3) }),
+          Stream.flattenIterable,
+        );
+      }),
+    );
+  return { frames } satisfies RenderPool;
+});
+
+/** Every frame of one look's plan, drawn on workers of its own. See {@link RenderPool}. */
 export const nativeFrames = (
   instructions: FrameInstruction[],
-  init: NativeWorkerInit,
+  look: NativeLook,
   workers: number,
   stats?: DrawStats,
 ): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const platform = yield* Worker.WorkerPlatform;
-      const exitCodes = new Map<number, number>();
-      const spawn = (id: number) => {
-        const w = spawnWorker(init);
-        w.on("exit", (code) => exitCodes.set(id, code));
-        return w;
-      };
-      // The first worker to fail fails every batch, not only the one it was drawing.
-      const failed = yield* Deferred.make<never, RenderError>();
-      const idle = yield* Queue.unbounded<RenderWorker>();
-      const size = Math.min(workers, Math.ceil(instructions.length / BATCH));
-      for (let id = 0; id < size; id++) {
-        const worker = yield* platform.spawn<NativeReply, NativeBatch>(id).pipe(
-          Effect.provideService(Worker.Spawner, spawn),
-          Effect.mapError((e) => new RenderError({ message: `Could not start a render worker: ${e.message}`, cause: e })),
-        );
-        const slot: RenderWorker = { worker };
-        yield* worker
-          .run((m) => {
-            const reply = slot.reply;
-            slot.reply = undefined;
-            if (!reply) return Effect.void;
-            if ("error" in m) return Deferred.fail(reply, new RenderError({ message: m.error }));
-            if (stats) addStats(stats, m.stats);
-            return Deferred.succeed(reply, m.frames);
-          })
-          .pipe(
-            Effect.catch((e) => {
-              // A crash reports the error it threw; a worker that only exited reports its exit code.
-              const cause = e.reason.cause;
-              const code = exitCodes.get(id);
-              const message = cause instanceof Error ? cause.message : code !== undefined ? `Render worker exited with code ${code}` : e.message;
-              return Deferred.fail(failed, new RenderError({ message, cause: e }));
-            }),
-            Effect.forkScoped,
-          );
-        yield* Queue.offer(idle, slot);
-      }
-      // Found while the workers start, which takes about as long.
-      const { drawn, repeats } = yield* Effect.try({
-        try: () => collapseRepeats(instructions, init.framesDir),
-        catch: (cause) => new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
-      });
-      const batches: { from: number; instructions: FrameInstruction[] }[] = [];
-      for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
-      const draw = (instructions: FrameInstruction[], batch: number) =>
-        Effect.acquireUseRelease(
-          Queue.take(idle),
-          (slot) =>
-            Effect.gen(function* () {
-              const reply = Deferred.makeUnsafe<ArrayBuffer[], RenderError>();
-              slot.reply = reply;
-              yield* slot.worker
-                .send({ batch, instructions })
-                .pipe(Effect.mapError((e) => new RenderError({ message: `Could not reach a render worker: ${e.message}`, cause: e })));
-              return yield* Deferred.await(reply);
-            }),
-          (slot) => Queue.offer(idle, slot),
-        ).pipe(Effect.raceFirst(Deferred.await(failed)));
-      // Each frame drawn, as many times as the frames it stands for. The copies are the same
-      // bytes, which no encoder changes.
-      const repeated = (batch: (typeof batches)[number], i: number) =>
-        Effect.map(draw(batch.instructions, i), (frames) =>
-          frames.flatMap((frame, k) => Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame))),
-        );
-      return Stream.fromIterable(batches).pipe(
-        // In order, and up to three batches per worker in flight: the ones waiting for a worker
-        // keep every worker busy while the next batch to write is still being drawn.
-        Stream.mapEffect(repeated, { concurrency: Math.max(2, size * 3) }),
-        Stream.flattenIterable,
-      );
-    }),
-  );
+  Stream.unwrap(Effect.map(renderPool(workersFor(instructions.length, workers), stats), (pool) => pool.frames(instructions, look)));
 
 /** Lay the music bed and sound cues under the video. The picture is copied, not re-encoded. */
 const mixAudio = Effect.fnUntraced(function* (

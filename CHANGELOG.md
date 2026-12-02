@@ -29,7 +29,7 @@
 - A caption's `hold`, and its reading time (900 ms plus 320 ms a word, from 1.8 to 8 s), count time in the video, so a caption over `s.lapse()` or before `s.trim()` stays up as long as it says.
 - A spotlight or zoom on a group of cards takes in the cards edge to edge, where it used to frame only their text and controls.
 - Plain words act only on an element whose name has every word of them, apart from "the" and a word for its role. `do click "new project"` used to click the link "Projects" before a New project button existed.
-- Renders are faster and write the same files: the hero example renders in 3.7 s from 4.7 s. A run of unchanged frames is drawn once, repeated source frames are decoded once, and each frame becomes I420 in half the time. `node scripts/profile-render.mjs <take>` reports where a render's time goes.
+- Renders are faster and write the same files: the hero example renders in 3.7 s from 4.7 s. A run of unchanged frames is drawn once, repeated source frames are decoded once, and each frame becomes I420 in half the time. A render of several files that look different, such as a preset beside the take's video, starts its workers once for all of them. `node scripts/profile-render.mjs <take>` reports where a render's time goes.
 - `screenplay doctor` launches a headless browser to check deterministic capture, and reports `deterministicCapture`: `"works"`, or Chromium's reason.
 - A take's loading warning says, when the render speeds a spinner up, how long it was on screen and how to keep it in real time. It leaves out a finished progress bar and steps off camera, and `steps.jpg` shows only the steps on camera.
 
