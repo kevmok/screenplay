@@ -14,9 +14,10 @@ Set up the user's machine and videos workspace from this skill, or update an exi
 node <skill>/scripts/setup.mjs videos --machine
 ```
 
-Run it from the user's repo. It checks every tool below and the workspace's machine state (the toolkit, screenplay, Chromium, `config.local.json`, Chrome and the saved sign-in when the config has sites, the taste file, and the voice guide), then lists the fixes in the order to run them. It changes nothing, and it exits 1 while a fix is left.
+Run it from the user's repo. It checks that the three screenplay skills are installed beside this one (SKILL.md, [The screenplay skills](../SKILL.md#the-screenplay-skills)), every tool below, and the workspace's machine state (the toolkit, screenplay, Chromium, `config.local.json`, Chrome and the saved sign-in when the config has sites, the taste file, and the voice guide), then lists the fixes in the order to run them. It changes nothing, and it exits 1 while a fix is left.
 
 - **No Node, or `node` is older than 22.13:** the check can't run. Check `node --version`, and give the user the install lines for a new Mac in one message: `xcode-select --install`, then [Homebrew](https://brew.sh)'s install line, then `brew install node ffmpeg uv`.
+- **A screenplay skill is missing:** the check prints the `npx skills add kevmok/screenplay` command with a `--skill` for each missing one. It installs skills where the user keeps them, so give it to the user like a tool fix. Until it runs, the Record step's links lead nowhere.
 - **Installs are the user's.** Send each tool fix in one message, as commands they paste into their own terminal: `xcode-select --install` opens a dialog, and Homebrew's installer asks for their password. Run the workspace fixes yourself, except `npm run signin`, which the user starts, since macOS asks them for Keychain access.
 - **Run the check again after every fix.** Done when it prints "Ready", or each line still marked ✗ is one the user chose to leave, with the step it blocks named to them.
 

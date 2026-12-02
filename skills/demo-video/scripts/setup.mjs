@@ -5,8 +5,12 @@
 //   node <skill>/scripts/setup.mjs <workspace> [--add-on <folder>]... [--apply] [--force] [--only <path>]...
 //   node <skill>/scripts/setup.mjs [<workspace>] --machine
 //
+// Every run first checks that the screenplay skills this one links to, screenplay,
+// screenplay-scenarios, and screenplay-look, are installed beside it, and prints the command that
+// installs the missing ones.
+//
 // --machine checks whether this machine can make a video in <workspace>, videos by default, and
-// changes nothing: the tools (Xcode's command line tools, Python 3, swiftc, Homebrew when a tool is
+// changes nothing: the screenplay skills, the tools (Xcode's command line tools, Python 3, swiftc, Homebrew when a tool is
 // missing, Node 22.13 or later, npm, ffmpeg and ffprobe, uv), then the workspace's machine state
 // (the toolkit, screenplay, Chromium, config.local.json, Chrome and the saved sign-in when the config
 // has sites, the taste file, and the voice guide). It ends with the fixes, in order, and exits 1 when
@@ -54,10 +58,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SKILL = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+// The screenplay skills, which this skill's references link to as ../<name>/SKILL.md. The skills CLI
+// installs each skill of a repo as its own folder, so they sit beside this one.
+const SCREENPLAY_SKILLS = ["screenplay", "screenplay-scenarios", "screenplay-look"];
 const SELF = "setup.mjs";
 const SOURCES = [
   { from: "scripts", to: "", skip: (rel) => rel === SELF },
@@ -610,6 +618,16 @@ function machineCheck(ws, wsArg) {
   // fix is a command, or a step to take, printed in the order the rows were added.
   const add = (section, ok, name, detail, fix) => rows.push({ section, ok, name, detail, fix });
 
+  // The Record step reads the screenplay skills, so they come first: no take is right without them.
+  add(
+    "Skills",
+    !siblings.missing.length,
+    "screenplay skills",
+    siblings.missing.length
+      ? `${siblings.missing.join(", ")} missing`
+      : "installed beside demo-video",
+    siblings.install,
+  );
   // The command line tools come first: Homebrew and python3 need them.
   const clt = mac ? tryRun("xcode-select", ["-p"]) : "";
   if (mac)
@@ -797,8 +815,30 @@ function machineCheck(ws, wsArg) {
   return 1;
 }
 
+// The screenplay skills missing from beside this one, and the command that installs them. A skill is
+// often installed as a link, so this looks beside the folder setup.mjs was run from and beside the
+// one the link points to.
+function screenplaySkills() {
+  const given = process.argv[1]
+    ? dirname(dirname(dirname(resolve(process.argv[1]))))
+    : dirname(SKILL);
+  const folders = [...new Set([dirname(SKILL), given])];
+  const missing = SCREENPLAY_SKILLS.filter(
+    (name) => !folders.some((folder) => existsSync(join(folder, name, "SKILL.md"))),
+  );
+  // A skill in ~/.agents/skills or ~/.claude/skills is installed for the user, so its siblings need -g.
+  const global = folders.some((folder) => dirname(dirname(folder)) === homedir());
+  const install = `npx skills add kevmok/screenplay${global ? " -g" : ""} ${missing.map((name) => `--skill ${name}`).join(" ")}`;
+  return { missing, install };
+}
+
 const options = parseArgs(process.argv.slice(2));
 const ws = options.workspace;
+const siblings = screenplaySkills();
+if (siblings.missing.length && !options.machine)
+  console.log(
+    `The screenplay skills this skill reads to record aren't all installed beside it: ${siblings.missing.join(", ")} missing. Install them:\n  ${siblings.install}\n`,
+  );
 if (options.machine) process.exit(machineCheck(ws, options.workspaceArg));
 if (ws === SKILL || ws.startsWith(`${SKILL}/`))
   fail("the workspace can't be inside the skill folder. Point it at videos/ in your own repo.");

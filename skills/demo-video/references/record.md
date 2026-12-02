@@ -1,6 +1,6 @@
 # Record
 
-Record each take in the shot plan with screenplay, the scripted recorder. For screenplay's commands and API, read [screenplay/screenplay.md](screenplay/screenplay.md). This file holds the conventions for demo videos, and it wins where the two differ.
+Record each take in the shot plan with screenplay, the scripted recorder. Its own skills, installed beside this one, hold its commands and API: [screenplay](../../screenplay/SKILL.md) to rehearse, record, and review a take, [screenplay-scenarios](../../screenplay-scenarios/SKILL.md) to edit a scenario file, and [screenplay-look](../../screenplay-look/SKILL.md) to render a take again. Read the one the task needs. This file holds the conventions for demo videos, and it wins where the two differ.
 
 ## Setup
 
