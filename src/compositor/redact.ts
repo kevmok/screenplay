@@ -22,6 +22,14 @@ export const REDACT_DEFAULTS = { style: "blur" as RedactStyle, amount: 12 };
  */
 const LOOKBACK = 50;
 
+/**
+ * How long after a frame's time a report can still be that frame's. A deterministic frame's time
+ * is rounded down to the ms, and moving the page's stamp of its report onto the take's clock adds
+ * float error, so the report can land a fraction of a ms after the frame. The next frame's report
+ * comes at least 8 ms later, at 120 fps.
+ */
+const AHEAD = 1;
+
 /** Room round each box, CSS px, for antialiasing, descenders and italics that overhang it. */
 const PAD = 3;
 
@@ -116,9 +124,9 @@ function rulesOf(events: RecordedEvent[]): Map<string, Rule> {
 }
 
 /**
- * Every place the elements held from `LOOKBACK` ms before `t` up to `t`. A frame older than the
- * first report shows the page as that report found it: had the page repainted in between, there
- * would be a newer frame.
+ * Every place the elements held from `LOOKBACK` ms before `t` up to its own report, `AHEAD` ms
+ * after it at the latest. A frame older than the first report shows the page as that report found
+ * it: had the page repainted in between, there would be a newer frame.
  */
 function rectsAround(samples: { t: number; rects: Rect[] }[], t: number): Rect[] {
   const from = t - LOOKBACK;
@@ -133,7 +141,7 @@ function rectsAround(samples: { t: number; rects: Rect[] }[], t: number): Rect[]
     for (const r of samples[i].rects) if (!out.some((o) => same(o, r))) out.push(r);
   };
   let i = Math.max(0, first);
-  for (; i < samples.length && samples[i].t <= t; i++) add(i);
+  for (; i < samples.length && samples[i].t <= t + AHEAD; i++) add(i);
   if (i === 0 && samples.length) add(0);
   return out;
 }
