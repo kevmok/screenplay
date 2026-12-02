@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Forms</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #111; }
+  main { padding: 24px 40px; display: grid; gap: 18px; justify-items: start; }
+  button, select { font-size: 16px; padding: 8px 14px; }
+  [role=listbox] { list-style: none; margin: 0; padding: 4px; border: 1px solid #ccc; }
+  [role=listbox][hidden] { display: none; }
+  [role=option] { padding: 6px 10px; }
+  .drop { width: 240px; padding: 24px; border: 2px dashed #999; }
+  .zone { width: 240px; height: 80px; border: 1px solid #ccc; }
+  .card { padding: 10px; background: #eef; width: 120px; user-select: none; }
+</style></head>
+<body>
+<main>
+  <h1>Settings</h1>
+  <label>Plan <select id="plan"><option value="free">Free</option><option value="pro">Pro</option><option value="team">Team</option></select></label>
+  <div>
+    <span id="region-label">Region</span>
+    <button id="region" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="region-label" aria-controls="regions">Frankfurt</button>
+    <ul id="regions" role="listbox" aria-labelledby="region-label" hidden>
+      <li role="option" aria-selected="true">Frankfurt</li>
+      <li role="option" aria-selected="false">Singapore</li>
+      <li role="option" aria-selected="false">Sydney</li>
+    </ul>
+  </div>
+  <div>
+    <label for="avatar" class="btn">Upload avatar</label>
+    <input id="avatar" type="file" hidden>
+  </div>
+  <div class="drop" role="button" tabindex="0">Drop attachments here
+    <input id="attachments" type="file" multiple hidden>
+  </div>
+  <button id="attach" type="button">Attach from script</button>
+  <input id="chooser" type="file" style="display:none">
+  <h2 id="title">Untitled</h2>
+  <div class="card" id="card">Card</div>
+  <div class="zone" id="zone" role="region" aria-label="Done">Done</div>
+  <p id="out" role="status"></p>
+</main>
+<script>
+  const out = document.getElementById("out");
+  const say = (t) => (out.textContent = t);
+  document.getElementById("plan").onchange = (e) => say(`Plan ${e.target.value}`);
+  const region = document.getElementById("region");
+  const regions = document.getElementById("regions");
+  region.onclick = () => { regions.hidden = !regions.hidden; region.setAttribute("aria-expanded", String(!regions.hidden)); };
+  for (const o of regions.children) o.onclick = () => { region.textContent = o.textContent; regions.hidden = true; region.setAttribute("aria-expanded", "false"); say(`Region ${o.textContent}`); };
+  const files = (e) => [...e.target.files].map((f) => f.name).join(", ");
+  document.getElementById("avatar").onchange = (e) => say(`Avatar ${files(e)}`);
+  document.getElementById("attachments").onchange = (e) => say(`Attached ${files(e)}`);
+  document.getElementById("attach").onclick = () => document.getElementById("chooser").click();
+  document.getElementById("chooser").onchange = (e) => say(`Chose ${files(e)}`);
+  document.getElementById("title").ondblclick = () => say("Editing the title");
+  let held = false;
+  document.getElementById("card").onmousedown = () => (held = true);
+  document.addEventListener("mouseup", (e) => { if (held && e.target.closest("#zone")) say("Moved the card to Done"); held = false; });
+</script>
+</body></html>

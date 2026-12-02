@@ -1,16 +1,21 @@
 import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
-import { Cause, Effect, Exit, Scope } from "effect";
+import { Cause, Clock, Effect, Exit, Scope } from "effect";
 import type { FrameIndexEntry, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
-import { resolveConfig } from "../config.js";
+import { resolveConfig, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
-import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
+import { DETERMINISTIC_ARGS, beginFrameTab, deterministic, deterministicUnsupported, screencast, sessionScreencast, type TakeCapture } from "./capture.js";
+import { applyClean, cleanPlan } from "./clean.js";
 import { Session } from "./session.js";
+import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
+import { loadingNow, watchLoading, type LoadingLog } from "./loading.js";
+import { LAYOUT_FILE } from "../layout-log.js";
 import type { Scenario } from "../scenario.js";
 import { contactSheet as drawContactSheet } from "../contact-sheet.js";
-import { recordingSegments } from "../compositor/plan.js";
+import { planLoading, recordingSegments } from "../compositor/plan.js";
+import { ChapterRecorder, clearChapters, type ChapterSelection, type Rerecord, type SavedTake } from "./chapters.js";
 import { BrowserError, CaptureError, ConfigError, RenderError, SessionError, StepError, messageOf } from "../errors.js";
 import { LastWords, PlaywrightSignals, StoppedBy, leaveLastWord, secondSignal, signalExitCode, type LastWord } from "../signals.js";
 
@@ -26,6 +31,15 @@ export interface RecordOptions {
    * and no browser to start. Default true; false always launches a fresh browser.
    */
   session?: boolean;
+  /**
+   * In a scenario with chapters, record only these into the take in `outDir` and keep the rest.
+   * Without it, every chapter is recorded into a new take.
+   */
+  chapters?: ChapterSelection;
+  /** The scenario's file, kept in a chaptered take for the command that re-records a chapter. */
+  scenarioFile?: string;
+  /** The command that records chapters again, for a failed or stopped take's message. Default the CLI's. */
+  rerecord?: Rerecord;
 }
 
 /** A browser to run in, with the tab to use, and the session it belongs to when it is a session tab. */
@@ -53,14 +67,38 @@ const openTarget = Effect.fnUntraced(function* (
       });
       if (!why) {
         log(`Using a new tab of the session browser (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x). --no-session launches a fresh one.`);
-        return { ...(yield* acquireSessionTab(info.cdpUrl, config.browser, viewport)), session: info };
+        const tab = yield* acquireSessionTab(info.cdpUrl, config.browser, viewport);
+        // On the tab: the session's context is the daemon's, and its page has the session's own.
+        yield* applyClean(tab.page, config);
+        return { ...tab, session: info };
       }
       log(`Not using the session browser: ${why}. Launching a fresh one.`);
     }
   }
   log(`Launching Chromium (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x)`);
   const open = yield* acquireBrowser(config.browser, viewport, log);
+  yield* applyClean(open.context, config);
   return { ...open, page: open.page ?? (yield* firstPage(open.context)) };
+});
+
+/**
+ * A browser of the take's own for deterministic capture, with a tab Chromium draws only when
+ * asked. A session tab can't be switched to that: begin-frame control is set as Chromium starts
+ * and as a tab is made.
+ */
+const deterministicTarget = Effect.fnUntraced(function* (
+  config: ScenarioConfig,
+  log: (s: string) => void,
+): Effect.fn.Return<Target, BrowserError | ConfigError | CaptureError, Scope.Scope> {
+  const unsupported = deterministicUnsupported(config.browser);
+  if (unsupported) return yield* new CaptureError({ message: unsupported });
+  const { viewport } = config;
+  log(`Launching Chromium for deterministic capture (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x, ${config.capture.fps} frames a second of page time). A session's tabs can't be drawn frame by frame, so the session browser is not used.`);
+  const open = yield* acquireBrowser({ ...config.browser, args: [...(config.browser.args ?? []), ...DETERMINISTIC_ARGS] }, viewport, log);
+  // `clean` without its clock: the capture runs the page's clock itself, from the moment `clean`
+  // starts it at, and Playwright's clock would fake the same things a second time.
+  yield* applyClean(open.context, config.clean ? { ...config, clean: { ...(config.clean === true ? {} : config.clean), clock: false } } : config);
+  return { ...open, page: yield* beginFrameTab(open.context) };
 });
 
 /** The scenario's own code. What it throws fails the run as a `StepError`, with the original as its cause. */
@@ -78,6 +116,22 @@ export interface RecordResult {
   warnings: string[];
   /** One labelled frame per step of the take. */
   stepSheet?: string;
+  /**
+   * A take recorded in chapters: each chapter this run recorded, with its own sheet and warnings.
+   * `manifestPath` is then the take's take.json, and `manifest` the first chapter's.
+   */
+  chapters?: RecordedChapter[];
+}
+
+/** A chapter a run recorded, as `record` reports it. */
+export interface RecordedChapter {
+  chapter: number;
+  name: string;
+  dir: string;
+  frames: number;
+  stepSheet?: string;
+  /** Each starts with the chapter it is about. */
+  warnings: string[];
 }
 
 export type RecordError = BrowserError | ConfigError | CaptureError | SessionError | StepError | RenderError;
@@ -92,7 +146,9 @@ interface Take {
    */
   steps: TakeStep[];
   /** The loading indicator on screen as recording started, for each start that had one. */
-  loadingAtStart: string[];
+  loadingAtStart: { t: number; busy: string }[];
+  /** Every loading indicator the page showed, as spans, for the render to speed up. */
+  loading: LoadingLog;
   /** What went wrong on the page, and when. */
   pageProblems: { t: number; problem: string }[];
   /** Why the scenario failed. The take is still saved. */
@@ -102,9 +158,13 @@ interface Take {
    * after an interrupt, until its tab closes, and the capture may take a moment more to stop.
    */
   ended?: { duration: number; events: RecordedEvent[] };
-  saved?: { manifest: RecordingManifest; manifestPath: string };
+  saved?: { manifest?: RecordingManifest; manifestPath: string; kept: number; chapters?: SavedTake };
+  /** The scenario's chapters, when it has some. */
+  chapters: ChapterRecorder;
   /** Why the capture could not be stopped or saved. */
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
+  /** What the capture said about itself once it stopped, such as frames it lost. */
+  captureNotes?: string[];
 }
 
 interface TakeStep {
@@ -121,16 +181,23 @@ interface TakeStep {
  * them. It can only be told once the take is over. Until it calls startRecording(), a scenario may
  * be in its setup, or may never call it and so record the whole run.
  */
-function onCamera(take: Take, events: RecordedEvent[]) {
+function onCamera(take: Pick<Take, "steps" | "loadingAtStart" | "pageProblems">, { events, duration }: Pick<RecordingManifest, "events" | "duration">, config: ScenarioConfig) {
   // Infinity: a recording still running when the take ended runs to its end.
   const segments = recordingSegments(events, Infinity);
   const shown = (t: number) => segments.some(([a, b]) => t >= a && t <= b);
   const steps = take.steps.filter((st) => shown(st.t));
-  const loading = (when: string, busy: string) => `${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`;
+  // The spans the render speeds up with this config. The check after a step and the page's own
+  // watch see the same indicator a frame or two apart.
+  const sped = planLoading({ events, duration }, config).spans;
+  const loading = (when: string, t: number, busy: string) => {
+    const span = sped.find((s) => s.t <= t + 250 && s.end >= t);
+    if (!span) return `${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`;
+    return `${when}: a loading indicator (${busy}) was on screen for ${(span.shown / 1000).toFixed(1)}s. The video plays it ${span.speed}x faster; \`loading: false\` in the config plays it in real time.`;
+  };
   const loadingNotes = [
-    ...take.loadingAtStart.map((busy) => loading("the first frame", busy)),
+    ...take.loadingAtStart.filter((l) => shown(l.t)).map((l) => loading("the first frame", l.t, l.busy)),
     // Numbered as the step sheet numbers them.
-    ...steps.flatMap((st, i) => (st.loading ? [loading(`step ${i + 1} (${st.name}${st.detail ? ` ${st.detail.slice(0, 40)}` : ""})`, st.loading)] : [])),
+    ...steps.flatMap((st, i) => (st.loading ? [loading(`step ${i + 1} (${st.name}${st.detail ? ` ${st.detail.slice(0, 40)}` : ""})`, st.t, st.loading)] : [])),
   ].slice(0, 3);
   // Times in the video, which starts as recording first starts.
   const start = segments[0]?.[0] ?? 0;
@@ -154,15 +221,17 @@ const reason = (cause: Cause.Cause<unknown>) => messageOf(Cause.squash(cause));
  */
 export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, opts: RecordOptions): Effect.fn.Return<RecordResult, RecordError> {
   const log = opts.log ?? (() => {});
-  const config = resolveConfig(scenario.config, opts.config);
+  // Saved absolute in the manifest, so a later render finds a theme's font from anywhere.
+  const config = withThemeFontFrom(resolveConfig(scenario.config, opts.config));
   const outDir = resolve(opts.outDir);
   const framesDir = join(outDir, "frames");
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
-  const take = yield* Effect.scoped(shootTake(scenario, config, opts, outDir, framesDir, log));
+  const chapters = yield* ChapterRecorder.plan(opts.outDir, opts.chapters, config.name, opts.scenarioFile, opts.rerecord);
+  const take = yield* Effect.scoped(shootTake(scenario, config, opts, outDir, framesDir, chapters, log));
   // A failed run keeps what it captured: minutes of footage should never vanish with the error.
-  const kept = take.saved?.manifest.frames.length ?? 0;
+  const kept = take.saved?.kept ?? 0;
   if (take.failure) {
     const { step, message, cause } = take.failure;
     const failed = new StepError({ step, cause, message: message + (kept ? `\n\n${keptNote(kept, opts.outDir, "before the failure").trimStart()}` : "") });
@@ -170,10 +239,11 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
     return yield* Effect.failCause(take.lost ? Cause.combine(Cause.fail(failed), take.lost) : Cause.fail(failed));
   }
   if (take.lost) return yield* Effect.failCause(take.lost);
-  const { manifest, manifestPath } = take.saved!;
+  if (take.chapters.active) return yield* recordedChapters(take, config, opts, log);
+  const { manifest, manifestPath } = take.saved! as { manifest: RecordingManifest; manifestPath: string };
 
-  const shown = onCamera(take, manifest.events);
-  const warnings = [...take.session.drainNotes(), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
+  const shown = onCamera(take, manifest, config);
+  const warnings = [...take.session.drainNotes(), ...(take.captureNotes ?? []), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
   for (const w of warnings) log(`! ${w}`);
   const stepSheet = yield* takeSheet(manifest, shown.steps, outDir, config).pipe(
     // The sheet is a review aid. The take is saved, and should not fail for want of one.
@@ -183,32 +253,88 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
   return { outDir, manifestPath, manifest, warnings, stepSheet };
 });
 
+/**
+ * Review each chapter the run recorded as a take of its own, its warnings and sheet labelled with
+ * the chapter, then fail if a chapter it was to record was not: the others are kept.
+ */
+const recordedChapters = Effect.fnUntraced(function* (take: Take, config: ScenarioConfig, opts: RecordOptions, log: (s: string) => void): Effect.fn.Return<RecordResult, RecordError> {
+  const saved = take.saved?.chapters;
+  const reviewed: RecordedChapter[] = [];
+  // A redaction box's times count from the chapter's start without cards, as `screenplay frame
+  // --chapter` and the render count them.
+  const { chapterConfig } = yield* Effect.promise(() => import("../compositor/chapters.js"));
+  const chapterLook = chapterConfig(config, []);
+  for (const ch of saved?.chapters.filter((c) => c.status === "recorded") ?? []) {
+    // The chapter's steps and page problems, on its own clock.
+    const within = <T extends { t: number }>(list: T[]) => list.filter((x) => x.t >= ch.start && x.t <= ch.end).map((x) => ({ ...x, t: x.t - ch.start }));
+    const shown = onCamera({ steps: within(take.steps), loadingAtStart: within(take.loadingAtStart), pageProblems: within(take.pageProblems) }, ch.manifest, config);
+    const about = `chapter ${ch.index} ${JSON.stringify(ch.name)}`;
+    const warnings = [...ch.notes, ...shown.warnings, ...(yield* stillStretches(ch.manifest, ch.dir))].map((w) => `${about}: ${w}`);
+    for (const w of warnings) log(`! ${w}`);
+    const stepSheet = yield* takeSheet(ch.manifest, shown.steps, ch.dir, chapterLook, `${ch.index}.`).pipe(
+      Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Step sheet for ${about} failed: ${e.message}`))),
+    );
+    if (stepSheet) log(`Step sheet for ${about} -> ${stepSheet}`);
+    reviewed.push({ chapter: ch.index, name: ch.name, dir: ch.dir, frames: ch.manifest.frames.length, stepSheet, warnings });
+  }
+  const failed = take.chapters.failure(saved);
+  if (failed) return yield* failed;
+  const first = saved?.chapters[0];
+  return {
+    outDir: resolve(opts.outDir),
+    manifestPath: saved?.takePath ?? join(resolve(opts.outDir), "take.json"),
+    manifest: first?.manifest ?? emptyManifest(config),
+    warnings: reviewed.flatMap((c) => c.warnings),
+    stepSheet: reviewed[0]?.stepSheet,
+    chapters: reviewed,
+  };
+});
+
+/** A manifest with nothing in it, for a run that recorded no chapter and has no other to report. */
+const emptyManifest = (config: ScenarioConfig): RecordingManifest => ({
+  version: 1, createdAt: new Date().toISOString(), config, viewport: config.viewport,
+  frameSize: { width: config.viewport.width * config.viewport.deviceScaleFactor, height: config.viewport.height * config.viewport.deviceScaleFactor },
+  frames: [], events: [], duration: 0,
+});
+
 const shootTake = Effect.fnUntraced(function* (
   scenario: Scenario,
   config: ScenarioConfig,
   opts: RecordOptions,
   outDir: string,
   framesDir: string,
+  chapters: ChapterRecorder,
   log: (s: string) => void,
 ): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
   // Left first, so a second signal finds it until the browser has closed.
   let lastWord: LastWord = () => "Nothing had been captured yet.";
   yield* leaveLastWord(() => lastWord());
-  const target = yield* openTarget(config, config.viewport, opts.session, true, log);
+  // Added before the layout log, so it runs once the log's last reads are written.
+  yield* Effect.addFinalizer(() => chapters.splitLayout(outDir, log));
+  const target = config.capture.mode === "deterministic" ? yield* deterministicTarget(config, log) : yield* openTarget(config, config.viewport, opts.session, true, log);
   const { page } = target;
-  // The screencast runs for the whole scenario so the recording boundary can be placed anywhere.
+  // The capture runs for the whole scenario so the recording boundary can be placed anywhere.
   const capture: TakeCapture = target.session
     ? yield* sessionScreencast(target.session, page, framesDir, config.capture)
-    : yield* screencast(page, framesDir, config.capture);
-  const started = Date.now();
+    : config.capture.mode === "deterministic"
+      ? yield* deterministic(page, framesDir, config.capture, log, cleanPlan(config)?.clock)
+      : yield* screencast(page, framesDir, config.capture);
 
   // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
   const steps: TakeStep[] = [];
-  const loadingAtStart: string[] = [];
+  const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
-  const loadingNow = tryBrowser(() => page.evaluate(loadingIndicator)).pipe(
-    // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
-    Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+  // The page stamps its reports with the clock the capture's origin is on. A deterministic take's
+  // page reads its page time, so the watcher reads that clock too.
+  const watching = watchLoading(page, (wall) => wall - capture.origin);
+  const loading = yield* (capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching).pipe(
+    // The spans are an edit the render makes. A take without them renders every spinner in real time.
+    Effect.catchTag("BrowserError", (e) =>
+      Effect.sync((): LoadingLog => {
+        log(`Not watching for loading indicators: ${e.message}`);
+        return { spans: () => [] };
+      }),
+    ),
   );
   page.on("pageerror", (e) => void pageProblems.push({ t: capture.now(), problem: `page error: ${e.message.split("\n")[0].slice(0, 160)}` }));
   page.on("response", (r) => {
@@ -217,42 +343,53 @@ const shootTake = Effect.fnUntraced(function* (
   });
   // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
   const services = yield* Effect.context();
-  const session: Session = new Session(page, config, () => capture.now(), { dry: false }, {
+  // Where each named element was after each step, so a render can zoom onto one by name.
+  const layout = yield* layoutWriter(page, join(outDir, LAYOUT_FILE), () => capture.now(), config.viewport);
+  const session: Session = new Session(page, config, () => capture.now(), { dry: false, baseDir: scenario.file && dirname(scenario.file) }, {
     onStep: (name, detail) =>
       Effect.runPromiseWith(services)(
         Effect.gen(function* () {
+          if (!leavesPageAsItWas(name)) layout.snapshot(name);
           if (name === "mark") return;
           const t = capture.now();
           // A camera move or an overlay leaves the page as it was.
-          const busy = /^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow;
+          const busy = /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow(page);
           steps.push({ t, name, detail, loading: busy ?? undefined });
         }),
       ),
+    onWaited: () => layout.snapshot("wait"),
+    chapter: (spec) => chapter(spec),
   }, async (state) => {
-    if (state === "start") setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push(busy)))), 0);
+    if (state === "start" || state === "resume") layout.snapshot(state);
+    if (state === "start") {
+      const t = capture.now();
+      setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow(page), (busy) => void (busy && loadingAtStart.push({ t, busy })))), 0);
+    }
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
-  });
+  }, capture.clock);
+  const chapter = chapters.hook(session, () => capture.now(), log);
   // Don't write frames until the scenario opts in; if it never does we keep everything.
   capture.setWriting(true);
 
-  const take: Take = { session, steps, loadingAtStart, pageProblems };
+  const take: Take = { session, steps, loadingAtStart, loading, pageProblems, chapters };
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
-    take.ended ??= { duration: Date.now() - started, events: [...session.events] };
+    take.ended ??= ending(take, capture.now());
     const frames = Effect.runSyncWith(services)(Effect.exit(capture.written));
     if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
-    take.saved = save(take.ended, capture, config, outDir, framesDir, frames.value, () => {});
-    const kept = take.saved.manifest.frames.length;
+    take.saved = save(take, take.ended, capture, config, outDir, framesDir, frames.value, () => {});
+    const kept = take.saved.kept;
     return `The take was saved from the ${kept} frames already on disk; any still being written were left out.${kept ? ` \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`;
   };
   // Added after the capture and the tab, so it runs before either is closed.
-  yield* Effect.addFinalizer((exit) => finishTake(take, capture, config, outDir, framesDir, started, exit, opts.outDir, log));
+  yield* Effect.addFinalizer((exit) => finishTake(take, capture, config, outDir, framesDir, exit, opts.outDir, log));
 
   log("Running scenario");
   yield* runScenarioCode(async () => {
     await scenario.run(session);
+    chapters.finished = true;
     if (session.isRecording) await session.stopRecording();
   }).pipe(
     // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
@@ -260,6 +397,9 @@ const shootTake = Effect.fnUntraced(function* (
   );
   return take;
 });
+
+/** The take as recording stops: its length, and its events, with a loading span still on screen ending there. */
+const ending = (take: Take, duration: number): NonNullable<Take["ended"]> => ({ duration, events: [...take.session.events, ...take.loading.spans(duration)] });
 
 /**
  * Stop the capture, trim the frames to the recording segments and write the manifest. Runs as the
@@ -271,39 +411,49 @@ const finishTake = (
   config: ScenarioConfig,
   outDir: string,
   framesDir: string,
-  started: number,
   exit: Exit.Exit<unknown, unknown>,
   shownOutDir: string,
   log: (s: string) => void,
 ) =>
   Effect.gen(function* () {
     // The take ends when recording stops, not once the capture has: a browser slow to stop would
-    // otherwise add its wait to the video, as a frozen last frame.
-    const ended = (take.ended ??= { duration: Date.now() - started, events: [...take.session.events] });
+    // otherwise add its wait to the video, as a frozen last frame. It ends on the capture's clock,
+    // which its events are on too: page time, in a deterministic take.
+    const ended = (take.ended ??= ending(take, capture.now()));
     const stopped = yield* Effect.exit(capture.stop);
+    take.captureNotes = capture.notes?.();
     // A capture that will not stop still has the frames it wrote on disk.
     const frames = Exit.isSuccess(stopped) ? stopped : yield* Effect.exit(capture.written);
     if (Exit.isFailure(stopped)) take.lost = stopped.cause;
-    if (Exit.isSuccess(frames)) take.saved = save(ended, capture, config, outDir, framesDir, frames.value, log);
+    if (Exit.isSuccess(frames)) take.saved = save(take, ended, capture, config, outDir, framesDir, frames.value, log);
     if (Exit.hasInterrupts(exit)) {
       const by = (yield* StoppedBy)();
       const stoppedBy = `Stopped${by ? ` by ${by}` : ""}.`;
       if (!take.saved) log(`${stoppedBy} The take could not be saved: ${reason(take.lost!)}${Exit.isFailure(frames) ? ` ${reason(frames.cause)}` : ""}`);
-      else if (Exit.isFailure(stopped)) log(`${stoppedBy} ${reason(stopped.cause)} The take was saved from the frames already on disk.${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
-      else log(`${stoppedBy}${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
+      else if (Exit.isFailure(stopped)) log(`${stoppedBy} ${reason(stopped.cause)} The take was saved from the frames already on disk.${keptNote(take.saved.kept, shownOutDir, "so far")}`);
+      else if (take.saved.chapters) log(`${stoppedBy} ${take.chapters.stoppedNote(take.saved.chapters)}`);
+      else log(`${stoppedBy}${keptNote(take.saved.kept, shownOutDir, "so far")}`);
     }
   });
 
 /** Trim the frames to the recording segments and write the manifest. Synchronous, so a second signal can call it. */
 function save(
-  { duration, events }: NonNullable<Take["ended"]>,
+  take: Take,
+  ended: NonNullable<Take["ended"]>,
   capture: TakeCapture,
   config: ScenarioConfig,
   outDir: string,
   framesDir: string,
   frames: FrameIndexEntry[],
   log: (s: string) => void,
-) {
+): NonNullable<Take["saved"]> {
+  if (take.chapters.active) {
+    const chapters = take.chapters.save(ended, frames, capture.frameSize, storedConfig(config), framesDir, log);
+    return { manifest: chapters.chapters[0]?.manifest, manifestPath: chapters.takePath, kept: chapters.kept, chapters };
+  }
+  const { duration, events } = ended;
+  // A single take recorded into a folder that held a take in chapters replaces it.
+  clearChapters(outDir);
   // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
   // screen as each segment starts: a page that is not repainting sends no new one.
   const segments = recordingSegments(events, duration);
@@ -314,8 +464,7 @@ function save(
   const manifest: RecordingManifest = {
     version: 1,
     createdAt: new Date().toISOString(),
-    // A storage state given as an object holds the login's cookies, and a take folder gets shared.
-    config: typeof config.browser.storageState === "object" ? { ...config, browser: { ...config.browser, storageState: undefined } } : config,
+    config: storedConfig(config),
     viewport: config.viewport,
     frameSize: capture.frameSize ?? {
       width: config.viewport.width * config.viewport.deviceScaleFactor,
@@ -328,7 +477,23 @@ function save(
   const manifestPath = join(outDir, "manifest.json");
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
   log(`Captured ${kept.length} frames over ${(duration / 1000).toFixed(1)}s -> ${manifestPath}`);
-  return { manifest, manifestPath };
+  const redactions = events.filter((e) => e.type === "redact").length;
+  if (redactions)
+    log(`Redacted ${redactions} target${redactions > 1 ? "s" : ""} in every video, GIF and sheet made from this take; its raw frames and layout log in ${outDir} are not, so share what you render, never the take folder`);
+  return { manifest, manifestPath, kept: kept.length };
+}
+
+/**
+ * The config as the manifest keeps it. A storage state given as an object holds the login's
+ * cookies, and a take folder gets shared. The redaction targets are in the events, as what each
+ * one hid; a RegExp among them would not survive JSON.
+ */
+function storedConfig(config: ScenarioConfig): ScenarioConfig {
+  const out = typeof config.browser.storageState === "object" ? { ...config, browser: { ...config.browser, storageState: undefined } } : config;
+  const r = out.redact;
+  if (!r || (!Array.isArray(r) && !r.targets)) return out;
+  const { targets: _targets, ...look } = Array.isArray(r) ? { targets: r } : r;
+  return { ...out, redact: Object.keys(look).length ? look : undefined };
 }
 
 /**
@@ -378,33 +543,6 @@ export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise
 }
 
 /**
- * Runs inside the page. A visible loading indicator's description, or null. A progress bar with a
- * value has finished once the value reaches its maximum, and is left on screen as often as not. One
- * with no value is indeterminate, so it is still loading.
- */
-const loadingIndicator = () => {
-  const sel = '[aria-busy="true"], [role="progressbar"], progress, .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
-  for (const el of Array.from(document.querySelectorAll(sel))) {
-    const r = el.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
-    const cs = getComputedStyle(el);
-    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) < 0.1) continue;
-    const role = el.getAttribute("role");
-    const busy = el.getAttribute("aria-busy") === "true";
-    if (!busy && el instanceof HTMLProgressElement) {
-      // `position` is the value over the maximum, or -1 with no value.
-      if (el.position >= 1) continue;
-    } else if (!busy && role === "progressbar") {
-      // ARIA's default maximum for a progress bar is 100.
-      const max = parseFloat(el.getAttribute("aria-valuemax") ?? "");
-      if (parseFloat(el.getAttribute("aria-valuenow") ?? "") >= (Number.isNaN(max) ? 100 : max)) continue;
-    }
-    return role ? `role=${role}` : busy ? "aria-busy" : el instanceof HTMLProgressElement ? "<progress>" : `.${(el.getAttribute("class") ?? "").trim().split(/\s+/)[0]}`;
-  }
-  return null;
-};
-
-/**
  * Stretches of the finished video where nothing moves: no repaint, cursor, camera or overlay
  * change. A long one reads as the video having frozen.
  */
@@ -441,12 +579,21 @@ const takeSheet = Effect.fnUntraced(function* (
   steps: { t: number; name: string; detail?: string }[],
   outDir: string,
   config: ScenarioConfig,
+  /** Before each tile's number: a chapter's sheet numbers its steps `2.1`, `2.2`. */
+  prefix = "",
 ): Effect.fn.Return<string | undefined, RenderError> {
   if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
-  const { frameIndexAt } = yield* Effect.promise(() => import("../compositor/plan.js"));
+  const { stepTile } = yield* Effect.promise(() => import("../compositor/plan.js"));
+  const { planRedactions } = yield* Effect.promise(() => import("../compositor/redact.js"));
+  // The sheet shows the page as the video does, with what the take redacted hidden.
+  const hidden = planRedactions(manifest, config);
   const items = steps.map((st, i) => {
-    const f = manifest.frames[frameIndexAt(manifest.frames, st.t + 150)];
-    return { file: join(outDir, "frames", f.file), label: `${i + 1}. ${st.name}${st.detail ? " · " + st.detail : ""}` };
+    const { frame, rects } = stepTile(manifest, hidden, st.t);
+    return {
+      file: join(outDir, "frames", frame.file),
+      label: `${prefix}${i + 1}${prefix ? "" : "."} ${st.name}${st.detail ? " · " + st.detail : ""}`,
+      ...(rects.length ? { redact: { rects, cssWidth: manifest.viewport.width } } : {}),
+    };
   });
   const sheet = join(outDir, "steps.jpg");
   yield* contactSheet(items, sheet, {
@@ -482,10 +629,12 @@ export interface DryRunResult {
   warnings: string[];
 }
 
+/** A screenshot of the page as it is now. */
+const screenshot = (page: Page) => tryBrowser(() => page.screenshot({ type: "jpeg", quality: 80 }));
+
 /** A screenshot taken after a step that may have started a navigation, retried until the page holds still. */
-const stepShot = (page: Page, path: string, attempt = 0): Effect.Effect<void, BrowserError> =>
-  tryBrowser(() => page.screenshot({ path, type: "jpeg", quality: 80 })).pipe(
-    Effect.asVoid,
+const stepShot = (page: Page, attempt = 0): Effect.Effect<Buffer, BrowserError> =>
+  screenshot(page).pipe(
     Effect.catchTag("BrowserError", (e) =>
       attempt >= 5
         ? Effect.fail(e)
@@ -493,10 +642,24 @@ const stepShot = (page: Page, path: string, attempt = 0): Effect.Effect<void, Br
             // A page still loading after 3s gets its screenshot tried again all the same.
             Effect.catchIf((w) => w.cause instanceof playwrightErrors.TimeoutError, () => Effect.void),
             Effect.andThen(Effect.sleep(300)),
-            Effect.andThen(stepShot(page, path, attempt + 1)),
+            Effect.andThen(stepShot(page, attempt + 1)),
           ),
     ),
   );
+
+/**
+ * Write a screenshot the session took, with what it redacts hidden. It is redacted before it is
+ * written, so a screenshot that cannot be redacted fails without ever reaching the disk.
+ */
+const keepShot = Effect.fnUntraced(function* (session: Session, jpeg: Buffer, file: string, config: ScenarioConfig) {
+  const rects = session.redacting ? yield* session.redactedRectsEffect() : [];
+  if (!rects.length) return writeFileSync(file, jpeg);
+  const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
+  const { stillRects } = yield* Effect.promise(() => import("../compositor/redact.js"));
+  const { redactJpeg } = yield* Effect.promise(() => import("../compositor/redact-pixels.js"));
+  const native = yield* nativeCanvas;
+  writeFileSync(file, redactJpeg(native, jpeg, stillRects(rects, config), config.viewport.width));
+});
 
 /**
  * Execute the scenario exactly as a recording would (same typing cadence, waits, cursor
@@ -509,7 +672,8 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
   opts: DryRunOptions,
 ): Effect.fn.Return<DryRunResult, BrowserError | ConfigError | RenderError> {
   const log = opts.log ?? (() => {});
-  const config = resolveConfig(scenario.config, opts.config);
+  // Saved absolute in the manifest, so a later render finds a theme's font from anywhere.
+  const config = withThemeFontFrom(resolveConfig(scenario.config, opts.config));
   const outDir = resolve(opts.outDir);
   const shotsDir = join(outDir, "dry-run");
   if (existsSync(shotsDir)) rmSync(shotsDir, { recursive: true, force: true });
@@ -559,13 +723,13 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
       const services = yield* Effect.context();
 
-      const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast }, {
+      const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast, baseDir: scenario.file && dirname(scenario.file) }, {
         onStep: (name, detail) =>
           Effect.runPromiseWith(services)(
             Effect.gen(function* () {
               index++;
               const file = `step-${String(index).padStart(3, "0")}.jpg`;
-              yield* stepShot(page, join(shotsDir, file));
+              yield* keepShot(session, yield* stepShot(page), join(shotsDir, file), config);
               steps.push({ index, name, detail, file });
               log(`  ${index}. ${name}${detail ? ` ${detail}` : ""}`);
             }),
@@ -597,7 +761,8 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
             error = e.message;
             index++;
             const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
-            const shot = yield* Effect.exit(tryBrowser(() => page.screenshot({ path: join(shotsDir, file), type: "jpeg", quality: 80 })));
+            // Hidden as every other screenshot is. One that cannot be is not kept: it would show what the scenario hid.
+            const shot = yield* Effect.exit(screenshot(page).pipe(Effect.flatMap((jpeg) => keepShot(session, jpeg, join(shotsDir, file), config))));
             if (Exit.isSuccess(shot)) steps.push({ index, name: "error", detail: error, file });
             else log(`  (no screenshot of the failure: ${Cause.pretty(shot.cause).split("\n")[0]})`);
             log(`  ! ${error}`);

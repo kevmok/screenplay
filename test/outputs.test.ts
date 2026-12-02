@@ -1,5 +1,5 @@
 import { assert, describe, it } from "vitest";
-import { capBps, formatBytes, formatOfFile, gifDrawing, gifSize, parseBytes, sizeLimit } from "../src/compositor/outputs.js";
+import { capBps, drawingKey, drawingOf, formatBytes, formatOfFile, gifDrawing, gifSize, parseBytes, sizeLimit } from "../src/compositor/outputs.js";
 import { resolveConfig } from "../src/config.js";
 import { decodeUserConfigSync } from "../src/schema/config.js";
 
@@ -25,6 +25,23 @@ describe("outputs", () => {
     assert.strictEqual(sizeLimit(cfg({ format: "gif", maxBytes: false })), undefined);
     assert.strictEqual(sizeLimit(cfg({ format: "mp4" })), undefined);
     assert.strictEqual(sizeLimit(cfg({ format: "mp4", maxBytes: "8MB" })), 8_000_000);
+    assert.strictEqual(sizeLimit(cfg({ format: "webp" })), 10_000_000);
+  });
+
+  it("refuses WebP, gifski and subtitle settings it can't use, naming the key", () => {
+    assert.throws(() => decodeUserConfigSync({ output: { webp: { quality: 120 } } }), /output.webp.quality/);
+    assert.throws(() => decodeUserConfigSync({ output: { gif: { encoder: "imagemagick" } } }), /output.gif.encoder/);
+    assert.throws(() => decodeUserConfigSync({ output: { subtitles: "ass" } }), /output.subtitles/);
+    assert.throws(() => decodeUserConfigSync({ output: { format: "avif" } }), /output.format/);
+    assert.deepStrictEqual(decodeUserConfigSync({ output: { subtitles: ["vtt", "srt"], format: "webp" } }).output, { subtitles: ["vtt", "srt"], format: "webp" });
+  });
+
+  it("draws a WebP at its own size and rate, and keeps WebP and subtitle settings out of the drawing", () => {
+    const cfg = drawingOf(resolveConfig({ output: { format: "webp", webp: { size: 640, fps: 25 } } }));
+    assert.deepStrictEqual([cfg.output.width, cfg.output.height, cfg.output.fps], [640, 360, 25]);
+    const gif = drawingOf(resolveConfig({ output: { format: "gif", gif: { size: 640, fps: 25 } } }));
+    const webp = drawingOf(resolveConfig({ output: { format: "webp", subtitles: "vtt", webp: { size: 640, fps: 25, quality: 50 } } }));
+    assert.strictEqual(drawingKey(gif), drawingKey(webp));
   });
 
   it("draws a GIF at its own size and rate, with the frame shrunk to match", () => {
@@ -37,6 +54,8 @@ describe("outputs", () => {
   it("names the format from the extension, and nothing else", () => {
     assert.strictEqual(formatOfFile("a/b/Demo.GIF"), "gif");
     assert.strictEqual(formatOfFile("x.webm"), "webm");
+    assert.strictEqual(formatOfFile("x.WebP"), "webp");
+    assert.strictEqual(formatOfFile("x.vtt"), undefined);
     assert.strictEqual(formatOfFile("x.mov"), undefined);
     assert.strictEqual(formatOfFile("gif"), undefined);
   });

@@ -48,6 +48,27 @@ describe("config", () => {
       );
     }));
 
+  it.effect("a look's camera list, the name edits had before its release, is refused by its new name", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(decodeUserConfig({ camera: [{ zoom: 1, remove: true }] }, "--config"));
+      assert.strictEqual(error.path, "camera");
+      assert.strictEqual(error.message, `--config is not valid: camera is now called "edits": rename the key and keep the list as it is.`);
+      assert.deepStrictEqual(yield* decodeUserConfig({ edits: [{ zoom: 1, remove: true }] }), { edits: [{ zoom: 1, remove: true }] });
+      // A phone's camera cutout is another key, and keeps its name.
+      assert.deepStrictEqual(yield* decodeUserConfig({ frame: { device: { camera: "pill" } } }), { frame: { device: { camera: "pill" } } });
+    }));
+
+  it.effect("capture takes a mode and a frame rate, and names a mode it lacks", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(resolveConfig().capture, { format: "jpeg", quality: 92, mode: "screencast", fps: 60 });
+      const capture = yield* decodeUserConfig({ capture: { mode: "deterministic", fps: 30 } });
+      assert.deepStrictEqual(resolveConfig(capture).capture, { format: "jpeg", quality: 92, mode: "deterministic", fps: 30 });
+      const error = yield* Effect.flip(decodeUserConfig({ capture: { mode: "frames" } }));
+      assert.strictEqual(error.path, "capture.mode");
+      assert.include(error.message, `capture.mode must be "screencast" or "deterministic", not "frames"`);
+      assert.strictEqual((yield* Effect.flip(decodeUserConfig({ capture: { fps: 0 } }))).path, "capture.fps");
+    }));
+
   it.effect("a shadow given in part keeps the rest of the default shadow, even over shadow: false", () =>
     Effect.gen(function* () {
       const look = yield* decodeUserConfig({ frame: { shadow: { blur: 10 } } });
@@ -94,6 +115,14 @@ describe("manifest", () => {
     m.events[1].easing = "easeInOut";
     assert.strictEqual(decodeManifestSync(m).events[1].type === "zoomOut" && decodeManifestSync(m).events[1].easing, "smooth");
   });
+
+  it.effect("a look saved with a camera list says the key is now edits", () =>
+    Effect.gen(function* () {
+      const m = JSON.parse(JSON.stringify(manifest([])));
+      m.renderConfig = { camera: [{ zoom: 1, remove: true }] };
+      const error = yield* Effect.flip(decodeManifest(m, "rec/manifest.json"));
+      assert.strictEqual(error.message, `rec/manifest.json is not valid: renderConfig.camera is now called "edits": rename the key and keep the list as it is.`);
+    }));
 
   it.effect("a hand edit that breaks an event is named by its index", () =>
     Effect.gen(function* () {

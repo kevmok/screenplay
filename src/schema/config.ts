@@ -21,6 +21,16 @@ export const ViewportConfig = Schema.Struct({
   height: Schema.Finite,
   /** Device scale factor. 2 gives a crisp "retina" capture and headroom for zoom. Default 2. */
   deviceScaleFactor: Schema.Finite,
+  /**
+   * Lay the page out as a phone browser does: the page's `<meta name="viewport">` is honoured,
+   * so a mobile site gets its mobile layout. Default false.
+   */
+  isMobile: Schema.optional(Schema.Boolean),
+  /**
+   * A touch screen: the page sees touch support and a coarse pointer, so hover styles meant for a
+   * mouse stay off, and the drawn cursor defaults to a touch indicator. Default false.
+   */
+  hasTouch: Schema.optional(Schema.Boolean),
 });
 export interface ViewportConfig extends Types.DeepMutable<typeof ViewportConfig.Type> {}
 
@@ -44,7 +54,7 @@ export const ByteSize = Schema.Union([
 ]);
 export type ByteSize = typeof ByteSize.Type;
 
-export const PresetName = Schema.Literals(["readme", "github", "landscape", "vertical", "square", "portrait"]);
+export const PresetName = Schema.Literals(["readme", "webp", "github", "landscape", "vertical", "square", "portrait", "phone"]);
 export type PresetName = typeof PresetName.Type;
 
 /** One file a render writes. */
@@ -71,21 +81,118 @@ export const GifConfig = Schema.Struct({
   colors: Schema.Finite.check(Schema.isInt(), Schema.isBetween({ minimum: 2, maximum: 256 })),
   /** Play over and over. `false` plays once and stops on the last frame. Default true. */
   loop: Schema.Boolean,
+  /**
+   * What makes the GIF. `ffmpeg` uses one palette for the whole take with ordered dithering.
+   * `gifski` makes a palette per frame with temporal dithering, for smoother gradients and
+   * photos at a similar size; it needs a `gifski` binary on PATH or at GIFSKI_PATH
+   * (`brew install gifski`). Default "ffmpeg".
+   */
+  encoder: Schema.Literals(["ffmpeg", "gifski"]),
 });
 export interface GifConfig extends Types.DeepMutable<typeof GifConfig.Type> {}
+
+export const WebpConfig = Schema.Struct({
+  /** The WebP's longer side in pixels; the other side follows the video's shape. Never larger than the video. Default 960. */
+  size: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(16)),
+  /** Frames per second, at most 50, which browsers play at the speed they were made. Default 20. */
+  fps: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 50 })),
+  /** libwebp's quality, 0 to 100. Higher is sharper and larger. Ignored when lossless. Default 85. */
+  quality: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  /** Encode every frame without loss. Many times larger. Default false. */
+  lossless: Schema.Boolean,
+  /** Play over and over. `false` plays once and stops on the last frame. Default true. */
+  loop: Schema.Boolean,
+});
+export interface WebpConfig extends Types.DeepMutable<typeof WebpConfig.Type> {}
+
+/** A subtitle file's format: WebVTT for the web, SRT for editors and upload forms that want it. */
+export const SubtitleFormat = Schema.Literals(["vtt", "srt"]);
+
+/** A box on the page, in viewport CSS pixels, as `screenplay frame` draws them. */
+export const PageBox = Schema.Struct({
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite.check(Schema.isGreaterThan(0)),
+  height: Schema.Finite.check(Schema.isGreaterThan(0)),
+});
+export interface PageBox extends Types.DeepMutable<typeof PageBox.Type> {}
+
+/** An element as a scenario names one, found at render time in the take's layout log. `nth` counts from 1. */
+export const NamedElement = Schema.Struct({
+  role: Schema.String,
+  name: Schema.String,
+  nth: Schema.optional(Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))),
+});
+export interface NamedElement extends Types.DeepMutable<typeof NamedElement.Type> {}
+
+/** Seconds into the video: a number, or a string such as `"4.2s"`. */
+export const EditSeconds = Schema.Union([
+  Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  Schema.String.check(Schema.isPattern(/^\s*\d+(\.\d+)?\s*s\s*$/, { expected: 'seconds, such as 4.2 or "4.2s"' })),
+]);
+export type EditSeconds = typeof EditSeconds.Type;
+
+const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+
+export const CalloutStyle = Schema.Literals(["arrow", "box"]);
+export const CalloutSide = Schema.Literals(["top", "bottom", "left", "right"]);
+
+/**
+ * A change to a take made at render time, so a zoom, caption, spotlight or callout in the wrong
+ * place needs no new recording. Each edit names one kind. A number changes the take's own one, as
+ * the render's `zooms`, `captions`, `spotlights` and `callouts` lists number them: `remove: true`
+ * takes it out, and the other keys move or change it. Anything else adds one: a zoom, spotlight
+ * or callout onto a named element or a box, a caption with its text. Times are seconds into the video as it plays
+ * without edits; `step` starts it at a step of the render's `timeline` instead. In a take
+ * recorded in chapters, `chapter` names the chapter, and numbers and times count within it.
+ */
+export const Edit = Schema.Struct({
+  /** In a take recorded in chapters, the chapter: its name, or its number from 1. */
+  chapter: Schema.optional(Schema.Union([Schema.String, Nth])),
+  /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
+  zoom: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
+  /** The spotlight to change, from 1, or the element or box to add one on. */
+  spotlight: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
+  /** The caption to change, from 1, or the text of one to add. */
+  caption: Schema.optional(Schema.Union([Nth, Schema.String])),
+  /** The callout to change, from 1, or the element or box to add one on, with `text`. */
+  callout: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
+  /** Take it out. */
+  remove: Schema.optional(Schema.Literal(true)),
+  /** When it starts, in seconds into the video. */
+  at: Schema.optional(EditSeconds),
+  /** Start at this step of the render's timeline, by its number or its name (a mark's name, or words of the step). */
+  step: Schema.optional(Schema.Union([Nth, Schema.String])),
+  /** When it ends, in seconds into the video: a zoom starts moving out, a spotlight or callout fades. */
+  until: Schema.optional(EditSeconds),
+  /** How long it lasts from its start, in seconds of video. Instead of `until`. */
+  hold: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** What a changed zoom or spotlight frames, or a changed callout points at: a box in viewport CSS pixels, or a named element. */
+  box: Schema.optional(Schema.Union([PageBox, NamedElement])),
+  /** The zoom's scale, instead of the one that fits its box. */
+  scale: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** A changed caption's or callout's new words, or an added callout's. */
+  text: Schema.optional(Schema.String),
+  /** A callout's style: `arrow` points at its element, `box` draws round it. */
+  style: Schema.optional(CalloutStyle),
+  /** The side of its element a callout's label goes on. */
+  side: Schema.optional(CalloutSide),
+});
+export interface Edit extends Types.DeepMutable<typeof Edit.Type> {}
 
 export const OutputConfig = Schema.Struct({
   /** Output video width in pixels. Default 1920. */
   width: Schema.Finite,
   /** Output video height in pixels. Default 1080. */
   height: Schema.Finite,
-  /** Output frames per second. Default 60. A GIF uses `gif.fps` instead. */
+  /** Output frames per second. Default 60. A GIF uses `gif.fps` instead, and a WebP `webp.fps`. */
   fps: Schema.Finite,
   /**
-   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`.
-   * An output file ending in `.mp4`, `.webm` or `.gif` picks the format itself.
+   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`,
+   * and `webp` a silent animated WebP, shaped by `webp`. An output file ending in `.mp4`,
+   * `.webm`, `.gif` or `.webp` picks the format itself.
    */
-  format: Schema.Literals(["mp4", "webm", "gif"]),
+  format: Schema.Literals(["mp4", "webm", "gif", "webp"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
   crf: Schema.Finite,
   /**
@@ -97,10 +204,18 @@ export const OutputConfig = Schema.Struct({
   lossless: Schema.Boolean,
   /** The GIF a `gif` render writes: its size, frame rate, palette and looping. */
   gif: GifConfig,
+  /** The animated WebP a `webp` render writes: its size, frame rate, quality and looping. */
+  webp: WebpConfig,
   /**
-   * The most the file may weigh. A video's bitrate is capped to fit; a GIF that comes out larger
-   * is made again at a lower frame rate and size until it fits. Not with `lossless`. A GIF is held
-   * to 10 MB, GitHub's image limit, unless this says otherwise; `false` lifts every limit.
+   * Also write the take's captions as subtitles next to the file: `"vtt"`, `"srt"` or both,
+   * `demo.mp4` -> `demo.vtt`. Each cue starts and ends where the caption fades in and out in the
+   * file. A take with no captions writes none. Default none.
+   */
+  subtitles: Schema.optional(Schema.Union([SubtitleFormat, Schema.mutable(Schema.Array(SubtitleFormat))])),
+  /**
+   * The most the file may weigh. A video's bitrate is capped to fit; a GIF or WebP that comes out
+   * larger is made again at a lower frame rate and size until it fits. Not with `lossless`. A GIF
+   * or WebP is held to 10 MB, GitHub's image limit, unless this says otherwise; `false` lifts every limit.
    */
   maxBytes: Schema.optional(Schema.Union([ByteSize, Schema.Literal(false)])),
   /** Parallel render workers. Default: CPU count minus 2, capped at 6. */
@@ -131,6 +246,29 @@ export interface ShadowConfig extends Types.DeepMutable<typeof ShadowConfig.Type
 
 const FrameShadow = Schema.Union([ShadowConfig, Schema.Literal(false)]);
 
+export const DeviceKind = Schema.Literals(["phone", "tablet"]);
+export type DeviceKind = typeof DeviceKind.Type;
+
+export const DeviceConfig = Schema.Struct({
+  /** Default "phone". */
+  kind: DeviceKind,
+  /** The body: a graphite rim with a black bezel, or a silver rim with a white one. Default "dark". */
+  color: Schema.Literals(["dark", "light"]),
+  /**
+   * A status bar above the page with the time, signal and battery, in the colour of the page's top
+   * edge. `false` leaves it out, for a page that draws its own. A phone on its side has none,
+   * as a phone in landscape hides it. Default true.
+   */
+  statusBar: Schema.Boolean,
+  /** The time in the status bar. Default "9:30". */
+  time: Schema.String,
+  /** A phone's camera cutout: a round `hole` or a `pill`. A tablet's camera sits in its bezel. Default "hole". */
+  camera: Schema.Literals(["hole", "pill"]),
+  /** The bar along the bottom of the screen. Default true. */
+  homeIndicator: Schema.Boolean,
+});
+export interface DeviceConfig extends Types.DeepMutable<typeof DeviceConfig.Type> {}
+
 export const FrameConfig = Schema.Struct({
   /** Padding around the browser content, in output pixels. Default 96. */
   padding: Schema.Finite,
@@ -151,6 +289,18 @@ export const FrameConfig = Schema.Struct({
     Schema.Literal(false),
     WindowStyle,
     WindowConfig.mapFields(Struct.map(Schema.optional)),
+  ]),
+  /**
+   * Draw the page on the screen of a generic phone or tablet instead of in a browser window:
+   * `"phone"` or `"tablet"` for the defaults, an object to tune it, `false` for none. The screen
+   * takes the page's shape, the body sits centred inside `padding`, and camera zooms happen on the
+   * screen while the body stays still. It replaces `window`, and `fit: "fill"` draws no device.
+   * Default false.
+   */
+  device: Schema.Union([
+    Schema.Literal(false),
+    DeviceKind,
+    DeviceConfig.mapFields(Struct.map(Schema.optional)),
   ]),
   /**
    * `contain` (default) shows the whole page inside the padded frame. `fill` crops the page to
@@ -189,6 +339,50 @@ export const CardsConfig = Schema.Struct({
 });
 export interface CardsConfig extends Types.DeepMutable<typeof CardsConfig.Type> {}
 
+export const ChaptersConfig = Schema.Struct({
+  /**
+   * How one chapter gives way to the next in a take recorded in chapters: `"cut"`, `"card"` (a
+   * title card naming the next chapter) or `"fade"` (a crossfade). Default "cut".
+   */
+  transition: Schema.Literals(["cut", "card", "fade"]),
+  /** How long a card or a fade lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
+  duration: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+});
+export interface ChaptersConfig extends Types.DeepMutable<typeof ChaptersConfig.Type> {}
+
+/**
+ * A local text-to-speech command: one string, split into words as a shell would split it but never
+ * run by one, or the words themselves. It must write its audio to `{out}`.
+ */
+export const VoiceCommand = Schema.Union([
+  Schema.String,
+  Schema.mutable(Schema.Array(Schema.String)),
+]).check(
+  Schema.makeFilter((c) => (typeof c === "string" ? c : c.join(" ")).includes("{out}"), {
+    expected: "a command that writes its audio to {out}, such as \"piper --model en.onnx --output_file {out}\"",
+  }),
+);
+export type VoiceCommand = Types.DeepMutable<typeof VoiceCommand.Type>;
+
+export const VoiceoverConfig = Schema.Struct({
+  /** The voice: a name `say -v '?'` lists, or what a command's `{voice}` gets. Default the system's. */
+  voice: Schema.optional(Schema.String),
+  /** Speaking rate in words per minute, as `say -r` takes it, or what a command's `{rate}` gets. Default the engine's. */
+  rate: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 50, maximum: 600 }))),
+  /**
+   * A local text-to-speech command to speak with instead of macOS `say`, such as Piper or
+   * espeak-ng. It is run without a shell. `{out}` is the file it writes; `{text}` is the line, as
+   * one argument, and without `{text}` the line goes to its stdin; `{voice}` and `{rate}` are the
+   * settings above.
+   */
+  command: Schema.optional(VoiceCommand),
+  /** Speech volume, 0 to 4. Default 1. */
+  volume: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 4 }))),
+  /** Speak each caption's words. `false` speaks only the `s.say()` lines. Default true. */
+  captions: Schema.optional(Schema.Boolean),
+});
+export interface VoiceoverConfig extends Types.DeepMutable<typeof VoiceoverConfig.Type> {}
+
 export const AudioConfig = Schema.Struct({
   /** Background music file, looped to the video's length and faded out at the end. */
   music: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
@@ -214,8 +408,12 @@ export const CursorConfig = Schema.Struct({
    * output pixels at 1080p; scales with the output resolution. Default "default".
    */
   size: Schema.Union([CursorSizePreset, Schema.Finite]),
-  /** Cursor style. */
-  style: Schema.Literals(["arrow", "dot"]),
+  /**
+   * Cursor style. `touch` is a soft round indicator that shows only while a tap is down and fades
+   * after it, as a finger would. `auto` (default) is `touch` for a take recorded with
+   * `viewport.hasTouch`, and `arrow` otherwise.
+   */
+  style: Schema.Literals(["auto", "arrow", "dot", "touch"]),
   /** Draw an expanding ring on clicks. Default true. */
   clickRipple: Schema.Boolean,
   /** Shrink the cursor slightly while the button is held. Default true. */
@@ -299,6 +497,26 @@ export const IdleTrimConfig = Schema.Struct({
 });
 export interface IdleTrimConfig extends Types.DeepMutable<typeof IdleTrimConfig.Type> {}
 
+/**
+ * How the render plays a loading indicator the take logged: a spinner, a skeleton, `aria-busy`, a
+ * progress bar with no value. A viewer reads one as "the app is working" in a fraction of a second,
+ * so seconds of it on screen read as the video stalling.
+ */
+export const LoadingConfig = Schema.Struct({
+  /** How many times faster a loading span plays. 1 or less plays it in real time. Default 4. */
+  speed: Schema.Finite,
+  /** Spans shorter than this, in ms of the take, play in real time. Default 1000. */
+  minDuration: Schema.Finite,
+  /**
+   * How long, in ms of the video, the pace takes to rise from real time to `speed` as the span
+   * starts, and to fall back as it ends, so the change of pace never jumps. 0 jumps. Default 250.
+   */
+  ramp: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export interface LoadingConfig extends Types.DeepMutable<typeof LoadingConfig.Type> {}
+
+const Loading = Schema.Union([LoadingConfig, Schema.Literal(false)]);
+
 export const ColorScheme = Schema.Literals(["light", "dark"]);
 
 /**
@@ -340,13 +558,24 @@ export const CaptureConfig = Schema.Struct({
   format: Schema.Literals(["jpeg", "png"]),
   /** JPEG quality 0-100. Default 92. */
   quality: Schema.Finite,
+  /**
+   * `screencast` takes the frames the page paints, on the wall clock. `deterministic` has
+   * Chromium draw one frame for each 1/fps second of page time, and runs the page's clock only
+   * between frames, so no frame is dropped; the take runs slower than real time when frames take
+   * longer to draw. Deterministic needs Linux and the headless shell, and launches its own
+   * browser. Default screencast.
+   */
+  mode: Schema.Literals(["screencast", "deterministic"]),
+  /** Frames a second of page time in deterministic mode. Default 60. */
+  fps: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 120 })),
 });
 export interface CaptureConfig extends Types.DeepMutable<typeof CaptureConfig.Type> {}
 
 export const KeysConfig = Schema.Struct({
   /**
    * Which key presses get an on-screen overlay.
-   * `shortcuts`: chords and special keys from press() only. `all`: also typed text.
+   * `shortcuts`: chords and special keys from press() only. `all`: also typed text, except while
+   * anything is redacted.
    * `manual`: only steps that pass `showKeys: true`. `off`: never.
    */
   mode: Schema.Literals(["shortcuts", "all", "manual", "off"]),
@@ -385,6 +614,111 @@ export const DryRunConfig = Schema.Struct({
 });
 export interface DryRunConfig extends Types.DeepMutable<typeof DryRunConfig.Type> {}
 
+/** A scenario's RegExp, which a config written in TypeScript may give where a name or a text goes. */
+const RegExpValue = Schema.declare((u: unknown): u is RegExp => u instanceof RegExp, { expected: "a RegExp" });
+
+/**
+ * Something a take hides, as a scenario config names it: a CSS selector, which covers every
+ * element it matches, including ones that appear later; a `{ role, name }`; or a `{ text }`.
+ */
+export const RedactTarget = Schema.Union([
+  Schema.String,
+  Schema.Struct({ role: Schema.String, name: Schema.Union([Schema.String, RegExpValue]), exact: Schema.optional(Schema.Boolean) }),
+  Schema.Struct({ text: Schema.Union([Schema.String, RegExpValue]), exact: Schema.optional(Schema.Boolean) }),
+]);
+export type RedactTarget = typeof RedactTarget.Type;
+
+export const RedactStyle = Schema.Literals(["blur", "pixelate", "solid"]);
+export type RedactStyle = typeof RedactStyle.Type;
+
+/** A box a render hides, for a take recorded without the redaction it needed. */
+export const RedactBox = Schema.Struct({
+  /** The box, in viewport CSS pixels, as `screenplay frame` draws its grid. */
+  box: PageBox,
+  /** Seconds into the video it starts, as `screenplay frame --at` counts them. Default the start. */
+  from: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Seconds into the video it ends. Default the end. */
+  until: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+});
+export interface RedactBox extends Types.DeepMutable<typeof RedactBox.Type> {}
+
+export const RedactConfig = Schema.Struct({
+  /** `blur` (default) smears what is hidden, `pixelate` turns it to blocks, `solid` paints over it. */
+  style: Schema.optional(RedactStyle),
+  /**
+   * How strong, in page CSS pixels: the blur's radius, or the size of a block. Never less than a
+   * third of the hidden box's height, so large text is hidden as well as small. Default 12.
+   */
+  amount: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** What the take hides for its whole length, as `s.redact()` would from its first step. */
+  targets: Schema.optional(Schema.mutable(Schema.Array(RedactTarget))),
+  /** Boxes the render hides, on any take. Saved with the look like any other; `[]` drops them. */
+  boxes: Schema.optional(Schema.mutable(Schema.Array(RedactBox))),
+});
+export interface RedactConfig extends Types.DeepMutable<typeof RedactConfig.Type> {}
+
+export const CalloutsConfig = Schema.Struct({
+  /** `arrow` (default) points at the element from its label; `box` draws round it, the label on its edge. */
+  style: CalloutStyle,
+  /** The arrow's or the box's colour. Default the theme's `accent`, "#ffb020". */
+  color: Schema.optional(Schema.String),
+  /** The label's font size in output px at 1080p. Default 28. */
+  fontSize: Schema.Finite.check(Schema.isGreaterThan(0)),
+});
+export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.Type> {}
+
+const Callouts = Schema.Union([CalloutsConfig, Schema.Literal(false)]);
+
+/**
+ * One brand look for every overlay: callouts, captions, key pills, title cards and the window
+ * bar's title. Each key is optional, and an overlay's own setting (`callouts.color`) wins over it.
+ */
+export const ThemeConfig = Schema.Struct({
+  /**
+   * A font file (.ttf, .otf, .woff or .woff2) for every overlay's text. A relative path in a
+   * scenario's config is found from the scenario's folder, and anywhere else from the folder
+   * screenplay runs in; it is saved absolute. Default the bundled Inter.
+   */
+  font: Schema.optional(Schema.String),
+  /** The callout's arrow or box. Default "#ffb020". */
+  accent: Schema.optional(Schema.String),
+  /** Behind a label's text: callouts, captions and key pills. Default their dark glass, about rgba(14,14,18,0.84). */
+  surface: Schema.optional(Schema.String),
+  /** A label's text, and a key cap's outline. Default "#ffffff". */
+  text: Schema.optional(Schema.String),
+  /** A label's corner radius, in output px at 1080p. Default round ends. */
+  radius: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export interface ThemeConfig extends Types.DeepMutable<typeof ThemeConfig.Type> {}
+
+/**
+ * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
+ * or this machine's zone), such as `"2026-03-14T09:30:00"`, or an instant with `Z` or an offset.
+ */
+export const ClockTime = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})?)?$/, {
+    expected: 'a date and time such as "2026-03-14T09:30:00"',
+  }),
+);
+
+export const CleanConfig = Schema.Struct({
+  /**
+   * Hide framework dev badges and overlays (Next.js, Vite, Astro, Nuxt, Vue, Svelte, TanStack). A dev
+   * error overlay is hidden too, and the take warns about it: the page behind it has an error.
+   */
+  devTools: Schema.Boolean,
+  /** Reject or hide the consent banners of the common consent platforms, before the first frame. */
+  cookieBanners: Schema.Boolean,
+  /** Keep the text caret on without blinking, so frames of a focused field match from take to take. */
+  caret: Schema.Boolean,
+  /**
+   * Start the page's clock at a fixed moment, from which it runs on as usual: `true` for
+   * 2026-06-09 09:30, or a date and time. Relative dates and clocks then read the same in every take.
+   */
+  clock: Schema.Union([Schema.Boolean, ClockTime]),
+});
+export interface CleanConfig extends Types.DeepMutable<typeof CleanConfig.Type> {}
+
 export const ScenarioConfig = Schema.Struct({
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
@@ -395,6 +729,12 @@ export const ScenarioConfig = Schema.Struct({
   zoom: ZoomConfig,
   motion: MotionConfig,
   idleTrim: IdleTrimConfig,
+  /**
+   * Play the take's loading spans faster, easing into and out of the faster pace. `false` plays
+   * them in real time. A wait the scenario edits itself (`s.lapse`, `s.trim`, `s.keep`, an `edit`)
+   * keeps its own edit.
+   */
+  loading: Loading,
   browser: BrowserConfig,
   capture: CaptureConfig,
   keys: KeysConfig,
@@ -410,6 +750,37 @@ export const ScenarioConfig = Schema.Struct({
    * one file, `<take>/output.<format>`.
    */
   outputs: Schema.optional(Schema.mutable(Schema.Array(OutputSpec))),
+  /**
+   * Changes to the take's zooms, captions, spotlights and callouts, made at render time, so one in the
+   * wrong place needs no new recording. Saved with the look like any other; `[]` drops them.
+   */
+  edits: Schema.optional(Schema.mutable(Schema.Array(Edit))),
+  /**
+   * What the take hides. A list of targets: the take hides them for its whole length. An object
+   * also sets the style, and boxes a render hides on any take. `false` renders without any
+   * redaction, to check what it covers; that render's look is not saved.
+   */
+  redact: Schema.optional(Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig])),
+  /**
+   * How every callout looks. `false` renders the video without any, for labels added in an editor
+   * later; it is saved with the look, and a later `callouts: {…}` brings them back.
+   */
+  callouts: Callouts,
+  /** The brand every overlay is drawn in: font, accent, label surface and text, corner radius. */
+  theme: ThemeConfig,
+  /** How a take recorded in chapters joins them. Saved with the look like any other. */
+  chapters: ChaptersConfig,
+  /**
+   * Show the page without what a viewer should not see and what differs from take to take: dev
+   * badges and overlays, cookie banners, a blinking caret, a clock that moves on. `true` turns on
+   * all four; an object turns on the ones it does not set to false. Default off.
+   */
+  clean: Schema.optional(Schema.Union([Schema.Boolean, CleanConfig.mapFields(Struct.map(Schema.optional))])),
+  /**
+   * Speak the take's captions and `s.say()` lines, made on this machine at render time and mixed
+   * under the video. `true` or an object turns it on. Nothing is sent anywhere. Default false.
+   */
+  voiceover: Schema.Union([Schema.Boolean, VoiceoverConfig]),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 
@@ -440,6 +811,8 @@ type PartialFields<F extends Schema.Struct.Fields> = {
  */
 const mergedUnions = new Map<Schema.Constraint, Schema.Constraint>([
   [FrameShadow, Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+  [Loading, Schema.Union([LoadingConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+  [Callouts, Schema.Union([CalloutsConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
 ]);
 
 const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields> =>
@@ -458,8 +831,18 @@ function partialStruct<F extends Schema.Struct.Fields>(struct: Schema.Struct<F>)
   return Schema.Struct(fields) as unknown as Schema.Struct<PartialFields<F>>;
 }
 
+/**
+ * `edits` was called `camera` in builds before its release, and a saved look may still have it.
+ * Decoding drops an unknown key, which would render the take unedited without a word, so the old
+ * key is refused by its new name. It never decodes, so its type is `any`. Not
+ * `frame.device.camera`, a phone's cutout.
+ */
+const RenamedToEdits = Schema.Any.check(
+  Schema.makeFilter(() => 'is now called "edits": rename the key and keep the list as it is'),
+);
+
 /** What a scenario, `--config` or a saved look may set: any part of the config. */
-export const UserScenarioConfig = partialStruct(ScenarioConfig);
+export const UserScenarioConfig = Schema.Struct({ ...partialStruct(ScenarioConfig).fields, camera: Schema.optional(RenamedToEdits) });
 
 const decodeUser = Schema.decodeUnknownEffect(UserScenarioConfig);
 

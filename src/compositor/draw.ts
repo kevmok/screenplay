@@ -1,4 +1,8 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
+import { drawCallouts, type CalloutDraw } from "./callouts.js";
+import { drawDevice, type DeviceSetup } from "./device.js";
+import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
+import type { LabelLook } from "./theme.js";
 
 export interface Box {
   x: number;
@@ -21,11 +25,17 @@ export interface CompositorSetup {
   /** Output px per page CSS px at camera scale 1. Overlay sizes are given at this scale. */
   uiBase: number;
   shadow: { blur: number; offsetY: number; color: string } | false;
-  cursor: { size: number; style: "arrow" | "dot"; color: string; clickScale: boolean };
+  /** A phone or tablet around the page, instead of the window. `content` is then the page on its screen. */
+  device?: DeviceSetup | null;
+  cursor: { size: number; style: "arrow" | "dot" | "touch"; color: string; clickScale: boolean };
   keys: { fontSize: number; position: "bottom" | "top"; offset: number };
   captions: { fontSize: number; position: "bottom" | "top"; offset: number; maxWidth: number };
+  /** Callout labels: font size and the widest a label gets, output px, and the arrow's colour. */
+  callouts?: { fontSize: number; color: string; maxWidth: number };
   /** CSS font family list for every overlay. */
   font: string;
+  /** The theme's look for callout, caption and key labels. What it leaves out stays each overlay's own. */
+  label?: LabelLook;
 }
 
 export interface CursorDraw {
@@ -33,6 +43,8 @@ export interface CursorDraw {
   y: number;
   pressed: boolean;
   visible: boolean;
+  /** How far a touch indicator has faded in, 0..1. Default 1. */
+  alpha?: number;
   /** Earlier positions within the shutter, for a motion trail. */
   trail?: { x: number; y: number }[];
 }
@@ -49,10 +61,19 @@ export interface FrameInstruction {
   /** Dim everything but this box (composition px), at this strength 0..1. */
   spotlight?: { x: number; y: number; w: number; h: number; alpha: number } | null;
   caption?: { text: string; alpha: number } | null;
+  /**
+   * Boxes of the page to hide, in composition px, worked out from the source frame and drawn with
+   * the page under the camera. `amount` is in composition px.
+   */
+  redact?: { x: number; y: number; w: number; h: number; style: "blur" | "pixelate" | "solid"; amount: number }[];
+  /** Labels pointing at elements, their boxes in output px. */
+  callouts?: CalloutDraw[];
   /** A title card over the frame: alpha 1 hides the composition entirely. */
   card?: { title: string; subtitle?: string; alpha: number } | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
   blur?: { px: number; py: number; scale: number; cursor: CursorDraw | null }[];
+  /** A crossfade from another frame, drawn whole under this one: alpha 0 shows only `from`. */
+  fade?: { from: FrameInstruction; alpha: number };
 }
 
 /** What the drawing needs from its host: the canvas context, decoded images, and a way to make canvases. */
@@ -73,6 +94,7 @@ export interface DrawEnv {
 
 export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const { ctx, setup: cfg, img } = env;
+  const label = cfg.label ?? {};
   const W = cfg.width, H = cfg.height;
   const C = cfg.content, Wn = cfg.window;
 
@@ -108,7 +130,16 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cur.x, cur.y);
-    if (cfg.cursor.style === "dot") {
+    if (cfg.cursor.style === "touch") {
+      // A fingertip: grey enough to show on a white page, ringed in white to show on a dark one.
+      const r = cfg.cursor.size * 0.62 * grow * (cur.pressed && cfg.cursor.clickScale ? 0.9 : 1);
+      ctx.globalAlpha = alpha * (cur.alpha ?? 1);
+      ctx.shadowBlur = r * 0.35; ctx.shadowOffsetY = r * 0.08; ctx.shadowColor = "rgba(0,0,0,0.28)";
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(120,120,128,0.42)"; ctx.fill();
+      ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+      ctx.lineWidth = Math.max(1.5, r * 0.09); ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.stroke();
+    } else if (cfg.cursor.style === "dot") {
       ctx.shadowBlur = 6; ctx.shadowColor = "rgba(0,0,0,0.5)";
       ctx.beginPath(); ctx.arc(0, 0, cfg.cursor.size * 0.35 * grow, 0, Math.PI * 2);
       ctx.fillStyle = cfg.cursor.color; ctx.globalAlpha = 0.9 * alpha; ctx.fill();
@@ -164,31 +195,58 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.restore();
   };
 
-  // The camera-space composition: background, shadow, window, page, spotlight.
+  // What the frame hides, worked out once from the source frame: motion blur draws the scene many times.
+  const hidden: { patch: Patch; x: number; y: number; w: number; h: number }[] = [];
+  if (img && f.redact?.length) {
+    const fx = img.width / C.w, fy = img.height / C.h;
+    for (const r of f.redact) {
+      const src = clip({ x: (r.x - C.x) * fx, y: (r.y - C.y) * fy, w: r.w * fx, h: r.h * fy }, img.width, img.height);
+      if (!src) continue;
+      const patch = makePatch(img, src, r.style, r.amount * fx, env.makeCanvas);
+      if (patch) hidden.push({ patch, x: C.x + src.x / fx, y: C.y + src.y / fy, w: src.w / fx, h: src.h / fy });
+    }
+  }
+
+  // The camera-space composition: background, shadow, window, page, redaction, spotlight. The
+  // camera's view fills the output, or with a device only the screen's page box, so the body stays still.
   const drawScene = (cam: { px: number; py: number; scale: number }) => {
     const s = cam.scale;
+    const V = cfg.device ? cfg.device.page : { x: 0, y: 0, w: W, h: H };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, W, H);
-    ctx.setTransform(s, 0, 0, s, W / 2 - cam.px * s, H / 2 - cam.py * s);
+    const toView = () => ctx.setTransform(s, 0, 0, s, V.x + V.w / 2 - cam.px * s, V.y + V.h / 2 - cam.py * s);
+    const drawPage = () => {
+      if (!img) return;
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      // Only the visible part of the source is drawn, to keep the raster cost bounded.
+      const visX0 = cam.px - V.w / (2 * s), visY0 = cam.py - V.h / (2 * s);
+      const x0 = Math.max(C.x, visX0), y0 = Math.max(C.y, visY0);
+      const x1 = Math.min(C.x + C.w, visX0 + V.w / s), y1 = Math.min(C.y + C.h, visY0 + V.h / s);
+      if (x1 > x0 && y1 > y0) {
+        const fx = img.width / C.w, fy = img.height / C.h;
+        ctx.drawImage(img, (x0 - C.x) * fx, (y0 - C.y) * fy, (x1 - x0) * fx, (y1 - y0) * fy, x0, y0, x1 - x0, y1 - y0);
+      }
+      for (const h of hidden) drawPatch(ctx, h.patch, h, 4 * cfg.uiBase);
+    };
+    if (cfg.device) {
+      drawDevice(env, f, cfg.device, () => { toView(); drawPage(); drawSpotlight(); });
+      return;
+    }
+    toView();
     if (env.bg) ctx.drawImage(env.bg, 0, 0, W, H);
     if (env.cache.shadow) ctx.drawImage(env.cache.shadow, 0, 0);
     ctx.save();
     roundRect(ctx, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
     ctx.clip();
     if (cfg.bar) drawBar();
-    if (img) {
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-      // Only the visible part of the source is drawn, to keep the raster cost bounded.
-      const visX0 = cam.px - W / (2 * s), visY0 = cam.py - H / (2 * s);
-      const x0 = Math.max(C.x, visX0), y0 = Math.max(C.y, visY0);
-      const x1 = Math.min(C.x + C.w, visX0 + W / s), y1 = Math.min(C.y + C.h, visY0 + H / s);
-      if (x1 > x0 && y1 > y0) {
-        const fx = img.width / C.w, fy = img.height / C.h;
-        ctx.drawImage(img, (x0 - C.x) * fx, (y0 - C.y) * fy, (x1 - x0) * fx, (y1 - y0) * fy, x0, y0, x1 - x0, y1 - y0);
-      }
-    }
+    drawPage();
     ctx.restore();
+    drawSpotlight();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  const drawSpotlight = () => {
     const sp = f.spotlight;
     if (sp && sp.alpha > 0.001) {
       const pad = 10 * cfg.uiBase, r = 12 * cfg.uiBase;
@@ -207,7 +265,6 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.fill("evenodd");
       ctx.restore();
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
   };
 
   const wrap = (text: string, maxW: number): string[] => {
@@ -238,11 +295,11 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     const x = (W - bw) / 2;
     const y = cfg.captions.position === "top" ? H * cfg.captions.offset : H - H * cfg.captions.offset - bh;
     ctx.shadowBlur = fs * 0.8; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowOffsetY = fs * 0.15;
-    roundRect(ctx, x, y, bw, bh, Math.min(bh / 2, fs * 0.6));
-    ctx.fillStyle = "rgba(14,14,18,0.82)";
+    roundRect(ctx, x, y, bw, bh, Math.min(bh / 2, label.radius ?? fs * 0.6));
+    ctx.fillStyle = label.surface ?? "rgba(14,14,18,0.82)";
     ctx.fill();
     ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = label.text ?? "#fff";
     ctx.textAlign = "center";
     lines.forEach((l, i) => ctx.fillText(l, W / 2, y + padY + lh * (i + 0.5) + fs * 0.05));
     ctx.restore();
@@ -266,19 +323,27 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     let y = cfg.keys.position === "top" ? H * cfg.keys.offset : H - H * cfg.keys.offset - pillH;
     if (above !== null && cfg.keys.position === "bottom") y = Math.min(y, above - pillH - fs * 0.5);
     ctx.shadowBlur = fs * 0.8; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowOffsetY = fs * 0.15;
-    ctx.fillStyle = "rgba(18,18,22,0.82)";
-    roundRect(ctx, x, y, pillW, pillH, pillH / 2); ctx.fill();
+    ctx.fillStyle = label.surface ?? "rgba(18,18,22,0.82)";
+    roundRect(ctx, x, y, pillW, pillH, Math.min(pillH / 2, label.radius ?? pillH / 2)); ctx.fill();
     ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    const alpha = ctx.globalAlpha;
     let cx = x + pad;
     for (const g of groups) {
       for (let ki = 0; ki < g.length; ki++) {
         const k = g[ki];
         if (h.kind === "shortcut") {
-          ctx.fillStyle = "rgba(255,255,255,0.14)";
-          roundRect(ctx, cx, y + pad, k.w, capH, r); ctx.fill();
-          ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.lineWidth = 1; ctx.stroke();
+          // A cap is a wash of the text's colour, so it shows on a light surface as on a dark one.
+          roundRect(ctx, cx, y + pad, k.w, capH, Math.min(r, label.radius ?? r));
+          if (label.text) {
+            ctx.fillStyle = label.text; ctx.globalAlpha = alpha * 0.14; ctx.fill();
+            ctx.strokeStyle = label.text; ctx.globalAlpha = alpha * 0.18; ctx.lineWidth = 1; ctx.stroke();
+            ctx.globalAlpha = alpha;
+          } else {
+            ctx.fillStyle = "rgba(255,255,255,0.14)"; ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.lineWidth = 1; ctx.stroke();
+          }
         }
-        ctx.fillStyle = "#fff";
+        ctx.fillStyle = label.text ?? "#fff";
         ctx.fillText(k.label, cx + capPad, y + pad + capH / 2 + fs * 0.05);
         cx += k.w + gapKeys;
       }
@@ -345,10 +410,38 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.lineWidth = 3 * f.uiScale * (1 - p * 0.6); ctx.stroke();
       ctx.fillStyle = `rgba(255,255,255,${0.25 * (1 - p)})`; ctx.fill();
     }
+    if (f.callouts?.length && cfg.callouts) drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);
     // Cursor on top, unclipped, so it can sit on the frame edge. Blurred frames drew theirs per sample.
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
     const capTop = drawCaption();
     if (f.hud) drawHud(capTop);
   }
   if (f.card && f.card.alpha > 0.001) drawCard();
+}
+
+/**
+ * One output frame, its source image loaded by `load`. In a crossfade between chapters, the frame
+ * it fades from is drawn whole first and laid over this one, so the two dissolve into each other.
+ */
+export function drawFrame(env: DrawEnv, f: FrameInstruction, load: (file: string) => any) {
+  if (!f.fade) {
+    env.img = load(f.file);
+    drawComposite(env, f);
+    return;
+  }
+  const { width: W, height: H } = env.setup;
+  env.img = load(f.fade.from.file);
+  drawComposite(env, f.fade.from);
+  const under = env.cache.fadeFrom ?? (env.cache.fadeFrom = env.makeCanvas(W, H));
+  const uctx = under.getContext("2d");
+  uctx.globalAlpha = 1;
+  uctx.drawImage(env.canvas, 0, 0);
+  env.img = load(f.file);
+  drawComposite(env, f);
+  const { ctx } = env;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1 - f.fade.alpha;
+  ctx.drawImage(under, 0, 0);
+  ctx.restore();
 }

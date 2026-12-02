@@ -1,9 +1,16 @@
-import { resolve as resolvePath } from "node:path";
-import { errors as playwrightErrors, type Locator, type Page } from "playwright";
+import { existsSync } from "node:fs";
+import { basename, resolve as resolvePath } from "node:path";
+import { errors as playwrightErrors, type ElementHandle, type Locator, type Page } from "playwright";
 import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effect";
-import type { CameraTarget, Easing, Point, Rect, RecordedEvent, ScenarioConfig, WaitEdit } from "../types.js";
+import type { CameraTarget, Easing, Point, Rect, RecordedEvent, RedactStyle, ScenarioConfig, WaitEdit } from "../types.js";
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
-import { clamp, curvedPath, mulberry32, resolveEasing } from "../motion.js";
+import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
+import { typesCharacter } from "../keys.js";
+
+import { cssProblem, dropRule, giveElements, measure, measureNow, pageSelector, trackRules, type PageRule, type Tracked } from "./track.js";
+import { clockSkew } from "./loading.js";
+
+export { fitScale };
 import { resolveCursorSpeed } from "../config.js";
 import { isEasing } from "../schema/config.js";
 import { labelBoxOffset, type InventoryPage } from "../inventory.js";
@@ -27,6 +34,10 @@ import {
   type TextTarget,
   type RoleTarget,
 } from "../resolver.js";
+import { devErrorNote } from "./clean.js";
+import { describeOption, fileInputOf, listboxOptionIndex, nativeOptionIndex, openedListbox, selectKind, uploadControl, type SelectOption } from "./forms.js";
+
+export type { SelectOption };
 
 /**
  * Anything that can be pointed at, in order of how durable the address is:
@@ -100,9 +111,48 @@ export interface ZoomOptions {
   wait?: boolean;
 }
 
+export interface RedactOptions {
+  /** Overrides the look's `redact.style` for this one. */
+  style?: RedactStyle;
+  /** Overrides the look's `redact.amount` for this one, in page CSS px. */
+  amount?: number;
+}
+
+export interface CalloutOptions {
+  /** `arrow` points at the element from its label; `box` draws round it. Default the look's `callouts.style`. */
+  style?: "arrow" | "box";
+  /** The side of the element the label goes on, when it fits there. Default the side with room. */
+  side?: "top" | "bottom" | "left" | "right";
+  /** Pause after it appears, ms. Default 300. */
+  wait?: number;
+}
+
 export interface SessionHooks {
   /** Called after each user-visible action. Used by dry runs to capture screenshots. */
   onStep?: (name: string, detail?: string) => Promise<void>;
+  /** Called as a wait ends, when the page may have changed with no step to show it. Must not block. */
+  onWaited?: () => void;
+  /**
+   * Runs a chapter: a recording makes it a take of its own (runner/chapters.ts). Without it, as in
+   * a dry run, the chapter's setup and body run in line.
+   */
+  chapter?: (chapter: ChapterSpec) => Promise<void>;
+}
+
+export interface ChapterOptions {
+  /**
+   * Brings the app to where the chapter starts, off camera. It runs before every take of the
+   * chapter, alone or in a full run, so the two are the same take. Without one, the chapter
+   * starts where the chapter before it ended.
+   */
+  setup?: () => Promise<void>;
+}
+
+/** A chapter as `s.chapter()` was given it. */
+export interface ChapterSpec {
+  name: string;
+  setup?: () => Promise<void>;
+  body: () => Promise<void>;
 }
 
 export interface SessionMode {
@@ -119,6 +169,8 @@ export interface SessionMode {
    * something that is not a text field) fails, so it never reaches the exported scenario.
    */
   rehearsal?: boolean;
+  /** The folder a relative upload path is read from: the scenario file's. The working directory when unset. */
+  baseDir?: string;
 }
 
 type GotoOptions = { waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit"; edit?: WaitEdit };
@@ -147,7 +199,27 @@ const waitOnTarget = (wait: () => Promise<void>): Effect.Effect<void, TargetNotF
 const pause = (ms: number): Effect.Effect<void> => Effect.sleep(Math.max(0, ms));
 
 /** Steps that only add to what is drawn over the video, so a spotlight need not be re-measured after them. */
-const OVERLAY_STEPS = new Set(["spotlight", "spotlightOff", "caption", "sound", "mark"]);
+const OVERLAY_STEPS = new Set(["spotlight", "spotlightOff", "caption", "say", "sound", "mark", "redact", "unredact", "callout", "calloutOff"]);
+
+/**
+ * A redaction or callout the session follows. Page rules are matched by the page itself; a
+ * locator's elements are handed to the page after each step and page load, since a re-render or
+ * a navigation replaces them.
+ */
+interface Followed {
+  id: string;
+  /** What the event log and `unredact(target)` call it. */
+  label: string;
+  kind: "redact" | "callout";
+  rule?: PageRule;
+  locator?: Locator;
+  /** A callout points at what of its element is drawn: this part of the element's box. */
+  inset?: { dx: number; dy: number; width: number; height: number } | null;
+  /** A rect redaction: hidden where it is on screen, since there is no element to follow. */
+  rect?: Rect;
+  /** A redaction from the config, which lasts the whole take. */
+  fromConfig?: boolean;
+}
 
 /**
  * The scripting surface handed to scenarios. Every method both drives the real browser
@@ -169,9 +241,21 @@ export class Session {
   private waitEditStack: WaitEdit[][] = [];
   /** Things a step did that the author should know about but that did not fail it. */
   private notes: string[] = [];
+  /** Where the scenario is among its chapters. Only a chapter records, once a scenario has one. */
+  private chapterState: "none" | "inside" | "between" = "none";
+  private chaptersBegun = 0;
+  /** The dev error overlays already warned about, so each is said once. */
+  private devErrorsSeen = new Set<string>();
   /** Runs every step's program. One per session rather than one per call, so what the steps share is provided in one place. */
-  private readonly runtime = ManagedRuntime.make(Layer.empty);
+  private readonly runtime: ManagedRuntime.ManagedRuntime<never, never>;
+  /** The time the page's clock is read against: the wall clock, or a deterministic take's page time. */
+  private readonly wallNow: () => number;
 
+  /**
+   * `pace` is the clock the steps' pauses and waits run on, when it is not the wall clock: a
+   * deterministic take's page time, so a pause lasts as long in the video however slowly the
+   * frames are drawn. `clock` should read the same time.
+   */
   constructor(
     readonly page: Page,
     readonly config: ScenarioConfig,
@@ -179,7 +263,10 @@ export class Session {
     private mode: SessionMode = { dry: false },
     private hooks: SessionHooks = {},
     private onRecordingChange: (state: "start" | "pause" | "resume" | "stop") => Promise<void> = async () => {},
+    pace?: Clock.Clock,
   ) {
+    this.runtime = ManagedRuntime.make(pace ? Layer.succeed(Clock.Clock)(pace) : Layer.empty);
+    this.wallNow = pace ? () => pace.currentTimeMillisUnsafe() : Date.now;
     this.cursor = { x: config.viewport.width / 2, y: config.viewport.height / 2 };
     this.rng = mulberry32(1337);
     // The address the title bar shows. History API navigations count: they fire framenavigated too.
@@ -233,10 +320,17 @@ export class Session {
 
   /** The hook a dry run or a recording takes its screenshots and checks in. What it throws fails the step as is. */
   private readonly step = Effect.fnUntraced({ self: this }, function* (name: string, detail?: string) {
-    if (!OVERLAY_STEPS.has(name)) yield* this.followSpotlight();
+    if (!OVERLAY_STEPS.has(name)) {
+      yield* this.followSpotlight();
+      yield* this.handFollowed();
+    }
     this.log({ type: "step", t: this.now(), name, detail });
     const onStep = this.hooks.onStep;
     if (onStep) yield* Effect.promise(() => onStep(name, detail));
+    // An overlay step leaves the page as it was.
+    if (OVERLAY_STEPS.has(name)) return;
+    const devError = yield* devErrorNote(this.page, this.config, this.devErrorsSeen, `${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`);
+    if (devError) this.note(devError);
   });
 
   // ----------------------------------------------------------------------
@@ -250,6 +344,10 @@ export class Session {
 
   readonly startRecordingEffect = Effect.fn("Session.startRecording")({ self: this }, function* () {
     if (this.recordingState === "recording") return;
+    if (this.chapterState === "between") {
+      return yield* new StepError({ step: "startRecording", message: "s.startRecording() outside a chapter: in a scenario with chapters, only a chapter's body is recorded. Move the steps into an s.chapter()." });
+    }
+    yield* this.armConfigRedactions();
     this.recordingState = "recording";
     yield* this.recordingChange("start");
     this.log({ type: "recording", t: this.now(), state: "start" });
@@ -302,15 +400,92 @@ export class Session {
   }
 
   // ----------------------------------------------------------------------
+  // Chapters
+  // ----------------------------------------------------------------------
+
+  /**
+   * A chapter of the video, recorded as a take of its own: a failure re-records only it, and one
+   * render stitches the chapters. Its body is on camera from its first line. `setup` runs off
+   * camera before it, every time it is recorded; without one, it starts where the chapter before
+   * it ended. Names are unique, because a chapter is re-recorded by its name.
+   */
+  async chapter(name: string, body: () => Promise<void>): Promise<void>;
+  async chapter(name: string, opts: ChapterOptions, body: () => Promise<void>): Promise<void>;
+  async chapter(name: string, a: ChapterOptions | (() => Promise<void>), b?: () => Promise<void>): Promise<void> {
+    const opts = typeof a === "function" ? {} : (a ?? {});
+    const body = typeof a === "function" ? a : b;
+    if (typeof name !== "string" || !name.trim()) {
+      throw new StepError({ step: "chapter", message: "s.chapter() needs a name as its first argument: a chapter is re-recorded by it, and its title card shows it." });
+    }
+    if (typeof body !== "function") {
+      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) needs its steps as a function: s.chapter(${JSON.stringify(name)}, async () => { … }).` });
+    }
+    if (opts.setup !== undefined && typeof opts.setup !== "function") {
+      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}, { setup }) takes setup as a function: { setup: async () => { … } }.` });
+    }
+    const spec: ChapterSpec = { name: name.trim(), setup: opts.setup, body };
+    if (this.hooks.chapter) return this.hooks.chapter(spec);
+    // Not recording, as in a dry run: the chapter in line, marked on the contact sheet.
+    this.beginChapter(spec.name);
+    try {
+      await this.runtime.runPromise(this.step("chapter", spec.name));
+      await spec.setup?.();
+      await this.startRecording();
+      await spec.body();
+    } finally {
+      await this.endChapter();
+    }
+  }
+
+  /**
+   * Start a chapter. It is a take of its own, so nothing a step left on, a zoom or a spotlight,
+   * carries into it, and its typing jitter is seeded by its place in the scenario, so it types
+   * the same recorded alone as in a full run.
+   */
+  beginChapter(name: string, index = this.chaptersBegun + 1) {
+    if (this.chapterState === "inside") throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) is inside another chapter. Chapters follow one another; they don't nest.` });
+    if (this.recordingState === "recording" || this.recordingState === "paused") {
+      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) began while recording. In a scenario with chapters only a chapter's body is recorded: remove the s.startRecording() before it.` });
+    }
+    this.chapterState = "inside";
+    this.recordingState = "idle";
+    this.manualZoomActive = false;
+    this.spotRect = null;
+    this.spotTarget = null;
+    this.chaptersBegun = index;
+    this.rng = mulberry32(1337 + index);
+  }
+
+  /** End the chapter, and its recording if it is still on. */
+  async endChapter() {
+    if (this.recordingState === "recording" || this.recordingState === "paused") await this.stopRecording();
+    this.chapterState = "between";
+  }
+
+  /** Put the cursor at a point at once, off camera: where the chapter before this one left it. */
+  async placeCursor(p: Point) {
+    await this.runtime.runPromise(tryPage(() => this.page.mouse.move(p.x, p.y)));
+    this.cursor = { x: p.x, y: p.y };
+  }
+
+  // ----------------------------------------------------------------------
   // Navigation and waiting
   // ----------------------------------------------------------------------
 
   /** Log a wait as idle time, whether it passed, failed or was interrupted. */
   private idle<A, E, R>(t: number, reason: () => string, edit: WaitEdit | undefined, wait: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
-    return Effect.ensuring(wait, Effect.sync(() => this.log({ type: "idle", t, end: this.now(), reason: reason(), edit })));
+    return Effect.ensuring(
+      wait,
+      Effect.sync(() => {
+        this.log({ type: "idle", t, end: this.now(), reason: reason(), edit });
+        this.hooks.onWaited?.();
+      }),
+    );
   }
 
   readonly gotoEffect = Effect.fn("Session.goto")({ self: this }, function* (url: string, opts: GotoOptions = {}): Effect.fn.Return<void, StepError | BrowserError> {
+    // Before the page loads, so the config's redactions cover its first frame.
+    yield* this.armConfigRedactions();
     const t = this.now();
     yield* this.idle(
       t,
@@ -542,6 +717,7 @@ export class Session {
   readonly waitEffect = Effect.fn("Session.wait")({ self: this }, function* (ms: number) {
     if (this.mode.fast) return;
     yield* pause(ms);
+    this.hooks.onWaited?.();
   });
 
   /** Intentional pause that stays in the video. */
@@ -754,12 +930,13 @@ export class Session {
       yield* this.moveToPointFor(target, opts);
       const button = opts.button ?? "left";
       const count = opts.clickCount ?? 1;
+      // Each press says which click it is: the page sees a double-click only when the second one says 2.
       for (let i = 0; i < count; i++) {
-        yield* tryPage(() => this.page.mouse.down({ button }));
+        yield* tryPage(() => this.page.mouse.down({ button, clickCount: i + 1 }));
         this.pressed = true;
         this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
         if (!this.mode.fast) yield* pause(opts.hold ?? this.config.motion.clickHold);
-        yield* tryPage(() => this.page.mouse.up({ button }));
+        yield* tryPage(() => this.page.mouse.up({ button, clickCount: i + 1 }));
         this.pressed = false;
         this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
         if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
@@ -806,8 +983,175 @@ export class Session {
   }
 
   // ----------------------------------------------------------------------
+  // Forms: select and upload
+  // ----------------------------------------------------------------------
+
+  /**
+   * A click the viewer sees and the page does not get, where the cursor is. A native select and
+   * a file input are set directly instead: the popup or file dialog a real click opens is not
+   * drawn in a headless capture, and would hold the keyboard.
+   */
+  private readonly shownClick = Effect.fnUntraced({ self: this }, function* () {
+    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
+    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+  });
+
+  /** A real click where the cursor is, as click() makes one. */
+  private readonly pressHere = Effect.fnUntraced({ self: this }, function* () {
+    yield* tryPage(() => this.page.mouse.down());
+    this.pressed = true;
+    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
+    yield* tryPage(() => this.page.mouse.up());
+    this.pressed = false;
+    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+  });
+
+  /** The listbox a control opened, once it shows, up to the browser timeout. */
+  private readonly listboxOf = Effect.fnUntraced({ self: this }, function* (loc: Locator, what: string): Effect.fn.Return<ElementHandle, Failure> {
+    const deadline = Date.now() + this.config.browser.timeout;
+    for (;;) {
+      const box = (yield* tryPage(() => loc.evaluateHandle(openedListbox))).asElement();
+      if (box) return box;
+      if (Date.now() >= deadline)
+        return yield* new TargetNotFound({ message: `${what} opened no listbox: no element with role=listbox showed within ${this.config.browser.timeout}ms of the click.` });
+      yield* Effect.sleep(50);
+    }
+  });
+
+  readonly selectEffect = Effect.fn("Session.select")(
+    { self: this },
+    function* (target: Target, option: SelectOption, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      const what = describe(target);
+      const loc = yield* this.toLocator(target);
+      yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
+      const kind = yield* tryPage(() => loc.evaluate(selectKind));
+      const noOption = (options: string[]) =>
+        new StepError({
+          step: `select ${what}`,
+          message: `${what} has no option ${describeOption(option)}. Its options: ${options.slice(0, 12).map((o) => JSON.stringify(o)).join(", ")}${options.length > 12 ? `, and ${options.length - 12} more` : ""}.`,
+        });
+      if (!kind)
+        return yield* new StepError({
+          step: `select ${what}`,
+          message: `${what} is not a select: it is no <select>, listbox, combobox, or button with aria-haspopup="listbox". Click it, then click the option.`,
+        });
+      if (kind === "native") {
+        const found = yield* tryPage(() => loc.evaluate(nativeOptionIndex, option));
+        if ("options" in found) return yield* noOption(found.options);
+        yield* this.moveToPointFor(loc, opts);
+        yield* this.shownClick();
+        // A label passes the choice on to its select; a wrapper is asked for the select inside it.
+        const tag = yield* tryPage(() => loc.evaluate((el) => el.tagName));
+        const field = tag === "SELECT" || tag === "LABEL" ? loc : loc.locator("select").first();
+        yield* tryPage(() => field.selectOption({ index: found.index }));
+      } else {
+        // A listbox the viewer can see: a control opens it with a click, and the option is clicked in it.
+        if (kind === "popup") {
+          yield* this.moveToPointFor(loc, opts);
+          yield* this.pressHere();
+        }
+        const listbox = yield* this.listboxOf(loc, what);
+        const found = yield* tryPage(() => listbox.evaluate(listboxOptionIndex, option));
+        if ("options" in found) return yield* noOption(found.options);
+        const item = (yield* tryPage(() => listbox.$$("[role=option]")))[found.index];
+        yield* tryPage(() => item.scrollIntoViewIfNeeded());
+        const r = yield* tryPage(() => item.boundingBox());
+        if (!r) return yield* new TargetNotFound({ message: `The option ${describeOption(option)} of ${what} does not show.` });
+        yield* this.moveToPoint({ x: r.x + r.width / 2, y: r.y + r.height / 2 }, opts);
+        yield* this.pressHere();
+      }
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step("select", `${what} = ${describeOption(option)}`);
+    },
+    (effect, ...[target]) => asStep(effect, `select ${describe(target)}`),
+  );
+
+  /**
+   * Pick an option. A native `<select>` is set directly, with the cursor moving to it and a click
+   * shown. A listbox, a combobox, or a button with aria-haspopup="listbox" is opened with a click
+   * and the option clicked, so the viewer sees the list. `option` is a value or a label, or
+   * `{ label }`, `{ value }` or `{ index }` (from 0).
+   */
+  async select(target: Target, option: SelectOption, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.selectEffect(target, option, opts));
+  }
+
+  readonly uploadEffect = Effect.fn("Session.upload")(
+    { self: this },
+    function* (target: Target, files: string | ReadonlyArray<string>, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      const what = describe(target);
+      const paths = (typeof files === "string" ? [files] : [...files]).map((f) => resolvePath(this.mode.baseDir ?? "", f));
+      if (!paths.length) return yield* new StepError({ step: `upload ${what}`, message: "upload needs a file, or a list of files." });
+      const missing = paths.filter((p) => !existsSync(p));
+      if (missing.length) return yield* new StepError({ step: `upload ${what}`, message: `No file at ${missing.join(", ")}.` });
+      const loc = yield* this.toLocator(target);
+      // A file input is often hidden behind the control that shows, so it only has to be there.
+      yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
+      const input = (yield* tryPage(() => loc.evaluateHandle(fileInputOf))).asElement();
+      if (input) {
+        const control = yield* tryPage(() => loc.evaluate(uploadControl));
+        const shown =
+          control?.via === "self" ? loc
+          : control?.via === "label" ? (control.id ? this.page.locator(`label[for=${JSON.stringify(control.id)}]`).first() : loc.locator("xpath=ancestor::label[1]"))
+          : control ? loc.locator(`xpath=ancestor::*[${control.up}]`)
+          : undefined;
+        if (shown) {
+          yield* this.moveToPointFor(shown, opts);
+          yield* this.shownClick();
+        }
+        yield* tryPage(() => input.setInputFiles(paths));
+      } else {
+        // A control that opens a file chooser from script: it is clicked for real, and the chooser answered.
+        yield* this.moveToPointFor(loc, opts);
+        const chooser = tryPage(() => this.page.waitForEvent("filechooser", { timeout: this.config.browser.timeout })).pipe(
+          Effect.catchTag("BrowserError", (e): Effect.Effect<never, StepError | BrowserError> =>
+            e.cause instanceof playwrightErrors.TimeoutError
+              ? Effect.fail(
+                  new StepError({
+                    step: `upload ${what}`,
+                    message: `${what} has no file input (inside it, its label's, or one its aria-controls names), and clicking it opened no file chooser within ${this.config.browser.timeout}ms.`,
+                  }),
+                )
+              : Effect.fail(e),
+          ),
+        );
+        // The wait starts listening as it starts, before the click it waits for reaches the page.
+        const [opened] = yield* Effect.all([chooser, this.pressHere()], { concurrency: 2 });
+        yield* tryPage(() => opened.setFiles(paths));
+      }
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step("upload", `${what} <- ${paths.map((p) => basename(p)).join(", ")}`);
+    },
+    (effect, ...[target]) => asStep(effect, `upload ${describe(target)}`),
+  );
+
+  /**
+   * Set the files of a file input. The target is the input, or the control that shows for it: its
+   * label, a dropzone with the input inside, a control whose aria-controls names it, or a button
+   * that opens a file chooser. The cursor moves to what shows, and a click is shown. A relative
+   * path is read from the scenario file's folder.
+   */
+  async upload(target: Target, files: string | ReadonlyArray<string>, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.uploadEffect(target, files, opts));
+  }
+
+  // ----------------------------------------------------------------------
   // Keyboard
   // ----------------------------------------------------------------------
+
+  /**
+   * Whether what is typed now stays out of the event log, the sheets and the key overlay; the page
+   * still gets it. Text typed while recording is paused or stopped is off camera, and often a
+   * secret. So is text typed while anything is redacted, whatever field it goes into: a name typed
+   * into a search box is often the one redacted in the results, the session cannot tell which
+   * field a redaction will cover, and the overlay and the sheets' labels are drawn outside the
+   * page, where no redaction reaches.
+   */
+  private get typingHidden(): boolean {
+    return this.recordingState === "paused" || this.recordingState === "stopped" || this.redacting;
+  }
 
   /** What has focus now. A page in the middle of navigating cannot say, and that is no reason to stop typing. */
   private focused() {
@@ -836,9 +1180,7 @@ export class Session {
       const wpm = opts.wpm ?? m.wpm;
       const jitter = opts.jitter ?? m.typingJitter;
       const base = 60000 / (wpm * 5);
-      // Text typed while recording is paused or stopped is off camera, and often a secret:
-      // the page gets it, the event log, the dry-run sheet and the key overlay do not.
-      const hidden = this.recordingState === "paused" || this.recordingState === "stopped";
+      const hidden = this.typingHidden;
       const key = (k: string) => (hidden ? "•" : k);
       const at = { x: this.cursor.x, y: this.cursor.y, source: "type" as const, show: hidden ? false : opts.showKeys };
       const keyboard = this.page.keyboard;
@@ -880,9 +1222,13 @@ export class Session {
 
   readonly pressEffect = Effect.fn("Session.press")({ self: this }, function* (key: string, opts: { settle?: number; showKeys?: boolean } = {}): Effect.fn.Return<void, BrowserError> {
     yield* tryPage(() => this.page.keyboard.press(key));
-    this.log({ type: "key", t: this.now(), key, x: this.cursor.x, y: this.cursor.y, source: "press", show: opts.showKeys });
+    // A key that types a character is typing, and hidden as type() hides it: "s", "KeyS" or
+    // "Shift+Digit1". A chord with Control, Alt or Meta, or a named key such as Enter, is not.
+    const hidden = typesCharacter(key) && this.typingHidden;
+    const shown = hidden ? "•" : key;
+    this.log({ type: "key", t: this.now(), key: shown, x: this.cursor.x, y: this.cursor.y, source: "press", show: hidden ? false : opts.showKeys });
     if (!this.mode.fast) yield* pause(opts.settle ?? 150);
-    yield* this.step("press", key);
+    yield* this.step("press", shown);
   });
 
   /** Press a key or chord, e.g. "Enter", "Control+K". `showKeys` overrides the keys.mode overlay rule. */
@@ -1078,6 +1424,275 @@ export class Session {
     this.log({ type: "spotlight", t: this.now(), rect: now });
   });
 
+  // ----------------------------------------------------------------------
+  // Redaction and callouts: drawn in post, following their elements frame by frame
+  // ----------------------------------------------------------------------
+
+  private followed = new Map<string, Followed>();
+  private followSeq = { redact: 0, callout: 0 };
+  private configArmed = false;
+  private loadListener = false;
+  /** How far the page's clock is ahead of this process's: `clean.clock` gives a page a clock of its own. */
+  private pageSkew = 0;
+
+  /** Ask the page to follow the rules as they are now. Every change, with the page's time, goes to the log. */
+  private readonly retrack = Effect.fnUntraced({ self: this }, function* () {
+    const rules = [...this.followed.values()].flatMap((f) => (f.rule ? [f.rule] : []));
+    // The page stamps its reports on its own clock. Taken as this process's, a pinned clock would
+    // put every report months away, and each frame would hide where an element ended up.
+    if (!this.loadListener) this.pageSkew = yield* clockSkew(this.page);
+    yield* trackRules(this.page, rules, (t, tracked) => this.logTracked(t - this.pageSkew - (this.wallNow() - this.now()), tracked)).pipe(
+      Effect.catchTag("BrowserError", (e) => Effect.sync(() => this.note(`could not follow the redacted and called-out elements on this page: ${e.message}`))),
+    );
+    if (!this.loadListener) {
+      this.loadListener = true;
+      // A new document has none of the elements Node handed in, so they are found again as it
+      // loads, and its clock may have been set again (a session tab's is, before each goto).
+      const reload = clockSkew(this.page).pipe(
+        Effect.tap((skew) => Effect.sync(() => (this.pageSkew = skew))),
+        Effect.andThen(this.handFollowed()),
+      );
+      this.page.on("domcontentloaded", () => void this.runtime.runFork(reload));
+    }
+  });
+
+  /** The page's report of where followed elements are, at session time `t`. */
+  private logTracked(t: number, tracked: Tracked) {
+    for (const [id, rects] of Object.entries(tracked)) {
+      if (!this.followed.has(id)) continue;
+      this.log({ type: "track", t, id, rects });
+    }
+  }
+
+  /** Hand the page the elements of every rule a locator finds, as they are now. */
+  private readonly handFollowed = Effect.fnUntraced({ self: this }, function* () {
+    for (const f of this.followed.values()) {
+      if (f.locator) yield* giveElements(this.page, f.id, f.locator, f.inset);
+    }
+  });
+
+  /** Log where a rule's elements are now, so the first frame after the step has them without waiting on the page's next report. */
+  private readonly measureFollowed = Effect.fnUntraced({ self: this }, function* (ids: string[]) {
+    const now = yield* measureNow(this.page);
+    const t = this.now();
+    for (const id of ids) if (now[id]) this.log({ type: "track", t, id, rects: now[id] });
+  });
+
+  /**
+   * Where every redacted element is now, for a screenshot of the page that must not show them. A
+   * page that cannot be measured fails it: the screenshot would hide nothing.
+   */
+  readonly redactedRectsEffect = Effect.fnUntraced({ self: this }, function* () {
+    yield* this.armConfigRedactions();
+    const redacted = [...this.followed.values()].filter((f) => f.kind === "redact");
+    if (!redacted.length) return [] as Rect[];
+    yield* this.handFollowed();
+    const now: Tracked = redacted.some((f) => !f.rect) ? yield* measure(this.page) : {};
+    return redacted.flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])));
+  });
+
+  /** Whether anything is redacted now. */
+  get redacting(): boolean {
+    const cfg = this.config.redact;
+    const fromConfig = !!cfg && (Array.isArray(cfg) ? cfg.length > 0 : !!cfg.targets?.length);
+    return fromConfig || [...this.followed.values()].some((f) => f.kind === "redact");
+  }
+
+  /**
+   * The config's redactions, from the session's first navigation or recording start on. Each is
+   * checked before any is armed, and a target the page cannot follow fails the step, this one and
+   * every one after: no step runs with only some of the config's redactions on.
+   */
+  private readonly armConfigRedactions = Effect.fnUntraced({ self: this }, function* () {
+    if (this.configArmed) return;
+    const cfg = this.config.redact;
+    const given = !cfg ? [] : Array.isArray(cfg) ? cfg : (cfg.targets ?? []);
+    const targets: Target[] = [];
+    for (const target of given) {
+      targets.push(
+        yield* this.followable(target as Target, "The config's redact target ").pipe(
+          Effect.catchTag("TargetNotFound", (e) => Effect.fail(new StepError({ step: "redact (config)", message: e.message, cause: e }))),
+        ),
+      );
+    }
+    this.configArmed = true;
+    if (!targets.length) return;
+    for (const target of targets) this.addRedaction(target, {}, true);
+    yield* this.retrack();
+    yield* this.handFollowed();
+  });
+
+  /**
+   * A redaction's target as the page follows it: a selector string as {@link pageSelector} reads
+   * it, checked against the page's own CSS parser. A selector the page cannot follow fails here,
+   * since the box it left would be empty, or would miss what appears between steps.
+   */
+  private readonly followable = Effect.fnUntraced({ self: this }, function* (target: Target, prefix = ""): Effect.fn.Return<Target, TargetNotFound | BrowserError> {
+    if (typeof target !== "string" || isHandle(target)) return target;
+    const what = `${prefix}${JSON.stringify(target)}`;
+    const sel = pageSelector(target);
+    if (sel === null) {
+      return yield* new TargetNotFound({
+        message: `${what} is a Playwright selector, which the page cannot follow on its own: an element it matches that appears between steps would show until the next step. Redact a CSS selector, with or without css=, or a text (text=… or { text }); the page matches those from the frame an element appears in.`,
+      });
+    }
+    if (typeof sel !== "string") return sel;
+    const problem = yield* cssProblem(this.page, sel);
+    if (problem) return yield* new TargetNotFound({ message: `${what} is not a CSS selector the page can match: ${problem}` });
+    return sel;
+  });
+
+  /** Add a redaction rule and log it. A point cannot be redacted; a rect is hidden where it is. */
+  private addRedaction(target: Target, opts: RedactOptions, fromConfig = false): Followed {
+    const id = `r${++this.followSeq.redact}`;
+    const label = describe(target);
+    const f: Followed = { id, label, kind: "redact", fromConfig };
+    if (typeof target === "string" && !isHandle(target)) {
+      // CSS, as `followable` left it: the page matches it, and Node hands in what Playwright finds too.
+      f.rule = { id, css: target };
+      f.locator = this.page.locator(`css=${target}`);
+    } else if (isLocator(target)) {
+      f.locator = target;
+    } else if (isRoleTarget(target)) {
+      const scope = target.within ? (typeof target.within === "string" ? this.page.locator(target.within).first() : target.within) : this.page;
+      // Every match is hidden: a name on a list shows once per row. A string also hides a longer name that holds it, any case.
+      const name = target.name instanceof RegExp || target.exact ? target.name : new RegExp(escapeRe(target.name), "i");
+      f.locator = scope.getByRole(target.role as any, { name, exact: target.exact });
+    } else if (isTextTarget(target)) {
+      const text = target.text;
+      f.rule = { id, text: text instanceof RegExp ? { source: text.source, flags: text.flags } : { value: text, exact: target.exact } };
+      const scope = target.within ? (typeof target.within === "string" ? this.page.locator(target.within).first() : target.within) : this.page;
+      f.locator = scope.getByText(text instanceof RegExp || target.exact ? text : new RegExp(escapeRe(text), "i"), { exact: target.exact });
+    }
+    this.followed.set(id, f);
+    this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
+    return f;
+  }
+
+  readonly redactEffect = Effect.fn("Session.redact")(
+    { self: this },
+    function* (given: Target, opts: RedactOptions = {}): Effect.fn.Return<void, Failure> {
+      yield* this.armConfigRedactions();
+      const target = yield* this.followable(given);
+      if (typeof target === "object" && !isLocator(target) && !isRoleTarget(target) && !isTextTarget(target)) {
+        const misnamed = notAPlace(target);
+        if (misnamed) return yield* new TargetNotFound({ message: misnamed });
+        if (!("width" in target)) return yield* new TargetNotFound({ message: `${describe(target)} is a point, which has nothing to hide. Pass a selector, { role, name }, { text } or a rect { x, y, width, height }.` });
+        // A rect stays where it is on screen: there is no element for it to follow.
+        const t = target as Rect;
+        const rect = { x: t.x, y: t.y, width: t.width, height: t.height };
+        const id = `r${++this.followSeq.redact}`;
+        this.followed.set(id, { id, label: describe(target), kind: "redact", rect });
+        this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
+        this.log({ type: "track", t: this.now(), id, rects: [rect] });
+        return yield* this.step("redact", unsaid(target));
+      }
+      if (typeof target === "string" && isHandle(target)) {
+        const loc = yield* this.toLocator(target);
+        const f = this.addRedaction(loc, opts);
+        f.label = target;
+      } else this.addRedaction(target, opts);
+      const id = `r${this.followSeq.redact}`;
+      yield* this.retrack();
+      yield* this.handFollowed();
+      yield* this.measureFollowed([id]);
+      const last = [...this.events].reverse().find((e) => e.type === "track" && e.id === id);
+      if (!last || (last.type === "track" && !last.rects.length)) {
+        this.note(`nothing matching ${unsaid(target)} is on screen yet; it is hidden from the frame it appears in.`);
+      }
+      yield* this.step("redact", unsaid(target));
+    },
+    (effect, ...[target]) => asStep(effect, `redact ${describe(target)}`),
+  );
+
+  /**
+   * Hide an element in the video from now on: every element a selector, `{ role, name }` or
+   * `{ text }` matches, including ones that appear later, followed as they move. The page is
+   * untouched, and the take's raw frames are not redacted; every video, GIF and sheet made from
+   * them is. The look's `redact` sets the style.
+   */
+  async redact(target: Target, opts: RedactOptions = {}) {
+    return this.runtime.runPromise(this.redactEffect(target, opts));
+  }
+
+  readonly unredactEffect = Effect.fn("Session.unredact")({ self: this }, function* (target?: Target) {
+    // Read as redact() read it, so unredact("css=.name") ends redact(".name").
+    const read = typeof target === "string" && !isHandle(target) ? (pageSelector(target) ?? target) : target;
+    const label = read === undefined ? undefined : describe(read);
+    const ended = [...this.followed.values()].filter((f) => f.kind === "redact" && (label === undefined ? !f.fromConfig : f.label === label));
+    if (!ended.length) this.note(target !== undefined ? `${unsaid(target)} was not redacted, so there was nothing to unredact.` : "nothing was redacted by s.redact(), so there was nothing to unredact.");
+    for (const f of ended) {
+      this.followed.delete(f.id);
+      this.log({ type: "unredact", t: this.now(), id: f.id });
+      yield* dropRule(this.page, f.id);
+    }
+    if (ended.some((f) => f.rule)) yield* this.retrack();
+    yield* this.step("unredact", target === undefined ? undefined : unsaid(target));
+  });
+
+  /**
+   * Show again what `redact(target)` hid, from now on. With no target, everything `redact()`
+   * hid; the config's `redact` targets stay hidden for the whole take.
+   */
+  async unredact(target?: Target) {
+    return this.runtime.runPromise(this.unredactEffect(target));
+  }
+
+  readonly calloutEffect = Effect.fn("Session.callout")(
+    { self: this },
+    function* (target: Target, text: string, opts: CalloutOptions = {}): Effect.fn.Return<void, Failure> {
+      const id = `c${++this.followSeq.callout}`;
+      const label = describe(target);
+      let rect = yield* this.rectOf(target);
+      const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
+      const f: Followed = { id, label, kind: "callout" };
+      if (isElement) {
+        const loc = yield* this.toLocator(target);
+        const ink = yield* this.inkOf(loc);
+        const box = yield* tryPage(() => loc.boundingBox()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+        if (ink) rect = ink;
+        // What is drawn sits at the same place in the box as the element moves.
+        f.inset = ink && box ? { dx: ink.x - box.x, dy: ink.y - box.y, width: ink.width, height: ink.height } : null;
+        f.locator = loc;
+      }
+      this.followed.set(id, f);
+      this.log({ type: "callout", t: this.now(), id, target: label, text, style: opts.style, side: opts.side });
+      this.log({ type: "track", t: this.now(), id, rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] });
+      if (f.locator) {
+        yield* this.retrack();
+        yield* giveElements(this.page, id, f.locator, f.inset);
+      }
+      if (!this.mode.fast) yield* pause(opts.wait ?? 300);
+      yield* this.step("callout", `${label} ${JSON.stringify(text)}`);
+    },
+    (effect, ...[target]) => asStep(effect, `callout ${describe(target)}`),
+  );
+
+  /**
+   * Point at an element with a label, from now on, until `calloutOff()`. It follows the element as
+   * the page scrolls, and goes when the element does. Several can be on at once.
+   */
+  async callout(target: Target, text: string, opts: CalloutOptions = {}) {
+    return this.runtime.runPromise(this.calloutEffect(target, text, opts));
+  }
+
+  readonly calloutOffEffect = Effect.fn("Session.calloutOff")({ self: this }, function* (target?: Target) {
+    const label = target === undefined ? undefined : describe(target);
+    const ended = [...this.followed.values()].filter((f) => f.kind === "callout" && (label === undefined || f.label === label));
+    if (!ended.length) this.note(label ? `there was no callout on ${label} to take off.` : "there was no callout to take off.");
+    for (const f of ended) {
+      this.followed.delete(f.id);
+      this.log({ type: "calloutOff", t: this.now(), id: f.id });
+      yield* dropRule(this.page, f.id);
+    }
+    yield* this.step("calloutOff", label);
+  });
+
+  /** Take a callout away: the one on `target`, or every one. */
+  async calloutOff(target?: Target) {
+    return this.runtime.runPromise(this.calloutOffEffect(target));
+  }
+
   readonly captionEffect = Effect.fn("Session.caption")({ self: this }, function* (text: string | null, opts: { hold?: number } = {}) {
     this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
     yield* this.step("caption", text ?? "(clear)");
@@ -1090,6 +1705,21 @@ export class Session {
    */
   async caption(text: string | null, opts: { hold?: number } = {}) {
     return this.runtime.runPromise(this.captionEffect(text, opts));
+  }
+
+  readonly sayEffect = Effect.fn("Session.say")({ self: this }, function* (text: string) {
+    this.log({ type: "say", t: this.now(), text });
+    yield* this.step("say", text);
+  });
+
+  /**
+   * A line for the voiceover to speak from here, with no caption on screen. The voiceover speaks
+   * captions too, so this is for narration that is not shown. It is silent unless the look turns
+   * `voiceover` on, and like a caption it does not wait: the video holds still at render time if
+   * the line needs longer than the steps after it leave.
+   */
+  async say(text: string) {
+    return this.runtime.runPromise(this.sayEffect(text));
   }
 
   readonly soundEffect = Effect.fn("Session.sound")({ self: this }, function* (file: string, opts: { volume?: number } = {}) {
@@ -1233,21 +1863,17 @@ const focusedEditable = () => {
   return { editable, what: `${tag}${label ? ` "${label}"` : ""}` };
 };
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** A zoom below this scale reads as a wobble, not a zoom. */
 const MIN_USEFUL_ZOOM = 1.15;
 
-/** The scale at which a rectangle, with a margin around it, fills the viewport. */
-export function fitScale(rect: { width: number; height: number }, vp: { width: number; height: number }, margin: number): number {
-  const fitW = vp.width / (rect.width * (1 + 2 * margin));
-  const fitH = vp.height / (rect.height * (1 + 2 * margin));
-  return Math.min(fitW, fitH);
-}
 
 /**
  * Runs inside the page. The part of an element that is actually drawn: its text, images, controls
  * and painted boxes, clipped to the element. Falls back to the element's own box when it holds none.
  */
-const inkRect = (el: Element) => {
+export const inkRect = (el: Element) => {
   const box = el.getBoundingClientRect();
   // A box is seen whole, padding included, when it paints a background, a shadow or a border all
   // the way round, as a card or a badge does. A row's divider or an accent bar is a line by the
@@ -1294,6 +1920,16 @@ const inkRect = (el: Element) => {
   if (!Number.isFinite(x0)) return null;
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 };
+
+/**
+ * A redaction's target as the take's log, sheets and timeline name it: a text or name it hides is
+ * not written out, since that is the private data itself. A selector names a kind of element.
+ */
+function unsaid(t: Target): string {
+  if (isTextTarget(t)) return "text=•••";
+  if (isRoleTarget(t)) return `role=${t.role} name=•••`;
+  return describe(t);
+}
 
 export function describe(t: Target | null): string {
   if (t === null) return "focused";

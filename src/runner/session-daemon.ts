@@ -29,9 +29,12 @@ import { Session } from "./session.js";
 import { pageData, refind, refindElement } from "../page-data.js";
 import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
+import type { SelectOption } from "./forms.js";
 import { Views } from "./view.js";
+import { stillRects } from "../compositor/redact.js";
 import { FrameCapture } from "./capture.js";
 import { browserCall, messageOf } from "./browser-call.js";
+import { applyClean, restartCleanClock } from "./clean.js";
 import {
   addressFor,
   coveredBy,
@@ -44,6 +47,7 @@ import {
   keptEntries,
   markDetours,
   nearest,
+  opensGroup,
   parseExplicit,
   pickElement,
   runStep,
@@ -144,6 +148,8 @@ class DaemonBrowser extends Context.Service<
             executablePath: resolveExecutablePath(cfg.browser),
             viewport: { width: cfg.viewport.width, height: cfg.viewport.height },
             deviceScaleFactor: cfg.viewport.deviceScaleFactor,
+            isMobile: cfg.viewport.isMobile ?? false,
+            hasTouch: cfg.viewport.hasTouch ?? false,
             locale: cfg.browser.locale,
             timezoneId: cfg.browser.timezoneId,
             colorScheme: cfg.browser.colorScheme,
@@ -239,6 +245,8 @@ class DaemonBrowser extends Context.Service<
         );
       }
       const page = context.pages()[0] ?? (yield* browserCall(() => context.newPage()));
+      // On the page and not the context: a take's tab in this browser brings its scenario's own.
+      yield* applyClean(page, cfg);
       return DaemonBrowser.of({ cfg, context, page, warnings });
     }),
   );
@@ -403,6 +411,14 @@ const pageQuiet = ({ quiet, max }: { quiet: number; max: number }) =>
     setTimeout(tick, 25);
   });
 
+/** A select's option as `screenplay do select` takes it: label=…, value=…, index=N, or else a value or a label. */
+const optionOf = (arg: string): SelectOption => {
+  const m = /^(label|value|index)=(.*)$/s.exec(arg);
+  if (!m) return arg;
+  if (m[1] === "index") return /^\d+$/.test(m[2]) ? { index: Number(m[2]) } : arg;
+  return m[1] === "label" ? { label: m[2] } : { value: m[2] };
+};
+
 const budgetOf = (req: { timeout?: number; budget?: number }) => (req.timeout ?? 0) + (req.budget ?? DEFAULT_BUDGET_MS);
 
 const CommandsLive = SessionRpcs.toLayer(
@@ -418,6 +434,8 @@ const CommandsLive = SessionRpcs.toLayer(
     // -------------------------------------------------------------------------
 
     let journal: JournalEntry[] = [];
+    /** The lapse or trim the steps now join, until `end`. Groups do not nest. */
+    let openGroup: JournalEntry | undefined;
     if (existsSync(journalPath)) renameSync(journalPath, join(stateDir, "journal.prev.json"));
     const saveJournal = () => {
       markDetours(journal);
@@ -434,7 +452,9 @@ const CommandsLive = SessionRpcs.toLayer(
     /** Write the view for an observation and make its numbers the current ones. */
     const showView = (obs: Observation, name: string) => {
       lastView = obs;
-      return views.write(context, page, obs, name).pipe(
+      // What the session redacts is hidden in its views too: they are images an agent may pass on.
+      const hidden = live.redacting ? live.redactedRectsEffect().pipe(Effect.map((rects) => stillRects(rects, cfg))) : Effect.succeed([]);
+      return Effect.flatMap(hidden, (rects) => views.write(context, page, obs, name, rects)).pipe(
         // A view that could not be drawn (the page navigated mid-screenshot) only costs the
         // screenshot; the reply's lines still say what changed.
         Effect.catchTag("BrowserError", () => Effect.undefined),
@@ -584,15 +604,61 @@ const CommandsLive = SessionRpcs.toLayer(
           return { verb: "spotlight", target: yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes) };
         case "spotlight-off":
           return { verb: "spotlightOff" };
+        case "redact":
+          return { verb: "redact", target: yield* resolveQuery(obs, yield* need(a, "a target, e.g. css=.customer-name or text=Acme"), "zoom", req, notes) };
+        case "unredact":
+          return a === undefined || a === "" ? { verb: "unredact" } : { verb: "unredact", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
+        case "callout": {
+          const target = yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes);
+          return { verb: "callout", target, text: yield* need(b, "the label's text") };
+        }
+        case "callout-off":
+          return a === undefined || a === "" ? { verb: "calloutOff" } : { verb: "calloutOff", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
         case "caption":
           // No text clears the caption on screen.
           return { verb: "caption", text: a === undefined || a === "" ? null : a };
+        case "say":
+          return { verb: "say", text: yield* need(a, "the words to speak") };
         case "sound":
           return { verb: "sound", file: yield* need(a, "a sound file") };
-        case "mark":
-          return { verb: "mark", name: yield* need(a, "a name") };
+        case "mark": {
+          const name = yield* need(a, "a name");
+          // The recording's bounds inside a time-lapse would split it between two phases.
+          if (openGroup && /^(setup|start)$/i.test(name)) return yield* misstep(verb, `mark ${name} cannot go inside #${openGroup.id} ${openGroup.code}. \`screenplay do end\` closes it first.`);
+          return { verb: "mark", name };
+        }
         case "wait-url":
           return { verb: "waitUrl", pattern: yield* need(a, "a URL pattern (regular expression)"), timeout: req.timeout };
+        case "dblclick":
+          return { verb, target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes) };
+        case "drag": {
+          const from = yield* resolveQuery(obs, yield* need(a, "where the drag starts"), "drag", req, notes);
+          const end = { ...req, element: req.toElement, target: req.toTarget, role: undefined, nth: undefined };
+          return { verb: "drag", from, to: yield* resolveQuery(obs, yield* need(b, "where the drag ends"), "drag", end, notes) };
+        }
+        case "select": {
+          const target = yield* resolveQuery(obs, yield* need(a, "a select"), "select", req, notes);
+          return { verb: "select", target, option: req.option ?? optionOf(yield* need(b, "the option: its value or label, or label=…, value=…, index=N")) };
+        }
+        case "upload": {
+          // The client sends absolute paths; one that is not is read from where the session started.
+          const files = (req.args ?? []).slice(1).map((f) => resolve(f));
+          if (!files.length) return yield* misstep(verb, "screenplay do upload needs a target, then one or more files.");
+          const missing = files.filter((f) => !existsSync(f));
+          if (missing.length) return yield* misstep(verb, `No file at ${missing.join(", ")}.`);
+          return { verb: "upload", target: yield* resolveQuery(obs, yield* need(a, "a target"), "upload", req, notes), files };
+        }
+        case "lapse":
+        case "trim": {
+          if (openGroup) return yield* misstep(verb, `#${openGroup.id} ${openGroup.code} is still open, and groups do not nest. \`screenplay do end\` closes it.`);
+          if (verb === "trim") return { verb: "trim" };
+          const factor = Number(yield* need(a, "how many times faster, e.g. 8"));
+          if (!Number.isFinite(factor) || factor <= 1) return yield* misstep(verb, `lapse takes a factor above 1, such as 8: the waits inside play that many times faster. Not ${JSON.stringify(a)}.`);
+          return { verb: "lapse", factor };
+        }
+        case "end":
+          // doCommand answers `end` itself; it is not a step.
+          return yield* misstep(verb, "end closes a lapse or a trim, and is not a step.");
         case "wait-for": {
           // The thing being waited for is usually not on the page yet, so it cannot be picked
           // from the current elements. Treat a bare phrase as visible text.
@@ -611,6 +677,7 @@ const CommandsLive = SessionRpcs.toLayer(
     // not write the journal or replace the view the next command's numbers refer to.
     const doCommand = Effect.fn("SessionDaemon.do")(function* (req: DoRequest) {
       if (health.crashed()) return { ok: false, lines: ["The page crashed earlier. Run `screenplay session stop` and start again."] } satisfies Reply;
+      if (req.verb === "end") return endGroup();
       const notes: string[] = [];
       const before = yield* look(page);
       const step = yield* buildStep(req, before, notes);
@@ -620,6 +687,8 @@ const CommandsLive = SessionRpcs.toLayer(
         urlBefore: before.url, urlAfter: before.url, stateBefore: before.fingerprint, stateAfter: before.fingerprint, ok: false,
       };
 
+      // A page the session loads starts at the time a take's does, however long the session has run.
+      if (step.verb === "goto") yield* restartCleanClock(page, cfg);
       const t0 = Date.now();
       const ran = yield* Effect.result(runStep(live, step));
       const failure = Result.isFailure(ran) ? ran.failure.message : undefined;
@@ -648,6 +717,14 @@ const CommandsLive = SessionRpcs.toLayer(
       entry.ok = !failure;
       entry.urlAfter = after.url;
       entry.stateAfter = after.fingerprint;
+      if (opensGroup(step)) {
+        if (!failure) openGroup = entry;
+        notes.push(`the steps that follow go inside it until \`screenplay do end\`. In the video their waits ${step.verb === "lapse" ? `play ${step.factor}x faster` : "are shortened to idleTrim.keep"}`);
+      } else if (openGroup) {
+        // A step joins the group, and takes the decision made on it so far.
+        entry.group = { id: openGroup.id, open: openGroup.code };
+        if (openGroup.drop || openGroup.keep || openGroup.setup) Object.assign(entry, { drop: openGroup.drop, keep: openGroup.keep, setup: openGroup.setup });
+      }
       journal.push(entry);
       saveJournal();
       yield* sessionFile.publish();
@@ -680,6 +757,15 @@ const CommandsLive = SessionRpcs.toLayer(
       return { ok: !failure, lines, view } satisfies Reply;
     });
 
+    /** `end`: the steps from here on are outside the open lapse or trim. */
+    const endGroup = (): Reply => {
+      if (!openGroup) return { ok: false, lines: ["✗ No lapse or trim is open. `screenplay do lapse 8` or `screenplay do trim` opens one."] };
+      const group = openGroup;
+      openGroup = undefined;
+      const inside = journal.filter((e) => e.group?.id === group.id && e.ok).length;
+      return { ok: true, lines: [`✓ }); ends #${group.id} ${group.code.replace(/async \(\) => \{$/, "…)")}, with ${inside} step${inside === 1 ? "" : "s"} inside`] };
+    };
+
     const lookCommand = Effect.fn("SessionDaemon.look")(function* (req: LookRequest) {
       const obs = yield* look(page);
       if (req.view === false) {
@@ -692,9 +778,14 @@ const CommandsLive = SessionRpcs.toLayer(
     });
 
     const journalCommand = (req: JournalRequest) => Effect.sync(() => {
-      if (req.action === "clear") journal = [];
-      else if (req.action) {
+      if (req.action === "clear") {
+        journal = [];
+        openGroup = undefined;
+      } else if (req.action) {
         const ids = new Set(req.ids ?? []);
+        // A decision on a lapse or trim is a decision on every step inside it. One on a step inside
+        // is that step's alone, and the group is still written around the others.
+        for (const e of journal) if (e.group && ids.has(e.group.id)) ids.add(e.id);
         const missing = [...ids].filter((id) => !journal.some((e) => e.id === id));
         if (missing.length) return { ok: false, lines: [`No journal step ${missing.map((m) => `#${m}`).join(", ")}.`] } satisfies Reply;
         for (const e of journal) {
@@ -719,6 +810,7 @@ const CommandsLive = SessionRpcs.toLayer(
         ),
       );
       health.watch(tab);
+      yield* applyClean(tab, cfg);
       const t0 = Date.now();
       const s = new Session(tab, cfg, () => Date.now() - t0, { dry: true, fast: true });
       yield* browserCall(() => tab.goto(startAt, { waitUntil: "domcontentloaded" }));
@@ -781,8 +873,10 @@ const CommandsLive = SessionRpcs.toLayer(
       }
       if (req.force && from && resolve(from) === file)
         return { ok: false, lines: [...lines, `✗ ${relative(process.cwd(), file)} holds the login this session uses; --force would delete it. Add the two steps markers to it instead, or export to a new file.`] } satisfies Reply;
-      const block = stepsBlock(setupSteps.at(-1)?.urlAfter ?? startAt, body);
-      const setupBlock = setupSteps.length ? stepsBlock(startAt, setupSteps, "setup") : undefined;
+      // An upload's files are written relative to the scenario, which reads them from its own folder.
+      const relocated = (entries: JournalEntry[]) => entries.map((e) => (e.step.verb === "upload" ? { ...e, code: stepToCode(e.step, { dir: dirname(file) }) } : e));
+      const block = stepsBlock(setupSteps.at(-1)?.urlAfter ?? startAt, relocated(body));
+      const setupBlock = setupSteps.length ? stepsBlock(startAt, relocated(setupSteps), "setup") : undefined;
       const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
       let updated = false;
       let out: string;

@@ -4,6 +4,7 @@
  * written out as scenario code.
  */
 import { createHash } from "node:crypto";
+import { relative } from "node:path";
 import { Effect } from "effect";
 import type { Locator, Page } from "playwright";
 import { StepError, type BrowserError } from "../errors.js";
@@ -11,6 +12,7 @@ import { labelBoxOffset, type InventoryElement } from "../inventory.js";
 import type { Observation } from "../observe.js";
 import type { JournalLine } from "../protocol.js";
 import type { Session } from "./session.js";
+import type { SelectOption } from "./forms.js";
 import { distinguish } from "../resolver.js";
 import { browserCall, messageOf } from "./browser-call.js";
 
@@ -37,15 +39,36 @@ export type Step =
   | { verb: "spotlight"; target: PlainTarget }
   | { verb: "spotlightOff" }
   | { verb: "caption"; text: string | null }
-  | { verb: "sound"; file: string };
+  | { verb: "say"; text: string }
+  | { verb: "sound"; file: string }
+  | { verb: "dblclick"; target: PlainTarget }
+  | { verb: "drag"; from: PlainTarget; to: PlainTarget }
+  | { verb: "select"; target: PlainTarget; option: SelectOption }
+  /** Absolute paths. The export writes them relative to the scenario file. */
+  | { verb: "upload"; target: PlainTarget; files: string[] }
+  /**
+   * Opens a group: the steps journaled until `end` are written inside `s.lapse(factor, …)` or
+   * `s.trim(…)`. It does nothing in the browser.
+   */
+  | { verb: "lapse"; factor: number }
+  | { verb: "trim" }
+  | { verb: "redact"; target: PlainTarget }
+  | { verb: "unredact"; target?: PlainTarget }
+  | { verb: "callout"; target: PlainTarget; text: string }
+  | { verb: "calloutOff"; target?: PlainTarget };
+
+/** A step that opens a lapse or a trim, whose steps follow it in the journal. */
+export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim" }> => s.verb === "lapse" || s.verb === "trim";
 
 /** Steps that only move the camera or the clock. They never change page state. */
 export const isCameraStep = (s: Step) =>
   s.verb === "zoom" || s.verb === "zoomOut" || s.verb === "wait" || s.verb === "mark" || s.verb === "hover" ||
-  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "sound";
+  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "say" || s.verb === "sound" || opensGroup(s) ||
+  s.verb === "redact" || s.verb === "unredact" || s.verb === "callout" || s.verb === "calloutOff";
 
 /** Steps that only add something drawn over the video, and need no beat of their own. */
-const isOverlayStep = (s: Step) => s.verb === "caption" || s.verb === "sound" || s.verb === "spotlightOff";
+const isOverlayStep = (s: Step) =>
+  s.verb === "caption" || s.verb === "say" || s.verb === "sound" || s.verb === "spotlightOff" || s.verb === "redact" || s.verb === "unredact" || s.verb === "calloutOff";
 
 export interface JournalEntry {
   id: number;
@@ -63,6 +86,8 @@ export interface JournalEntry {
   drop?: boolean;
   /** Explicit agent decision: run this before the recording starts, unrecorded. */
   setup?: boolean;
+  /** Set on a step taken inside a lapse or a trim: the id of the step that opened it, and its line. */
+  group?: { id: number; open: string };
   ok: boolean;
 }
 
@@ -131,7 +156,10 @@ export function pickElement(obs: Observation, query: string, verb: Step["verb"],
       else if (words.some((t) => n.includes(t)) && words.every((t) => n.includes(t) || namesRole(t, el.role))) score = 40;
       if (score > 0) {
         if (verb === "type") score += TYPEY.has(el.role) ? 30 : -40;
-        else if (verb === "click") score += CLICKY.has(el.role) ? 10 : el.role === "heading" ? -20 : 0;
+        else if (verb === "click" || verb === "dblclick") score += CLICKY.has(el.role) ? 10 : el.role === "heading" ? -20 : 0;
+        // "region" means the select, not a heading or a label that says the same.
+        else if (verb === "select") score += el.role === "combobox" || el.role === "listbox" || el.opens === "listbox" ? 30 : -20;
+        else if (verb === "upload") score += el.upload ? 30 : -20;
         if (el.disabled) score -= 15;
         // Among equally good matches, the tighter name is the more specific element.
         score -= Math.min(8, Math.max(0, n.length - q.length) / 12);
@@ -307,8 +335,30 @@ const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | Br
       return s.spotlightOffEffect();
     case "caption":
       return s.captionEffect(step.text);
+    case "say":
+      return s.sayEffect(step.text);
     case "sound":
       return s.soundEffect(step.file);
+    case "dblclick":
+      return s.clickEffect(live(step.target), { clickCount: 2 });
+    case "drag":
+      return s.dragEffect(live(step.from), live(step.to));
+    case "select":
+      return s.selectEffect(live(step.target), step.option);
+    case "upload":
+      return s.uploadEffect(live(step.target), step.files);
+    case "lapse":
+    case "trim":
+      // A group only changes how the recording shows its waits; there is nothing to do in the browser.
+      return Effect.void;
+    case "redact":
+      return s.redactEffect(live(step.target));
+    case "unredact":
+      return s.unredactEffect(step.target && live(step.target));
+    case "callout":
+      return s.calloutEffect(live(step.target), step.text);
+    case "calloutOff":
+      return s.calloutOffEffect(step.target && live(step.target));
   }
 };
 
@@ -333,9 +383,17 @@ const lit = (t: PlainTarget | null): string => {
   }
   return litPlain(t);
 };
-const litPlain = (t: PlainTarget | null) => (t === null ? "null" : JSON.stringify(t).replace(/"(\w+)":/g, "$1: ").replace(/,(\w)/g, ", $1").replace(/^\{/, "{ ").replace(/\}$/, " }"));
+const litPlain = (t: object | string | null) => (t === null ? "null" : JSON.stringify(t).replace(/"(\w+)":/g, "$1: ").replace(/,(\w)/g, ", $1").replace(/^\{/, "{ ").replace(/\}$/, " }"));
 
-export function stepToCode(step: Step): string {
+/** A path as the scenario at `dir` reads it, which is relative to its own folder. */
+const fromScenario = (file: string, dir: string | undefined) => {
+  if (!dir) return file;
+  const rel = relative(dir, file);
+  return rel.startsWith(".") || rel.startsWith("/") ? rel : `./${rel}`;
+};
+
+/** A step as a scenario line. `dir` is the folder of the scenario it goes into, for an upload's paths. */
+export function stepToCode(step: Step, opts: { dir?: string } = {}): string {
   switch (step.verb) {
     case "goto":
       return `await s.goto(${JSON.stringify(step.url)});`;
@@ -369,8 +427,32 @@ export function stepToCode(step: Step): string {
       return `await s.spotlightOff();`;
     case "caption":
       return `await s.caption(${JSON.stringify(step.text)});`;
+    case "say":
+      return `await s.say(${JSON.stringify(step.text)});`;
     case "sound":
       return `await s.sound(${JSON.stringify(step.file)});`;
+    case "dblclick":
+      return `await s.dblclick(${lit(step.target)});`;
+    case "drag":
+      return `await s.drag(${lit(step.from)}, ${lit(step.to)});`;
+    case "select":
+      return `await s.select(${lit(step.target)}, ${typeof step.option === "string" ? JSON.stringify(step.option) : litPlain(step.option)});`;
+    case "upload": {
+      const files = step.files.map((f) => JSON.stringify(fromScenario(f, opts.dir)));
+      return `await s.upload(${lit(step.target)}, ${files.length === 1 ? files[0] : `[${files.join(", ")}]`});`;
+    }
+    case "lapse":
+      return `await s.lapse(${step.factor}, async () => {`;
+    case "trim":
+      return "await s.trim(async () => {";
+    case "redact":
+      return `await s.redact(${lit(step.target)});`;
+    case "unredact":
+      return `await s.unredact(${step.target ? lit(step.target) : ""});`;
+    case "callout":
+      return `await s.callout(${lit(step.target)}, ${JSON.stringify(step.text)});`;
+    case "calloutOff":
+      return `await s.calloutOff(${step.target ? lit(step.target) : ""});`;
   }
 }
 
@@ -462,9 +544,12 @@ export function keptEntries(journal: JournalEntry[]): { setup: JournalEntry[]; r
   const record: JournalEntry[] = [];
   journal.forEach((e, i) => {
     const marker = e.step.verb === "mark" && /^(setup|start)$/i.test(e.step.name);
-    if (marker || e.drop || (!e.keep && !e.setup && e.detour)) return;
+    // A lapse or trim is written around its kept steps, not as a step of its own.
+    if (marker || opensGroup(e.step) || e.drop || (!e.keep && !e.setup && e.detour)) return;
+    // A redaction made while looking around still has to hide the data in the take, so it runs first.
+    const hides = e.ok && (e.step.verb === "redact" || e.step.verb === "unredact");
     // Asking to keep (or set up) a step from before the marks can only mean: run it first.
-    if (e.setup || phase[i] === "setup" || (phase[i] === "explore" && e.keep)) setup.push(e);
+    if (e.setup || phase[i] === "setup" || (phase[i] === "explore" && (e.keep || hides))) setup.push(e);
     else if (phase[i] === "record") record.push(e);
   });
   return { setup, record };
@@ -476,15 +561,27 @@ export function journalLines(journal: JournalEntry[]): JournalLine[] {
   const setup = new Set(kept.setup.map((e) => e.id));
   const record = new Set(kept.record.map((e) => e.id));
   const phase = phases(journal);
-  return journal.map((e, i) => ({
-    id: e.id,
-    code: e.code,
-    lands: setup.has(e.id) ? "setup" : record.has(e.id) ? "record" : e.drop ? "drop" : !e.ok ? "failed" : e.detour ? "detour" : phase[i] === "explore" ? "explore" : "mark",
-  }));
+  return journal.map((e, i) => {
+    let lands: JournalLine["lands"] = setup.has(e.id) ? "setup" : record.has(e.id) ? "record" : e.drop ? "drop" : !e.ok ? "failed" : e.detour ? "detour" : phase[i] === "explore" ? "explore" : "mark";
+    // A lapse or trim lands where its steps do. One with none kept yet lands where a step taken now would.
+    if (opensGroup(e.step) && e.ok && !e.drop) {
+      const members = journal.filter((m) => m.group?.id === e.id);
+      lands = members.some((m) => record.has(m.id)) ? "record" : members.some((m) => setup.has(m.id)) ? "setup" : phase[i];
+    }
+    return { id: e.id, code: e.code, lands, ...(e.group ? { group: e.group.id } : {}) };
+  });
 }
 
+/** The journal as `screenplay journal` prints it: a group's steps indented under it, and closed after the last. */
 export function formatJournal(journal: JournalEntry[]): string[] {
-  return journalLines(journal).map((e) => `#${String(e.id).padEnd(3)} ${e.lands.padEnd(8)} ${e.code}`);
+  const lines = journalLines(journal);
+  const out: string[] = [];
+  lines.forEach((e, i) => {
+    out.push(`#${String(e.id).padEnd(3)} ${e.lands.padEnd(8)} ${e.group ? "  " : ""}${e.code}`);
+    const group = e.group ?? (opensGroup(journal[i].step) ? e.id : undefined);
+    if (group !== undefined && lines[i + 1]?.group !== group) out.push(`${" ".repeat(14)}});`);
+  });
+  return out;
 }
 
 export const STEPS_BEGIN = "// screenplay:steps-begin";
@@ -505,19 +602,39 @@ const blockHash = (lines: string) => createHash("sha1").update(lines.replace(/\s
 export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: BlockKind = "steps", indent = "    "): string {
   const body: string[] = [];
   let prevUrl = startUrl;
+  // Nobody watches setup, so a lapse or trim there would change nothing: its steps are written bare.
+  const groupOf = (e: JournalEntry | undefined) => (kind === "setup" ? undefined : e?.group);
+  /** The group whose wrapper is open in the block. */
+  let open: number | undefined;
+  const push = (line: string) => body.push(open === undefined ? line : `  ${line}`);
   for (const [i, e] of entries.entries()) {
-    body.push(e.code);
-    if (e.step.verb === "mark") continue;
+    const group = groupOf(e);
+    if (group && group.id !== open) {
+      body.push(group.open);
+      open = group.id;
+    }
+    // A wrapper closes after its last kept step, so the beat after it plays at the usual speed.
+    const close = () => {
+      if (open === undefined || groupOf(entries[i + 1])?.id === open) return;
+      body.push("});");
+      open = undefined;
+    };
+    push(e.code);
+    if (e.step.verb === "mark") {
+      close();
+      continue;
+    }
     // A navigation needs the new page to be usable; anything else needs a beat to read.
-    if (e.urlAfter.split(/[?#]/)[0] !== prevUrl.split(/[?#]/)[0] || e.step.verb === "goto") body.push("await s.ready();");
+    if (e.urlAfter.split(/[?#]/)[0] !== prevUrl.split(/[?#]/)[0] || e.step.verb === "goto") push("await s.ready();");
     prevUrl = e.urlAfter;
+    close();
     if (kind === "setup") continue;
-    // A zoom or spotlight needs time on screen before anything else happens; other steps need a
+    // A zoom, spotlight or callout needs time on screen before anything else happens; other steps need a
     // beat. An explicit wait that follows is that time already, so none is added on top of it.
     const next = entries.slice(i + 1).find((n) => n.step.verb !== "mark");
     if (isOverlayStep(e.step) || e.step.verb === "wait" || next?.step.verb === "wait") continue;
-    if (e.step.verb === "zoom" || e.step.verb === "spotlight") body.push("await s.wait(1400);");
-    else if (next) body.push(`await s.wait(${e.step.verb === "type" ? 600 : 800});`);
+    if (e.step.verb === "zoom" || e.step.verb === "spotlight" || e.step.verb === "callout") push("await s.wait(1400);");
+    else if (next) push(`await s.wait(${e.step.verb === "type" ? 600 : 800});`);
   }
   const [begin, end] = markers(kind);
   const inner = body.map((l) => indent + l).join("\n");

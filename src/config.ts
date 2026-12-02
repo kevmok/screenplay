@@ -1,10 +1,12 @@
-import type { ScenarioConfig, UserScenarioConfig, WindowConfig } from "./types.js";
+import { isAbsolute, resolve } from "node:path";
+import type { CalloutsConfig, DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
   output: {
     width: 1920, height: 1080, fps: 60, format: "mp4", crf: 18, lossless: false,
-    gif: { size: 960, fps: 20, colors: 256, loop: true },
+    gif: { size: 960, fps: 20, colors: 256, loop: true, encoder: "ffmpeg" },
+    webp: { size: 960, fps: 20, quality: 85, lossless: false, loop: true },
     motionBlur: { enabled: true, samples: 16, shutter: 0.35 },
   },
   frame: {
@@ -13,12 +15,13 @@ export const defaultConfig: ScenarioConfig = {
     borderRadius: 16,
     shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" },
     window: false,
+    device: false,
     fit: "contain",
   },
   cursor: {
     enabled: true,
     size: "default",
-    style: "arrow",
+    style: "auto",
     clickRipple: true,
     clickScale: true,
     color: "#ffffff",
@@ -45,14 +48,19 @@ export const defaultConfig: ScenarioConfig = {
     scrollDuration: 600,
   },
   idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
+  loading: { speed: 4, minDuration: 1000, ramp: 250 },
   browser: { headless: true, timeout: 15000, sameTabLinks: true },
-  capture: { format: "jpeg", quality: 92 },
+  capture: { format: "jpeg", quality: 92, mode: "screencast", fps: 60 },
   keys: { mode: "shortcuts", hold: 1200, gap: 900, platform: "mac", position: "bottom", offset: 0.1, fontSize: 34 },
   captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
   cards: {},
+  chapters: { transition: "cut" },
   audio: { musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },
+  callouts: { style: "arrow", fontSize: 28 },
+  theme: {},
+  voiceover: false,
 };
 
 /** A window frame setting, filled out. */
@@ -60,6 +68,36 @@ export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfi
   if (!w) return null;
   const base: WindowConfig = { style: "macos", dark: false, url: true };
   return typeof w === "string" ? { ...base, style: w } : { ...base, ...w };
+}
+
+/** A voiceover setting, filled out, or null when it is off. */
+export function resolveVoiceover(v: ScenarioConfig["voiceover"]): VoiceoverConfig & { volume: number; captions: boolean } | null {
+  if (!v) return null;
+  return { volume: 1, captions: true, ...(v === true ? {} : v) };
+}
+
+/** A device frame setting, filled out. `fit: "fill"` draws none, as it draws no window. */
+export function resolveDevice(frame: ScenarioConfig["frame"]): DeviceConfig | null {
+  const d = frame.device;
+  if (!d || frame.fit === "fill") return null;
+  const base: DeviceConfig = { kind: "phone", color: "dark", statusBar: true, time: "9:30", camera: "hole", homeIndicator: true };
+  return typeof d === "string" ? { ...base, kind: d } : { ...base, ...d };
+}
+
+/**
+ * Viewports for a mobile take, sized like the common phones and tablets of their kind in CSS
+ * pixels, laid out and touched as those are. A phone captures at 3x, as phones draw, so a zoom
+ * on its screen stays sharp; a tablet's larger page at 2x keeps the frames the size of a 1080p
+ * desktop take's.
+ */
+export const viewports = {
+  phone: { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
+  tablet: { width: 820, height: 1180, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+} as const satisfies Record<string, ViewportConfig>;
+
+/** The cursor a take is drawn with: `auto` is a touch indicator for a touch take and an arrow otherwise. */
+export function resolveCursorStyle(style: ScenarioConfig["cursor"]["style"], viewport: Pick<ViewportConfig, "hasTouch">): "arrow" | "dot" | "touch" {
+  return style === "auto" ? (viewport.hasTouch ? "touch" : "arrow") : style;
 }
 
 export const cursorSizePresets = { small: 24, default: 36, large: 48, xl: 64 } as const;
@@ -90,11 +128,43 @@ export function deepMerge<T>(base: T, patch: unknown): T {
   return out as T;
 }
 
+/**
+ * Two layers' redactions as one. Targets add up: a `--config` that sets the style must not drop
+ * what the scenario hides. `false` turns redaction off, and a later object turns it on again.
+ */
+function mergeRedact(below: ScenarioConfig["redact"], above: ScenarioConfig["redact"] | undefined): ScenarioConfig["redact"] {
+  if (above === undefined) return below;
+  if (above === false) return false;
+  const base: RedactConfig = below && !Array.isArray(below) ? below : { targets: Array.isArray(below) ? below : undefined };
+  const next: RedactConfig = Array.isArray(above) ? { targets: above } : above;
+  const targets = [...(base.targets ?? []), ...(next.targets ?? [])];
+  return { ...base, ...next, targets: targets.length ? targets : undefined };
+}
+
 export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): ScenarioConfig {
   // A copy, because deepMerge shares every branch a patch leaves alone, and a caller that edits
   // the result would otherwise edit the defaults.
-  const cfg = patches.reduce<ScenarioConfig>((acc, p) => deepMerge(acc, p), structuredClone(defaultConfig));
+  const cfg = patches.reduce<ScenarioConfig>((acc, p) => {
+    const merged = deepMerge(acc, p);
+    if (p && "redact" in p) merged.redact = mergeRedact(acc.redact, p.redact as ScenarioConfig["redact"]);
+    // `true` turns a voiceover on, and keeps the voice and rate a layer below set.
+    if (p?.voiceover === true && typeof acc.voiceover === "object") merged.voiceover = acc.voiceover;
+    return merged;
+  }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.
   if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
+  // Likewise a loading setting given in part over `loading: false`, and callouts over `callouts: false`.
+  if (cfg.loading) cfg.loading = { ...(defaultConfig.loading as LoadingConfig), ...cfg.loading };
+  if (cfg.callouts) cfg.callouts = { ...(defaultConfig.callouts as CalloutsConfig), ...cfg.callouts };
   return cfg;
+}
+
+/**
+ * A config with its theme's font file made absolute from `base`, so a later render finds it from
+ * any folder. For a scenario's config `base` is the scenario's folder; for any other config, the
+ * folder screenplay runs in.
+ */
+export function withThemeFontFrom<T extends { theme?: { font?: string } }>(cfg: T, base = process.cwd()): T {
+  const font = cfg.theme?.font;
+  return font && !isAbsolute(font) ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } } : cfg;
 }

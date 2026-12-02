@@ -23,6 +23,10 @@ export const presets: Record<PresetName, Preset> = {
     description: "a GIF for a README, issue or pull request: 960 px at 20 fps, under GitHub's 10 MB image limit",
     config: { output: { format: "gif", maxBytes: "10MB" } },
   },
+  webp: {
+    description: "an animated WebP for a README, issue or pull request: 960 px at 20 fps, under 10 MB, about a third of the GIF's size at sharper quality; Safari before 16 shows only its first frame",
+    config: { output: { format: "webp", maxBytes: "10MB" } },
+  },
   github: {
     description: "an MP4 to attach to a GitHub issue or pull request: 1920x1080 at 30 fps, under the 10 MB a free plan takes",
     config: { output: { format: "mp4", width: 1920, height: 1080, fps: 30, maxBytes: "10MB" } },
@@ -42,6 +46,11 @@ export const presets: Record<PresetName, Preset> = {
   portrait: {
     description: "4:5 at 1080x1350, cropped to follow the action, large cursor: Instagram and LinkedIn feeds",
     config: cropped(1080, 1350),
+  },
+  phone: {
+    description: "9:16 at 1080x1920 with the page on a phone's screen, for a take recorded with a phone viewport: Shorts, Reels, TikTok, Stories",
+    // An object, so it merges into a device the look already tunes (a light body) instead of replacing it.
+    config: { output: { width: 1080, height: 1920 }, frame: { fit: "contain", device: { kind: "phone" } } },
   },
 };
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { join, resolve, dirname } from "node:path";
+import { basename, join, resolve, dirname } from "node:path";
 import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
@@ -7,7 +7,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Cause, Console, Effect, Layer, Option, Predicate, Result, Runtime, Schema, SchemaTransformation } from "effect";
 import { Argument, CliConfig, CliOutput, Command, Flag, GlobalFlag, TerminalCapabilities } from "effect/cli";
 import type { CliError, HelpDoc } from "effect/cli";
-import { resolveConfig } from "./config.js";
+import { resolveConfig, viewports } from "./config.js";
 import { BrowserError, ConfigError, ScenarioLoadError, StepError, UsageError, failureText, messageOf } from "./errors.js";
 import { Ffmpeg } from "./ffmpeg.js";
 import { exportRequest, packageImport } from "./package-import.js";
@@ -16,7 +16,7 @@ import { JournalRequest } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { LastWords, PlaywrightSignals, StoppedBy, secondSignal, signalExitCode, type LastWord } from "./signals.js";
-import type { OutputSpec, UserScenarioConfig } from "./types.js";
+import type { OutputSpec, UserScenarioConfig, ViewportConfig } from "./types.js";
 import type { RenderResult } from "./compositor/render.js";
 import { isPresetName, presetNames, presets } from "./presets.js";
 
@@ -43,7 +43,7 @@ const parseConfigFlag = Effect.fnUntraced(function* (json: string): Effect.fn.Re
 });
 
 const parseOverrides = Effect.fnUntraced(function* (o: {
-  config?: string; width?: number; height?: number; fps?: number; viewport?: { width: number; height: number }; dpr?: number; chromium?: string; headed?: boolean; state?: string; profile?: string;
+  config?: string; width?: number; height?: number; fps?: number; viewport?: Partial<ViewportConfig> & { width: number; height: number }; dpr?: number; chromium?: string; headed?: boolean; state?: string; profile?: string;
 }): Effect.fn.Return<UserScenarioConfig, ConfigError> {
   const c: UserScenarioConfig = o.config ? yield* parseConfigFlag(o.config) : {};
   c.output ??= {};
@@ -52,10 +52,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   if (o.width) c.output.width = o.width;
   if (o.height) c.output.height = o.height;
   if (o.fps) c.output.fps = o.fps;
-  if (o.viewport) {
-    c.viewport.width = o.viewport.width;
-    c.viewport.height = o.viewport.height;
-  }
+  if (o.viewport) Object.assign(c.viewport, o.viewport);
   if (o.dpr) c.viewport.deviceScaleFactor = o.dpr;
   if (o.chromium) c.browser.executablePath = o.chromium;
   if (o.headed) c.browser.headless = false;
@@ -99,6 +96,7 @@ const Count: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isGreaterT
 const Positive: Numeric = { schema: Numeral.check(Schema.isGreaterThan(0)), expected: "a number above 0" };
 const Milliseconds: Numeric = { schema: Numeral.check(Schema.isGreaterThanOrEqualTo(0)), expected: "a number of milliseconds, 0 or more" };
 const Seconds: Numeric = { schema: Numeral.check(Schema.isGreaterThan(0)), expected: "a number of seconds above 0" };
+const Moment: Numeric = { schema: Numeral.check(Schema.isGreaterThanOrEqualTo(0)), expected: "a number of seconds, 0 or more" };
 const Port: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 65535 })), expected: "a port number from 1 to 65535" };
 
 /**
@@ -108,13 +106,16 @@ const Port: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isBetween({
 const numeric = (name: string, metavar: string, description: string, kind: Numeric) =>
   Flag.String(name).pipe(Flag.withMetavar(metavar), Flag.withDescription(description), Flag.filterMap(Schema.decodeUnknownOption(kind.schema), () => kind.expected));
 
-/** `--viewport 1920x1080`, as a width and a height. */
+/** `--viewport 1920x1080`, as a width and a height, or `phone` or `tablet` for a mobile take. */
 const viewport = Flag.String("viewport").pipe(
   Flag.withMetavar("WxH"),
-  Flag.withDescription("browser viewport, e.g. 1920x1080"),
+  Flag.withDescription("browser viewport, e.g. 1920x1080, or phone (390x844 at 3x, mobile, touch) or tablet (820x1180 at 2x)"),
   Flag.filterMap(
-    (wxh) => Option.map(Schema.decodeUnknownOption(Schema.Tuple([Count.schema, Count.schema]))(wxh.split("x")), ([width, height]) => ({ width, height })),
-    () => "a width and a height in pixels, e.g. 1920x1080",
+    (wxh): Option.Option<Partial<ViewportConfig> & { width: number; height: number }> =>
+      Object.hasOwn(viewports, wxh)
+        ? Option.some({ ...viewports[wxh as keyof typeof viewports] })
+        : Option.map(Schema.decodeUnknownOption(Schema.Tuple([Count.schema, Count.schema]))(wxh.split("x")), ([width, height]) => ({ width, height })),
+    () => "a width and a height in pixels, e.g. 1920x1080, or phone or tablet",
   ),
   Flag.optional,
 );
@@ -158,7 +159,16 @@ const renderedJson = (res: RenderResult) => ({
   durationMs: res.durationMs,
   ...(res.outputs.length > 1
     ? { outputs: res.outputs.map((o) => ({ video: o.file, keyframes: o.contactSheet, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) }
-    : { bytes: res.outputs[0].bytes }),
+    : res.outputs.length ? { bytes: res.outputs[0].bytes } : {}),
+  ...(res.subtitles.length ? { subtitles: res.subtitles } : {}),
+  // Numbered and timed as edits name them, so a wrong zoom, caption, spotlight or callout is fixed at render time.
+  ...(res.zooms.length ? { zooms: res.zooms } : {}),
+  ...(res.captions.length ? { captions: res.captions } : {}),
+  ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+  ...(res.callouts.length ? { callouts: res.callouts } : {}),
+  ...(res.timeline.length ? { timeline: res.timeline } : {}),
+  // A take recorded in chapters: where each starts in the video, and the YouTube list.
+  ...(res.chapters ? { chapters: res.chapters, youtube: res.youtube } : {}),
 });
 
 const scenarioLogin = value("scenario", "file", "when no session is running, start one with this scenario's browser config and login setup");
@@ -196,25 +206,57 @@ const record = command(
     ...shared,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
+    draft: on("draft", "render a quick draft instead of the video: <take>/draft.mp4, half size, at most 30 fps, no motion blur"),
     noRender: off("no-render", "only capture raw frames + manifest; render later with `screenplay render`"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+    chapter: Flag.String("chapter").pipe(
+      Flag.withMetavar("name|n"),
+      Flag.withDescription("in a scenario with chapters, record only this chapter and keep the take's others. Repeatable. The take is -o, or the newest take of the scenario in recordings/"),
+      Flag.atLeast(0),
+    ),
+    from: value("from", "name|n", "in a scenario with chapters, record this chapter and every one after it, and keep the ones before"),
   },
   (o) =>
     Effect.gen(function* () {
-      const [{ importScenario }, runner, { render }] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js")]));
+      const [{ importScenario }, runner, { render }, { latestTake }] = yield* Effect.promise(() =>
+        Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js"), import("./runner/chapters.js")]),
+      );
       const file = o.scenario;
       const scenario = yield* importScenario(file);
       const overrides = yield* parseOverrides(o);
       const outputs = yield* parsePresets(o.preset);
-      const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
-      const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession });
+      // Said before the take, not after it.
+      if (o.draft && outputs.length) return yield* new UsageError({ message: "A draft is one file, so --draft takes no --preset. Render the presets without --draft." });
+      const chapters = o.chapter.length || o.from !== undefined ? { only: o.chapter, from: o.from } : undefined;
+      let outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      if (chapters && !o.out) {
+        // Re-recording a chapter adds to a take, so it goes into the newest one of this scenario.
+        const name = scenario.config.name ?? basename(file).replace(/\.[^.]+$/, "");
+        const newest = latestTake(name);
+        if (!newest) return yield* new UsageError({ message: `--chapter and --from record into a take recorded in chapters, and recordings/ has none of "${name}". Record every chapter first: screenplay record ${file}, or name the take with -o.` });
+        outDir = newest;
+        log(`Recording into ${outDir}, the newest take of ${name} (-o picks another)`);
+      }
+      const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession, chapters, scenarioFile: file });
+      // A take in chapters lists each chapter recorded this time with its own step sheet.
+      const sheets = rec.chapters?.map((c) => ({ chapter: c.chapter, name: c.name, steps: c.stepSheet, frames: c.frames }));
       if (!o.noRender) {
         // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
         // With presets, the take's own files come first, then one file per preset.
-        const res = yield* render({ recordingDir: rec.outDir, outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
-        const { video, keyframes, ...rest } = renderedJson(res);
-        console.log(JSON.stringify({ outDir: rec.outDir, video, steps: rec.stepSheet, keyframes, ...rest, ...warn([...rec.warnings, ...res.warnings]) }, null, 2));
+        const res = yield* render({
+          recordingDir: rec.outDir,
+          outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined,
+          draft: o.draft || undefined,
+          contactSheet: !o.noContactSheet,
+          log,
+          onProgress: progress,
+        });
+        const { video, keyframes, chapters: starts, ...rest } = renderedJson(res);
+        const listed = starts?.map((c) => ({ ...c, ...sheets?.find((r) => r.chapter === c.chapter) }));
+        console.log(JSON.stringify({ outDir: rec.outDir, video, steps: sheets ? undefined : rec.stepSheet, keyframes, ...(listed ? { chapters: listed } : {}), ...rest, ...warn([...rec.warnings, ...res.warnings]) }, null, 2));
+      } else if (sheets) {
+        console.log(JSON.stringify({ outDir: rec.outDir, take: rec.manifestPath, chapters: sheets, ...warn(rec.warnings) }, null, 2));
       } else {
         console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
       }
@@ -291,7 +333,7 @@ function printReply(reply: { ok: boolean; lines: string[] }) {
 
 const doCmd = command(
   "do",
-  "Act in the live session and see what changed: goto, click, type, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound",
+  "Act in the live session and see what changed: goto, click, dblclick, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, say, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps",
   {
     verb: Argument.String("verb").pipe(Argument.withDescription("what to do")),
     args: Argument.String("args").pipe(Argument.withDescription('the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y'), Argument.variadic()),
@@ -307,10 +349,12 @@ const doCmd = command(
       const verb = o.verb;
       const isWait = verb === "wait-for" || verb === "wait-url";
       const info = yield* store.ensureSessionInfo({ scenario: o.scenario, log });
+      // An upload's files are read from here, wherever the session was started.
+      const args = verb === "upload" ? o.args.map((a, i) => (i === 0 ? a : resolve(a))) : o.args;
       printReply(
         yield* store.sessionCommand(info, (daemon) =>
           daemon.Do({
-            verb, args: o.args, role: o.role, nth: o.nth, gone: o.gone || undefined,
+            verb, args, role: o.role, nth: o.nth, gone: o.gone || undefined,
             timeout: isWait ? o.timeout : undefined,
           }),
         ),
@@ -589,21 +633,51 @@ const render = command(
     ...shared,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
-      Flag.withDescription("output file; .mp4, .webm or .gif picks the format. Repeatable: each -o is one more file from the same render"),
+      Flag.withDescription("output file; .mp4, .webm, .gif or .webp picks the format, and .vtt or .srt writes the captions as subtitles. Repeatable: each -o is one more file from the same render"),
       Flag.withAlias("o"),
       Flag.atLeast(0),
     ),
     preset: presetFlag("write a file"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
+    draft: on("draft", "render a quick draft to check a look: <recordingDir>/draft.mp4 (or one -o or --preset), half size, at most 30 fps, no motion blur. It never saves the look"),
+    voiceover: on("voiceover", "speak the captions and s.say() lines with macOS say, or the look's voiceover.command, on this machine. Saved with the look; -c '{\"voiceover\":false}' turns it off"),
+    voice: value("voice", "name", "the voiceover's voice (a name `say -v '?'` lists); turns the voiceover on"),
   },
   (o) =>
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
+      if (o.voiceover || o.voice) config.voiceover = { ...(typeof config.voiceover === "object" ? config.voiceover : {}), ...(o.voice ? { voice: o.voice } : {}) };
       const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
-      const res = yield* renderTake({ recordingDir: o.recordingDir, outputs: outputs.length ? outputs : undefined, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+      const res = yield* renderTake({
+        recordingDir: o.recordingDir,
+        outputs: outputs.length ? outputs : undefined,
+        config,
+        resetLook: o.resetLook || undefined,
+        draft: o.draft || undefined,
+        contactSheet: !o.noContactSheet,
+        log,
+        onProgress: progress,
+      });
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
+    }),
+);
+
+const frame = command(
+  "frame",
+  "Write one moment of a captured recording as the page was captured, with a grid in CSS pixels, the camera's view, the spotlight and the cursor, and list the named elements on screen then: what an edit names",
+  {
+    recordingDir: Argument.String("recordingDir").pipe(Argument.withDescription("directory containing manifest.json")),
+    at: numeric("at", "seconds", "seconds into the video, as render's zooms list times them", Moment),
+    out: value("out", "file", "the PNG to write. Default <recordingDir>/frame-<at>s.png", "o"),
+    chapter: value("chapter", "name|n", "in a take recorded in chapters, the chapter --at counts from"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { frameAt } = yield* Effect.promise(() => import("./compositor/frame.js"));
+      const res = yield* frameAt({ recordingDir: o.recordingDir, at: o.at, out: o.out, chapter: o.chapter });
+      console.log(JSON.stringify(res, null, 2));
     }),
 );
 
@@ -754,7 +828,11 @@ const doctor = command(
       const renderer = nativeErr ? { error: `Skia canvas did not load (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` } : "skia";
       const ffmpeg = yield* ffmpegLine;
       const oldNode = yield* nodeTooOld;
-      console.log(JSON.stringify({ chromium, ffmpeg: ffmpeg ?? "missing", renderer, node: oldNode ? { error: oldNode } : process.version, platform: process.platform }, null, 2));
+      // Asked of Chromium, by drawing a frame, rather than told by platform: it is Chromium that decides.
+      const { deterministicProbe } = yield* Effect.promise(() => import("./runner/capture.js"));
+      const unsupported = yield* deterministicProbe(cfg.browser);
+      const deterministicCapture = unsupported ? { error: unsupported } : "works";
+      console.log(JSON.stringify({ chromium, ffmpeg: ffmpeg ?? "missing", renderer, deterministicCapture, node: oldNode ? { error: oldNode } : process.version, platform: process.platform }, null, 2));
     }),
 );
 
@@ -879,7 +957,13 @@ THE LOOP (no scenario file, no selectors, no probe scripts)
   screenplay do zoom 14                                    # camera only
   screenplay do zoom-out
   screenplay do spotlight 14                               # dim everything else; spotlight-off ends it
+  screenplay do callout 14 "Your balance"                  # a label pointing at it; callout-off ends it
+  screenplay do redact css=.customer-name                  # hide every match in the video and the views
   screenplay do caption "Projects deploy in seconds"       # text over the video; caption with no text clears it
+  screenplay do select 9 "Frankfurt"                       # an option by value or label; label=…, value=…, index=2
+  screenplay do upload 11 ./logo.png                       # the file input, its label, or the button that opens a chooser
+  screenplay do dblclick 4                                 # also: drag <from> <to>
+  screenplay do lapse 8                                    # the steps until \`do end\` play 8x faster; \`do trim\` shortens them
   screenplay session export demo.ts              # replays the path to prove it, then writes it
   screenplay record demo.ts                      # -> output.mp4
 
@@ -930,6 +1014,9 @@ EXPORTING INTO AN EXISTING FILE
   Refused: no markers, hand-edited block, or --force on the file the session logged in from.
   screenplay record reviews each take: steps.jpg (one labelled frame per step), a keyframe sheet, and warnings.
   screenplay dry-run paces the page exactly like a recording without capturing; worth it only when a take is costly to redo.
+  A video over 60 s goes in chapters: s.chapter("Name", { setup }, async () => { ... }) records each as a
+  take of its own. A failed chapter keeps the others and prints the command that records it again:
+  screenplay record demo.ts --chapter 3 (or --from 3) records into the newest take and keeps the rest.
 
 WHEN SOMETHING FAILS
   The error shows the closest elements and what the page says (headings, alerts, text).
@@ -948,10 +1035,14 @@ THE LOOK (after the export works)
   fps), frame (padding, background, radius), cursor, zoom, keys. \`screenplay render <dir>\` restyles
   an existing capture without recording again, and the capture keeps that look for later renders
   (--reset-look drops it). For a sharp 4K output, capture at dpr 3.
-  Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, github,
-  landscape, vertical, square or portrait for a file shaped for where it goes. output.maxBytes
-  ("10MB") keeps a file under a size limit; a GIF has 10 MB unless it says otherwise, and false
-  lifts it.
+  Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, webp, github,
+  landscape, vertical, square, portrait or phone for a file shaped for where it goes. output.maxBytes
+  ("10MB") keeps a file under a size limit; a GIF or WebP has 10 MB unless it says otherwise, and
+  false lifts it. -o captions.vtt (or .srt) writes the captions as subtitles without drawing.
+  A zoom, caption or spotlight in the wrong place needs no new take: render lists them,
+  \`screenplay frame <dir> --at <s>\` draws the page and lists its named elements, and --config
+  '{"edits":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},
+  "step":3,"hold":2},{"caption":1,"text":"..."}]}' changes, adds or removes them.
   Waits play in real time unless wrapped: s.lapse(8, () => ...) or s.trim(() => ...).
 `;
 
@@ -983,7 +1074,7 @@ function progress(done: number, total: number) {
 
 const cli = Command.make("screenplay").pipe(
   Command.withDescription(pkg.description),
-  Command.withSubcommands([record, sessionCmd, doCmd, run, look, mark, journal, find, explore, render, dryRun, login, doctor, setup, init, mcp, guide, help]),
+  Command.withSubcommands([record, sessionCmd, doCmd, run, look, mark, journal, find, explore, render, frame, dryRun, login, doctor, setup, init, mcp, guide, help]),
 );
 
 /** `--version` prints the bare version, as scripts that read it expect. */
