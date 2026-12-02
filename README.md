@@ -401,7 +401,7 @@ defineScenario({
 
 ### Restyle a take
 
-A recording keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
+A take keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
 
 ```bash
 npx screenplay render recordings/restyle-<time> --reset-look --config '{"frame":{"window":{"style":"macos","dark":true},"background":"linear-gradient(135deg, #fde68a, #f97316)"},"cursor":{"size":"xl"}}'
@@ -418,7 +418,7 @@ npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"paddin
 
 ### Fix a zoom, caption or spotlight
 
-A take logs where each named element was after every step (`layout.jsonl`), so a zoom, caption or spotlight in the wrong place needs no new take. Every render lists them, numbered and timed, and a look's `camera` list edits them:
+A take logs where each named element was after every step (`layout.jsonl`), so a zoom, caption or spotlight in the wrong place needs no new take. Every render lists them, numbered and timed, and camera edits, the look's `camera` list, change them:
 
 ```bash
 npx screenplay frame recordings/demo-<time> --at 4.5     # the page at 4.5 s, with a grid and the named elements on screen
