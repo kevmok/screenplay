@@ -151,4 +151,4 @@ Use one when the user isn't on macOS, doesn't use Chrome, or wants a sign-in apa
 
   It writes the same saved state `npm run signin` does, so scenarios and [the checks](#check-the-saved-sign-in) work unchanged. The session lasts as long as the site allows; the user runs it again when the check shows a site signed out.
 
-- **A scripted login,** for an app with a test account and a password form: sign in inside the scenario's `explore.setup`, reading the account from a secrets file, as the login example in [screenplay/screenplay.md](screenplay/screenplay.md#logged-in-apps) does. It fits sandbox apps without single sign-on, and needs no site in `signin.sites`.
+- **A scripted login,** for an app with a test account and a password form: sign in inside the scenario's `explore.setup`, reading the account from a secrets file, as the login example in [screenplay-scenarios](../../screenplay-scenarios/SKILL.md#logged-in-apps) does. It fits sandbox apps without single sign-on, and needs no site in `signin.sites`.

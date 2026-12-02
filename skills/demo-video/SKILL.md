@@ -7,6 +7,10 @@ description: Produce screen-recorded product demo videos end to end, one folder 
 
 Take a demo video from plan to published file. Videos live in the user's **videos workspace**, `videos/` in their repo, one folder per video at `videos/<series>/<slug>/`. The video's `README.md` is the **dashboard**: status, next step, step states, approvals, files, and open items.
 
+## The screenplay skills
+
+The takes are recorded with screenplay, the npm package `screenplay-video`, and its own three skills hold its commands and API: **screenplay** (rehearse, record, and review a take), **screenplay-scenarios** (edit a scenario file), and **screenplay-look** (render a take again). This skill needs all three installed beside it, because its references link to them as `../screenplay/SKILL.md`, `../screenplay-scenarios/SKILL.md`, and `../screenplay-look/SKILL.md`. `npx skills add kevmok/screenplay` installs the four together. `scripts/setup.mjs` checks for the three on every run and prints the command that installs any that's missing. Read them where [references/record.md](references/record.md) sends you; record.md holds the demo-video conventions, and it wins where they differ.
+
 ## Start or resume
 
 1. Find the work:
@@ -67,12 +71,13 @@ Each reference ends with the condition that completes its step. End every step b
 ## Folder layout
 
 ```text
+screenplay/, screenplay-scenarios/, screenplay-look/
+                          the recorder's skills, installed beside this one
 demo-video/               this skill
   SKILL.md
   VERSION, CHANGELOG.md   the version setup stamps on the toolkit, and what each version changed
   references/             one per step, plus the rules the steps share
     plan/                 the Plan step: plan.md, and one file per flow
-    screenplay/           the recorder's own commands and scenario API
     slop-pass/            the pass every draft of narration gets
     apps/                 one note per recorded app
   scripts/                the toolkit, mirroring the workspace's _shared/, where setup copies it;
