@@ -33,6 +33,7 @@ import {
   type CommandReply,
 } from "./runner/session-store.js";
 import type { UserScenarioConfig } from "./types.js";
+import { viewports } from "./config.js";
 import { PresetName } from "./schema/config.js";
 import { presetNames, presets } from "./presets.js";
 import type { Ffmpeg } from "./ffmpeg.js";
@@ -223,7 +224,7 @@ export const TOOLS = [
         scenario: { type: "string", description: "Scenario file whose config and explore.setup (login) the session should use" },
         url: { type: "string", description: "Page to open once the session is up" },
         headed: { type: "boolean", description: "Show the browser window (needs a display)" },
-        viewport: { type: "string", description: "Browser size, e.g. 1920x1080" },
+        viewport: { type: "string", description: "Browser size, e.g. 1920x1080, or phone or tablet for a mobile, touch page" },
       },
     },
     input: Schema.Struct({ scenario: opt(Text), url: opt(Text), headed: opt(Schema.Boolean), viewport: opt(Text) }),
@@ -421,8 +422,9 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const config: UserScenarioConfig = {};
       if (a.headed) config.browser = { headless: false };
       if (a.viewport) {
+        const named = Object.hasOwn(viewports, a.viewport) ? viewports[a.viewport as keyof typeof viewports] : undefined;
         const [width, height] = a.viewport.split("x").map(Number);
-        config.viewport = { width, height };
+        config.viewport = named ? { ...named } : { width, height };
       }
       const info = yield* session({ scenario: a.scenario ? resolve(a.scenario) : undefined, url: a.url, config });
       const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));

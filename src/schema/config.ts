@@ -21,6 +21,16 @@ export const ViewportConfig = Schema.Struct({
   height: Schema.Finite,
   /** Device scale factor. 2 gives a crisp "retina" capture and headroom for zoom. Default 2. */
   deviceScaleFactor: Schema.Finite,
+  /**
+   * Lay the page out as a phone browser does: the page's `<meta name="viewport">` is honoured,
+   * so a mobile site gets its mobile layout. Default false.
+   */
+  isMobile: Schema.optional(Schema.Boolean),
+  /**
+   * A touch screen: the page sees touch support and a coarse pointer, so hover styles meant for a
+   * mouse stay off, and the drawn cursor defaults to a touch indicator. Default false.
+   */
+  hasTouch: Schema.optional(Schema.Boolean),
 });
 export interface ViewportConfig extends Types.DeepMutable<typeof ViewportConfig.Type> {}
 
@@ -44,7 +54,7 @@ export const ByteSize = Schema.Union([
 ]);
 export type ByteSize = typeof ByteSize.Type;
 
-export const PresetName = Schema.Literals(["readme", "github", "landscape", "vertical", "square", "portrait"]);
+export const PresetName = Schema.Literals(["readme", "github", "landscape", "vertical", "square", "portrait", "phone"]);
 export type PresetName = typeof PresetName.Type;
 
 /** One file a render writes. */
@@ -191,6 +201,29 @@ export interface ShadowConfig extends Types.DeepMutable<typeof ShadowConfig.Type
 
 const FrameShadow = Schema.Union([ShadowConfig, Schema.Literal(false)]);
 
+export const DeviceKind = Schema.Literals(["phone", "tablet"]);
+export type DeviceKind = typeof DeviceKind.Type;
+
+export const DeviceConfig = Schema.Struct({
+  /** Default "phone". */
+  kind: DeviceKind,
+  /** The body: a graphite rim with a black bezel, or a silver rim with a white one. Default "dark". */
+  color: Schema.Literals(["dark", "light"]),
+  /**
+   * A status bar above the page with the time, signal and battery, in the colour of the page's top
+   * edge. `false` leaves it out, for a page that draws its own. A phone on its side has none,
+   * as a phone in landscape hides it. Default true.
+   */
+  statusBar: Schema.Boolean,
+  /** The time in the status bar. Default "9:30". */
+  time: Schema.String,
+  /** A phone's camera cutout: a round `hole` or a `pill`. A tablet's camera sits in its bezel. Default "hole". */
+  camera: Schema.Literals(["hole", "pill"]),
+  /** The bar along the bottom of the screen. Default true. */
+  homeIndicator: Schema.Boolean,
+});
+export interface DeviceConfig extends Types.DeepMutable<typeof DeviceConfig.Type> {}
+
 export const FrameConfig = Schema.Struct({
   /** Padding around the browser content, in output pixels. Default 96. */
   padding: Schema.Finite,
@@ -211,6 +244,18 @@ export const FrameConfig = Schema.Struct({
     Schema.Literal(false),
     WindowStyle,
     WindowConfig.mapFields(Struct.map(Schema.optional)),
+  ]),
+  /**
+   * Draw the page on the screen of a generic phone or tablet instead of in a browser window:
+   * `"phone"` or `"tablet"` for the defaults, an object to tune it, `false` for none. The screen
+   * takes the page's shape, the body sits centred inside `padding`, and camera zooms happen on the
+   * screen while the body stays still. It replaces `window`, and `fit: "fill"` draws no device.
+   * Default false.
+   */
+  device: Schema.Union([
+    Schema.Literal(false),
+    DeviceKind,
+    DeviceConfig.mapFields(Struct.map(Schema.optional)),
   ]),
   /**
    * `contain` (default) shows the whole page inside the padded frame. `fill` crops the page to
@@ -274,8 +319,12 @@ export const CursorConfig = Schema.Struct({
    * output pixels at 1080p; scales with the output resolution. Default "default".
    */
   size: Schema.Union([CursorSizePreset, Schema.Finite]),
-  /** Cursor style. */
-  style: Schema.Literals(["arrow", "dot"]),
+  /**
+   * Cursor style. `touch` is a soft round indicator that shows only while a tap is down and fades
+   * after it, as a finger would. `auto` (default) is `touch` for a take recorded with
+   * `viewport.hasTouch`, and `arrow` otherwise.
+   */
+  style: Schema.Literals(["auto", "arrow", "dot", "touch"]),
   /** Draw an expanding ring on clicks. Default true. */
   clickRipple: Schema.Boolean,
   /** Shrink the cursor slightly while the button is held. Default true. */

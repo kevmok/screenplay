@@ -56,6 +56,7 @@ A preset sets only these keys, for its own file:
 | `vertical` | 1080x1920, `frame.fit: "fill"`, `cursor.size: "large"` | 9:16, cropped to follow the action: Shorts, Reels, TikTok, Stories |
 | `square` | 1080x1080, fill, large cursor | 1:1 |
 | `portrait` | 1080x1350, fill, large cursor | 4:5: Instagram and LinkedIn feeds |
+| `phone` | 1080x1920, `frame.fit: "contain"`, `frame.device: { kind: "phone" }` | 9:16 on a phone's screen, for a take recorded with `--viewport phone`. Keeps a device colour the look set |
 
 ## outputs
 
@@ -95,7 +96,21 @@ Each entry takes `preset` and `file`, both optional. `{}` is the default `<take>
 | `borderRadius` | 16 | Output px |
 | `shadow` | `{ blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" }` | `false` removes it. A partial object keeps the other defaults |
 | `window` | false | `"macos"` (traffic lights), `"minimal"` (a plain bar), or `{ style, dark, url }`: `dark` false, `url` true (the page's address in the bar) |
-| `fit` | `"contain"` | `"fill"` crops the page to fill the output and pans to follow the cursor, for 9:16 and 1:1 cuts of a 16:9 take. During an `s.zoom()` it holds on the zoom's target |
+| `device` | false | `"phone"`, `"tablet"`, or an object with the keys below. Draws the page on the device's screen instead of in a window; `window` and `borderRadius` are ignored. The body sits centred inside `padding`, the screen takes the page's shape, and a page wider than tall turns the device on its side. Zooms happen on the screen; the body stays still |
+| `fit` | `"contain"` | `"fill"` crops the page to fill the output and pans to follow the cursor, for 9:16 and 1:1 cuts of a 16:9 take. During an `s.zoom()` it holds on the zoom's target. It draws no window and no device |
+
+`frame.device` as an object (an object without `kind` is a phone, and replaces a `"tablet"` string below it, so give `kind` with the other keys):
+
+| Key | Default | Notes |
+|---|---|---|
+| `kind` | `"phone"` | or `"tablet"` |
+| `color` | `"dark"` | Graphite rim, black bezel. `"light"`: silver rim, white bezel |
+| `statusBar` | true | Time, signal and battery in a strip above the page, in the colour of the page's top edge, with dark or light text to match. `false` for a page that leaves room for one itself. A phone on its side has none |
+| `time` | `"9:30"` | The status bar's clock |
+| `camera` | `"hole"` | A phone's cutout: `"hole"` or `"pill"`. A tablet's camera sits in its bezel |
+| `homeIndicator` | true | The bar along the screen's bottom edge, dark over a light page and light over a dark one |
+
+A device on a take whose short side is over 600 CSS px (a phone) or 1100 (a tablet) renders with a warning naming the take's viewport.
 
 ## cursor
 
@@ -103,7 +118,7 @@ Each entry takes `preset` and `file`, both optional. `{}` is the default `<take>
 |---|---|---|
 | `enabled` | true | false hides the drawn cursor |
 | `size` | `"default"` | `small` 24, `default` 36, `large` 48, `xl` 64, or px at 1080p. Scales with the output height |
-| `style` | `"arrow"` | or `"dot"` |
+| `style` | `"auto"` | `"touch"` for a take recorded with `viewport.hasTouch`, `"arrow"` otherwise. `"dot"`, or `"touch"`: a grey disc ringed in white that appears where a tap lands, follows a drag, and fades where it lifted |
 | `color` | `"#ffffff"` | The dot's colour |
 | `clickRipple` | true | An expanding ring on each click |
 | `clickScale` | true | The cursor shrinks while the button is held |
@@ -233,4 +248,4 @@ What is hidden comes from the take: the config's `redact` targets and `s.redact(
 
 ## Capture keys
 
-These are read while recording, so changing them means recording again: `viewport` (`width` 1920, `height` 1080, `deviceScaleFactor` 2), `capture` (`format` `"jpeg"`, `quality` 92), `motion` (cursor speed, typing pace, click hold) and `browser`. For 4K output, record with `output` 3840x2160 and `deviceScaleFactor: 3`.
+These are read while recording, so changing them means recording again: `viewport` (`width` 1920, `height` 1080, `deviceScaleFactor` 2, `isMobile` false, `hasTouch` false; `--viewport phone` is 390x844 at 3x with both on, `--viewport tablet` 820x1180 at 2x), `capture` (`format` `"jpeg"`, `quality` 92), `motion` (cursor speed, typing pace, click hold) and `browser`. For 4K output, record with `output` 3840x2160 and `deviceScaleFactor: 3`.

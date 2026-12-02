@@ -1,4 +1,4 @@
-import type { RedactConfig, ScenarioConfig, UserScenarioConfig, WindowConfig } from "./types.js";
+import type { DeviceConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
@@ -13,12 +13,13 @@ export const defaultConfig: ScenarioConfig = {
     borderRadius: 16,
     shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" },
     window: false,
+    device: false,
     fit: "contain",
   },
   cursor: {
     enabled: true,
     size: "default",
-    style: "arrow",
+    style: "auto",
     clickRipple: true,
     clickScale: true,
     color: "#ffffff",
@@ -61,6 +62,30 @@ export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfi
   if (!w) return null;
   const base: WindowConfig = { style: "macos", dark: false, url: true };
   return typeof w === "string" ? { ...base, style: w } : { ...base, ...w };
+}
+
+/** A device frame setting, filled out. `fit: "fill"` draws none, as it draws no window. */
+export function resolveDevice(frame: ScenarioConfig["frame"]): DeviceConfig | null {
+  const d = frame.device;
+  if (!d || frame.fit === "fill") return null;
+  const base: DeviceConfig = { kind: "phone", color: "dark", statusBar: true, time: "9:30", camera: "hole", homeIndicator: true };
+  return typeof d === "string" ? { ...base, kind: d } : { ...base, ...d };
+}
+
+/**
+ * Viewports for a mobile take, sized like the common phones and tablets of their kind in CSS
+ * pixels, laid out and touched as those are. A phone captures at 3x, as phones draw, so a zoom
+ * on its screen stays sharp; a tablet's larger page at 2x keeps the frames the size of a 1080p
+ * desktop take's.
+ */
+export const viewports = {
+  phone: { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
+  tablet: { width: 820, height: 1180, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+} as const satisfies Record<string, ViewportConfig>;
+
+/** The cursor a take is drawn with: `auto` is a touch indicator for a touch take and an arrow otherwise. */
+export function resolveCursorStyle(style: ScenarioConfig["cursor"]["style"], viewport: Pick<ViewportConfig, "hasTouch">): "arrow" | "dot" | "touch" {
+  return style === "auto" ? (viewport.hasTouch ? "touch" : "arrow") : style;
 }
 
 export const cursorSizePresets = { small: 24, default: 36, large: 48, xl: 64 } as const;

@@ -70,7 +70,7 @@ describe("the CLI's arguments", () => {
     usage(r.nthZero, 'Invalid value for flag --nth: "0". Expected: a whole number, 1 or more', "screenplay do");
     usage(r.nthFraction, 'Invalid value for flag --nth: "2.5". Expected: a whole number, 1 or more', "screenplay do");
     usage(r.portTooHigh, 'Invalid value for flag --port: "99999". Expected: a port number from 1 to 65535', "screenplay session start");
-    usage(r.viewportWidthOnly, 'Invalid value for flag --viewport: "1920". Expected: a width and a height in pixels, e.g. 1920x1080', "screenplay record");
+    usage(r.viewportWidthOnly, 'Invalid value for flag --viewport: "1920". Expected: a width and a height in pixels, e.g. 1920x1080, or phone or tablet', "screenplay record");
     usage(r.scaleNegative, 'Invalid value for flag --scale: "-1". Expected: a number above 0', "screenplay dry-run");
     usage(r.loginTimeoutZero, 'Invalid value for flag --timeout: "0". Expected: a number of seconds above 0', "screenplay login");
   });

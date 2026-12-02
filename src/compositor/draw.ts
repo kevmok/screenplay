@@ -1,5 +1,6 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
+import { drawDevice, type DeviceSetup } from "./device.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact.js";
 
 export interface Box {
@@ -23,7 +24,9 @@ export interface CompositorSetup {
   /** Output px per page CSS px at camera scale 1. Overlay sizes are given at this scale. */
   uiBase: number;
   shadow: { blur: number; offsetY: number; color: string } | false;
-  cursor: { size: number; style: "arrow" | "dot"; color: string; clickScale: boolean };
+  /** A phone or tablet around the page, instead of the window. `content` is then the page on its screen. */
+  device?: DeviceSetup | null;
+  cursor: { size: number; style: "arrow" | "dot" | "touch"; color: string; clickScale: boolean };
   keys: { fontSize: number; position: "bottom" | "top"; offset: number };
   captions: { fontSize: number; position: "bottom" | "top"; offset: number; maxWidth: number };
   /** Callout labels: font size and the widest a label gets, output px, and the arrow's colour. */
@@ -37,6 +40,8 @@ export interface CursorDraw {
   y: number;
   pressed: boolean;
   visible: boolean;
+  /** How far a touch indicator has faded in, 0..1. Default 1. */
+  alpha?: number;
   /** Earlier positions within the shutter, for a motion trail. */
   trail?: { x: number; y: number }[];
 }
@@ -119,7 +124,16 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cur.x, cur.y);
-    if (cfg.cursor.style === "dot") {
+    if (cfg.cursor.style === "touch") {
+      // A fingertip: grey enough to show on a white page, ringed in white to show on a dark one.
+      const r = cfg.cursor.size * 0.62 * grow * (cur.pressed && cfg.cursor.clickScale ? 0.9 : 1);
+      ctx.globalAlpha = alpha * (cur.alpha ?? 1);
+      ctx.shadowBlur = r * 0.35; ctx.shadowOffsetY = r * 0.08; ctx.shadowColor = "rgba(0,0,0,0.28)";
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(120,120,128,0.42)"; ctx.fill();
+      ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+      ctx.lineWidth = Math.max(1.5, r * 0.09); ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.stroke();
+    } else if (cfg.cursor.style === "dot") {
       ctx.shadowBlur = 6; ctx.shadowColor = "rgba(0,0,0,0.5)";
       ctx.beginPath(); ctx.arc(0, 0, cfg.cursor.size * 0.35 * grow, 0, Math.PI * 2);
       ctx.fillStyle = cfg.cursor.color; ctx.globalAlpha = 0.9 * alpha; ctx.fill();
@@ -187,32 +201,46 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     }
   }
 
-  // The camera-space composition: background, shadow, window, page, redaction, spotlight.
+  // The camera-space composition: background, shadow, window, page, redaction, spotlight. The
+  // camera's view fills the output, or with a device only the screen's page box, so the body stays still.
   const drawScene = (cam: { px: number; py: number; scale: number }) => {
     const s = cam.scale;
+    const V = cfg.device ? cfg.device.page : { x: 0, y: 0, w: W, h: H };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, W, H);
-    ctx.setTransform(s, 0, 0, s, W / 2 - cam.px * s, H / 2 - cam.py * s);
+    const toView = () => ctx.setTransform(s, 0, 0, s, V.x + V.w / 2 - cam.px * s, V.y + V.h / 2 - cam.py * s);
+    const drawPage = () => {
+      if (!img) return;
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      // Only the visible part of the source is drawn, to keep the raster cost bounded.
+      const visX0 = cam.px - V.w / (2 * s), visY0 = cam.py - V.h / (2 * s);
+      const x0 = Math.max(C.x, visX0), y0 = Math.max(C.y, visY0);
+      const x1 = Math.min(C.x + C.w, visX0 + V.w / s), y1 = Math.min(C.y + C.h, visY0 + V.h / s);
+      if (x1 > x0 && y1 > y0) {
+        const fx = img.width / C.w, fy = img.height / C.h;
+        ctx.drawImage(img, (x0 - C.x) * fx, (y0 - C.y) * fy, (x1 - x0) * fx, (y1 - y0) * fy, x0, y0, x1 - x0, y1 - y0);
+      }
+      for (const h of hidden) drawPatch(ctx, h.patch, h, 4 * cfg.uiBase);
+    };
+    if (cfg.device) {
+      drawDevice(env, f, cfg.device, () => { toView(); drawPage(); drawSpotlight(); });
+      return;
+    }
+    toView();
     if (env.bg) ctx.drawImage(env.bg, 0, 0, W, H);
     if (env.cache.shadow) ctx.drawImage(env.cache.shadow, 0, 0);
     ctx.save();
     roundRect(ctx, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
     ctx.clip();
     if (cfg.bar) drawBar();
-    if (img) {
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-      // Only the visible part of the source is drawn, to keep the raster cost bounded.
-      const visX0 = cam.px - W / (2 * s), visY0 = cam.py - H / (2 * s);
-      const x0 = Math.max(C.x, visX0), y0 = Math.max(C.y, visY0);
-      const x1 = Math.min(C.x + C.w, visX0 + W / s), y1 = Math.min(C.y + C.h, visY0 + H / s);
-      if (x1 > x0 && y1 > y0) {
-        const fx = img.width / C.w, fy = img.height / C.h;
-        ctx.drawImage(img, (x0 - C.x) * fx, (y0 - C.y) * fy, (x1 - x0) * fx, (y1 - y0) * fy, x0, y0, x1 - x0, y1 - y0);
-      }
-    }
-    for (const h of hidden) drawPatch(ctx, h.patch, h, 4 * cfg.uiBase);
+    drawPage();
     ctx.restore();
+    drawSpotlight();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  const drawSpotlight = () => {
     const sp = f.spotlight;
     if (sp && sp.alpha > 0.001) {
       const pad = 10 * cfg.uiBase, r = 12 * cfg.uiBase;
@@ -231,7 +259,6 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.fill("evenodd");
       ctx.restore();
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
   };
 
   const wrap = (text: string, maxW: number): string[] => {

@@ -19,6 +19,8 @@ export type {
   MotionBlurConfig,
   WindowConfig,
   ShadowConfig,
+  DeviceKind,
+  DeviceConfig,
   FrameConfig,
   CaptionsConfig,
   TitleCard,
