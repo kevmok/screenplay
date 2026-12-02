@@ -472,3 +472,126 @@ describe("ffmpeg", () => {
       assert.include(error.stderr, "no-such-encoder");
     }).pipe(Effect.provide(Ffmpeg.layer)));
 });
+
+describe("subtitles, WebP and gifski", () => {
+  const captioned = (name: string) =>
+    recording(name, 2, (m) => {
+      const events = m.events as unknown[];
+      events.splice(1, 0, { type: "caption", t: 300, text: "First", hold: 600 }, { type: "caption", t: 1000, text: "Second", hold: 600 });
+    });
+  /** The chunk names of a RIFF file, such as a WebP's VP8X, ANIM and ANMF. */
+  const chunks = (file: string) => {
+    const b = readFileSync(file);
+    const names: string[] = [];
+    for (let at = 12; at + 8 <= b.length; at += 8 + b.readUInt32LE(at + 4) + (b.readUInt32LE(at + 4) % 2)) names.push(b.toString("latin1", at, at + 4));
+    return { riff: b.toString("latin1", 0, 4) + b.toString("latin1", 8, 12), names, buffer: b };
+  };
+
+  it.live("-o captions.vtt writes the captions without drawing a frame", () =>
+    Effect.gen(function* () {
+      const dir = captioned("vtt-only");
+      const res = yield* render({ recordingDir: dir, outFile: join(dir, "captions.vtt"), outputs: [{ file: join(dir, "captions.srt") }], log: () => {} });
+      assert.strictEqual(res.frames, 0);
+      assert.deepStrictEqual(res.outputs, []);
+      assert.strictEqual(res.outFile, join(dir, "captions.vtt"));
+      assert.deepStrictEqual(res.subtitles.map((s) => [basename(s.file), s.cues]), [["captions.vtt", 2], ["captions.srt", 2]]);
+      const vtt = readFileSync(join(dir, "captions.vtt"), "utf8");
+      // The second replaces the first at 1 s, on the 30 fps clock.
+      assert.match(vtt, /^WEBVTT\n\n1\n00:00:00\.333 --> 00:00:01\.000\nFirst\n\n2\n00:00:01\.033 --> /);
+      assert.include(readFileSync(join(dir, "captions.srt"), "utf8"), "00:00:00,333 --> 00:00:01,000\nFirst");
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("subtitles alone for a take with no captions fail and say why", () =>
+    Effect.gen(function* () {
+      const dir = recording("vtt-none", 1);
+      const error = yield* Effect.flip(render({ recordingDir: dir, outFile: join(dir, "captions.vtt"), log: () => {} }));
+      assert.strictEqual(error._tag, "RenderError");
+      assert.include(error.message, "no captions");
+      assert.isFalse(existsSync(join(dir, "captions.vtt")));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("output.subtitles writes them next to the video, and a take with no captions warns instead", () =>
+    Effect.gen(function* () {
+      const dir = captioned("vtt-sidecar");
+      const res = yield* render({ recordingDir: dir, outFile: join(dir, "demo.mp4"), config: { output: { subtitles: ["vtt", "srt"] } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(res.subtitles.map((s) => basename(s.file)), ["demo.vtt", "demo.srt"]);
+      assert.ok(existsSync(join(dir, "demo.vtt")) && existsSync(join(dir, "demo.srt")));
+      const bare = recording("vtt-sidecar-none", 1);
+      const none = yield* render({ recordingDir: bare, outFile: join(bare, "demo.mp4"), config: { output: { subtitles: "vtt" } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(none.subtitles, []);
+      assert.isFalse(existsSync(join(bare, "demo.vtt")));
+      assert.include(none.warnings[0], "no captions");
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("-o demo.webp writes an animated WebP at webp.size and webp.fps, drawn with the GIF of the same look", () =>
+    Effect.gen(function* () {
+      const dir = recording("webp", 2);
+      const res = yield* render({
+        recordingDir: dir, outFile: join(dir, "demo.webp"), outputs: [{ file: join(dir, "demo.gif") }],
+        config: { output: { gif: { size: 160 }, webp: { size: 160, loop: false } } }, contactSheet: false, log: () => {},
+      });
+      assert.strictEqual(res.frames, 40, "one drawing at 20 fps for both files");
+      const [webp, gif] = res.outputs;
+      assert.deepStrictEqual([webp.format, webp.width, webp.height, webp.fps], ["webp", 160, 90, 20]);
+      assert.strictEqual(gif.format, "gif");
+      const { riff, names, buffer } = chunks(webp.file);
+      assert.strictEqual(riff, "RIFFWEBP");
+      assert.deepStrictEqual(names.slice(0, 2), ["VP8X", "ANIM"]);
+      // The canvas size is stored less one, in 24 bits; the loop count follows the ANIM background colour.
+      assert.deepStrictEqual([buffer.readUIntLE(24, 3) + 1, buffer.readUIntLE(27, 3) + 1], [160, 90]);
+      assert.strictEqual(buffer.readUInt16LE(30 + 8 + 4), 1, "plays once");
+      assert.ok(names.includes("ANMF"));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("gif.encoder gifski with no gifski fails before drawing, with the install command", () =>
+    Effect.gen(function* () {
+      const dir = recording("gifski-missing", 1);
+      const before = process.env.GIFSKI_PATH;
+      process.env.GIFSKI_PATH = join(root, "no-gifski");
+      const error = yield* Effect.flip(render({ recordingDir: dir, outFile: join(dir, "demo.gif"), config: { output: { gif: { encoder: "gifski" } } }, log: () => {} })).pipe(
+        Effect.ensuring(Effect.sync(() => (before === undefined ? delete process.env.GIFSKI_PATH : (process.env.GIFSKI_PATH = before)))),
+      );
+      assert.strictEqual(error._tag, "RenderError");
+      assert.include(error.message, "brew install gifski");
+      assert.isFalse(existsSync(join(dir, ".segments")), "nothing was drawn");
+    }).pipe(Effect.provide(RenderLayer)));
+
+  const hasGifski = (() => {
+    try {
+      execFileSync("gifski", ["--version"], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  /** A small gifski GIF on a blue background, and a noisy take's GIF with no limit and then held to half that. */
+  let gifski: { rgb: Buffer; limit: number; fitted: RenderedOutput } | undefined;
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        if (!hasGifski) return;
+        const plain = recording("gifski-colour", 1);
+        const small = yield* render({ recordingDir: plain, outFile: join(plain, "demo.gif"), config: { output: { gif: { size: 160, encoder: "gifski" } }, frame: { background: "#2563eb" } }, contactSheet: false, log: () => {} });
+        const rgb = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", small.outFile, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        const dir = recording("gifski", 2, fillWindow);
+        noisy(dir);
+        const big = { width: 640, height: 360, gif: { encoder: "gifski" as const } };
+        const free = yield* render({ recordingDir: dir, outFile: join(dir, "free.gif"), config: { output: { ...big, maxBytes: false } }, contactSheet: false, log: () => {} });
+        const limit = Math.floor(free.outputs[0].bytes / 2);
+        const fitted = yield* render({ recordingDir: dir, outFile: join(dir, "fitted.gif"), config: { output: { ...big, maxBytes: limit } }, contactSheet: false, log: () => {} });
+        gifski = { rgb, limit, fitted: fitted.outputs[0] };
+      }).pipe(Effect.provide(RenderLayer)),
+    30_000,
+  );
+
+  it.skipIf(!hasGifski)("gif.encoder gifski makes the GIF with gifski, keeping its colours, and fits it under its limit", () => {
+    const { rgb, limit, fitted } = gifski!;
+    assert.strictEqual(rgb.length, 160 * 90 * 3);
+    // A saturated blue, which BT.601 would shift.
+    const [r, g, b] = rgb.subarray(0, 3);
+    assert.ok(Math.abs(r - 0x25) <= 6 && Math.abs(g - 0x63) <= 6 && Math.abs(b - 0xeb) <= 6, `corner is ${r},${g},${b}`);
+    assert.isAtMost(fitted.bytes, limit);
+    assert.isBelow(fitted.width, 640);
+  });
+});

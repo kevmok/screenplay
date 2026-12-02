@@ -6,8 +6,10 @@ import { statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { Effect, Stream } from "effect";
 import type { ScenarioConfig, ByteSize } from "../types.js";
-import type { FfmpegError } from "../errors.js";
+import type { FfmpegError, RenderError } from "../errors.js";
 import { Ffmpeg } from "../ffmpeg.js";
+import { findGifski, gifskiArgs, runGifski, Y4M_FILTER, Y4M_OUTPUT } from "./gifski.js";
+import { checkWebpEncoder, webpEncoder } from "./webp.js";
 
 export type OutputFormat = ScenarioConfig["output"]["format"];
 
@@ -17,7 +19,7 @@ export const COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-col
 /** The format an output file's extension names, if it names one. */
 export const formatOfFile = (file: string): OutputFormat | undefined => {
   const ext = extname(file).slice(1).toLowerCase();
-  return ext === "mp4" || ext === "webm" || ext === "gif" ? ext : undefined;
+  return ext === "mp4" || ext === "webm" || ext === "gif" || ext === "webp" ? ext : undefined;
 };
 
 const UNITS: Record<string, number> = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9 };
@@ -29,16 +31,19 @@ export const parseBytes = (size: ByteSize): number => {
   return Math.floor(Number(m[1]) * UNITS[m[2].toLowerCase()]);
 };
 
-/** A GIF's size limit when its config sets none: GitHub shows no image over 10 MB. */
+/** A GIF's or WebP's size limit when its config sets none: GitHub shows no image over 10 MB. */
 export const GIF_LIMIT = 10_000_000;
 
 /** The most an output may weigh, in bytes, or undefined for no limit. */
 export const sizeLimit = (cfg: ScenarioConfig): number | undefined => {
   const { maxBytes, format } = cfg.output;
   if (maxBytes === false) return undefined;
-  if (maxBytes === undefined) return format === "gif" ? GIF_LIMIT : undefined;
+  if (maxBytes === undefined) return isImage(format) ? GIF_LIMIT : undefined;
   return parseBytes(maxBytes);
 };
+
+/** A format drawn as RGBA at its own size and frame rate: a GIF or an animated WebP. */
+export const isImage = (format: OutputFormat): format is "gif" | "webp" => format === "gif" || format === "webp";
 
 /** Bytes as people read them: "9.4 MB", "820 KB". */
 export const formatBytes = (bytes: number): string =>
@@ -46,11 +51,11 @@ export const formatBytes = (bytes: number): string =>
 
 /**
  * The settings that change what the frames look like. Outputs that agree on them are drawn once
- * and handed to each encoder; the rest (format, quality, GIF palette, size limit) only change
- * how the same frames are encoded.
+ * and handed to each encoder; the rest (format, quality, GIF palette, WebP settings, size limit,
+ * subtitles) only change how the same frames are encoded, or are not frames at all.
  */
 export const drawingKey = (cfg: ScenarioConfig): string => {
-  const { format: _f, crf: _c, lossless: _l, gif: _g, maxBytes: _m, workers: _w, ...output } = cfg.output;
+  const { format: _f, crf: _c, lossless: _l, gif: _g, webp: _p, maxBytes: _m, workers: _w, subtitles: _s, ...output } = cfg.output;
   const { outputs: _o, name: _n, ...rest } = cfg;
   return JSON.stringify({ ...rest, output });
 };
@@ -88,20 +93,20 @@ export const gifSize = (width: number, height: number, size: number) => {
 };
 
 /**
- * A GIF's config as its frames are drawn: at the GIF's own size and frame rate, not drawn at
+ * A GIF's or WebP's config as its frames are drawn: at its own size and frame rate, not drawn at
  * 1920x1080 and 60 fps and thrown away by the encoder, which is a quarter of the pixels and a
  * third of the frames at the defaults. The frame's padding, corners and shadow are in output
- * pixels, so they shrink with it and the GIF looks like the video made smaller. Cursor, captions,
- * keys and cards already go with the output's height.
+ * pixels, so they shrink with it and the image looks like the video made smaller. Cursor,
+ * captions, keys and cards already go with the output's height.
  */
-export const gifDrawing = (cfg: ScenarioConfig): ScenarioConfig => {
-  const { width: W, height: H, gif } = cfg.output;
-  const size = gifSize(W, H, gif.size);
+export const imageDrawing = (cfg: ScenarioConfig, { size: side, fps }: { size: number; fps: number }): ScenarioConfig => {
+  const { width: W, height: H } = cfg.output;
+  const size = gifSize(W, H, side);
   const k = size.height / H;
   const { frame } = cfg;
   return {
     ...cfg,
-    output: { ...cfg.output, ...size, fps: gif.fps },
+    output: { ...cfg.output, ...size, fps },
     frame: {
       ...frame,
       padding: frame.padding * k,
@@ -111,7 +116,26 @@ export const gifDrawing = (cfg: ScenarioConfig): ScenarioConfig => {
   };
 };
 
-/** How small a GIF may get while it is fitted under its size limit. Below these it stops being worth watching. */
+export const gifDrawing = (cfg: ScenarioConfig): ScenarioConfig => imageDrawing(cfg, cfg.output.gif);
+
+/** An output's config as its frames are drawn: a GIF's or WebP's at its own size and rate, a video's as it is. */
+export const drawingOf = (cfg: ScenarioConfig): ScenarioConfig => {
+  const { format } = cfg.output;
+  return format === "gif" ? imageDrawing(cfg, cfg.output.gif) : format === "webp" ? imageDrawing(cfg, cfg.output.webp) : cfg;
+};
+
+/**
+ * Fails before a frame is drawn when an output's encoder is missing: gifski for a gifski GIF, or
+ * libwebp in ffmpeg for a WebP.
+ */
+export const checkEncoder = (cfg: ScenarioConfig): Effect.Effect<void, RenderError | FfmpegError> => {
+  const { format, gif } = cfg.output;
+  if (format === "gif" && gif.encoder === "gifski") return Effect.asVoid(findGifski);
+  if (format === "webp") return checkWebpEncoder;
+  return Effect.void;
+};
+
+/** How small a GIF or WebP may get while it is fitted under its size limit. Below these it stops being worth watching. */
 const GIF_MIN_SIDE = 320;
 /** The longest frame, in hundredths of a second: 8.3 fps. */
 const GIF_MAX_DELAY = 12;
@@ -122,49 +146,46 @@ export interface EncodedGif {
   height: number;
   fps: number;
   bytes: number;
-  /** Set when the GIF is still over its size limit at the smallest settings tried. */
+  /** Set when the file is still over its size limit at the smallest settings tried. */
   warning?: string;
 }
 
+/** One try at the file: at this size and frame rate, with `filters` the ffmpeg filters that make them, each ending in a comma, or "". */
+interface Attempt {
+  width: number;
+  height: number;
+  fps: number;
+  filters: string;
+}
+
 /**
- * Encode the frames, drawn as RGBA at the GIF's size (`gifDrawing`), as a GIF with one palette
- * for the whole take, which keeps a flat UI colour the same colour from frame to frame. Picking
- * that palette needs every frame before the first is written, so the frames go to a lossless RGB
- * file first and are read twice from there instead of held in memory. Ordered dithering stays put from frame to frame, where
- * error diffusion makes a still gradient crawl and every frame cost more.
- *
- * Over its size limit, the GIF is made again from that file, not drawn again: each try takes
- * about half the cut from the frame rate and half from the size, since a GIF's bytes go roughly
- * with both. Frame lengths stay whole hundredths of a second, which is all a GIF can store.
+ * Writes the frames, drawn as RGBA at the image's size, to a lossless RGB file, then makes the
+ * file from it with `encode` and keeps it under its size limit. Over the limit, it is made again
+ * from that file, not drawn again: each try takes about half the cut from the frame rate and
+ * half from the size, since a GIF's or WebP's bytes go roughly with both. Frame lengths stay
+ * whole hundredths of a second, which is all a GIF can store.
  */
-export const encodeGif = Effect.fnUntraced(function* <E, R>(
+const encodeFitted = Effect.fnUntraced(function* <E, R, E2, R2>(
   raw: ReadonlyArray<string>,
   frames: Stream.Stream<Uint8Array, E, R>,
   file: string,
   cfg: ScenarioConfig,
-  segDir: string,
+  fps0: number,
+  source: string,
+  encode: (at: Attempt) => Effect.Effect<void, E2, R2>,
   log: (m: string) => void,
-): Effect.fn.Return<EncodedGif, FfmpegError | E, Ffmpeg | R> {
+): Effect.fn.Return<EncodedGif, FfmpegError | E | E2, Ffmpeg | R | R2> {
   const ffmpeg = yield* Ffmpeg;
-  const { gif, width: W, height: H } = cfg.output;
+  const { width: W, height: H } = cfg.output;
   const limit = sizeLimit(cfg);
-  const first = { width: W, height: H };
-  const source = join(segDir, "gif-source.mkv");
-  const palette = join(segDir, "gif-palette.png");
   yield* ffmpeg.run([...raw, "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "bgr0", source], frames);
-  yield* ffmpeg.run(["-i", source, "-vf", `palettegen=max_colors=${gif.colors}`, "-frames:v", "1", "-update", "1", palette]);
 
-  let size = first;
-  let fps = gif.fps;
+  let size = { width: W, height: H };
+  let fps = fps0;
   for (let attempt = 1; ; attempt++) {
-    const shrink = size === first ? "" : `scale=${size.width}:${size.height}:flags=lanczos,`;
-    const slow = fps === gif.fps ? "" : `fps=${fps},`;
-    yield* ffmpeg.run([
-      "-i", source, "-i", palette,
-      // diff_mode: each frame redraws only the box that changed, so a still screen costs almost nothing.
-      "-lavfi", `[0:v]${slow}${shrink}format=bgra[v];[v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
-      "-loop", gif.loop ? "0" : "-1", file,
-    ]);
+    const shrink = size.width === W ? "" : `scale=${size.width}:${size.height}:flags=lanczos,`;
+    const slow = fps === fps0 ? "" : `fps=${fps},`;
+    yield* encode({ ...size, fps, filters: `${slow}${shrink}` });
     const bytes = statSync(file).size;
     const result = { ...size, fps: Math.round(fps * 100) / 100, bytes };
     if (limit === undefined || bytes <= limit) return result;
@@ -185,3 +206,67 @@ export const encodeGif = Effect.fnUntraced(function* <E, R>(
   }
 });
 
+/**
+ * A GIF from the frames, drawn as RGBA at the GIF's size (`gifDrawing`).
+ *
+ * With ffmpeg, one palette for the whole take, which keeps a flat UI colour the same colour from
+ * frame to frame. Picking that palette needs every frame before the first is written, which the
+ * lossless file the size limit needs anyway gives it. Ordered dithering stays put from frame to
+ * frame, where error diffusion makes a still gradient crawl and every frame cost more.
+ *
+ * With gifski, a palette per frame and dithering that holds still between frames: the frames go
+ * to it from that file as a YUV4MPEG2 stream on a pipe, in full-range 4:4:4, so no colour is lost.
+ */
+export const encodeGif = Effect.fnUntraced(function* <E, R>(
+  raw: ReadonlyArray<string>,
+  frames: Stream.Stream<Uint8Array, E, R>,
+  file: string,
+  cfg: ScenarioConfig,
+  segDir: string,
+  log: (m: string) => void,
+): Effect.fn.Return<EncodedGif, FfmpegError | RenderError | E, Ffmpeg | R> {
+  const ffmpeg = yield* Ffmpeg;
+  const { gif } = cfg.output;
+  const source = join(segDir, "gif-source.mkv");
+  if (gif.encoder === "gifski") {
+    return yield* encodeFitted(raw, frames, file, cfg, gif.fps, source, (at) =>
+      runGifski(["-i", source, "-vf", `${at.filters}${Y4M_FILTER}`, ...Y4M_OUTPUT], gifskiArgs(file, at.width, at.fps, gif.loop, GIFSKI_QUALITY)),
+    log);
+  }
+  const palette = join(segDir, "gif-palette.png");
+  let paletted = false;
+  return yield* encodeFitted(raw, frames, file, cfg, gif.fps, source, (at) =>
+    Effect.gen(function* () {
+      if (!paletted) yield* ffmpeg.run(["-i", source, "-vf", `palettegen=max_colors=${gif.colors}`, "-frames:v", "1", "-update", "1", palette]);
+      paletted = true;
+      yield* ffmpeg.run([
+        "-i", source, "-i", palette,
+        // diff_mode: each frame redraws only the box that changed, so a still screen costs almost nothing.
+        "-lavfi", `[0:v]${at.filters}format=bgra[v];[v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
+        "-loop", gif.loop ? "0" : "-1", file,
+      ]);
+    }),
+  log);
+});
+
+/**
+ * gifski's quality, 1 to 100. Below 100 it compresses with loss, which speckles a flat white
+ * panel: on the hero take 90 made 3.9 MB at SSIM 0.979 and 98 4.2 MB at 0.986, where 100 made
+ * 5.9 MB at 0.996, against 5.2 MB at 0.986 for ffmpeg's GIF.
+ */
+const GIFSKI_QUALITY = 100;
+
+/** An animated WebP from the frames, drawn as RGBA at its size (`imageDrawing`), kept under its size limit like a GIF. */
+export const encodeWebp = Effect.fnUntraced(function* <E, R>(
+  raw: ReadonlyArray<string>,
+  frames: Stream.Stream<Uint8Array, E, R>,
+  file: string,
+  cfg: ScenarioConfig,
+  segDir: string,
+  log: (m: string) => void,
+): Effect.fn.Return<EncodedGif, FfmpegError | E, Ffmpeg | R> {
+  const ffmpeg = yield* Ffmpeg;
+  const source = join(segDir, "webp-source.mkv");
+  const encode = (at: Attempt) => ffmpeg.run(["-i", source, ...(at.filters ? ["-vf", at.filters.slice(0, -1)] : []), ...webpEncoder(cfg), file]);
+  return yield* encodeFitted(raw, frames, file, cfg, cfg.output.webp.fps, source, encode, log);
+});
