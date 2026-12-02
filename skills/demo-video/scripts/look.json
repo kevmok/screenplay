@@ -1,0 +1,5 @@
+{
+  "frame": { "padding": 0, "background": "#000000", "borderRadius": 0, "shadow": false },
+  "zoom": { "auto": false, "followCursor": false, "duration": 900, "maxScale": 1.8 },
+  "loading": false
+}

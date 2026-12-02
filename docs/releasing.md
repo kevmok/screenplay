@@ -10,7 +10,9 @@ bun run release 0.3.1
 git push --atomic origin main v0.3.1
 ```
 
-`bun run release` sets package.json's version, renames CHANGELOG.md's `## Unreleased` to `## 0.3.1` under a fresh empty `## Unreleased`, commits that as "Release 0.3.1", and tags it `v0.3.1`. It refuses a dirty tree, a branch other than `main`, a tag that exists, a version not above the current one and an empty `## Unreleased`. It never pushes. To undo it before pushing: `git tag -d v0.3.1 && git reset --hard HEAD~1`.
+`bun run release` sets package.json's version, points the demo-video skill's workspace template at it (`"screenplay-video": "^0.3.1"` in `skills/demo-video/templates/workspace/package.json`), renames CHANGELOG.md's `## Unreleased` to `## 0.3.1` under a fresh empty `## Unreleased`, commits that as "Release 0.3.1", and tags it `v0.3.1`. It refuses a dirty tree, a branch other than `main`, a tag that exists, a version not above the current one and an empty `## Unreleased`. It never pushes. To undo it before pushing: `git tag -d v0.3.1 && git reset --hard HEAD~1`.
+
+That template is the one place the demo-video skill keeps the screenplay version: a new workspace installs that range, and the skill's `setup.mjs --machine` reads its minimum and asks an older workspace to update. The skill's own `VERSION` is separate, because setup stamps it on the toolkit it copies; bump it, with an entry in `skills/demo-video/CHANGELOG.md`, when the skill changes. `test/skills.test.ts` fails when the template's range isn't `^` and package.json's version, or its Node isn't package.json's `engines`.
 
 Pushing the tag runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 

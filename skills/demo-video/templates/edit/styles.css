@@ -1,0 +1,211 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   The house look for a demo video's overlays and end card: caption pills, a
+   "Sped up" badge, highlight markers, numbered callouts, an app chip naming the
+   product at each scene change, and a plain end card.
+   Shapes, sizes, and positions live here. Every color and typeface comes from
+   ./brand/tokens.css, by the names listed there.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.footage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A row positions one or more pills. The pill inside is what animates, so
+   GSAP transforms never fight the row's layout. */
+.row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  gap: 20px;
+  padding: 0 72px;
+  pointer-events: none;
+  z-index: 10;
+}
+.row.center {
+  justify-content: center;
+}
+.row.left {
+  justify-content: flex-start;
+}
+.row.right {
+  justify-content: flex-end;
+}
+.row.bottom-1 {
+  bottom: 60px;
+}
+.row.bottom-2 {
+  bottom: 162px;
+}
+.row.top-1 {
+  top: 56px;
+}
+.row.top-2 {
+  top: 158px;
+}
+
+.pill {
+  opacity: 0;
+  background: var(--paper);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  border-radius: 30px;
+  padding: 18px 30px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: 38px;
+  line-height: 1.25;
+  letter-spacing: -0.005em;
+  max-width: 1180px;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+}
+.pill.narrow {
+  max-width: 420px;
+  text-align: left;
+}
+.pill.strong {
+  background: var(--accent);
+}
+
+/* Callouts beside the frozen prompt. Each sits level with the lines it names. */
+.callout {
+  position: absolute;
+  left: 1352px;
+  opacity: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  border-radius: 22px;
+  padding: 12px 22px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: 32px;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+  z-index: 10;
+}
+.callout .num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 2px solid var(--ink);
+  font-size: 24px;
+  font-weight: 600;
+}
+
+/* Marker highlight on recorded text. A light, normal-blend tint:
+   the renderer doesn't apply mix-blend-mode over video frames. */
+.marker {
+  position: absolute;
+  opacity: 0;
+  background: var(--marker);
+  border-radius: 6px;
+  z-index: 5;
+}
+
+/* App chip: names the product on screen, top left, at each scene change. */
+.app-chip {
+  position: absolute;
+  left: 48px;
+  top: 40px;
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+  border-radius: 999px;
+  padding: 12px 24px 12px 18px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: 28px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  z-index: 11;
+}
+.app-chip .dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.badge {
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  padding: 10px 24px 10px 18px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: 28px;
+  line-height: 1.2;
+  color: var(--ink);
+}
+.badge.speed {
+  background: var(--badge);
+}
+/* The fast-forward icon is a mask, so it takes the badge's text color. */
+.ff-icon {
+  display: inline-block;
+  width: 30px;
+  height: 30px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'><path d='M4 8 L15 16 L4 24 Z'/><path d='M16 8 L27 16 L16 24 Z'/></svg>")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'><path d='M4 8 L15 16 L4 24 Z'/><path d='M16 8 L27 16 L16 24 Z'/></svg>")
+    center / contain no-repeat;
+}
+
+/* End card */
+.endcard-bg {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: var(--endcard-bg);
+}
+.endcard-line {
+  position: absolute;
+  left: 50%;
+  opacity: 0;
+  white-space: nowrap;
+  color: var(--endcard-fg);
+}
+.endcard-line.wordmark {
+  top: 356px;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: 168px;
+  line-height: 1;
+  letter-spacing: -0.015em;
+}
+.endcard-line.summary {
+  top: 584px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: 54px;
+  line-height: 1.2;
+}
+.endcard-line.rule {
+  top: 548px;
+  width: 120px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
