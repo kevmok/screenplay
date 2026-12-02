@@ -46,7 +46,7 @@ export const Nth = Schema.Number.check(Schema.isInt().abort(), Schema.isGreaterT
 const budget = Schema.optional(Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThan(0)));
 
 /** The verbs `screenplay do` takes, in the order its "Unknown verb" message lists them. */
-export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "mark", "dblclick", "drag", "select", "upload", "lapse", "trim", "end"] as const;
+export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound", "mark", "dblclick", "drag", "select", "upload", "lapse", "trim", "end", "redact", "unredact", "callout", "callout-off"] as const;
 export type DoVerb = (typeof DO_VERBS)[number];
 export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly string[]).includes(verb);
 

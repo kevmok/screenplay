@@ -31,6 +31,7 @@ import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, p
 import type { InventoryElement } from "../inventory.js";
 import type { SelectOption } from "./forms.js";
 import { Views } from "./view.js";
+import { stillRects } from "../compositor/redact.js";
 import { FrameCapture } from "./capture.js";
 import { browserCall, messageOf } from "./browser-call.js";
 import {
@@ -446,7 +447,9 @@ const CommandsLive = SessionRpcs.toLayer(
     /** Write the view for an observation and make its numbers the current ones. */
     const showView = (obs: Observation, name: string) => {
       lastView = obs;
-      return views.write(context, page, obs, name).pipe(
+      // What the session redacts is hidden in its views too: they are images an agent may pass on.
+      const hidden = live.redacting ? live.redactedRectsEffect().pipe(Effect.map((rects) => stillRects(rects, cfg))) : Effect.succeed([]);
+      return Effect.flatMap(hidden, (rects) => views.write(context, page, obs, name, rects)).pipe(
         // A view that could not be drawn (the page navigated mid-screenshot) only costs the
         // screenshot; the reply's lines still say what changed.
         Effect.catchTag("BrowserError", () => Effect.undefined),
@@ -596,6 +599,16 @@ const CommandsLive = SessionRpcs.toLayer(
           return { verb: "spotlight", target: yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes) };
         case "spotlight-off":
           return { verb: "spotlightOff" };
+        case "redact":
+          return { verb: "redact", target: yield* resolveQuery(obs, yield* need(a, "a target, e.g. css=.customer-name or text=Acme"), "zoom", req, notes) };
+        case "unredact":
+          return a === undefined || a === "" ? { verb: "unredact" } : { verb: "unredact", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
+        case "callout": {
+          const target = yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes);
+          return { verb: "callout", target, text: yield* need(b, "the label's text") };
+        }
+        case "callout-off":
+          return a === undefined || a === "" ? { verb: "calloutOff" } : { verb: "calloutOff", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
         case "caption":
           // No text clears the caption on screen.
           return { verb: "caption", text: a === undefined || a === "" ? null : a };

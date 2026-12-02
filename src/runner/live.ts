@@ -50,7 +50,11 @@ export type Step =
    * `s.trim(…)`. It does nothing in the browser.
    */
   | { verb: "lapse"; factor: number }
-  | { verb: "trim" };
+  | { verb: "trim" }
+  | { verb: "redact"; target: PlainTarget }
+  | { verb: "unredact"; target?: PlainTarget }
+  | { verb: "callout"; target: PlainTarget; text: string }
+  | { verb: "calloutOff"; target?: PlainTarget };
 
 /** A step that opens a lapse or a trim, whose steps follow it in the journal. */
 export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim" }> => s.verb === "lapse" || s.verb === "trim";
@@ -58,10 +62,12 @@ export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim"
 /** Steps that only move the camera or the clock. They never change page state. */
 export const isCameraStep = (s: Step) =>
   s.verb === "zoom" || s.verb === "zoomOut" || s.verb === "wait" || s.verb === "mark" || s.verb === "hover" ||
-  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "sound" || opensGroup(s);
+  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "sound" || opensGroup(s) ||
+  s.verb === "redact" || s.verb === "unredact" || s.verb === "callout" || s.verb === "calloutOff";
 
 /** Steps that only add something drawn over the video, and need no beat of their own. */
-const isOverlayStep = (s: Step) => s.verb === "caption" || s.verb === "sound" || s.verb === "spotlightOff";
+const isOverlayStep = (s: Step) =>
+  s.verb === "caption" || s.verb === "sound" || s.verb === "spotlightOff" || s.verb === "redact" || s.verb === "unredact" || s.verb === "calloutOff";
 
 export interface JournalEntry {
   id: number;
@@ -342,6 +348,14 @@ const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | Br
     case "trim":
       // A group only changes how the recording shows its waits; there is nothing to do in the browser.
       return Effect.void;
+    case "redact":
+      return s.redactEffect(live(step.target));
+    case "unredact":
+      return s.unredactEffect(step.target && live(step.target));
+    case "callout":
+      return s.calloutEffect(live(step.target), step.text);
+    case "calloutOff":
+      return s.calloutOffEffect(step.target && live(step.target));
   }
 };
 
@@ -426,6 +440,14 @@ export function stepToCode(step: Step, opts: { dir?: string } = {}): string {
       return `await s.lapse(${step.factor}, async () => {`;
     case "trim":
       return "await s.trim(async () => {";
+    case "redact":
+      return `await s.redact(${lit(step.target)});`;
+    case "unredact":
+      return `await s.unredact(${step.target ? lit(step.target) : ""});`;
+    case "callout":
+      return `await s.callout(${lit(step.target)}, ${JSON.stringify(step.text)});`;
+    case "calloutOff":
+      return `await s.calloutOff(${step.target ? lit(step.target) : ""});`;
   }
 }
 
@@ -519,8 +541,10 @@ export function keptEntries(journal: JournalEntry[]): { setup: JournalEntry[]; r
     const marker = e.step.verb === "mark" && /^(setup|start)$/i.test(e.step.name);
     // A lapse or trim is written around its kept steps, not as a step of its own.
     if (marker || opensGroup(e.step) || e.drop || (!e.keep && !e.setup && e.detour)) return;
+    // A redaction made while looking around still has to hide the data in the take, so it runs first.
+    const hides = e.ok && (e.step.verb === "redact" || e.step.verb === "unredact");
     // Asking to keep (or set up) a step from before the marks can only mean: run it first.
-    if (e.setup || phase[i] === "setup" || (phase[i] === "explore" && e.keep)) setup.push(e);
+    if (e.setup || phase[i] === "setup" || (phase[i] === "explore" && (e.keep || hides))) setup.push(e);
     else if (phase[i] === "record") record.push(e);
   });
   return { setup, record };
@@ -600,11 +624,11 @@ export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: Bloc
     prevUrl = e.urlAfter;
     close();
     if (kind === "setup") continue;
-    // A zoom or spotlight needs time on screen before anything else happens; other steps need a
+    // A zoom, spotlight or callout needs time on screen before anything else happens; other steps need a
     // beat. An explicit wait that follows is that time already, so none is added on top of it.
     const next = entries.slice(i + 1).find((n) => n.step.verb !== "mark");
     if (isOverlayStep(e.step) || e.step.verb === "wait" || next?.step.verb === "wait") continue;
-    if (e.step.verb === "zoom" || e.step.verb === "spotlight") push("await s.wait(1400);");
+    if (e.step.verb === "zoom" || e.step.verb === "spotlight" || e.step.verb === "callout") push("await s.wait(1400);");
     else if (next) push(`await s.wait(${e.step.verb === "type" ? 600 : 800});`);
   }
   const [begin, end] = markers(kind);

@@ -3,10 +3,13 @@ import { OVERLAY_FAMILY, overlayFontFiles } from "./compositor/fonts.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { nativeCanvas } from "./compositor/canvas.js";
 import { RenderError, messageOf } from "./errors.js";
+import { redactStill, type RedactRect } from "./compositor/redact.js";
 
 export interface SheetItem {
   file: string;
   label: string;
+  /** Boxes to hide on the image, in page CSS px over a page `cssWidth` wide. */
+  redact?: { rects: RedactRect[]; cssWidth: number };
 }
 
 export interface SheetOptions {
@@ -51,8 +54,16 @@ function sheetNative(m: typeof import("@napi-rs/canvas"), items: SheetItem[], ou
   items.forEach((it, i) => {
     const x = gap + (i % cols) * (cellW + gap);
     const y = gap + Math.floor(i / cols) * (imgH + labelH + gap);
-    const img = new m.Image();
-    img.src = readFileSync(it.file);
+    const raw = new m.Image();
+    raw.src = readFileSync(it.file);
+    let img: { width: number; height: number } = raw;
+    if (it.redact?.rects.length) {
+      const hidden = m.createCanvas(raw.width, raw.height);
+      const hctx = hidden.getContext("2d");
+      hctx.drawImage(raw, 0, 0);
+      redactStill(hctx, raw, it.redact.rects, it.redact.cssWidth, (w, h) => m.createCanvas(w, h));
+      img = hidden;
+    }
     // object-fit: cover
     const k = Math.max(cellW / img.width, imgH / img.height);
     const sw = cellW / k, sh = imgH / k;
@@ -62,7 +73,7 @@ function sheetNative(m: typeof import("@napi-rs/canvas"), items: SheetItem[], ou
     ctx.clip();
     ctx.fillStyle = "#000";
     ctx.fillRect(x, y, cellW, imgH);
-    ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, cellW, imgH);
+    ctx.drawImage(img as Parameters<typeof ctx.drawImage>[0], (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, cellW, imgH);
     ctx.restore();
     let label = it.label;
     ctx.fillStyle = "#eee";

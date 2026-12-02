@@ -10,6 +10,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
+import { createCanvas, Image } from "@napi-rs/canvas";
 
 const cli = resolve("dist/cli.js");
 const built = existsSync(cli) && existsSync(resolve("dist/runner/session-daemon.js")) && existsSync(resolve("dist/code-mode/worker.js"));
@@ -302,5 +303,41 @@ return journal.entries();`);
     assert.match(cli.ended.stdout, /^✓ \}\); ends #\d+ await s\.lapse\(8, …\), with 1 step inside$/m);
     assert.equal(cli.again.code, 1);
     assert.match(cli.again.stdout, /No lapse or trim is open\./);
+  });
+});
+
+describe.skipIf(!ready)("redaction and callouts", () => {
+  let ran: Ran;
+  /** Where the second row's text is, at the session's 1920x1080 page. */
+  let row: { x: number; y: number; width: number; height: number };
+  beforeAll(async () => {
+    ran = await run(`await s.goto(${JSON.stringify(app)});
+await s.mark("start");
+await s.callout({ role: "button", name: "Deploy" }, "Ships it");
+await s.calloutOff();
+await s.redact("css=.list li");
+return (await journal.entries()).filter((e) => e.lands === "record").map((e) => e.code);`);
+    const browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    await page.goto(app);
+    row = (await page.locator(".list li").nth(1).boundingBox())!;
+    await browser.close();
+  }, SCRIPTS_MS);
+
+  test("they are journaled as scenario lines, and the session's view hides what is redacted", () => {
+    assert.equal(ran.code, 0, ran.stdout);
+    assert.deepEqual(returned(ran.stdout), ['await s.callout({ role: "button", name: "Deploy" }, "Ships it");', "await s.calloutOff();", 'await s.redact(".list li");']);
+    const view = [...ran.stdout.matchAll(/view: (\S+\.jpg)/g)].at(-1)?.[1];
+    assert.ok(view && existsSync(view), ran.stdout);
+    const img = new Image();
+    img.src = readFileSync(view);
+    const k = img.width / 1920;
+    const g = createCanvas(img.width, img.height).getContext("2d");
+    g.drawImage(img, 0, 0);
+    const px = g.getImageData(Math.round(row.x * k), Math.round((row.y + 10) * k), Math.round(90 * k), Math.round((row.height - 20) * k)).data;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < px.length; i += 4) { lo = Math.min(lo, px[i]); hi = Math.max(hi, px[i]); }
+    // Black text on white reads 0 to 255; blurred, it is a grey smear.
+    assert.ok(hi - lo < 110, `the row's text spans ${lo} to ${hi}`);
   });
 });

@@ -76,7 +76,7 @@ describe("mcp tools", () => {
     Effect.gen(function* () {
       const bad = yield* callTool(tool("screenplay_do"), { verb: "fly", target: "x" });
       assert.isTrue(bad.isError);
-      assert.match((bad.content[0] as { text: string }).text, /^✗ screenplay_do: verb must be "goto", "click", .* or "end", not "fly"\.$/);
+      assert.match((bad.content[0] as { text: string }).text, /^✗ screenplay_do: verb must be "goto", "click", .* or "callout-off", not "fly"\.$/);
       // A tool with an outputSchema gives structuredContent on a refused call too.
       const notText = yield* callTool(tool("screenplay_run"), { code: 5 });
       assert.deepStrictEqual(notText, {

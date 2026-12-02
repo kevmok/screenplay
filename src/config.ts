@@ -1,4 +1,4 @@
-import type { ScenarioConfig, UserScenarioConfig, WindowConfig } from "./types.js";
+import type { RedactConfig, ScenarioConfig, UserScenarioConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
@@ -53,6 +53,7 @@ export const defaultConfig: ScenarioConfig = {
   audio: { musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },
+  callouts: { style: "arrow", color: "#ffb020", fontSize: 28 },
 };
 
 /** A window frame setting, filled out. */
@@ -90,10 +91,27 @@ export function deepMerge<T>(base: T, patch: unknown): T {
   return out as T;
 }
 
+/**
+ * Two layers' redactions as one. Targets add up: a `--config` that sets the style must not drop
+ * what the scenario hides. `false` turns redaction off, and a later object turns it on again.
+ */
+function mergeRedact(below: ScenarioConfig["redact"], above: ScenarioConfig["redact"] | undefined): ScenarioConfig["redact"] {
+  if (above === undefined) return below;
+  if (above === false) return false;
+  const base: RedactConfig = below && !Array.isArray(below) ? below : { targets: Array.isArray(below) ? below : undefined };
+  const next: RedactConfig = Array.isArray(above) ? { targets: above } : above;
+  const targets = [...(base.targets ?? []), ...(next.targets ?? [])];
+  return { ...base, ...next, targets: targets.length ? targets : undefined };
+}
+
 export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): ScenarioConfig {
   // A copy, because deepMerge shares every branch a patch leaves alone, and a caller that edits
   // the result would otherwise edit the defaults.
-  const cfg = patches.reduce<ScenarioConfig>((acc, p) => deepMerge(acc, p), structuredClone(defaultConfig));
+  const cfg = patches.reduce<ScenarioConfig>((acc, p) => {
+    const merged = deepMerge(acc, p);
+    if (p && "redact" in p) merged.redact = mergeRedact(acc.redact, p.redact as ScenarioConfig["redact"]);
+    return merged;
+  }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.
   if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
   return cfg;

@@ -1,0 +1,171 @@
+import { test, beforeAll, afterAll } from "vitest";
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import { Effect } from "effect";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createCanvas, Image } from "@napi-rs/canvas";
+import { Session } from "../src/runner/session.js";
+import { dryRunScenario } from "../src/runner/index.js";
+import { defineScenario } from "../src/scenario.js";
+import { resolveConfig } from "../src/config.js";
+import type { RecordedEvent, UserScenarioConfig } from "../src/types.js";
+
+const app = pathToFileURL(resolve("test/fixtures/app.html")).href;
+let browser: Browser | undefined;
+let skip: string | false = false;
+
+beforeAll(async () => {
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (e) {
+    skip = `Chromium is not installed: ${(e as Error).message.split("\n")[0]}`;
+  }
+});
+afterAll(async () => browser?.close());
+
+async function session(opts: { fast?: boolean; config?: UserScenarioConfig } = {}): Promise<{ s: Session; page: Page }> {
+  const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 }, motion: { scrollDuration: 500 } }, opts.config);
+  const page = await browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
+  // tsx wraps named functions in a __name() helper, which the page does not have.
+  await page.addInitScript("globalThis.__name = (f) => f");
+  const t0 = Date.now();
+  const s = new Session(page, cfg, () => Date.now() - t0, { dry: true, fast: opts.fast ?? true });
+  await s.goto(app);
+  return { s, page };
+}
+
+type Track = Extract<RecordedEvent, { type: "track" }>;
+const tracks = (s: Session, id: string) => s.events.filter((e): e is Track => e.type === "track" && e.id === id);
+const idOf = (s: Session, type: "redact" | "callout") => (s.events.filter((e) => e.type === type).at(-1) as { id: string }).id;
+
+test("a selector redaction covers every match and follows them through a scroll, frame by frame", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session({ fast: false });
+  await s.redact(".list li");
+  const id = idOf(s, "redact");
+  const first = tracks(s, id).at(-1)!;
+  // Every row on screen, not only the first.
+  assert.ok(first.rects.length > 5, `${first.rects.length} rows covered`);
+  const before = tracks(s, id).length;
+  await s.scroll({ dy: 300 });
+  const during = tracks(s, id).slice(before);
+  // The page reported the rows as they moved, not only once the scroll was over.
+  assert.ok(during.length >= 10, `${during.length} reports during a 500 ms scroll`);
+  const top = (e: Track) => Math.min(...e.rects.map((r) => r.y));
+  const steps = during.map(top);
+  assert.ok(steps.some((y) => y < steps[0] - 50 && y > steps[0] - 250), `an in-between position among ${steps.join(", ")}`);
+  await page.close();
+});
+
+test("a selector redaction covers an element that appears after it", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact("[role=status]");
+  assert.match(s.drainNotes().join("\n"), /nothing matching \[role=status\] is on screen yet/);
+  await s.type({ role: "textbox", name: "Project name" }, "acme-prod");
+  await s.click({ role: "button", name: "Create project" });
+  await s.waitFor({ text: "Created acme-prod" });
+  await s.wait(100);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const shown = tracks(s, idOf(s, "redact")).filter((e) => e.rects.length);
+  assert.ok(shown.length >= 1, "the status line was reported once it appeared");
+  await page.close();
+});
+
+test("a text and a role redaction cover their elements; unredact stops following them", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact({ text: "Project 7" });
+  const text = idOf(s, "redact");
+  // A string hides a longer text that holds it, any case: Project 7 is not Project 70, but there is none.
+  assert.equal(tracks(s, text).at(-1)!.rects.length, 1);
+  await s.redact({ role: "button", name: "deploy" });
+  const role = idOf(s, "redact");
+  const r = tracks(s, role).at(-1)!.rects[0];
+  const box = (await page.getByRole("button", { name: "Deploy" }).boundingBox())!;
+  assert.ok(Math.abs(r.x - box.x) < 1 && Math.abs(r.width - box.width) < 1, `covered ${JSON.stringify(r)}, the button is ${JSON.stringify(box)}`);
+  await s.unredact({ text: "Project 7" });
+  assert.ok(s.events.some((e) => e.type === "unredact" && e.id === text));
+  // What a screenshot now hides: the button only.
+  assert.equal((await Effect.runPromise(s.redactedRectsEffect())).length, 1);
+  const n = tracks(s, text).length;
+  await s.scroll({ dy: 200 });
+  assert.equal(tracks(s, text).length, n, "an ended redaction is not followed");
+  await page.close();
+});
+
+test("the config's redactions cover the page from its first load, and a new document again", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session({ config: { redact: ["h1", { role: "button", name: "Create project" }] } });
+  const ids = s.events.filter((e) => e.type === "redact").map((e) => (e as { id: string }).id);
+  assert.equal(ids.length, 2);
+  await s.goto(app + "?again");
+  await s.click({ role: "link", name: "Projects" });
+  for (const id of ids) assert.ok(tracks(s, id).at(-1)!.rects.length === 1, `${id} is followed on the new document`);
+  // A config redaction lasts the whole take: unredact() with no target leaves it.
+  await s.unredact();
+  assert.ok(!s.events.some((e) => e.type === "unredact"));
+  assert.equal(s.redacting, true);
+  await page.close();
+});
+
+test("a callout follows its element and goes with calloutOff", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session({ fast: false });
+  await s.callout({ text: "Project 12" }, "This one", { side: "right" });
+  await s.callout({ role: "button", name: "Deploy" }, "Ships it");
+  const [a, b] = s.events.filter((e) => e.type === "callout") as Extract<RecordedEvent, { type: "callout" }>[];
+  assert.equal(a.text, "This one");
+  assert.equal(a.side, "right");
+  const y0 = tracks(s, a.id).at(-1)!.rects[0].y;
+  await s.scroll({ dy: 200 });
+  const y1 = tracks(s, a.id).at(-1)!.rects[0].y;
+  assert.ok(Math.abs(y0 - y1 - 200) < 2, `moved from ${y0} to ${y1}`);
+  await s.calloutOff({ text: "Project 12" });
+  assert.ok(s.events.some((e) => e.type === "calloutOff" && e.id === a.id));
+  assert.ok(!s.events.some((e) => e.type === "calloutOff" && e.id === b.id));
+  await s.calloutOff();
+  assert.ok(s.events.some((e) => e.type === "calloutOff" && e.id === b.id));
+  await page.close();
+});
+
+test("a point cannot be redacted, and a rect is hidden where it is", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await assert.rejects(s.redact({ x: 10, y: 10 }), /is a point, which has nothing to hide/);
+  await s.redact({ x: 10, y: 20, width: 300, height: 40 });
+  assert.deepEqual(tracks(s, idOf(s, "redact")).at(-1)!.rects, [{ x: 10, y: 20, width: 300, height: 40 }]);
+  await page.close();
+});
+
+test("a dry run's screenshots hide what the scenario redacts", async (t) => {
+  if (skip) return t.skip(skip);
+  const out = mkdtempSync(join(tmpdir(), "screenplay-redact-"));
+  try {
+    const scenario = defineScenario({ redact: [".list li"], viewport: { width: 1280, height: 720 } }, async (s) => {
+      await s.goto(app);
+      await s.mark("shown");
+    });
+    const res = await dryRunScenario(scenario, { outDir: out, fast: true });
+    assert.equal(res.error, undefined);
+    const page = await browser!.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(app);
+    const box = (await page.locator(".list li").nth(1).boundingBox())!;
+    await page.close();
+    const img = new Image();
+    img.src = readFileSync(join(out, "dry-run", res.steps[0].file));
+    const k = img.width / 1280;
+    const g = createCanvas(img.width, img.height).getContext("2d");
+    g.drawImage(img, 0, 0);
+    const px = g.getImageData(Math.round(box.x * k), Math.round((box.y + 10) * k), Math.round(70 * k), Math.max(1, Math.round((box.height - 20) * k))).data;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < px.length; i += 4) { lo = Math.min(lo, px[i]); hi = Math.max(hi, px[i]); }
+    assert.ok(hi - lo < 110, `the row's text spans ${lo} to ${hi}`);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
