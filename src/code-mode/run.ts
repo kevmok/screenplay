@@ -107,14 +107,21 @@ const VIEW_TIMEOUT_MS = 15_000;
 /** How long a script that ran out of budget has to say it is only waiting. One that cannot is running its own code. */
 const PING_MS = 250;
 
+/**
+ * How long the script's thread has to start. The budget is the script's own, so it counts from
+ * when the script starts: from source the thread boots tsx first, which on a busy machine can take
+ * longer than a short budget, and the script had not run a line by then.
+ */
+const START_MS = 15_000;
+
 type Outcome =
   | { readonly _tag: "Done"; readonly returned?: string; readonly json?: unknown }
   /** Something failed: the script stopped there (awaited), or it failed where the script did not wait for it. */
   | { readonly _tag: "Failed"; readonly failure: Failure; readonly awaited: boolean; readonly also: ReadonlyArray<Failure> }
   /** Refused before it ran: code that does not parse, or a name the API does not have. */
   | { readonly _tag: "NotRun"; readonly detail: string[]; readonly line?: number }
-  /** Out of budget, while a step ran, while the script slept, ran its own code, or waited on something else. */
-  | { readonly _tag: "TimedOut"; readonly doing: "step" | "sleep" | "code" | "waiting"; readonly at?: Site };
+  /** Out of budget, while a step ran, while the script slept, ran its own code, or waited on something else; or its thread never started. */
+  | { readonly _tag: "TimedOut"; readonly doing: "step" | "sleep" | "code" | "waiting" | "start"; readonly at?: Site };
 
 type Call = Extract<FromScript, { readonly _tag: "Call" }>;
 type End = Extract<FromScript, { readonly _tag: "End" }>;
@@ -225,6 +232,8 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
     let thread: NodeWorker | undefined;
     const worker = yield* platform.spawn<FromScript, ToScript>(0).pipe(Effect.provideService(Worker.Spawner, () => (thread = spawnScript(init))));
     const done = yield* Deferred.make<Outcome>();
+    /** The thread is up, and the script starts. */
+    const up = yield* Deferred.make<void>();
     const pong = yield* Deferred.make<Site | undefined>();
     const answer = (m: ToScript) =>
       // A thread that has stopped has no one left to answer.
@@ -307,7 +316,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
             over = true;
             return Deferred.succeed(done, ended(m));
         }
-      })
+      }, { onSpawn: Deferred.succeed(up, undefined) })
       .pipe(
         // The thread died under the script (out of memory, say), which the script could not report
         // itself. A crash reports the error it threw.
@@ -323,6 +332,12 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
     // request to close, so it is ended outright; nothing in it needs saving.
     yield* Effect.addFinalizer(() => Effect.promise(async () => void (await thread?.terminate())));
 
+    // A thread that dies as it starts has its outcome already.
+    const starting = yield* Effect.raceFirst(Deferred.await(up), Effect.asVoid(Deferred.await(done))).pipe(Effect.timeoutOption(START_MS));
+    if (Option.isNone(starting)) {
+      over = true;
+      return { _tag: "TimedOut", doing: "start" } satisfies Outcome;
+    }
     return yield* Deferred.await(done).pipe(
       Effect.timeoutOrElse({
         duration: budget,
@@ -408,6 +423,9 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
           break;
         case "waiting":
           closing.push(`${head} while the script waited on something that is not a step: a promise that never settles?`, `${ranLine} ran, and ${stay} in the journal.`);
+          break;
+        case "start":
+          closing.push(`✗ the script's thread did not start within ${START_MS / 1000}s, so the script did not run.`);
           break;
       }
       error = failedAt(outcome.at?.line, closing[0].slice(2));

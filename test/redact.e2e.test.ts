@@ -1,4 +1,4 @@
-import { test, beforeAll, afterAll } from "vitest";
+import { test, beforeAll, afterAll, describe } from "vitest";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -329,36 +329,46 @@ test("a key pressed by its code while anything is redacted types into the page, 
   await page.close();
 });
 
-test("every key the session leaves showing while anything is redacted types nothing in Playwright, alone or with Shift", async (t) => {
-  if (skip) return t.skip(skip);
-  const page = await browser!.newPage();
-  await page.setContent("<textarea></textarea>");
-  // What the page is given to insert as text, as a key that types a character gives it.
-  await page.evaluate(() => {
-    document.body.dataset.typed = "";
-    document.querySelector("textarea")!.addEventListener("beforeinput", (e) => {
-      if (e.inputType === "insertText") document.body.dataset.typed += e.data ?? "";
-    });
-  });
-  const typed = async (key: string) => {
-    await page.focus("textarea");
-    await page.keyboard.press(key);
-    return page.evaluate(() => {
-      const text = document.body.dataset.typed;
+describe("the keys a redaction leaves showing", () => {
+  /** Each key that typed something, and what a key that does type typed. */
+  let typing: string[] = [];
+  let typesS: string | undefined;
+  // About 130 presses, each with a read of what it typed: browser work, done before the test reads it.
+  beforeAll(async () => {
+    if (skip) return;
+    const page = await browser!.newPage();
+    await page.setContent("<textarea></textarea>");
+    // What the page is given to insert as text, as a key that types a character gives it.
+    await page.evaluate(() => {
       document.body.dataset.typed = "";
-      return text;
+      document.querySelector("textarea")!.addEventListener("beforeinput", (e) => {
+        if (e.inputType === "insertText") document.body.dataset.typed += e.data ?? "";
+      });
     });
-  };
-  const chords = ["Control", "Alt", "Meta", "ControlOrMeta"].flatMap((m) => ["KeyS", "Digit1", "Space", "Slash"].map((k) => `${m}+${k}`));
-  const typing: string[] = [];
-  for (const key of [...[...silentKeys].flatMap((k) => [k, `Shift+${k}`]), ...chords]) {
-    const text = await typed(key);
-    if (text) typing.push(`${key} typed ${JSON.stringify(text)}`);
-  }
-  assert.deepEqual(typing, []);
-  // The check sees a key that does type.
-  assert.equal(await typed("Shift+KeyS"), "S");
-  await page.close();
+    const typed = async (key: string) => {
+      await page.focus("textarea");
+      await page.keyboard.press(key);
+      return page.evaluate(() => {
+        const text = document.body.dataset.typed;
+        document.body.dataset.typed = "";
+        return text;
+      });
+    };
+    const chords = ["Control", "Alt", "Meta", "ControlOrMeta"].flatMap((m) => ["KeyS", "Digit1", "Space", "Slash"].map((k) => `${m}+${k}`));
+    for (const key of [...[...silentKeys].flatMap((k) => [k, `Shift+${k}`]), ...chords]) {
+      const text = await typed(key);
+      if (text) typing.push(`${key} typed ${JSON.stringify(text)}`);
+    }
+    typesS = await typed("Shift+KeyS");
+    await page.close();
+  }, 60_000);
+
+  test("every key the session leaves showing while anything is redacted types nothing in Playwright, alone or with Shift", (t) => {
+    if (skip) return t.skip(skip);
+    assert.deepEqual(typing, []);
+    // The check sees a key that does type.
+    assert.equal(typesS, "S");
+  });
 });
 
 test("a dry run's screenshot of the failure hides what the scenario redacts, as its other screenshots do", async (t) => {

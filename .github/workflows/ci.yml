@@ -44,7 +44,6 @@ jobs:
           chromium: "false"
           build: "false"
 
-      # The test files run side by side, but for code-mode.test.ts, which runs alone after them
-      # (vitest.config.ts and docs/ci.md say why).
+      # The test files run side by side (docs/ci.md has the numbers).
       - name: Lint, typecheck, test and build
         run: bun run validate:ci

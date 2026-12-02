@@ -6,6 +6,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
+import { CLI, dropProfile, sessionPort } from "./e2e.js";
 import { mismatches } from "./json-schema.js";
 
 const hasChromium = existsSync(chromium.executablePath());
@@ -21,13 +22,13 @@ interface Reply {
 }
 
 /**
- * `screenplay mcp` from source, run in `cwd` (where its recordings go), and a client that keeps
- * every line stdout carried, and counts the calls made and the bytes of their replies.
+ * `screenplay mcp`, run in `cwd` (where its recordings go), and a client that keeps every line
+ * stdout carried, and counts the calls made and the bytes of their replies.
  */
 function mcpServer(cwd: string, opts: { args?: string[]; env?: Record<string, string>; built?: boolean } = {}) {
   // Built, as an agent runs it: from source, the threads a script and a render run in load tsx
   // from the working folder, which an agent's project does not have.
-  const cli = opts.built ? [resolve("dist/cli.js")] : ["--import", import.meta.resolve("tsx"), resolve("src/cli.ts")];
+  const cli = opts.built ? [resolve("dist/cli.js")] : CLI;
   const child = spawn(process.execPath, [...cli, "mcp", ...(opts.args ?? [])], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
@@ -97,6 +98,7 @@ function mcpServer(cwd: string, opts: { args?: string[]; env?: Record<string, st
 let fixtures: HttpServer;
 let base = "";
 beforeAll(async () => {
+  SESSION.SCREENPLAY_SESSION_PORT = String(await sessionPort());
   fixtures = createServer((req, res) => {
     const file = resolve("test/fixtures", `.${new URL(req.url ?? "/", "http://x").pathname}`);
     if (!existsSync(file)) return void res.writeHead(404).end();
@@ -107,7 +109,10 @@ beforeAll(async () => {
   const address = fixtures.address();
   base = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
 });
-afterAll(() => new Promise<void>((done) => fixtures.close(() => done())));
+afterAll(async () => {
+  await new Promise<void>((done) => fixtures.close(() => done()));
+  dropProfile(SESSION.SCREENPLAY_SESSION_PORT);
+});
 
 /** A working folder whose scenarios can import screenplay-video, as an agent's project would. */
 function project() {
@@ -118,8 +123,8 @@ function project() {
   return dir;
 }
 
-/** The session port these tests use, so they never drive another session on this machine. */
-const SESSION = { SCREENPLAY_SESSION_PORT: "9355" };
+/** The session port these tests use, so they never drive another session on this machine. Picked before they run. */
+const SESSION = { SCREENPLAY_SESSION_PORT: "" };
 const stopSession = (dir: string) => execFileSync(process.execPath, [resolve("dist/cli.js"), "session", "stop"], { cwd: dir, env: { ...process.env, ...SESSION, SCREENPLAY_SESSION_FILE: join(dir, "session.json") }, stdio: "ignore" });
 
 /**
@@ -237,7 +242,9 @@ return journal.export("demo.ts");`,
 
     gate["code, rehearsal"] = { ...server.tally };
     dry = await server.call("screenplay_dry_run", { file: "demo.ts", fast: true });
-    take = await server.call("screenplay_record", { file: "demo.ts" });
+    // A draft, at half size and without motion blur: this checks that the tool records what the
+    // export wrote, and a full render, which the render tests draw, took most of the file's time.
+    take = await server.call("screenplay_record", { file: "demo.ts", draft: true });
     await server.call("screenplay_stop", {});
     gate["code, in all"] = { ...server.tally };
     strays = server.strays();
@@ -325,7 +332,7 @@ describe.skipIf(!hasChromium || !built)("with --tools all, the same flow over th
     if (existsSync(join(dir, "demo.ts"))) scenario = readFileSync(join(dir, "demo.ts"), "utf8");
     gate["classic, rehearsal"] = { ...server.tally };
     await call("screenplay_dry_run", { file: "demo.ts", fast: true });
-    await call("screenplay_record", { file: "demo.ts" });
+    await call("screenplay_record", { file: "demo.ts", draft: true });
     await call("screenplay_stop", {});
     gate["classic, in all"] = { ...server.tally };
     console.log(`gate: ${JSON.stringify(gate)}`);

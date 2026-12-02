@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, unwatchFile, watchFile } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ import { chromium } from "playwright";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import { resolveConfig } from "../src/config.js";
 import { planRender } from "../src/compositor/render.js";
+import { CLI } from "./e2e.js";
 
 const hasChromium = existsSync(chromium.executablePath());
 const app = pathToFileURL(resolve("test/fixtures/app.html")).href;
@@ -18,6 +19,26 @@ const chromiumWith = (marker: string) =>
     .split("\n")
     .filter((l) => l.includes(`--screenplay-test-marker=${marker}`) && !/^\s*\d+\s+[ZE]/.test(l))
     .map((l) => l.replace(/^(\s*\d+)\s+\S+/, "$1"));
+
+/**
+ * The port and path of the DevTools server of the Chromium using `profile`, from the
+ * DevToolsActivePort it writes there. Chromium writes it once that server is up, on a thread of
+ * its own, which on a busy machine can be after the take has started.
+ */
+const devtoolsAt = (profile: string) =>
+  new Promise<{ port: string; path: string }>((ok) => {
+    const file = join(profile, "DevToolsActivePort");
+    const read = () => {
+      const [port, path] = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+      if (!port || !path) return;
+      unwatchFile(file, read);
+      ok({ port, path });
+    };
+    // Watched before it is read, so a file written in between is not missed. By its stat: a
+    // folder watch on macOS starts late, and misses a file written before it has.
+    watchFile(file, { interval: 50 }, read);
+    read();
+  });
 
 /** Markers of the browsers a run started, so none is left behind, stopped or not. */
 const markers: string[] = [];
@@ -33,12 +54,12 @@ afterAll(() => {
   }
 });
 
-/** A run of `args` under tsx, as a shell starts it, with what it prints on stderr. */
-function run(args: string[]) {
+/** A `node` run of `args`, as a shell starts it, with what it prints on stderr. */
+function run(args: readonly string[]) {
   const out = mkdtempSync(join(tmpdir(), "screenplay-interrupt-"));
   const marker = `screenplay-interrupt-${process.pid}-${Date.now()}`;
   markers.push(marker);
-  const child = spawn(process.execPath, ["--import", "tsx", ...args.map((a) => a.replace("$OUT", out).replace("$MARKER", marker))], {
+  const child = spawn(process.execPath, args.map((a) => a.replace("$OUT", out).replace("$MARKER", marker)), {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, SCREENPLAY_TEST_URL: app, SCREENPLAY_TEST_MARKER: marker },
   });
@@ -81,7 +102,7 @@ function run(args: string[]) {
       const [line] = chromiumWith(marker);
       const profile = /--user-data-dir=(\S+)/.exec(line ?? "")?.[1];
       assert.ok(profile, `no Chromium with a profile for ${marker}:\n${line}`);
-      const [port, path] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n");
+      const { port, path } = await devtoolsAt(profile);
       const devtools = new WebSocket(`ws://127.0.0.1:${port}${path}`);
       const closed = new Promise<void>((ok) => devtools.addEventListener("close", () => ok()));
       await new Promise((ok, fail) => {
@@ -135,7 +156,7 @@ describe("Ctrl-C mid-take", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
+    const running = run(["--import", "tsx", "test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     // A few scrolls' worth of frames on disk.
@@ -158,7 +179,7 @@ describe("Ctrl-C with a browser that stopped answering", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["src/cli.ts", "record", "test/fixtures/endless-take.ts", "--no-session", "--no-render", "-o", "$OUT"]);
+    const running = run([...CLI, "record", "test/fixtures/endless-take.ts", "--no-session", "--no-render", "-o", "$OUT"]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     await running.waitFor("Scrolled down and up 2 times");
@@ -185,7 +206,7 @@ describe("a second signal", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
+    const running = run(["--import", "tsx", "test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     await running.waitFor("Scrolled down and up 2 times");
@@ -212,7 +233,7 @@ describe("an interrupted dry run", () => {
   let dry: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["src/cli.ts", "dry-run", "test/fixtures/interrupt-dry-run.ts", "--no-session", "-o", "$OUT"]);
+    const running = run([...CLI, "dry-run", "test/fixtures/interrupt-dry-run.ts", "--no-session", "-o", "$OUT"]);
     await running.waitFor("  3. scroll");
     const browser = await running.browserGone();
     const signalled = Date.now();
