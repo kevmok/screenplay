@@ -5,7 +5,7 @@ One or two sentences: the series goal, who watches, and what each video shows th
 ## Videos
 
 | Video | Status |
-|---|---|
+| ----- | ------ |
 
 ## Shared setup
 

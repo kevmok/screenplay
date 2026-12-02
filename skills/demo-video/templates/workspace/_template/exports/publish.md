@@ -3,8 +3,8 @@
 ## Files
 
 | File | Channel | Specs | Status |
-|---|---|---|---|
-| | | | |
+| ---- | ------- | ----- | ------ |
+|      |         |       |        |
 
 ## Post text
 
@@ -20,4 +20,4 @@ One section per channel.
 ## Published
 
 | Channel | Link | Date |
-|---|---|---|
+| ------- | ---- | ---- |

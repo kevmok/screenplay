@@ -30,12 +30,12 @@ When the behavior or the stage is unclear, ask:
 
 Recommend each item from the evidence. Ask on its own turn only when it is unknown.
 
-| Item | Question |
-|---|---|
-| One primary viewer | "I recommend `[audience]` because `[reason]`. Is this the primary viewer?" |
-| One user job | "What one job is this viewer trying to complete when the release matters?" |
-| One outcome: a change in what the viewer does or understands | "After watching, what one action must this viewer feel ready to take?" |
-| First channel and length. The format follows the channel. | "Where will this video be published first?" Ask only when the channel changes the story or the format. |
+| Item                                                         | Question                                                                                               |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| One primary viewer                                           | "I recommend `[audience]` because `[reason]`. Is this the primary viewer?"                             |
+| One user job                                                 | "What one job is this viewer trying to complete when the release matters?"                             |
+| One outcome: a change in what the viewer does or understands | "After watching, what one action must this viewer feel ready to take?"                                 |
+| First channel and length. The format follows the channel.    | "Where will this video be published first?" Ask only when the channel changes the story or the format. |
 
 **Exit:** the plan has one viewer, one job, one outcome, a channel, and a length.
 

@@ -9,8 +9,13 @@
     <link rel="stylesheet" href="./brand/tokens.css" />
     <link rel="stylesheet" href="./styles.css" />
     <style>
-      * { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body {
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
         margin: 0;
         width: 1920px;
         height: 1080px;
@@ -56,14 +61,24 @@
       ></video>
 
       <!-- Every caption, badge, marker, callout, and app chip. Mounted at 0 so its times match this timeline. -->
-      <div id="overlays" data-composition-id="overlays"
-           data-composition-src="compositions/overlays.html"
-           data-start="0" data-track-index="1" style="z-index: 2"></div>
+      <div
+        id="overlays"
+        data-composition-id="overlays"
+        data-composition-src="compositions/overlays.html"
+        data-start="0"
+        data-track-index="1"
+        style="z-index: 2"
+      ></div>
 
       <!-- The end card, 7 seconds. Its background is opaque before the footage ends. -->
-      <div id="endcard" data-composition-id="endcard"
-           data-composition-src="compositions/endcard.html"
-           data-start="21.3" data-track-index="2" style="z-index: 3"></div>
+      <div
+        id="endcard"
+        data-composition-id="endcard"
+        data-composition-src="compositions/endcard.html"
+        data-start="21.3"
+        data-track-index="2"
+        style="z-index: 3"
+      ></div>
     </div>
 
     <script>

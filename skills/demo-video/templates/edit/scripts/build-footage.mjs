@@ -9,4 +9,7 @@
 import { fileURLToPath } from "node:url";
 import { main } from "../../../../_shared/footage/build.mjs";
 
-process.exitCode = main([fileURLToPath(new URL("edit-list.json", import.meta.url)), ...process.argv.slice(2)]);
+process.exitCode = main([
+  fileURLToPath(new URL("edit-list.json", import.meta.url)),
+  ...process.argv.slice(2),
+]);

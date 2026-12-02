@@ -30,11 +30,11 @@ When the user's latest message conflicts with the plan, the user wins. Update th
 
 ## Files
 
-| File in `plan/` | Holds | Create it |
-|---|---|---|
-| `video-plan.md` | Facts, evidence, decisions, and checkpoints | As soon as the type is known |
-| `script.md` | One row per beat | At the flow's script state |
-| `shot-plan.md` | States, clicks, framing, and fallbacks | At the flow's shot-plan state |
+| File in `plan/` | Holds                                       | Create it                     |
+| --------------- | ------------------------------------------- | ----------------------------- |
+| `video-plan.md` | Facts, evidence, decisions, and checkpoints | As soon as the type is known  |
+| `script.md`     | One row per beat                            | At the flow's script state    |
+| `shot-plan.md`  | States, clicks, framing, and fallbacks      | At the flow's shot-plan state |
 
 - Update each file in place. Never write a `v2` or `final` copy: the dashboard and every later step link these names.
 - Before each update, read the file and keep the user's edits. Change only the sections the update affects.
@@ -42,12 +42,13 @@ When the user's latest message conflicts with the plan, the user wins. Update th
 - Before any turn that waits on the user, set the Resume block's next decision, so a new session picks up at the same question.
 - Set Plan status to the stage you are in, and Current checkpoint to the next one to pass:
 
-  | Plan status | One focused video | A launch package |
-  |---|---|---|
-  | `discovery` | M1, M2 | MA0 to MA2 |
-  | `proof` | M4 | MA3 |
-  | `concept` | M3 | MA4, MA5 |
-  | `script` | M5 until the recording plan is approved | MA6 until the recording plan is approved |
+  | Plan status | One focused video                       | A launch package                         |
+  | ----------- | --------------------------------------- | ---------------------------------------- |
+  | `discovery` | M1, M2                                  | MA0 to MA2                               |
+  | `proof`     | M4                                      | MA3                                      |
+  | `concept`   | M3                                      | MA4, MA5                                 |
+  | `script`    | M5 until the recording plan is approved | MA6 until the recording plan is approved |
+
 - When an earlier decision changes, mark each file it affects `stale` and each checkpoint it affects `needs reapproval`. Keep every other approval.
 - After each write, check that the file's links resolve, and give the user its path.
 - Write Markdown. Add an HTML storyboard only when the user asks for one.
@@ -76,13 +77,13 @@ When several questions are open, ask the first one on this list and state the re
 
 The template's checkpoint table has one row per checkpoint. Each flow names the row its approvals pass.
 
-| Row | Passes when | Passed by |
-|---|---|---|
-| Release truth | The flow's first state exits | You, on evidence. Record the source. |
-| A direction, concept, script, or recording-plan row | The user approves the flow's matching Approval | The user |
-| Demo safety | The plan's Demo safety section is filled, with nothing unknown | You, on evidence. Record the test or the reviewer. |
-| Fast-path package | The user approves the drafted package | The user. The flow's own approval rows become `not needed`. |
-| Final review | The user approves the finished cut | The user, after the Edit step. It stays `open` through Plan. |
+| Row                                                 | Passes when                                                    | Passed by                                                    |
+| --------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------ |
+| Release truth                                       | The flow's first state exits                                   | You, on evidence. Record the source.                         |
+| A direction, concept, script, or recording-plan row | The user approves the flow's matching Approval                 | The user                                                     |
+| Demo safety                                         | The plan's Demo safety section is filled, with nothing unknown | You, on evidence. Record the test or the reviewer.           |
+| Fast-path package                                   | The user approves the drafted package                          | The user. The flow's own approval rows become `not needed`.  |
+| Final review                                        | The user approves the finished cut                             | The user, after the Edit step. It stays `open` through Plan. |
 
 - Only the user's yes to a named checkpoint is an approval. A draft they haven't answered, silence, and "looks interesting" are not.
 - Record each approval as a row in the plan's Decisions: the date, the checkpoint, and their words. Then set the checkpoint's row to `passed`, and record the approval on the dashboard.
@@ -118,12 +119,12 @@ The video is the proof. A viewer can check only what they see, so approved narra
 
 Give every material statement one status:
 
-| Status | Meaning |
-|---|---|
-| `verified` | A current source or a visible product state supports it |
+| Status          | Meaning                                                     |
+| --------------- | ----------------------------------------------------------- |
+| `verified`      | A current source or a visible product state supports it     |
 | `user-provided` | The user said it, and no independent source supports it yet |
-| `assumption` | The plan uses it for now to keep work moving |
-| `unknown` | The answer is missing, and it can change the story |
+| `assumption`    | The plan uses it for now to keep work moving                |
+| `unknown`       | The answer is missing, and it can change the story          |
 
 - Never invent a metric, availability, date, compatibility, limit, permission, or product behavior.
 - For a fact that can change, record the source's version, build, or date.
@@ -135,11 +136,11 @@ Give every material statement one status:
 
 Give each screen state one status:
 
-| Status | Meaning |
-|---|---|
-| `available` | You inspected the screen itself: in a capture the user supplied, or in the current product |
+| Status        | Meaning                                                                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `available`   | You inspected the screen itself: in a capture the user supplied, or in the current product                                                                            |
 | `provisional` | It is expected, and nobody has inspected the screen. A source that describes it, such as docs or a page's text, verifies the claim and leaves the screen provisional. |
-| `missing` | Nothing shows or documents it |
+| `missing`     | Nothing shows or documents it                                                                                                                                         |
 
 The user saying a screen exists does not make it available. A claim can be `verified` while its screen is still `provisional`.
 
@@ -167,9 +168,9 @@ Build each concept from the viewer, the user job, the friction, the release beha
 
 Both flows write the script as one row per beat:
 
-| Time | Voiceover | Text on the video | What the recording shows | Backed by |
-|---|---|---|---|---|
-| Target range | Exact spoken line | The caption, or blank | Exact action or state | The claim and its proof |
+| Time         | Voiceover         | Text on the video     | What the recording shows | Backed by               |
+| ------------ | ----------------- | --------------------- | ------------------------ | ----------------------- |
+| Target range | Exact spoken line | The caption, or blank | Exact action or state    | The claim and its proof |
 
 - Write the voiceover and captions by [script-writing.md](../script-writing.md), its slop pass included, before the user sees a draft. In the staged flow, write them only after the direction is approved. The voice guide shapes the wording. It never adds a claim or widens the scope.
 - Give every claim an exact screen action or documented proof.

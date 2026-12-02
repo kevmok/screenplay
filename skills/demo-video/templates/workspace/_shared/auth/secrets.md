@@ -13,10 +13,10 @@ A line may start with `export`, a value may be quoted, and other lines, such as 
 
 ## Files
 
-| File | Keys | Needed for | Where the values come from |
-|---|---|---|---|
-| `elevenlabs.env` | `ELEVENLABS_API_KEY` | The optional AI voiceover, through `_shared/voiceover/generate.mjs` | An API key with Text to Speech access, created in the user's own ElevenLabs account. A credit limit on the key adds a guard. |
-| `<app>.env` | The app's own keys | An app a video records: an account a seed script signs in with, or an API key a take types into a form | The app's admin, or the app. The app's note names the file and its keys, and the video's `record/brief.md` repeats them. |
+| File             | Keys                 | Needed for                                                                                             | Where the values come from                                                                                                   |
+| ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `elevenlabs.env` | `ELEVENLABS_API_KEY` | The optional AI voiceover, through `_shared/voiceover/generate.mjs`                                    | An API key with Text to Speech access, created in the user's own ElevenLabs account. A credit limit on the key adds a guard. |
+| `<app>.env`      | The app's own keys   | An app a video records: an account a seed script signs in with, or an API key a take types into a form | The app's admin, or the app. The app's note names the file and its keys, and the video's `record/brief.md` repeats them.     |
 
 Add a row for each file an app or an add-on needs, so this table stays the one list of what `local/` holds. An app's URL isn't a secret: it goes in `config.local.json`.
 
@@ -24,8 +24,8 @@ Add a row for each file an app or an add-on needs, so this table stays the one l
 
 `npm run signin` also writes to `local/`. Leave these files to it, and never share them: each one holds a live sign-in.
 
-| File | What |
-|---|---|
-| `state.json` | The saved sign-in screenplay loads: cookies, local storage, and IndexedDB |
-| `page-data.json` | The saved page data signin merges on its next run |
-| `failed-<site>.png` | A screenshot of the page a failed sign-in ended on |
+| File                | What                                                                      |
+| ------------------- | ------------------------------------------------------------------------- |
+| `state.json`        | The saved sign-in screenplay loads: cookies, local storage, and IndexedDB |
+| `page-data.json`    | The saved page data signin merges on its next run                         |
+| `failed-<site>.png` | A screenshot of the page a failed sign-in ended on                        |

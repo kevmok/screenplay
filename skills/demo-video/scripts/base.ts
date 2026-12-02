@@ -33,11 +33,16 @@ export async function signIn(page: any) {
     sites = loadConfig().signin?.sites ?? [];
   } catch {}
   if (sites.length) {
-    console.warn(`No saved sign-in yet, so this take starts signed out. Before a take of ${sites.map((s) => s.name).join(" or ")}, run npm run signin in the videos workspace.`);
+    console.warn(
+      `No saved sign-in yet, so this take starts signed out. Before a take of ${sites.map((s) => s.name).join(" or ")}, run npm run signin in the videos workspace.`,
+    );
   }
 }
 
-export default withExplore(defineScenario({ name: "base", ...config }, async () => {}), {
-  pages: [],
-  setup: signIn,
-});
+export default withExplore(
+  defineScenario({ name: "base", ...config }, async () => {}),
+  {
+    pages: [],
+    setup: signIn,
+  },
+);

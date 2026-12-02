@@ -30,7 +30,14 @@ import { brandFindings, checkBrand } from "./check-brand.mjs";
 
 const USAGE = 'Usage: node _shared/edit/new-edit.mjs <video folder> [--title "<title>"]';
 const DEFAULT_STARTER = fileURLToPath(new URL("starter", import.meta.url));
-const SKIP = ["assets/footage", "assets/audio", "renders", "snapshots", ".thumbnails", ".transcode-cache"];
+const SKIP = [
+  "assets/footage",
+  "assets/audio",
+  "renders",
+  "snapshots",
+  ".thumbnails",
+  ".transcode-cache",
+];
 const TEMPLATE_HEADING = "Series: Video title";
 
 const fail = (message) => {
@@ -42,8 +49,13 @@ const shown = (path) => {
   return near.startsWith("..") && near.length > path.length ? path : near;
 };
 const isDir = (path) => existsSync(path) && statSync(path).isDirectory();
-const words = (slug) => slug.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
-const escapeHtml = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const words = (slug) =>
+  slug
+    .split("-")
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+const escapeHtml = (text) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 function parseArgs(argv) {
   let video;
@@ -73,15 +85,19 @@ function starterFolder() {
       fail(error.message);
     }
   }
-  if (custom !== null && typeof custom !== "string") fail(`editStarter in ${shown(CONFIG_FILE)} must be a folder path.`);
+  if (custom !== null && typeof custom !== "string")
+    fail(`editStarter in ${shown(CONFIG_FILE)} must be a folder path.`);
   if (!custom) {
     if (!isDir(DEFAULT_STARTER)) {
-      fail(`no edit starter at ${shown(DEFAULT_STARTER)}. Setup copies it from the demo-video skill's templates/edit/; run setup again, or copy that folder there.`);
+      fail(
+        `no edit starter at ${shown(DEFAULT_STARTER)}. Setup copies it from the demo-video skill's templates/edit/; run setup again, or copy that folder there.`,
+      );
     }
     return DEFAULT_STARTER;
   }
   const folder = resolve(WORKSPACE, custom.replace(/^~(?=$|\/)/, homedir()));
-  if (!isDir(folder)) fail(`editStarter in ${shown(CONFIG_FILE)} is "${custom}", and ${folder} isn't a folder.`);
+  if (!isDir(folder))
+    fail(`editStarter in ${shown(CONFIG_FILE)} is "${custom}", and ${folder} isn't a folder.`);
   return folder;
 }
 
@@ -94,13 +110,20 @@ function brandFolder() {
       fail(error.message);
     }
   }
-  if (custom !== null && typeof custom !== "string") fail(`brandFolder in ${shown(CONFIG_FILE)} must be a folder path.`);
-  const folder = custom ? resolve(WORKSPACE, custom.replace(/^~(?=$|\/)/, homedir())) : join(WORKSPACE, "brand");
+  if (custom !== null && typeof custom !== "string")
+    fail(`brandFolder in ${shown(CONFIG_FILE)} must be a folder path.`);
+  const folder = custom
+    ? resolve(WORKSPACE, custom.replace(/^~(?=$|\/)/, homedir()))
+    : join(WORKSPACE, "brand");
   if (!isDir(folder)) {
-    if (custom) fail(`brandFolder in ${shown(CONFIG_FILE)} is "${custom}", and ${folder} isn't a folder.`);
+    if (custom)
+      fail(`brandFolder in ${shown(CONFIG_FILE)} is "${custom}", and ${folder} isn't a folder.`);
     return null;
   }
-  if (!existsSync(join(folder, "tokens.css"))) fail(`${shown(folder)} has no tokens.css, so it isn't a brand folder. Copy _shared/edit/starter/brand/ there and change its values.`);
+  if (!existsSync(join(folder, "tokens.css")))
+    fail(
+      `${shown(folder)} has no tokens.css, so it isn't a brand folder. Copy _shared/edit/starter/brand/ there and change its values.`,
+    );
   return folder;
 }
 
@@ -108,7 +131,9 @@ function titleFor(video, given) {
   if (given) return given;
   const dashboard = join(video, "README.md");
   if (existsSync(dashboard)) {
-    const heading = readFileSync(dashboard, "utf8").match(/^# (.+)$/m)?.[1].trim();
+    const heading = readFileSync(dashboard, "utf8")
+      .match(/^# (.+)$/m)?.[1]
+      .trim();
     if (heading && heading !== TEMPLATE_HEADING) return heading;
   }
   return words(basename(video));
@@ -120,37 +145,64 @@ const target = join(video, "edit");
 if (existsSync(target)) fail(`${shown(target)} already exists. Nothing was changed.`);
 
 const starter = starterFolder();
-if (!existsSync(join(starter, "index.html"))) fail(`${shown(starter)} has no index.html, so it isn't a Hyperframes project.`);
+if (!existsSync(join(starter, "index.html")))
+  fail(`${shown(starter)} has no index.html, so it isn't a Hyperframes project.`);
 const brand = brandFolder();
 
 cpSync(starter, target, {
   recursive: true,
   filter: (source) => {
     const inside = relative(starter, source).split(sep).join("/");
-    return basename(source) !== ".DS_Store" && !SKIP.some((skip) => inside === skip || inside.startsWith(`${skip}/`));
+    return (
+      basename(source) !== ".DS_Store" &&
+      !SKIP.some((skip) => inside === skip || inside.startsWith(`${skip}/`))
+    );
   },
 });
-if (brand) cpSync(brand, join(target, "brand"), { recursive: true, filter: (source) => basename(source) !== ".DS_Store" });
+if (brand)
+  cpSync(brand, join(target, "brand"), {
+    recursive: true,
+    filter: (source) => basename(source) !== ".DS_Store",
+  });
 
 const title = titleFor(video, givenTitle);
 const index = join(target, "index.html");
 const html = readFileSync(index, "utf8");
 const TITLE = /<title>[^<]*<\/title>/;
-if (TITLE.test(html)) writeFileSync(index, html.replace(TITLE, () => `<title>${escapeHtml(title)}</title>`));
+if (TITLE.test(html))
+  writeFileSync(
+    index,
+    html.replace(TITLE, () => `<title>${escapeHtml(title)}</title>`),
+  );
 else console.warn(`new-edit: ${shown(index)} has no <title>, so the title wasn't set.`);
 const readme = join(target, "README.md");
 if (existsSync(readme)) {
   const text = readFileSync(readme, "utf8");
-  if (text.startsWith("# Edit\n")) writeFileSync(readme, `# Edit: ${basename(video).replace(/-/g, " ")}\n${text.slice("# Edit\n".length)}`);
+  if (text.startsWith("# Edit\n"))
+    writeFileSync(
+      readme,
+      `# Edit: ${basename(video).replace(/-/g, " ")}\n${text.slice("# Edit\n".length)}`,
+    );
 }
 
 console.log(`Copied ${shown(starter)}/ to ${shown(target)}/, titled "${title}".`);
-console.log(brand ? `Brand: copied ${shown(brand)}/ over ${shown(join(target, "brand"))}/.` : `Brand: the starter's own. To use yours, put a brand folder at ${shown(join(WORKSPACE, "brand"))}/, by the edit reference's "The brand".`);
+console.log(
+  brand
+    ? `Brand: copied ${shown(brand)}/ over ${shown(join(target, "brand"))}/.`
+    : `Brand: the starter's own. To use yours, put a brand folder at ${shown(join(WORKSPACE, "brand"))}/, by the edit reference's "The brand".`,
+);
 if (existsSync(join(target, "brand/tokens.css")) && existsSync(join(target, "styles.css"))) {
   const findings = brandFindings(checkBrand(join(target, "brand"), target));
-  if (findings.length) console.warn(`Brand check, by _shared/edit/check-brand.mjs:\n${findings.map((line) => `  ${line}`).join("\n")}`);
+  if (findings.length)
+    console.warn(
+      `Brand check, by _shared/edit/check-brand.mjs:\n${findings.map((line) => `  ${line}`).join("\n")}`,
+    );
 }
 if (relative(WORKSPACE, resolve(video, "../..")) !== "") {
-  console.warn(`new-edit: ${shown(video)} isn't at <videos workspace>/<series>/<slug>/, so the scripts in edit/scripts/ won't find _shared/. Run the shared tools directly.`);
+  console.warn(
+    `new-edit: ${shown(video)} isn't at <videos workspace>/<series>/<slug>/, so the scripts in edit/scripts/ won't find _shared/. Run the shared tools directly.`,
+  );
 }
-console.log(`Next: the edit reference's steps, then lint from the edit folder: npx --yes hyperframes lint .`);
+console.log(
+  `Next: the edit reference's steps, then lint from the edit folder: npx --yes hyperframes lint .`,
+);

@@ -1,8 +1,8 @@
 {
   "name": "demo-videos",
   "private": true,
-  "type": "module",
   "description": "Demo videos, one folder per video. Agents start at AGENTS.md.",
+  "type": "module",
   "scripts": {
     "signin": "node _shared/auth/signin.mjs"
   },

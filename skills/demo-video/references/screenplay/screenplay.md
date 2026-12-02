@@ -30,17 +30,21 @@ Do this once per project, before the first recording. Each step is safe to repea
      Run every screenplay command from that folder. Scenario files, the `.screenplay/` state folder and `recordings/` all stay in it.
 
    The CLI comes with the package: run it as `npx screenplay <command>`. `npx screenplay guide` prints the whole workflow on one screen. A global install (`npm i -g screenplay-video`) gives a bare `screenplay` command, but scenarios still need the local install.
+
 4. **Prepare the machine.** Run `npx screenplay setup`. It:
    - downloads Chromium (about 650 MB, once per machine)
    - checks ffmpeg, which ships with the package
    - starts a headless browser to prove recording will work
 
    It ends with `Ready.` or with `✗` lines that say what is wrong. On a Linux server, missing system libraries are the usual failure. Fix them with `npx screenplay setup --with-deps`, which needs sudo. If you can't use sudo, give the user that command to run.
+
 5. **Register the MCP server (optional, recommended).** Its replies carry the screenshot, so one call both acts and shows the page. Register it for the agent you are running in:
+
    ```bash
    claude mcp add screenplay -- npx -y screenplay-video mcp     # Claude Code
    codex mcp add screenplay -- npx -y screenplay-video mcp      # Codex
    ```
+
    Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}` in their MCP config.
 
    MCP servers load when a session starts, so the tools only appear in the next session. Don't wait for them: use the CLI for the rest of this session, and tell the user that restarting gives them the MCP tools. The MCP server and the CLI share one browser session, so switching between them loses nothing.
@@ -49,17 +53,17 @@ To update later, run `npm i -D screenplay-video@latest`, then `npx screenplay se
 
 ## The commands
 
-| Step | MCP tool | CLI |
-|---|---|---|
-| Start, optionally with login | `screenplay_start {scenario, url, headed, viewport}` | first command with `--scenario login.ts` |
-| Act | `screenplay_do {verb, target, text}` | `npx screenplay do <verb> <target> [text]` |
-| Look at the page | `screenplay_look {filter, role, all}` | `npx screenplay look` |
-| Mark | `screenplay_mark {name: "start"}` | `npx screenplay mark start` |
-| Journal | `screenplay_journal {action, ids}` | `npx screenplay journal [drop\|keep\|setup] 3-5` |
-| Export | `screenplay_export {file}` | `npx screenplay session export demo.ts` |
-| Dry run | `screenplay_dry_run {file}` | `npx screenplay dry-run demo.ts` |
-| Record | `screenplay_record {file}` | `npx screenplay record demo.ts` |
-| Stop the browser | `screenplay_stop` | `npx screenplay session stop` |
+| Step                         | MCP tool                                             | CLI                                              |
+| ---------------------------- | ---------------------------------------------------- | ------------------------------------------------ |
+| Start, optionally with login | `screenplay_start {scenario, url, headed, viewport}` | first command with `--scenario login.ts`         |
+| Act                          | `screenplay_do {verb, target, text}`                 | `npx screenplay do <verb> <target> [text]`       |
+| Look at the page             | `screenplay_look {filter, role, all}`                | `npx screenplay look`                            |
+| Mark                         | `screenplay_mark {name: "start"}`                    | `npx screenplay mark start`                      |
+| Journal                      | `screenplay_journal {action, ids}`                   | `npx screenplay journal [drop\|keep\|setup] 3-5` |
+| Export                       | `screenplay_export {file}`                           | `npx screenplay session export demo.ts`          |
+| Dry run                      | `screenplay_dry_run {file}`                          | `npx screenplay dry-run demo.ts`                 |
+| Record                       | `screenplay_record {file}`                           | `npx screenplay record demo.ts`                  |
+| Stop the browser             | `screenplay_stop`                                    | `npx screenplay session stop`                    |
 
 Verbs: `goto`, `click`, `type`, `press`, `hover`, `scroll`, `scroll-to`, `wait-for`, `wait-url`, `wait`, `zoom`, `zoom-out`.
 
@@ -104,23 +108,23 @@ Every line in the view is read from markup. screenplay never clicks anything to 
 
 ## Which command when
 
-| Situation | Use | Not |
-|---|---|---|
-| Arriving on a page or opening a dialog | the view that `do` already printed | an extra `look` |
-| After a click, typing or a key press | the change report (`+`, `-`, `~`) | `look`, unless the report says the page kept changing |
-| Something you can't see in the text: an icon, a layout, a chart, whether it looks right on camera | the screenshot (inline over MCP; the `view:` path with the CLI) | guessing from names |
-| Finding something off screen or on a long page | `look --filter <text>`, then `scroll-to <n>` | scrolling blindly and looking again |
-| Acting on something in the latest view | its number (`click 12`) | retyping its name |
-| The page changed since the view you are reading, or you know the label | plain words (`click "new project"`) | a number from an older view |
-| Several controls share a name | its number, or `role:name` with `--nth`. The export addresses it by the text next to it when it can | a CSS selector |
-| Waiting for the app: a save, a deploy, provisioning | `wait-for "<text that appears>"` with a `--timeout` long enough for it | `wait <ms>`, which guesses |
-| Giving the viewer a beat to read | `wait 800` to `wait 1500` | nothing: steps back to back feel rushed |
-| Showing a result up close | `zoom <n>`, then `zoom-out` | zooming on every click, since automatic zoom already follows clicks |
-| Checking the path before export | `journal` | exporting and hoping |
-| Checking the whole video before recording | `dry-run`, then read the contact sheet | `record` first: a failed take costs minutes |
-| A quick path check while editing the scenario | `dry-run --fast` | treating a fast pass as proof the recording will pass |
-| Changing only the look (background, cursor, size) | `render <recording-dir>` with other config | recording again |
-| Finished, or after updating screenplay | `session stop` | leaving the browser running |
+| Situation                                                                                         | Use                                                                                                 | Not                                                                 |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Arriving on a page or opening a dialog                                                            | the view that `do` already printed                                                                  | an extra `look`                                                     |
+| After a click, typing or a key press                                                              | the change report (`+`, `-`, `~`)                                                                   | `look`, unless the report says the page kept changing               |
+| Something you can't see in the text: an icon, a layout, a chart, whether it looks right on camera | the screenshot (inline over MCP; the `view:` path with the CLI)                                     | guessing from names                                                 |
+| Finding something off screen or on a long page                                                    | `look --filter <text>`, then `scroll-to <n>`                                                        | scrolling blindly and looking again                                 |
+| Acting on something in the latest view                                                            | its number (`click 12`)                                                                             | retyping its name                                                   |
+| The page changed since the view you are reading, or you know the label                            | plain words (`click "new project"`)                                                                 | a number from an older view                                         |
+| Several controls share a name                                                                     | its number, or `role:name` with `--nth`. The export addresses it by the text next to it when it can | a CSS selector                                                      |
+| Waiting for the app: a save, a deploy, provisioning                                               | `wait-for "<text that appears>"` with a `--timeout` long enough for it                              | `wait <ms>`, which guesses                                          |
+| Giving the viewer a beat to read                                                                  | `wait 800` to `wait 1500`                                                                           | nothing: steps back to back feel rushed                             |
+| Showing a result up close                                                                         | `zoom <n>`, then `zoom-out`                                                                         | zooming on every click, since automatic zoom already follows clicks |
+| Checking the path before export                                                                   | `journal`                                                                                           | exporting and hoping                                                |
+| Checking the whole video before recording                                                         | `dry-run`, then read the contact sheet                                                              | `record` first: a failed take costs minutes                         |
+| A quick path check while editing the scenario                                                     | `dry-run --fast`                                                                                    | treating a fast pass as proof the recording will pass               |
+| Changing only the look (background, cursor, size)                                                 | `render <recording-dir>` with other config                                                          | recording again                                                     |
+| Finished, or after updating screenplay                                                            | `session stop`                                                                                      | leaving the browser running                                         |
 
 `explore` and `find` are older commands for inventorying pages by URL. The view and `look --filter` cover the same ground with less work.
 
@@ -154,18 +158,21 @@ Put the login in a scenario's `explore.setup`, then start the session with that 
 ```ts
 import { defineScenario, withExplore } from "screenplay-video";
 
-export default withExplore(defineScenario({ name: "login" }, async () => {}), {
-  pages: [],
-  setup: async (page) => {
-    await page.goto("http://localhost:3000/login");
-    await page.fill('input[name="email"]', process.env.DEMO_EMAIL!);
-    await page.fill('input[name="password"]', process.env.DEMO_PASSWORD!);
-    await page.click('button[type="submit"]');
-    await page.waitForURL(/dashboard/);
-    // App state the video needs: a theme stored by the app itself, hidden banners, and so on.
-    await page.evaluate(() => localStorage.setItem("theme", "dark"));
+export default withExplore(
+  defineScenario({ name: "login" }, async () => {}),
+  {
+    pages: [],
+    setup: async (page) => {
+      await page.goto("http://localhost:3000/login");
+      await page.fill('input[name="email"]', process.env.DEMO_EMAIL!);
+      await page.fill('input[name="password"]', process.env.DEMO_PASSWORD!);
+      await page.click('button[type="submit"]');
+      await page.waitForURL(/dashboard/);
+      // App state the video needs: a theme stored by the app itself, hidden banners, and so on.
+      await page.evaluate(() => localStorage.setItem("theme", "dark"));
+    },
   },
-});
+);
 ```
 
 Read credentials from environment variables. Never write them into the file.

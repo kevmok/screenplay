@@ -17,11 +17,11 @@ Public GitHub repository pages, recorded signed out, such as a repo's README for
 
 ## Targets
 
-| Element | Target |
-|---|---|
-| The rendered README | `article.markdown-body` |
-| A README section | `{ role: "heading", name: "<heading text>" }`, such as "Get started" |
-| A code block | `article.markdown-body pre`, picked by its text in `page.evaluate` |
+| Element             | Target                                                               |
+| ------------------- | -------------------------------------------------------------------- |
+| The rendered README | `article.markdown-body`                                              |
+| A README section    | `{ role: "heading", name: "<heading text>" }`, such as "Get started" |
+| A code block        | `article.markdown-body pre`, picked by its text in `page.evaluate`   |
 
 Each README heading has an anchor: `<repo url>#<heading-slug>`, such as `#get-started`, opens the page scrolled to that heading.
 

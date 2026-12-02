@@ -6,27 +6,27 @@
 
 :root {
   /* Captions, callouts, and the "Sped up" badge */
-  --paper:          #FFFFFF;  /* caption and callout background */
-  --ink:            #16181D;  /* their text and borders */
-  --accent:         #FFD23F;  /* behind --ink text: a strong caption, callout numbers. Also the chip's dot, the end card's rule */
-  --badge:          #C9D4FF;  /* behind --ink text: the "Sped up" badge */
+  --paper: #ffffff; /* caption and callout background */
+  --ink: #16181d; /* their text and borders */
+  --accent: #ffd23f; /* behind --ink text: a strong caption, callout numbers. Also the chip's dot, the end card's rule */
+  --badge: #c9d4ff; /* behind --ink text: the "Sped up" badge */
 
   /* The highlight laid over recorded text. Keep it light: the text under it must stay readable. */
-  --marker:         #FFD23F;
+  --marker: #ffd23f;
 
   /* The app chip that names the product at each scene change */
-  --chip-bg:        #16181D;
-  --chip-fg:        #FFFFFF;
+  --chip-bg: #16181d;
+  --chip-fg: #ffffff;
 
   /* The end card */
-  --endcard-bg:     #F2F2EF;
-  --endcard-fg:     #16181D;
+  --endcard-bg: #f2f2ef;
+  --endcard-fg: #16181d;
 
   /* Behind the footage, where a frame doesn't fill the screen */
-  --stage:          #000000;
+  --stage: #000000;
 
   /* Typefaces. To use your own, declare it in fonts.css and name it first here, before a fallback that is on every machine. */
-  --font-sans:      system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-display:   var(--font-sans);  /* the end card's product name */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: var(--font-sans); /* the end card's product name */
   --display-weight: 600;
 }

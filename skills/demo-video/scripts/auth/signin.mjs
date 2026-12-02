@@ -16,7 +16,16 @@
 // before it reads anything from Chrome.
 import { execFileSync, spawn } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,7 +40,8 @@ const CHROME_DATA = join(homedir(), "Library/Application Support/Google/Chrome")
 const CHROME_APP = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const NT_EPOCH_OFFSET = 11644473600; // seconds from 1601-01-01, Chrome's epoch, to 1970-01-01
 const SAME_SITE = { "-1": "Lax", 0: "None", 1: "Lax", 2: "Strict" };
-const USAGE = 'Usage, from the videos workspace: npm run signin [-- --only "<site name>[,<site name>]"]';
+const USAGE =
+  'Usage, from the videos workspace: npm run signin [-- --only "<site name>[,<site name>]"]';
 
 function usageError(message) {
   console.error(`✗ ${message}\n${USAGE}`);
@@ -46,7 +56,13 @@ function parseArgs(argv) {
     else if (arg === "--only" || arg.startsWith("--only=")) {
       const value = arg === "--only" ? argv[++i] : arg.slice("--only=".length);
       if (!value) usageError("--only needs one or more site names, separated by commas.");
-      options.only = [...(options.only ?? []), ...value.split(",").map((name) => name.trim()).filter(Boolean)];
+      options.only = [
+        ...(options.only ?? []),
+        ...value
+          .split(",")
+          .map((name) => name.trim())
+          .filter(Boolean),
+      ];
     } else usageError(`Unknown argument: ${arg}`);
   }
   return options;
@@ -66,11 +82,19 @@ if (options.help) {
     profile = "not set";
   }
   console.log(USAGE);
-  console.log("Copies each site's cookies from Chrome, renews expired sessions there, proves each site in headless");
-  console.log("Chromium, and saves _shared/auth/local/state.json for screenplay. Settings: browser.chromeProfile and");
-  console.log("signin.sites in config.local.json. --only signs in only the named sites and keeps the others' saved sign-in.");
+  console.log(
+    "Copies each site's cookies from Chrome, renews expired sessions there, proves each site in headless",
+  );
+  console.log(
+    "Chromium, and saves _shared/auth/local/state.json for screenplay. Settings: browser.chromeProfile and",
+  );
+  console.log(
+    "signin.sites in config.local.json. --only signs in only the named sites and keeps the others' saved sign-in.",
+  );
   const sitesText = configured.length
-    ? configured.map((s) => `${s.name} (at least ${s.session?.minMinutes ?? "?"} minutes)`).join(", ")
+    ? configured
+        .map((s) => `${s.name} (at least ${s.session?.minMinutes ?? "?"} minutes)`)
+        .join(", ")
     : "none, so there's nothing to sign in to (public pages only)";
   console.log(`Chrome profile: ${profile}. Sites: ${sitesText}.`);
   process.exit(0);
@@ -78,15 +102,25 @@ if (options.help) {
 
 let chosen = configured;
 if (options.only) {
-  const unknown = options.only.filter((name) => !configured.some((s) => s.name.toLowerCase() === name.toLowerCase()));
+  const unknown = options.only.filter(
+    (name) => !configured.some((s) => s.name.toLowerCase() === name.toLowerCase()),
+  );
   if (unknown.length) {
-    usageError(`--only names ${unknown.map((n) => `"${n}"`).join(", ")}, which signin.sites in config.local.json doesn't have. Sites: ${siteList(configured)}.`);
+    usageError(
+      `--only names ${unknown.map((n) => `"${n}"`).join(", ")}, which signin.sites in config.local.json doesn't have. Sites: ${siteList(configured)}.`,
+    );
   }
-  chosen = configured.filter((s) => options.only.some((name) => s.name.toLowerCase() === name.toLowerCase()));
+  chosen = configured.filter((s) =>
+    options.only.some((name) => s.name.toLowerCase() === name.toLowerCase()),
+  );
 }
 if (!chosen.length) {
-  console.log("No sites in signin.sites in config.local.json, so there's nothing to sign in to, and Chrome wasn't read.");
-  console.log("Takes of public pages need no saved sign-in. See the sign-in reference in the demo-video skill.");
+  console.log(
+    "No sites in signin.sites in config.local.json, so there's nothing to sign in to, and Chrome wasn't read.",
+  );
+  console.log(
+    "Takes of public pages need no saved sign-in. See the sign-in reference in the demo-video skill.",
+  );
   process.exit(0);
 }
 // setting() stops on a leftover <placeholder> in a site it's about to use, and names it.
@@ -104,7 +138,9 @@ try {
   fail(error.message);
 }
 if (process.platform !== "darwin") {
-  console.error("✗ npm run signin copies cookies from Chrome on macOS, and this isn't macOS. See the sign-in reference in the demo-video skill for the alternatives.");
+  console.error(
+    "✗ npm run signin copies cookies from Chrome on macOS, and this isn't macOS. See the sign-in reference in the demo-video skill for the alternatives.",
+  );
   process.exit(1);
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -117,10 +153,13 @@ const shortUrl = (url) => {
   }
 };
 const duration = (minutes) =>
-  minutes == null ? "an unknown time"
-  : minutes === Infinity ? "an open-ended time"
-  : minutes >= 120 ? `${Math.floor(minutes / 60)} hours`
-  : `${Math.max(0, Math.round(minutes))} minutes`;
+  minutes == null
+    ? "an unknown time"
+    : minutes === Infinity
+      ? "an open-ended time"
+      : minutes >= 120
+        ? `${Math.floor(minutes / 60)} hours`
+        : `${Math.max(0, Math.round(minutes))} minutes`;
 
 function fail(message) {
   console.error(`✗ ${message}`);
@@ -128,18 +167,32 @@ function fail(message) {
 }
 
 function chromeProfileDir() {
-  if (!existsSync(join(CHROME_DATA, "Local State"))) fail("Google Chrome isn't set up on this Mac.");
+  if (!existsSync(join(CHROME_DATA, "Local State")))
+    fail("Google Chrome isn't set up on this Mac.");
   const localState = JSON.parse(readFileSync(join(CHROME_DATA, "Local State"), "utf8"));
   const profiles = localState.profile?.info_cache ?? {};
-  const match = Object.entries(profiles).find(([dir, info]) => dir === chromeProfile || info.name === chromeProfile);
-  if (!match) fail(`No Chrome profile named "${chromeProfile}". Profiles: ${Object.values(profiles).map((p) => p.name).join(", ")}`);
+  const match = Object.entries(profiles).find(
+    ([dir, info]) => dir === chromeProfile || info.name === chromeProfile,
+  );
+  if (!match)
+    fail(
+      `No Chrome profile named "${chromeProfile}". Profiles: ${Object.values(profiles)
+        .map((p) => p.name)
+        .join(", ")}`,
+    );
   return match[0];
 }
 
 function chromeCookieFile(profileDir) {
-  const candidates = [join(CHROME_DATA, profileDir, "Cookies"), join(CHROME_DATA, profileDir, "Network", "Cookies")];
+  const candidates = [
+    join(CHROME_DATA, profileDir, "Cookies"),
+    join(CHROME_DATA, profileDir, "Network", "Cookies"),
+  ];
   const file = candidates.find((candidate) => existsSync(candidate));
-  if (!file) fail(`Chrome profile "${chromeProfile}" has no cookie file yet. Open Chrome with that profile, sign in to the sites, and run npm run signin again.`);
+  if (!file)
+    fail(
+      `Chrome profile "${chromeProfile}" has no cookie file yet. Open Chrome with that profile, sign in to the sites, and run npm run signin again.`,
+    );
   return file;
 }
 
@@ -147,13 +200,19 @@ function chromeCookieFile(profileDir) {
 function chromeCookieKey() {
   let password;
   try {
-    password = execFileSync("/usr/bin/security", ["-q", "find-generic-password", "-w", "-a", "Chrome", "-s", "Chrome Safe Storage"], {
-      stdio: ["ignore", "pipe", "ignore"],
-    })
+    password = execFileSync(
+      "/usr/bin/security",
+      ["-q", "find-generic-password", "-w", "-a", "Chrome", "-s", "Chrome Safe Storage"],
+      {
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    )
       .toString()
       .trim();
   } catch {
-    fail('Couldn\'t read Chrome\'s cookie key from the Keychain. Allow access to "Chrome Safe Storage" when macOS asks, then run npm run signin again.');
+    fail(
+      "Couldn't read Chrome's cookie key from the Keychain. Allow access to \"Chrome Safe Storage\" when macOS asks, then run npm run signin again.",
+    );
   }
   return pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
 }
@@ -178,7 +237,9 @@ function readCookies(cookieFile, hosts, key) {
     const copy = join(tmp, "Cookies");
     copyFileSync(cookieFile, copy);
     const db = new DatabaseSync(copy, { readOnly: true });
-    const dbVersion = Number(db.prepare("SELECT value FROM meta WHERE key = 'version'").get()?.value ?? 0);
+    const dbVersion = Number(
+      db.prepare("SELECT value FROM meta WHERE key = 'version'").get()?.value ?? 0,
+    );
     const rows = db
       .prepare(
         `SELECT host_key, name, path, value, encrypted_value, has_expires, is_secure, is_httponly, samesite,
@@ -195,8 +256,18 @@ function readCookies(cookieFile, hosts, key) {
       const value = row.value || decrypt(row.encrypted_value, key, dbVersion);
       if (value == null) continue;
       const secure = Boolean(row.is_secure);
-      const sameSite = SAME_SITE[row.samesite] === "None" && !secure ? "Lax" : (SAME_SITE[row.samesite] ?? "Lax");
-      cookies.push({ name: row.name, value, domain: row.host_key, path: row.path, expires, httpOnly: Boolean(row.is_httponly), secure, sameSite });
+      const sameSite =
+        SAME_SITE[row.samesite] === "None" && !secure ? "Lax" : (SAME_SITE[row.samesite] ?? "Lax");
+      cookies.push({
+        name: row.name,
+        value,
+        domain: row.host_key,
+        path: row.path,
+        expires,
+        httpOnly: Boolean(row.is_httponly),
+        secure,
+        sameSite,
+      });
     }
     return cookies;
   } finally {
@@ -221,14 +292,21 @@ function sessionMinutes(site, cookies) {
 const isFresh = (site, cookies) => (sessionMinutes(site, cookies) ?? -1) >= site.session.minMinutes;
 const fingerprint = (site, cookies) =>
   createHash("sha256")
-    .update(cookies.find((c) => c.name === (site.session.jwtCookie ?? site.session.cookie))?.value ?? "")
+    .update(
+      cookies.find((c) => c.name === (site.session.jwtCookie ?? site.session.cookie))?.value ?? "",
+    )
     .digest("hex");
 
 // Opens the site in your Chrome profile and waits for Chrome to sign in again.
 async function refreshInChrome(site, before, timeoutSeconds = 150) {
   if (!existsSync(CHROME_APP)) fail(`Google Chrome isn't at ${CHROME_APP}.`);
-  console.log(`${site.name}: refreshing the session in Chrome (profile "${chromeProfile}"). You can close that tab afterward.`);
-  const chrome = spawn(CHROME_APP, [`--profile-directory=${profileDir}`, site.url], { detached: true, stdio: "ignore" });
+  console.log(
+    `${site.name}: refreshing the session in Chrome (profile "${chromeProfile}"). You can close that tab afterward.`,
+  );
+  const chrome = spawn(CHROME_APP, [`--profile-directory=${profileDir}`, site.url], {
+    detached: true,
+    stdio: "ignore",
+  });
   chrome.on("error", (error) => console.error(`  Couldn't open Chrome: ${error.message}`));
   chrome.unref();
   for (let waited = 0; waited < timeoutSeconds; waited += 5) {
@@ -246,7 +324,16 @@ async function opens(page, site) {
     : page.getByRole(role, { name: new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") });
   for (let attempt = 1; attempt <= 2; attempt++) {
     await page.goto(site.url, { waitUntil: "domcontentloaded", timeout: 60000 }).catch(() => {});
-    if (await target.first().waitFor({ timeout: 45000 }).then(() => true, () => false)) return true;
+    if (
+      await target
+        .first()
+        .waitFor({ timeout: 45000 })
+        .then(
+          () => true,
+          () => false,
+        )
+    )
+      return true;
   }
   return false;
 }
@@ -256,7 +343,9 @@ chmodSync(LOCAL, 0o700);
 const profileDir = chromeProfileDir();
 const cookieFile = chromeCookieFile(profileDir);
 const key = chromeCookieKey();
-const savedPageData = existsSync(PAGE_DATA) ? JSON.parse(readFileSync(PAGE_DATA, "utf8")).origins : [];
+const savedPageData = existsSync(PAGE_DATA)
+  ? JSON.parse(readFileSync(PAGE_DATA, "utf8")).origins
+  : [];
 
 // 1. Copy each site's cookies from Chrome, refreshing an expired session there first.
 const found = new Map();
@@ -277,7 +366,9 @@ for (const site of sites) {
 }
 
 // 2. Prove the sign-in in a fresh headless browser, with the saved page data added.
-const unique = (cookies) => [...new Map(cookies.map((c) => [`${c.domain}|${c.name}|${c.path}`, c])).values()];
+const unique = (cookies) => [
+  ...new Map(cookies.map((c) => [`${c.domain}|${c.name}|${c.path}`, c])).values(),
+];
 const origins = savedPageData.filter((o) => sites.some((s) => s.pageData?.includes(o.origin)));
 // Loaded here, so --help and a workspace with no sites need no packages.
 const { chromium } = await import("playwright");
@@ -300,15 +391,21 @@ for (const site of sites) {
     }
   }
   if (ok) {
-    console.log(`✓ ${site.name}: signed in, session good for ${duration(sessionMinutes(site, found.get(site.name)))}`);
+    console.log(
+      `✓ ${site.name}: signed in, session good for ${duration(sessionMinutes(site, found.get(site.name)))}`,
+    );
     continue;
   }
   failed = true;
   const shot = join(LOCAL, `failed-${site.name.toLowerCase().replace(/\W+/g, "-")}.png`);
   await page.screenshot({ path: shot });
-  console.log(`✗ ${site.name}: not signed in. The page ended at ${shortUrl(page.url())}. Screenshot: ${relative(process.cwd(), shot)}`);
+  console.log(
+    `✗ ${site.name}: not signed in. The page ended at ${shortUrl(page.url())}. Screenshot: ${relative(process.cwd(), shot)}`,
+  );
   if (!origins.some((o) => site.pageData?.includes(o.origin))) {
-    console.log(`  There's no saved page data for ${site.name} yet. See "First run without saved page data" in the demo-video skill's references/sign-in.md.`);
+    console.log(
+      `  There's no saved page data for ${site.name} yet. See "First run without saved page data" in the demo-video skill's references/sign-in.md.`,
+    );
   }
 }
 
@@ -321,8 +418,14 @@ function mergeSaved(fresh) {
   const freshCookies = new Set(fresh.cookies.map(key));
   const freshOrigins = new Set(fresh.origins.map((o) => o.origin));
   return {
-    cookies: [...(saved.cookies ?? []).filter((c) => !hosts.has(c.domain) && !freshCookies.has(key(c))), ...fresh.cookies],
-    origins: [...(saved.origins ?? []).filter((o) => !freshOrigins.has(o.origin)), ...fresh.origins],
+    cookies: [
+      ...(saved.cookies ?? []).filter((c) => !hosts.has(c.domain) && !freshCookies.has(key(c))),
+      ...fresh.cookies,
+    ],
+    origins: [
+      ...(saved.origins ?? []).filter((o) => !freshOrigins.has(o.origin)),
+      ...fresh.origins,
+    ],
   };
 }
 

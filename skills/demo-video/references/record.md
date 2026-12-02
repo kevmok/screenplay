@@ -21,11 +21,11 @@ Record each take in the shot plan with screenplay, the scripted recorder. For sc
 
 A live session keeps its files in three places. By default, on port 9222:
 
-| What | Where | On another port |
-|---|---|---|
-| Session file and journal | `.screenplay/session.json` in the folder screenplay runs in, which the workspace's `.gitignore` covers | `.screenplay/session-<port>/` |
-| Browser profile, with the session's cookies | `/tmp/screenplay-session`, outside the workspace, shared by every session on the port | `/tmp/screenplay-session-<port>` |
-| View screenshots | `screenplay-view-9222/` in the OS temp folder | `screenplay-view-<port>/` |
+| What                                        | Where                                                                                                  | On another port                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------- |
+| Session file and journal                    | `.screenplay/session.json` in the folder screenplay runs in, which the workspace's `.gitignore` covers | `.screenplay/session-<port>/`    |
+| Browser profile, with the session's cookies | `/tmp/screenplay-session`, outside the workspace, shared by every session on the port                  | `/tmp/screenplay-session-<port>` |
+| View screenshots                            | `screenplay-view-9222/` in the OS temp folder                                                          | `screenplay-view-<port>/`        |
 
 `--profile .screenplay/profile` on `session start` keeps the profile inside the video's `record/.screenplay/`, out of Git, and apart from other videos' sessions. `session stop` keeps its cookies, so a later session on that profile starts signed in; delete the folder to start fresh.
 

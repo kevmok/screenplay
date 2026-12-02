@@ -46,7 +46,10 @@ const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 // Every --name: value; in the file, with var(--other) followed to its value.
 function readTokens(file) {
   const raw = new Map();
-  for (const match of stripComments(readFileSync(file, "utf8")).matchAll(/(--[a-z0-9-]+)\s*:\s*([^;{}]+);/gi)) raw.set(match[1], match[2].trim());
+  for (const match of stripComments(readFileSync(file, "utf8")).matchAll(
+    /(--[a-z0-9-]+)\s*:\s*([^;{}]+);/gi,
+  ))
+    raw.set(match[1], match[2].trim());
   const resolveValue = (value, depth = 0) => {
     const ref = value.match(/^var\(\s*(--[a-z0-9-]+)\s*(?:,\s*(.+))?\)$/i);
     if (!ref || depth > 10) return value;
@@ -59,8 +62,10 @@ function readTokens(file) {
 // [r, g, b] in 0 to 255, or null when the value isn't a hex color or rgb().
 function parseColor(value) {
   const hex = value.match(/^#([0-9a-f]{3,8})$/i)?.[1];
-  if (hex && (hex.length === 3 || hex.length === 4)) return [...hex.slice(0, 3)].map((c) => parseInt(c + c, 16));
-  if (hex && (hex.length === 6 || hex.length === 8)) return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  if (hex && (hex.length === 3 || hex.length === 4))
+    return [...hex.slice(0, 3)].map((c) => parseInt(c + c, 16));
+  if (hex && (hex.length === 6 || hex.length === 8))
+    return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
   const rgb = value.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
   return rgb ? rgb.slice(1, 4).map(Number) : null;
 }
@@ -81,9 +86,15 @@ const contrast = (a, b) => {
 function rolesRead(starter) {
   const files = ["styles.css", "index.html"].map((name) => join(starter, name)).filter(existsSync);
   const compositions = join(starter, "compositions");
-  if (isDir(compositions)) for (const name of readdirSync(compositions)) if (name.endsWith(".html")) files.push(join(compositions, name));
+  if (isDir(compositions))
+    for (const name of readdirSync(compositions))
+      if (name.endsWith(".html")) files.push(join(compositions, name));
   const roles = new Set();
-  for (const file of files) for (const match of stripComments(readFileSync(file, "utf8")).matchAll(/var\(\s*(--[a-z0-9-]+)/gi)) roles.add(match[1]);
+  for (const file of files)
+    for (const match of stripComments(readFileSync(file, "utf8")).matchAll(
+      /var\(\s*(--[a-z0-9-]+)/gi,
+    ))
+      roles.add(match[1]);
   return [...roles].sort();
 }
 
@@ -111,16 +122,27 @@ export function checkBrand(brand, starter) {
 /** The findings as lines to print. An empty list means nothing was found. */
 export function brandFindings({ missing, low, unchecked }) {
   const lines = [];
-  for (const role of missing) lines.push(`missing   ${role}: the styles read it and tokens.css doesn't define it, so it has no value in the render.`);
-  for (const pair of low) lines.push(`contrast  ${pair.text} on ${pair.on} is ${pair.ratio.toFixed(2)}:1, under ${MIN_CONTRAST}:1: ${pair.what} will be hard to read at a glance.`);
-  for (const pair of unchecked) lines.push(`unchecked ${pair.text} on ${pair.on} (${pair.what}): one of them isn't a hex color or rgb(), so check it on a frame.`);
+  for (const role of missing)
+    lines.push(
+      `missing   ${role}: the styles read it and tokens.css doesn't define it, so it has no value in the render.`,
+    );
+  for (const pair of low)
+    lines.push(
+      `contrast  ${pair.text} on ${pair.on} is ${pair.ratio.toFixed(2)}:1, under ${MIN_CONTRAST}:1: ${pair.what} will be hard to read at a glance.`,
+    );
+  for (const pair of unchecked)
+    lines.push(
+      `unchecked ${pair.text} on ${pair.on} (${pair.what}): one of them isn't a hex color or rgb(), so check it on a frame.`,
+    );
   return lines;
 }
 
 function configured(key) {
   if (!existsSync(CONFIG_FILE)) return null;
   const value = setting(key, null);
-  return typeof value === "string" && value ? resolve(WORKSPACE, value.replace(/^~(?=$|\/)/, homedir())) : null;
+  return typeof value === "string" && value
+    ? resolve(WORKSPACE, value.replace(/^~(?=$|\/)/, homedir()))
+    : null;
 }
 
 function main(argv) {
@@ -136,25 +158,37 @@ function main(argv) {
   let brand;
   let starter;
   try {
-    const given = argv[0] ? resolve(argv[0]) : (configured("brandFolder") ?? join(WORKSPACE, "brand"));
+    const given = argv[0]
+      ? resolve(argv[0])
+      : (configured("brandFolder") ?? join(WORKSPACE, "brand"));
     if (!isDir(given) && !argv[0]) {
-      console.log(`The workspace has no brand folder at ${shown(given)}/, so new edits use the starter's own brand. Nothing to check.`);
+      console.log(
+        `The workspace has no brand folder at ${shown(given)}/, so new edits use the starter's own brand. Nothing to check.`,
+      );
       process.exit(0);
     }
     if (!isDir(given)) fail(`${shown(given)} isn't a folder.`);
     const isEdit = existsSync(join(given, "index.html")) && isDir(join(given, "brand"));
     brand = isEdit ? join(given, "brand") : given;
-    starter = isEdit ? given : (configured("editStarter") ?? fileURLToPath(new URL("starter", import.meta.url)));
+    starter = isEdit
+      ? given
+      : (configured("editStarter") ?? fileURLToPath(new URL("starter", import.meta.url)));
   } catch (error) {
     fail(error.message);
   }
-  if (!existsSync(join(brand, "tokens.css"))) fail(`${shown(brand)} has no tokens.css, so it isn't a brand folder.`);
-  if (!existsSync(join(starter, "styles.css"))) fail(`${shown(starter)} has no styles.css to check the brand against.`);
+  if (!existsSync(join(brand, "tokens.css")))
+    fail(`${shown(brand)} has no tokens.css, so it isn't a brand folder.`);
+  if (!existsSync(join(starter, "styles.css")))
+    fail(`${shown(starter)} has no styles.css to check the brand against.`);
   const lines = brandFindings(checkBrand(brand, starter));
   console.log(`Brand ${shown(brand)}/, against the styles in ${shown(starter)}/:`);
-  if (!lines.length) console.log("  Every role is defined, and every text pair reads at 4.5:1 or better. Check the highlight on a frame.");
+  if (!lines.length)
+    console.log(
+      "  Every role is defined, and every text pair reads at 4.5:1 or better. Check the highlight on a frame.",
+    );
   for (const line of lines) console.log(`  ${line}`);
   process.exit(lines.length ? 1 : 0);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  main(process.argv.slice(2));

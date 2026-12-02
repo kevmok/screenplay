@@ -4,9 +4,9 @@ Fill this in during prep, before any take. Every take reads from it.
 
 ## Surfaces
 
-| Surface | URL | Account or profile | Sign-in site | Notes |
-|---|---|---|---|---|
-| | | | Its name in `signin.sites`, or "none" for a public page | App note: `_shared/apps/<app>.md` in the workspace, or `references/apps/<app>.md` in the `demo-video` skill or an add-on |
+| Surface | URL | Account or profile | Sign-in site                                            | Notes                                                                                                                    |
+| ------- | --- | ------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+|         |     |                    | Its name in `signin.sites`, or "none" for a public page | App note: `_shared/apps/<app>.md` in the workspace, or `references/apps/<app>.md` in the `demo-video` skill or an add-on |
 
 ## Inputs
 
@@ -24,8 +24,8 @@ Names only: each file and its keys. Values live in `_shared/auth/local/<name>.en
 ## Side effects and reset
 
 | A run does this | Reset it by |
-|---|---|
-| | |
+| --------------- | ----------- |
+|                 |             |
 
 ## Pre-flight check
 

@@ -31,13 +31,22 @@
 // Needs ffmpeg and ffprobe on the PATH.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_FILE, WORKSPACE, setting } from "../config.mjs";
 
-const USAGE = "Usage: node _shared/voiceover/mix.mjs <series>/<slug> [--picture <mp4>] [--out <mp4>] [--replace] [--no-check]";
+const USAGE =
+  "Usage: node _shared/voiceover/mix.mjs <series>/<slug> [--picture <mp4>] [--out <mp4>] [--replace] [--no-check]";
 const RATE = 48000;
 const DUAL = 10 * Math.log10(2);
 const RESAMPLE = "filter_size=32:phase_shift=10:cutoff=0.97";
@@ -66,8 +75,18 @@ function parseArgs(argv) {
     const arg = argv[i];
     const value = () => argv[++i] ?? fail(`${arg} needs a value.\n${USAGE}`);
     if (arg === "--help" || arg === "-h") {
-      const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
-      console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+      const lines = readFileSync(fileURLToPath(import.meta.url), "utf8")
+        .split("\n")
+        .slice(1);
+      console.log(
+        lines
+          .slice(
+            0,
+            lines.findIndex((l) => !l.startsWith("//")),
+          )
+          .map((l) => l.replace(/^\/\/ ?/, ""))
+          .join("\n"),
+      );
       process.exit(0);
     } else if (arg === "--picture") options.picture = resolve(value());
     else if (arg === "--out") options.out = resolve(value());
@@ -86,7 +105,9 @@ function videoFolder(name) {
     const folder = resolve(base, name);
     if (existsSync(join(folder, "edit-ai-vo/voice-placement.json"))) return folder;
   }
-  fail(`${name} has no edit-ai-vo/voice-placement.json. Run _shared/voiceover/fit.mjs apply ${name} first.`);
+  fail(
+    `${name} has no edit-ai-vo/voice-placement.json. Run _shared/voiceover/fit.mjs apply ${name} first.`,
+  );
 }
 
 function levels() {
@@ -100,7 +121,8 @@ function levels() {
         fail(error.message);
       }
     }
-    if (typeof value !== "number" || !Number.isFinite(value)) fail(`voiceover.mix.${key} must be a number, such as ${fallback}.`);
+    if (typeof value !== "number" || !Number.isFinite(value))
+      fail(`voiceover.mix.${key} must be a number, such as ${fallback}.`);
     out[key] = value;
   }
   if (out.maxLimitDb < 0) fail("voiceover.mix.maxLimitDb can't be below 0.");
@@ -110,19 +132,51 @@ function levels() {
 // ---------- audio ----------
 
 function probeDuration(file) {
-  return Number(run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file]).toString().trim());
+  return Number(
+    run("ffprobe", [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "default=nw=1:nk=1",
+      file,
+    ])
+      .toString()
+      .trim(),
+  );
 }
 
 function decode(file, rate = RATE) {
-  const buf = run("ffmpeg", ["-v", "error", "-i", file, "-ac", "1", "-af", `aresample=${rate}:${RESAMPLE}`, "-f", "f32le", "-"]);
+  const buf = run("ffmpeg", [
+    "-v",
+    "error",
+    "-i",
+    file,
+    "-ac",
+    "1",
+    "-af",
+    `aresample=${rate}:${RESAMPLE}`,
+    "-f",
+    "f32le",
+    "-",
+  ]);
   return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length));
 }
 
 function ebur128(file) {
-  const log = spawnSync("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], { encoding: "utf8" }).stderr;
+  const log = spawnSync(
+    "ffmpeg",
+    ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"],
+    { encoding: "utf8" },
+  ).stderr;
   const tail = log.slice(log.lastIndexOf("Summary:"));
   const pick = (re) => Number(tail.match(re)?.[1]);
-  return { I: pick(/I:\s+(-?[\d.]+) LUFS/), LRA: pick(/LRA:\s+(-?[\d.]+) LU/), TP: pick(/Peak:\s+(-?[\d.]+) dBFS/) };
+  return {
+    I: pick(/I:\s+(-?[\d.]+) LUFS/),
+    LRA: pick(/LRA:\s+(-?[\d.]+) LU/),
+    TP: pick(/Peak:\s+(-?[\d.]+) dBFS/),
+  };
 }
 
 // Peaks in 5 ms blocks of the 4x-oversampled track, in dB.
@@ -163,16 +217,41 @@ function buildTrack(placement, video, file) {
   const fade = Math.round(placement.trim.fade * RATE);
   for (const s of placement.scenes) {
     const x = decode(join(video, s.clip));
-    const clip = x.slice(Math.round(s.clipIn * RATE), Math.min(x.length, Math.round(s.clipOut * RATE)));
+    const clip = x.slice(
+      Math.round(s.clipIn * RATE),
+      Math.min(x.length, Math.round(s.clipOut * RATE)),
+    );
     for (let k = 0; k < fade && k < clip.length; k++) {
       clip[k] *= k / fade;
       clip[clip.length - 1 - k] *= k / fade;
     }
     const at = Math.round(s.at * RATE);
-    for (let k = 0; k < clip.length && at + k < total; k++) if (at + k >= 0) track[at + k] += clip[k];
-    console.log(`  ${String(s.scene).padStart(2)} ${clock(s.at)}–${clock(s.at + clip.length / RATE)}: speech from ${clock(s.speechStart)}, ${r2(s.clipOut - s.clipIn)} s of ${r2(s.clipDuration)} s`);
+    for (let k = 0; k < clip.length && at + k < total; k++)
+      if (at + k >= 0) track[at + k] += clip[k];
+    console.log(
+      `  ${String(s.scene).padStart(2)} ${clock(s.at)}–${clock(s.at + clip.length / RATE)}: speech from ${clock(s.speechStart)}, ${r2(s.clipOut - s.clipIn)} s of ${r2(s.clipDuration)} s`,
+    );
   }
-  run("ffmpeg", ["-v", "error", "-y", "-f", "f32le", "-ar", String(RATE), "-ac", "1", "-i", "-", "-c:a", "pcm_f32le", file], { input: Buffer.from(track.buffer) });
+  run(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-y",
+      "-f",
+      "f32le",
+      "-ar",
+      String(RATE),
+      "-ac",
+      "1",
+      "-i",
+      "-",
+      "-c:a",
+      "pcm_f32le",
+      file,
+    ],
+    { input: Buffer.from(track.buffer) },
+  );
 }
 
 function level(raw, out, target) {
@@ -181,15 +260,37 @@ function level(raw, out, target) {
   const peaks = blockPeaks(raw);
   let pick = null;
   for (let t = target.lufs; t >= target.lufs - MAX_DROP - 1e-9; t -= STEP) {
-    const option = { lufs: t, gain: t - DUAL - m.I, ...limitingFor(peaks, t - DUAL - m.I, target.truePeak) };
+    const option = {
+      lufs: t,
+      gain: t - DUAL - m.I,
+      ...limitingFor(peaks, t - DUAL - m.I, target.truePeak),
+    };
     pick = option;
     if (option.max <= target.maxLimitDb) break;
   }
   const chain = [`volume=${pick.gain.toFixed(3)}dB`];
-  if (pick.max > 0) chain.push(`aresample=${RATE * 4}:${RESAMPLE}`, `alimiter=limit=${Math.pow(10, target.truePeak / 20).toFixed(4)}:attack=5:release=60:level=0:latency=1`, `aresample=${RATE}:${RESAMPLE}`);
+  if (pick.max > 0)
+    chain.push(
+      `aresample=${RATE * 4}:${RESAMPLE}`,
+      `alimiter=limit=${Math.pow(10, target.truePeak / 20).toFixed(4)}:attack=5:release=60:level=0:latency=1`,
+      `aresample=${RATE}:${RESAMPLE}`,
+    );
   chain.push("pan=stereo|c0=c0|c1=c0");
   mkdirSync(dirname(out), { recursive: true });
-  run("ffmpeg", ["-v", "error", "-y", "-i", raw, "-af", chain.join(","), "-c:a", "pcm_s24le", "-ar", String(RATE), out]);
+  run("ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    raw,
+    "-af",
+    chain.join(","),
+    "-c:a",
+    "pcm_s24le",
+    "-ar",
+    String(RATE),
+    out,
+  ]);
   return { raw: m, pick };
 }
 
@@ -237,11 +338,19 @@ function cuesOf(text) {
         let at = 0;
         words.forEach((w, i) => {
           at += w.length + 1;
-          if (i < words.length - 1 && test(w, words[i + 1]) && (!best || Math.abs(at - mid) < Math.abs(best.at - mid))) best = { i, at };
+          if (
+            i < words.length - 1 &&
+            test(w, words[i + 1]) &&
+            (!best || Math.abs(at - mid) < Math.abs(best.at - mid))
+          )
+            best = { i, at };
         });
         return best;
       };
-      const best = nearest((w) => /[,:;]$/.test(w)) ?? nearest((w, next) => /^(and|but|so|instead|because)$/i.test(next)) ?? { i: Math.floor(words.length / 2) - 1 };
+      const best = nearest((w) => /[,:;]$/.test(w)) ??
+        nearest((w, next) => /^(and|but|so|instead|because)$/i.test(next)) ?? {
+          i: Math.floor(words.length / 2) - 1,
+        };
       pieces.splice(k, 1, words.slice(0, best.i + 1).join(" "), words.slice(best.i + 1).join(" "));
       k--;
     }
@@ -261,19 +370,27 @@ function subtitles(placement) {
   const estimated = [];
   for (const s of placement.scenes) {
     const words = s.script.split(" ").filter(Boolean);
-    let times = s.words?.length === words.length ? s.words.map(([, a, b]) => ({ s: a, e: b })) : null;
+    let times =
+      s.words?.length === words.length ? s.words.map(([, a, b]) => ({ s: a, e: b })) : null;
     if (!times) {
       // No word times: spread the words over the speech.
       estimated.push(s.scene);
       const span = (s.speechEnd - s.speechStart) / words.length;
-      times = words.map((_, i) => ({ s: s.speechStart + i * span, e: s.speechStart + (i + 1) * span }));
+      times = words.map((_, i) => ({
+        s: s.speechStart + i * span,
+        e: s.speechStart + (i + 1) * span,
+      }));
     }
     let i = 0;
     cuesOf(s.script).forEach((text, k) => {
       const n = text.split(" ").filter(Boolean).length;
       const first = times[i];
       const last = times[i + n - 1];
-      cues.push({ text, s: k === 0 ? Math.max(first.s, s.speechStart - 0.05) : first.s, e: last.e });
+      cues.push({
+        text,
+        s: k === 0 ? Math.max(first.s, s.speechStart - 0.05) : first.s,
+        e: last.e,
+      });
       i += n;
     });
   }
@@ -282,15 +399,21 @@ function subtitles(placement) {
     c.e = Math.min(c.e + 0.3, limit);
     if (c.e - c.s < 1.0) c.e = Math.min(c.s + 1.0, limit);
   });
-  const srt = cues.map((c, i) => `${i + 1}\n${srtTime(c.s)} --> ${srtTime(c.e)}\n${balance(c.text).join("\n")}\n`).join("\n");
+  const srt = cues
+    .map((c, i) => `${i + 1}\n${srtTime(c.s)} --> ${srtTime(c.e)}\n${balance(c.text).join("\n")}\n`)
+    .join("\n");
   return { srt, count: cues.length, estimated };
 }
 
 // ---------- word check ----------
 
-const ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const ONES =
+  "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(
+    " ",
+  );
 const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
-const spell = (n) => (n < 20 ? ONES[n] : TENS[Math.floor(n / 10)] + (n % 10 ? ` ${ONES[n % 10]}` : ""));
+const spell = (n) =>
+  n < 20 ? ONES[n] : TENS[Math.floor(n / 10)] + (n % 10 ? ` ${ONES[n % 10]}` : "");
 
 // Words to compare: lowercase, no punctuation, and numbers under 100 spelled out.
 function tokens(text) {
@@ -309,7 +432,9 @@ function compare(script, heard) {
   const a = tokens(script);
   const b = tokens(heard);
   const dp = Array.from({ length: a.length + 1 }, () => new Int32Array(b.length + 1));
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   const differences = [];
   let matched = dp[0][0];
   let span = null;
@@ -317,7 +442,8 @@ function compare(script, heard) {
   let j = 0;
   const close = () => {
     if (span && span.script.join("") === span.heard.join("")) matched += span.script.length;
-    else if (span && span.script.length) differences.push({ script: span.script.join(" "), heard: span.heard.join(" ") });
+    else if (span && span.script.length)
+      differences.push({ script: span.script.join(" "), heard: span.heard.join(" ") });
     span = null;
   };
   while (i < a.length || j < b.length) {
@@ -344,14 +470,35 @@ json.dump([w.word.strip() for seg in segments for w in seg.words], open(sys.argv
 `;
 
 function wordCheck(file, placement, scratch) {
-  if (spawnSync("uv", ["--version"], { stdio: "ignore" }).status !== 0) return "Word check skipped: uv isn't on the PATH.";
+  if (spawnSync("uv", ["--version"], { stdio: "ignore" }).status !== 0)
+    return "Word check skipped: uv isn't on the PATH.";
   const wav = join(scratch, "final-16k.wav");
   const out = join(scratch, "words.json");
   run("ffmpeg", ["-v", "error", "-y", "-i", file, "-vn", "-ac", "1", "-ar", "16000", wav]);
-  const r = spawnSync("uv", ["run", "--quiet", "--with", "faster-whisper", "python", "-c", TRANSCRIBE, CHECK_MODEL, out, wav], { encoding: "utf8", timeout: 30 * 60 * 1000 });
-  if (r.status !== 0 || !existsSync(out)) return `Word check skipped: faster-whisper didn't run (${(r.stderr || "").trim().split("\n").at(-1) ?? `exit ${r.status}`}).`;
-  const result = compare(placement.scenes.map((s) => s.script).join(" "), JSON.parse(readFileSync(out, "utf8")).join(" "));
-  if (!result.differences.length) return `Words: all ${result.scriptWords} script words heard, in order (faster-whisper ${CHECK_MODEL}).`;
+  const r = spawnSync(
+    "uv",
+    [
+      "run",
+      "--quiet",
+      "--with",
+      "faster-whisper",
+      "python",
+      "-c",
+      TRANSCRIBE,
+      CHECK_MODEL,
+      out,
+      wav,
+    ],
+    { encoding: "utf8", timeout: 30 * 60 * 1000 },
+  );
+  if (r.status !== 0 || !existsSync(out))
+    return `Word check skipped: faster-whisper didn't run (${(r.stderr || "").trim().split("\n").at(-1) ?? `exit ${r.status}`}).`;
+  const result = compare(
+    placement.scenes.map((s) => s.script).join(" "),
+    JSON.parse(readFileSync(out, "utf8")).join(" "),
+  );
+  if (!result.differences.length)
+    return `Words: all ${result.scriptWords} script words heard, in order (faster-whisper ${CHECK_MODEL}).`;
   return `Words: ${result.matched} of ${result.scriptWords} script words heard in order (faster-whisper ${CHECK_MODEL}). Differences, script → heard: ${result.differences.map((d) => `"${d.script}" → "${d.heard}"`).join(", ")}. Listen to each; a transcript can mishear.`;
 }
 
@@ -366,40 +513,92 @@ for (const s of placement.scenes) {
   const file = join(video, s.clip);
   if (!existsSync(file)) fail(`scene ${s.scene}'s clip, ${shown(file)}, is missing.`);
   const sha = createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 16);
-  if (sha !== s.clipSha256) fail(`scene ${s.scene}'s clip changed since fit.mjs apply. Run apply again, then rebuild and render the picture if the cut moved.`);
+  if (sha !== s.clipSha256)
+    fail(
+      `scene ${s.scene}'s clip changed since fit.mjs apply. Run apply again, then rebuild and render the picture if the cut moved.`,
+    );
 }
 const picture = options.picture ?? join(video, "edit-ai-vo/renders/picture.mp4");
-if (!existsSync(picture)) fail(`no picture at ${shown(picture)}. Render edit-ai-vo/ there with Hyperframes, or name one with --picture.`);
-const out = options.out ?? join(video, "exports", `${basename(dirname(video))}-${basename(video)}-ai-vo.mp4`);
+if (!existsSync(picture))
+  fail(
+    `no picture at ${shown(picture)}. Render edit-ai-vo/ there with Hyperframes, or name one with --picture.`,
+  );
+const out =
+  options.out ?? join(video, "exports", `${basename(dirname(video))}-${basename(video)}-ai-vo.mp4`);
 const srtFile = out.replace(/\.[^./]+$/, "") + ".srt";
-for (const file of [out, srtFile]) if (existsSync(file) && !options.replace) fail(`${shown(file)} exists. Pass --replace to replace it, or --out for a new file.`);
+for (const file of [out, srtFile])
+  if (existsSync(file) && !options.replace)
+    fail(`${shown(file)} exists. Pass --replace to replace it, or --out for a new file.`);
 const pictureLength = probeDuration(picture);
 const notes = [];
-if (Math.abs(pictureLength - placement.duration) > 0.05) notes.push(`The picture runs ${r2(pictureLength)} s, and the fitted cut ${placement.duration} s: render edit-ai-vo/ again after fit.mjs apply and the footage build.`);
+if (Math.abs(pictureLength - placement.duration) > 0.05)
+  notes.push(
+    `The picture runs ${r2(pictureLength)} s, and the fitted cut ${placement.duration} s: render edit-ai-vo/ again after fit.mjs apply and the footage build.`,
+  );
 
 const scratch = mkdtempSync(join(tmpdir(), "mix-"));
 try {
-  console.log(`Mixing ${shown(video)}: ${placement.scenes.length} clips over ${clock(placement.duration)}.`);
+  console.log(
+    `Mixing ${shown(video)}: ${placement.scenes.length} clips over ${clock(placement.duration)}.`,
+  );
   const raw = join(scratch, "voice-raw.wav");
   buildTrack(placement, video, raw);
   const voice = join(video, "edit-ai-vo/assets/audio/voiceover.wav");
   const { raw: m, pick } = level(raw, voice, target);
   const dropped = r2(target.lufs - pick.lufs);
-  console.log(`Level: the raw track measures ${m.I} LUFS as mono; gain ${r2(pick.gain)} dB for ${r2(pick.lufs)} LUFS in stereo${pick.max > 0 ? `, with the limiter at ${target.truePeak} dBTP taking up to ${r2(pick.max)} dB off ${pick.events} peak${pick.events === 1 ? "" : "s"} (${r2((pick.blocks * 5) / 1000)} s in all)` : ", with no limiting"}.`);
-  if (dropped > 0) console.log(`  ${target.lufs} LUFS would need more than ${target.maxLimitDb} dB of limiting, so the level is ${dropped} LU lower.`);
+  console.log(
+    `Level: the raw track measures ${m.I} LUFS as mono; gain ${r2(pick.gain)} dB for ${r2(pick.lufs)} LUFS in stereo${pick.max > 0 ? `, with the limiter at ${target.truePeak} dBTP taking up to ${r2(pick.max)} dB off ${pick.events} peak${pick.events === 1 ? "" : "s"} (${r2((pick.blocks * 5) / 1000)} s in all)` : ", with no limiting"}.`,
+  );
+  if (dropped > 0)
+    console.log(
+      `  ${target.lufs} LUFS would need more than ${target.maxLimitDb} dB of limiting, so the level is ${dropped} LU lower.`,
+    );
   mkdirSync(dirname(out), { recursive: true });
   const tmpOut = join(scratch, `out${out.match(/\.[^./]+$/)?.[0] ?? ".mp4"}`);
-  run("ffmpeg", ["-v", "error", "-y", "-i", picture, "-i", voice, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", String(RATE), "-ac", "2", "-t", String(placement.duration), "-movflags", "+faststart", tmpOut]);
+  run("ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    picture,
+    "-i",
+    voice,
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
+    "-c:v",
+    "copy",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-ar",
+    String(RATE),
+    "-ac",
+    "2",
+    "-t",
+    String(placement.duration),
+    "-movflags",
+    "+faststart",
+    tmpOut,
+  ]);
   renameSync(tmpOut, out);
   const final = ebur128(out);
   const subs = subtitles(placement);
   writeFileSync(srtFile, subs.srt);
-  console.log(`Export: ${shown(out)}, ${r2(probeDuration(out))} s, ${final.I} LUFS integrated, ${final.TP} dBTP, LRA ${final.LRA} LU.`);
-  console.log(`Subtitles: ${shown(srtFile)}, ${subs.count} cues.${subs.estimated.length ? ` Scene${subs.estimated.length === 1 ? "" : "s"} ${subs.estimated.join(", ")} had no word times, so their cues are spread evenly: check them.` : ""}`);
+  console.log(
+    `Export: ${shown(out)}, ${r2(probeDuration(out))} s, ${final.I} LUFS integrated, ${final.TP} dBTP, LRA ${final.LRA} LU.`,
+  );
+  console.log(
+    `Subtitles: ${shown(srtFile)}, ${subs.count} cues.${subs.estimated.length ? ` Scene${subs.estimated.length === 1 ? "" : "s"} ${subs.estimated.join(", ")} had no word times, so their cues are spread evenly: check them.` : ""}`,
+  );
   console.log(`Voice track: ${shown(voice)}.`);
   for (const note of notes) console.log(`Note: ${note}`);
   if (options.check) console.log(wordCheck(out, placement, scratch));
-  console.log("Next: the privacy, sync, and word checks in voiceover-ai.md, then the user's ear. Nothing AI-voiced goes public until the user approves it by listening.");
+  console.log(
+    "Next: the privacy, sync, and word checks in voiceover-ai.md, then the user's ear. Nothing AI-voiced goes public until the user approves it by listening.",
+  );
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

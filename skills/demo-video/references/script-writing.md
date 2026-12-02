@@ -25,13 +25,13 @@ Where the user's voice guide or taste file asks for something the slop pass cuts
 
 One user's edits on a first script show the bar. The lines are retold on the contact importer:
 
-| Draft line | What the user wanted |
-|---|---|
-| "The last duplicate is the one nobody misses." | Cut. A kicker line with no fact in it. |
-| "It asks me one thing, which column." | The reason first: the importer needs to know where the emails are, so it asks for the column. |
+| Draft line                                        | What the user wanted                                                                                                                                                                                    |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "The last duplicate is the one nobody misses."    | Cut. A kicker line with no fact in it.                                                                                                                                                                  |
+| "It asks me one thing, which column."             | The reason first: the importer needs to know where the emails are, so it asks for the column.                                                                                                           |
 | "Then it checks the rows, and I've sped that up." | "Then it checks every row against the contacts I already have." They first asked for a spoken speed-up line here. After hearing the same line in every video, they cut it: the "Sped up" badge says it. |
-| "The preview is where I check its work." | The importer gives them a preview they can review to make sure it's what they want. |
-| "The API key goes into this form, not the chat." | The importer lets them enter the key securely in this form, for the connection from the question beat. |
+| "The preview is where I check its work."          | The importer gives them a preview they can review to make sure it's what they want.                                                                                                                     |
+| "The API key goes into this form, not the chat."  | The importer lets them enter the key securely in this form, for the connection from the question beat.                                                                                                  |
 
 ## Captions
 
