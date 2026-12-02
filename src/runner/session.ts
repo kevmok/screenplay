@@ -5,6 +5,7 @@ import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effec
 import type { CameraTarget, Easing, Point, Rect, RecordedEvent, RedactStyle, ScenarioConfig, WaitEdit } from "../types.js";
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
+import { typesCharacter } from "../keys.js";
 
 import { cssProblem, dropRule, giveElements, measure, measureNow, pageSelector, trackRules, type PageRule, type Tracked } from "./track.js";
 import { clockSkew } from "./loading.js";
@@ -1221,8 +1222,9 @@ export class Session {
 
   readonly pressEffect = Effect.fn("Session.press")({ self: this }, function* (key: string, opts: { settle?: number; showKeys?: boolean } = {}): Effect.fn.Return<void, BrowserError> {
     yield* tryPage(() => this.page.keyboard.press(key));
-    // A key that types a character is typing, and hidden as type() hides it. A chord or a named key is not.
-    const hidden = key.length === 1 && this.typingHidden;
+    // A key that types a character is typing, and hidden as type() hides it: "s", "KeyS" or
+    // "Shift+Digit1". A chord with Control, Alt or Meta, or a named key such as Enter, is not.
+    const hidden = typesCharacter(key) && this.typingHidden;
     const shown = hidden ? "•" : key;
     this.log({ type: "key", t: this.now(), key: shown, x: this.cursor.x, y: this.cursor.y, source: "press", show: hidden ? false : opts.showKeys });
     if (!this.mode.fast) yield* pause(opts.settle ?? 150);
