@@ -299,6 +299,7 @@ nav { display: flex; flex-direction: column; gap: 2px; }
   opacity: 1; scale: 1;
   transition: opacity var(--enter) var(--ease-out), scale var(--enter) var(--ease-out);
 }
+.dialog.dialog-wide { width: 620px; }
 .dialog header { padding: 22px 24px 4px; }
 .dialog h2 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
 .dialog header p { margin: 6px 0 0; color: var(--text-2); font-size: 14px; text-wrap: pretty; }
@@ -321,6 +322,14 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
 .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .segmented .fw { width: 18px; height: 18px; font-size: 9px; border-radius: 5px; }
 .dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Environment variables: the name, its value in full, and the deployments that read it. */
+.env-list { margin: 14px 0 0; padding: 0 24px; list-style: none; }
+.env { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 44px; font-size: 13px; }
+.env + .env { border-top: 1px solid var(--border); }
+.env-name { font-family: var(--mono); font-weight: 600; }
+.env-value { font-family: var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.env-scope { font-size: 12px; font-weight: 550; color: var(--text-2); padding: 2px 8px; border-radius: 6px; background: var(--sunken); }
 .field > .label { font-size: 14px; font-weight: 550; }
 .combo { position: relative; }
 .combo-button {
