@@ -32,7 +32,7 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
   if (!sc) return yield* new ScenarioLoadError({ file: abs, message: `${file} must export a scenario created with defineScenario().` });
   const scenario = sc as unknown as Scenario;
   const config = yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`);
-  return { ...scenario, config };
+  return { ...scenario, config, file: abs };
 });
 
 /** {@link importScenario} for code outside Effect. */
