@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { Effect } from "effect";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvas, Image } from "@napi-rs/canvas";
@@ -218,6 +218,40 @@ test("typing while anything is redacted reaches the page, but not the key overla
   assert.equal(last("step").detail, "ok");
   assert.equal(last("key").key, "k");
   await page.close();
+});
+
+test("a dry run's screenshot of the failure hides what the scenario redacts, as its other screenshots do", async (t) => {
+  if (skip) return t.skip(skip);
+  const out = mkdtempSync(join(tmpdir(), "screenplay-redact-"));
+  try {
+    // Black and white stripes: anything left of them spans the whole range.
+    const html = join(out, "secret.html");
+    writeFileSync(html, `<body style="margin:0;background:#fff"><div class="secret" style="position:absolute;left:100px;top:100px;width:400px;height:120px;background:repeating-linear-gradient(90deg,#000 0 8px,#fff 8px 16px)"></div></body>`);
+    const scenario = defineScenario({ redact: { style: "solid", targets: [".secret"] }, viewport: { width: 1280, height: 720 } }, async (s) => {
+      await s.goto(pathToFileURL(html).href);
+      await s.mark("shown");
+      throw new Error("a deliberate failure");
+    });
+    const res = await dryRunScenario(scenario, { outDir: out, fast: true });
+    assert.match(res.error ?? "", /a deliberate failure/);
+    const spread = (file: string) => {
+      const img = new Image();
+      img.src = readFileSync(join(out, "dry-run", file));
+      const k = img.width / 1280;
+      const g = createCanvas(img.width, img.height).getContext("2d");
+      g.drawImage(img, 0, 0);
+      const px = g.getImageData(Math.round(120 * k), Math.round(120 * k), Math.round(360 * k), Math.round(80 * k)).data;
+      let lo = 255, hi = 0;
+      for (let i = 0; i < px.length; i += 4) { lo = Math.min(lo, px[i]); hi = Math.max(hi, px[i]); }
+      return hi - lo;
+    };
+    const shown = res.steps.find((st) => st.name === "mark")!;
+    const failed = res.steps.find((st) => st.name === "error")!;
+    assert.ok(spread(shown.file) < 30, `the step's screenshot spans ${spread(shown.file)}`);
+    assert.ok(spread(failed.file) < 30, `the failure's screenshot spans ${spread(failed.file)}`);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });
 
 test("a dry run's screenshots hide what the scenario redacts", async (t) => {
