@@ -1,6 +1,6 @@
 # CI
 
-`.github/workflows/ci.yml` runs lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`): on Linux for every pull request, and on Linux and macOS for every push to `main` and every run from the Actions tab.
+`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`): on Linux for every pull request, and on Linux and macOS for every push to `main` and every run from the Actions tab.
 
 ## Which tests run where
 
@@ -8,8 +8,8 @@
 
 | | runs | where |
 |---|---|---|
-| `bun run validate` | lint, typecheck, every test file, build | your machine |
-| `bun run validate:ci` | lint, typecheck, `bun run test:ci`, build | CI, the release workflow, your machine |
+| `bun run validate` | format check, lint, typecheck, build, every test file | your machine |
+| `bun run validate:ci` | format check, lint, typecheck, `bun run test:ci`, build | CI, the release workflow, your machine |
 | `bun run test:ci` | every test file but `*.e2e.test.ts`, with no browser | |
 
 `bun run test:ci` points `PLAYWRIGHT_BROWSERS_PATH` at `/dev/null/no-browser`, a path that can never exist, and clears `SCREENPLAY_CHROMIUM_PATH`, so on your machine too it has no browser and cannot download one. A file that breaks the rule fails there, and `scripts/ci-e2e-rule.mjs`, a vitest reporter, says which rule it broke instead of leaving you with Playwright's advice to install a browser.
