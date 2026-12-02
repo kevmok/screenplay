@@ -83,8 +83,13 @@ export interface SpeechPlan {
  * `body` are the timeline without holds. A line holds the video before whatever comes first after
  * it: the next line, the next action (the cursor moving, a click, a key, a scroll, a new page), or
  * the end of the take. It holds only as long as it needs to finish with {@link SPEECH_GAP} to spare.
+ *
+ * A held frame never catches the camera mid-move. `busy` is when the camera moves, in source ms
+ * (`cameraBusyWindows`), and a hold that would fall inside a move is made before the move
+ * instead, the line starting with it if the move began first. Only when that would put it before
+ * the line ahead does the hold wait for the move to end.
  */
-export function planSpeech(events: RecordedEvent[], ranges: KeptRange[], body: number, vo: Voiceover, clips: VoiceClips): SpeechPlan {
+export function planSpeech(events: RecordedEvent[], ranges: KeptRange[], body: number, vo: Voiceover, clips: VoiceClips, busy: [number, number][] = []): SpeechPlan {
   const sorted = [...events].sort((a, b) => a.t - b.t);
   // One set before the recording starts is spoken with its first frame; one after it ends never is.
   const outAt = (e: RecordedEvent) => (ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t));
@@ -97,26 +102,46 @@ export function planSpeech(events: RecordedEvent[], ranges: KeptRange[], body: n
     if (at !== null) lines.push({ event: e as SpokenEvent, text: (e as SpokenEvent).text!.trim(), at, index });
   }
 
+  const moves = cameraMoves(busy, ranges, body);
   const planned: SpeechLine[] = [];
   const holds: SpeechPlan["holds"] = [];
   // Every earlier hold comes before this line, so a line's place is its own plus all of them.
   let shift = 0;
+  // Nothing of this line may move before the line ahead of it or its hold.
+  let floor = 0;
   for (const [i, line] of lines.entries()) {
     const clip = clips.get(line.text);
     // render speaks every line before it plans, so this is for callers that don't.
     if (!clip) throw new Error(`The voiceover has no clip for ${JSON.stringify(line.text)}.`);
-    const start = line.at + shift;
-    const end = start + clip.ms;
     const action = actions.find((a) => a.index > line.index);
     const next = Math.min(lines[i + 1]?.at ?? body, action?.at ?? body, body);
-    const need = end + SPEECH_GAP - (next + shift);
+    const move = moves.find(([a, b]) => a < next && next < b);
+    const at = !move ? next : move[0] >= floor ? move[0] : Math.min(move[1], lines[i + 1]?.at ?? body);
+    const from = Math.min(line.at, at);
+    const start = from + shift;
+    const end = start + clip.ms;
+    const need = end + SPEECH_GAP - (Math.max(at, next) + shift);
     if (need > 0) {
-      holds.push({ at: next, ms: need });
+      holds.push({ at, ms: need });
       shift += need;
     }
+    floor = Math.max(from, need > 0 ? at : 0);
     planned.push({ event: line.event, text: line.text, start, end, file: clip.file });
   }
   return { lines: planned, holds };
+}
+
+/** Camera moves in ms of the body without holds, overlapping ones joined. */
+function cameraMoves(busy: [number, number][], ranges: KeptRange[], body: number): [number, number][] {
+  const out: [number, number][] = [];
+  const at = (t: number, fallback: number) => (ranges.length && t < ranges[0].srcStart ? 0 : (sourceToOut(ranges, t) ?? fallback));
+  for (const [a, b] of [...busy].sort((x, y) => x[0] - y[0])) {
+    const span: [number, number] = [at(a, body), at(b, body)];
+    const last = out.at(-1);
+    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+    else if (span[1] > span[0]) out.push(span);
+  }
+  return out;
 }
 
 /**

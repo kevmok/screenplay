@@ -629,11 +629,14 @@ const render = command(
     preset: presetFlag("write a file"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
+    voiceover: on("voiceover", "speak the captions and s.say() lines with macOS say, or the look's voiceover.command, on this machine. Saved with the look; -c '{\"voiceover\":false}' turns it off"),
+    voice: value("voice", "name", "the voiceover's voice (a name `say -v '?'` lists); turns the voiceover on"),
   },
   (o) =>
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
+      if (o.voiceover || o.voice) config.voiceover = { ...(typeof config.voiceover === "object" ? config.voiceover : {}), ...(o.voice ? { voice: o.voice } : {}) };
       const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
       const res = yield* renderTake({ recordingDir: o.recordingDir, outputs: outputs.length ? outputs : undefined, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
