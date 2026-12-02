@@ -101,6 +101,33 @@ describe("a callout's label", () => {
     assert.equal(calloutPlacer(W, H, FS, MAX_W)([{ span: balance, box: outBox(card) }], { overlays: [], page: () => pageView(held.snapshots[0], toOut, null) })[0].side, "top");
   });
 
+  test("in a dialog, counts only the dialog's elements, not the page the log still has under it", () => {
+    const [balance] = spans();
+    // A dialog over the page; the key's value sits in it, and a card behind the dialog lies under the top side.
+    const log = replay({ width: 1280, height: 720 }, [{
+      t: 0, why: "click",
+      set: [["region", "Spending", 1, 100, 100, 1000, 160], ["dialog", "Environment variables", 1, 300, 80, 620, 400], ["region", "Key", 1, 400, 250, 300, 20]],
+      gone: [],
+    }]);
+    const box = outBox({ x: 400, y: 250, width: 300, height: 20 });
+    const page = () => pageView(log.snapshots[0], toOut, null);
+    assert.equal(calloutPlacer(W, H, FS, MAX_W)([{ span: balance, box }], { overlays: [], page })[0].side, "top");
+  });
+
+  test("slides along a side only when that covers much less", () => {
+    const [balance] = spans();
+    const box = outBox({ x: 400, y: 300, width: 300, height: 20 });
+    // Everything round it is a little busy, and a little less so four steps along: the label stays unmoved.
+    const far = (b: { x: number }) => b.x > 1250;
+    const place = (busy: (b: { x: number; y: number; w: number; h: number }) => number) =>
+      calloutPlacer(W, H, FS, MAX_W)([{ span: balance, box }], { overlays: [], page: () => ({ elements: [], busy }) })[0];
+    assert.deepEqual(place((b) => (far(b) ? 0.04 : 0.06)), { side: "top", shift: 0 });
+    // Clear there and covered everywhere else, it slides.
+    const slid = place((b) => (far(b) ? 0 : 0.5));
+    assert.equal(slid.side, "top");
+    assert.ok(slid.shift > 0, JSON.stringify(slid));
+  });
+
   test("honours an author's side, even over the page", () => {
     const [balance] = spans();
     const page = () => pageView(layout.snapshots[0], toOut, reproFrame());
