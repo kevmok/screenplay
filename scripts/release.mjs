@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Cuts a release: `bun run release 0.3.1`.
 //
-// On a clean main, it sets package.json's version, sets the demo-video skill's workspace template to
-// install that version (`^<version>`, the one place that skill keeps it), renames CHANGELOG.md's
+// On a clean main, it sets package.json's version, sets the demo-video skill's workspace template
+// to install that version (`^<version>`, the one place that skill keeps it), renames CHANGELOG.md's
 // `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, commits that as
-// "Release <version>", and tags it `v<version>`. It never pushes: it prints the push command, and pushing the tag runs
-// .github/workflows/release.yml, which publishes to npm and makes the GitHub release.
+// "Release <version>", and tags it `v<version>`. It never pushes: it prints the push command, and
+// pushing the tag runs .github/workflows/release.yml, which publishes to npm and makes the GitHub
+// release.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
