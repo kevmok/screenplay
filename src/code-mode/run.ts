@@ -43,16 +43,20 @@ export class Rehearsal extends Context.Service<
       Effect.gen(function* () {
         const client = yield* sessionClient(info);
         const call = (request: Request) => {
-          const body = request.body;
+          // The body holds what the script passed, whatever its types say, so it is decoded as unknown:
+          // each request checks it whole. Record<string, unknown> only looks like a request's encoded
+          // form because every key of some requests is optional.
+          // @effect-diagnostics-next-line preferTypedSchemaDecoder:off
+          const body = <S extends Schema.Decoder<unknown>>(schema: S) => Schema.decodeUnknownEffect(schema)(request.body, { errors: "all" });
           switch (request.path) {
             case "/look":
-              return Effect.flatMap(Schema.decodeUnknownEffect(LookRequest)(body, { errors: "all" }), (req) => client.Look(req));
+              return Effect.flatMap(body(LookRequest), (req) => client.Look(req));
             case "/journal":
-              return Effect.flatMap(Schema.decodeUnknownEffect(JournalRequest)(body, { errors: "all" }), (req) => client.Journal(req));
+              return Effect.flatMap(body(JournalRequest), (req) => client.Journal(req));
             case "/export":
-              return Effect.flatMap(Schema.decodeUnknownEffect(ExportOptions)(body, { errors: "all" }), (o) => client.Export(exportRequest(o)));
+              return Effect.flatMap(body(ExportOptions), (o) => client.Export(exportRequest(o)));
             case "/do":
-              return Effect.flatMap(Schema.decodeUnknownEffect(DoRequest)(body, { errors: "all" }), (req) => client.Do(req));
+              return Effect.flatMap(body(DoRequest), (req) => client.Do(req));
           }
         };
         return Rehearsal.of({
@@ -82,8 +86,8 @@ export const DEFAULT_TIMEOUT_MS = 120_000;
 /** The longest budget a run can have: the most a timer waits, about 24.8 days. */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
-const Budget = Schema.Number.check(Schema.makeFilter((ms: number) => Number.isInteger(ms) && ms >= 1 && ms <= MAX_TIMEOUT_MS));
-const BudgetInput = Schema.Union([Budget, Schema.NumberFromString.pipe(Schema.decodeTo(Budget))]);
+const Budget = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_TIMEOUT_MS }));
+const BudgetInput = Schema.Union([Budget, Schema.FiniteFromString.pipe(Schema.decodeTo(Budget))]);
 
 /**
  * A run's budget as the CLI's `--timeout` (text) or the MCP tool's `timeout` (a number) gives
@@ -92,7 +96,7 @@ const BudgetInput = Schema.Union([Budget, Schema.NumberFromString.pipe(Schema.de
  */
 export const runBudget = Effect.fnUntraced(function* (input: string | number | undefined, flag: string): Effect.fn.Return<number, UsageError> {
   if (input === undefined) return DEFAULT_TIMEOUT_MS;
-  const ms = Schema.decodeUnknownOption(BudgetInput)(input);
+  const ms = Schema.decodeOption(BudgetInput)(input);
   if (Option.isSome(ms)) return ms.value;
   return yield* new UsageError({ message: `${flag} takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not ${JSON.stringify(input)}.` });
 });
@@ -202,8 +206,8 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
   };
 
   const script = Effect.gen(function* () {
-    const compiled = yield* Effect.result(Effect.tryPromise({ try: () => compile(code), catch: (e) => e }));
-    if (Result.isFailure(compiled)) return unparsable(compiled.failure, code);
+    const compiled = yield* Effect.result(Effect.tryPromise({ try: () => compile(code), catch: (cause) => new CompileFailed({ cause }) }));
+    if (Result.isFailure(compiled)) return unparsable(compiled.failure.cause, code);
     const unknown = yield* Effect.promise(() => unknownMembers(code));
     if (unknown.length) return refused(unknown);
     const init: ScriptInit = {
@@ -575,6 +579,9 @@ const OPEN: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Expected "\)" but found "\}"$/, "("],
   [/^Expected "\]" but found "\}"$/, "["],
 ];
+
+/** esbuild refused the script; `cause` is what it threw, usually a list of messages. */
+class CompileFailed extends Schema.TaggedError<CompileFailed, { readonly brand: unique symbol }>()("CompileFailed", { cause: Schema.Unknown }) {}
 
 function unparsable(error: unknown, code: string): Outcome {
   const first = Predicate.isObject(error) && Array.isArray((error as { errors?: unknown }).errors) ? (error as { errors: EsbuildMessage[] }).errors[0] : undefined;

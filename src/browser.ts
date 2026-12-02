@@ -207,7 +207,7 @@ export const acquireSessionTab = Effect.fn("Browser.acquireSessionTab")(function
   // close the tab in time will not answer the disconnect either: it is sent, and nothing waits on
   // it, or on its failure, which could only say the connection is gone.
   const browser = yield* Effect.acquireRelease(tryBrowser(() => chromium.connectOverCDP(cdpUrl)), (browser) =>
-    answering ? closeWithin(() => browser.close()) : Effect.sync(() => void browser.close().catch(() => {})),
+    answering ? closeWithin(() => browser.close()) : Effect.tryPromise(() => browser.close()).pipe(Effect.ignore, Effect.forkDetach, Effect.asVoid),
   );
   const context = browser.contexts()[0];
   if (!context) return yield* new BrowserError({ message: `The session browser at ${cdpUrl} has no context.` });
@@ -239,7 +239,7 @@ export function chromiumInfo(cfg: BrowserConfig): { path: string; version?: stri
     }).pipe(
       // The version is only shown. Whether this Chromium starts is what `screenplay setup`
       // checks, by launching it.
-      Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+      Effect.catchTag("BrowserError", () => Effect.undefined),
     ),
   );
   return { path, version };

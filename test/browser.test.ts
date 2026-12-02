@@ -1,8 +1,8 @@
-import { test } from "vitest";
+import { afterAll, beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Browser } from "playwright";
 import { captureArgs } from "../src/browser.js";
 import { sessionMismatch, type SessionInfo } from "../src/runner/session-store.js";
 import { resolveConfig } from "../src/config.js";
@@ -47,9 +47,14 @@ test("the browser's device scale is forced unless the scenario sets its own", ()
   assert.ok(!captureArgs(2, ["--disable-gpu"]).includes("--enable-gpu"));
 });
 
-test("the screencast delivers device pixels with the forced scale", async () => {
-  const browser = await chromium.launch({ headless: true, args: captureArgs(2) });
-  try {
+describe("in a browser started with the capture args", () => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true, args: captureArgs(2) });
+  }, 30_000);
+  afterAll(() => browser?.close());
+
+  test("the screencast delivers device pixels with the forced scale", async () => {
     const context = await browser.newContext({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     const page = await context.newPage();
     await page.setContent("<body style='background:#08f'>hi</body>");
@@ -59,9 +64,7 @@ test("the screencast delivers device pixels with the forced scale", async () => 
     await page.evaluate(() => (document.body.style.background = "#f80"));
     const buf = Buffer.from((await frame).data, "base64");
     assert.deepEqual([buf.readUInt32BE(16), buf.readUInt32BE(20)], [800, 600]);
-  } finally {
-    await browser.close();
-  }
+  });
 });
 
 test("the overlay font ships with the package", () => {

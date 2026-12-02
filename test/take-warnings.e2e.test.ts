@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,34 +41,40 @@ const PAGE = `<!doctype html>
 
 const button = (name: string) => ({ role: "button", name }) as const;
 
-test.skipIf(!hasChromium)("a take warns about what loads on camera only, and a finished progress bar is not loading", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "screenplay-warnings-"));
-  writeFileSync(join(dir, "uploads.html"), PAGE);
-  const url = pathToFileURL(join(dir, "uploads.html")).href;
-  const scenario = defineScenario({ name: "warnings", viewport: { width: 640, height: 400, deviceScaleFactor: 1 }, zoom: { auto: false } }, async (s) => {
-    // Off camera: the spinner is on screen after the goto, and the page throws.
-    await s.goto(url);
-    await s.click(button("Hide spinner"));
-    await s.startRecording();
-    await s.wait(300);
-    // Off camera again while paused.
-    await s.pauseRecording();
-    await s.click(button("Show spinner"));
-    await s.click(button("Hide spinner"));
-    await s.resumeRecording();
-    await s.click(button("Start upload"));
-    await s.click(button("Finish upload"));
-    await s.click(button("Start sync"));
-    await s.wait(300);
-    await s.stopRecording();
-  });
-  const { warnings } = await Effect.runPromise(record(scenario, { outDir: join(dir, "take"), session: false }));
+describe.skipIf(!hasChromium)("a take's warnings", () => {
+  let warnings: string[];
+  // Record the take once, in a browser of its own; the test reads its warnings.
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-warnings-"));
+    writeFileSync(join(dir, "uploads.html"), PAGE);
+    const url = pathToFileURL(join(dir, "uploads.html")).href;
+    const scenario = defineScenario({ name: "warnings", viewport: { width: 640, height: 400, deviceScaleFactor: 1 }, zoom: { auto: false } }, async (s) => {
+      // Off camera: the spinner is on screen after the goto, and the page throws.
+      await s.goto(url);
+      await s.click(button("Hide spinner"));
+      await s.startRecording();
+      await s.wait(300);
+      // Off camera again while paused.
+      await s.pauseRecording();
+      await s.click(button("Show spinner"));
+      await s.click(button("Hide spinner"));
+      await s.resumeRecording();
+      await s.click(button("Start upload"));
+      await s.click(button("Finish upload"));
+      await s.click(button("Start sync"));
+      await s.wait(300);
+      await s.stopRecording();
+    });
+    ({ warnings } = await Effect.runPromise(record(scenario, { outDir: join(dir, "take"), session: false })));
+  }, 60_000);
 
-  // Numbered as the step sheet numbers them: the steps on camera.
-  const loading = warnings.filter((w) => w.includes("loading indicator"));
-  assert.equal(loading.length, 2, loading.join("\n"));
-  assert.match(loading[0], /^step 1 \(click [^)]*Start upload[^)]*\): a loading indicator \(role=progressbar\) was on screen\./);
-  assert.match(loading[1], /^step 3 \(click [^)]*Start sync[^)]*\): a loading indicator \(<progress>\) was on screen\./);
-  const pageErrors = warnings.filter((w) => w.includes("page error"));
-  assert.deepEqual(pageErrors.map((w) => w.replace(/^\d+:\d\d /, "")), ["page error: sync failed"]);
+  test("a take warns about what loads on camera only, and a finished progress bar is not loading", () => {
+    // Numbered as the step sheet numbers them: the steps on camera.
+    const loading = warnings.filter((w) => w.includes("loading indicator"));
+    assert.equal(loading.length, 2, loading.join("\n"));
+    assert.match(loading[0], /^step 1 \(click [^)]*Start upload[^)]*\): a loading indicator \(role=progressbar\) was on screen\./);
+    assert.match(loading[1], /^step 3 \(click [^)]*Start sync[^)]*\): a loading indicator \(<progress>\) was on screen\./);
+    const pageErrors = warnings.filter((w) => w.includes("page error"));
+    assert.deepEqual(pageErrors.map((w) => w.replace(/^\d+:\d\d /, "")), ["page error: sync failed"]);
+  });
 });

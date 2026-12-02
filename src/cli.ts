@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { basename, join, resolve, dirname, relative } from "node:path";
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { join, resolve, dirname } from "node:path";
+import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
@@ -12,7 +12,7 @@ import { BrowserError, ConfigError, ScenarioLoadError, StepError, UsageError, fa
 import { Ffmpeg } from "./ffmpeg.js";
 import { exportRequest, packageImport } from "./package-import.js";
 import { packageRoot } from "./paths.js";
-import { JournalRequest, type Reply } from "./protocol.js";
+import { JournalRequest } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { LastWords, PlaywrightSignals, StoppedBy, secondSignal, signalExitCode, type LastWord } from "./signals.js";
@@ -584,7 +584,7 @@ const dryRun = command(
       const file = o.scenario;
       const scenario = yield* importScenario(file);
       const overrides = yield* parseOverrides(o);
-      overrides.dryRun = { ...(overrides.dryRun ?? {}) };
+      overrides.dryRun = { ...overrides.dryRun };
       if (o.scale) overrides.dryRun.scale = o.scale;
       if (o.columns) overrides.dryRun.columns = o.columns;
       if (o.noContactSheet) overrides.dryRun.contactSheet = false;
@@ -679,8 +679,8 @@ const login = command(
           const state = yield* tryBrowser(() => context.storageState({ indexedDB: true })).pipe(
             // storageState has no timeout of its own, and a browser that is going away may never
             // answer it. Either way nothing can be saved, which the next line reports.
-            Effect.timeoutOrElse({ duration: 30000, orElse: () => Effect.succeed(undefined) }),
-            Effect.catchTag("BrowserError", () => Effect.succeed(undefined)),
+            Effect.timeoutOrElse({ duration: 30000, orElse: () => Effect.undefined }),
+            Effect.catchTag("BrowserError", () => Effect.undefined),
           );
           if (!state) return yield* fail("The browser closed or stopped responding before its state could be read. Nothing was saved.");
           mkdirSync(dirname(out), { recursive: true });
@@ -719,7 +719,7 @@ const doctor = command(
 /** The first line of `ffmpeg -version`, or undefined: `doctor` and `setup` report a missing ffmpeg and one that does not run alike, as missing. */
 const ffmpegLine = Effect.flatMap(
   Effect.promise(() => import("./ffmpeg.js")),
-  ({ ffmpegVersionLine }) => ffmpegVersionLine.pipe(Effect.catchTag("FfmpegError", () => Effect.succeed(undefined))),
+  ({ ffmpegVersionLine }) => ffmpegVersionLine.pipe(Effect.catchTag("FfmpegError", () => Effect.undefined)),
 );
 
 /** What `doctor` and `setup` say when this Node is older than package.json's `engines` allows, or undefined. */

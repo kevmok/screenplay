@@ -44,14 +44,17 @@
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node scripts/bundle.mjs",
     "dev": "tsc -p tsconfig.json --watch",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "prepublishOnly": "npm run build",
-    "prepare": "npm run build",
-    "test": "vitest run"
+    "lint": "oxlint --deny-warnings",
+    "typecheck": "effect-tsgo tsrs --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "validate": "bun run lint && bun run typecheck && bun run test && bun run build",
+    "prepublishOnly": "bun run build",
+    "prepare": "bun run build"
   },
   "engines": {
     "node": ">=22.19"
   },
+  "packageManager": "bun@1.4.5",
   "dependencies": {
     "@effect/platform-node": "4.1.7",
     "@napi-rs/canvas": "^1.2.1",
@@ -62,8 +65,11 @@
     "tsx": "^4.23.13"
   },
   "devDependencies": {
+    "@effect/tsgo": "0.74.1",
     "@effect/vitest": "4.1.7",
+    "@interfere/landmines": "0.4.0",
     "@types/node": "^26.6.0",
+    "oxlint": "1.96.0",
     "typescript": "^7.0.2",
     "vitest": "5.1.2"
   }

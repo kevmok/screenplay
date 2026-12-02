@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -62,34 +62,41 @@ describe("loadScenario", () => {
       assert.strictEqual(e.message, `The config in ${path} is not valid: viewport.width must be number, not "wide".`);
     }));
 
-  it("each load reads the scenario and the files it imports as they are now, and packages once", () => {
-    // A .js file, a .ts file in a package without {"type":"module"} (tsx loads it as CommonJS), and
-    // a .ts file in an ESM package. The edit is ready next to each file, as <file>.next.
-    const scenarios = [
-      { name: "esm-js", ext: "js", pkg: '{ "type": "module" }' },
-      { name: "cjs-ts", ext: "ts" },
-      { name: "esm-ts", ext: "ts", pkg: '{ "type": "module" }' },
-    ].map((c) => {
-      mkdirSync(join(dir, c.name, "node_modules", "counter"), { recursive: true });
-      if (c.pkg) file(`${c.name}/package.json`, c.pkg);
-      // A package that counts how often it is evaluated, in a global so that a second copy adds to it.
-      const count = `globalThis.__loads ??= {};\nglobalThis.__loads[${JSON.stringify(c.name)}] = (globalThis.__loads[${JSON.stringify(c.name)}] ?? 0) + 1;\n`;
-      file(`${c.name}/node_modules/counter/package.json`, '{ "name": "counter", "type": "module", "exports": "./index.js" }');
-      file(`${c.name}/node_modules/counter/index.js`, `${count}export const loads = () => globalThis.__loads[${JSON.stringify(c.name)}];\n`);
-      const scenario = (version: string) =>
-        `import { helper } from "./helper.js";\nimport { loads } from "counter";\nexport default { config: { name: \`${version}/\${helper}/\${loads()}\` }, run: async () => {} };\n`;
-      file(`${c.name}/helper.${c.ext}`, 'export const helper = "h1";\n');
-      file(`${c.name}/helper.${c.ext}.next`, 'export const helper = "h2";\n');
-      file(`${c.name}/scenario.${c.ext}.next`, scenario("second"));
-      return file(`${c.name}/scenario.${c.ext}`, scenario("first"));
+  describe("across loads", () => {
+    // The loads run in a Node process of their own, which takes longer to start than a test should.
+    let out: string;
+    beforeAll(() => {
+      // A .js file, a .ts file in a package without {"type":"module"} (tsx loads it as CommonJS), and
+      // a .ts file in an ESM package. The edit is ready next to each file, as <file>.next.
+      const scenarios = [
+        { name: "esm-js", ext: "js", pkg: '{ "type": "module" }' },
+        { name: "cjs-ts", ext: "ts" },
+        { name: "esm-ts", ext: "ts", pkg: '{ "type": "module" }' },
+      ].map((c) => {
+        mkdirSync(join(dir, c.name, "node_modules", "counter"), { recursive: true });
+        if (c.pkg) file(`${c.name}/package.json`, c.pkg);
+        // A package that counts how often it is evaluated, in a global so that a second copy adds to it.
+        const count = `globalThis.__loads ??= {};\nglobalThis.__loads[${JSON.stringify(c.name)}] = (globalThis.__loads[${JSON.stringify(c.name)}] ?? 0) + 1;\n`;
+        file(`${c.name}/node_modules/counter/package.json`, '{ "name": "counter", "type": "module", "exports": "./index.js" }');
+        file(`${c.name}/node_modules/counter/index.js`, `${count}export const loads = () => globalThis.__loads[${JSON.stringify(c.name)}];\n`);
+        const scenario = (version: string) =>
+          `import { helper } from "./helper.js";\nimport { loads } from "counter";\nexport default { config: { name: \`${version}/\${helper}/\${loads()}\` }, run: async () => {} };\n`;
+        file(`${c.name}/helper.${c.ext}`, 'export const helper = "h1";\n');
+        file(`${c.name}/helper.${c.ext}.next`, 'export const helper = "h2";\n');
+        file(`${c.name}/scenario.${c.ext}.next`, scenario("second"));
+        return file(`${c.name}/scenario.${c.ext}`, scenario("first"));
+      });
+      out = execFileSync(process.execPath, ["--import", "tsx", "test/fixtures/reload-scenarios.ts", ...scenarios], { encoding: "utf8" });
+    }, 60_000);
+
+    it("each load reads the scenario and the files it imports as they are now, and packages once", () => {
+      // The scenario and its helper are new on the second load; the package is the same one.
+      assert.deepStrictEqual(JSON.parse(out), [
+        ["first/h1/1", "second/h2/1"],
+        ["first/h1/1", "second/h2/1"],
+        ["first/h1/1", "second/h2/1"],
+      ]);
     });
-    const out = execFileSync(process.execPath, ["--import", "tsx", "test/fixtures/reload-scenarios.ts", ...scenarios], { encoding: "utf8" });
-    // The scenario and its helper are new on the second load; the package is the same one.
-    assert.deepStrictEqual(JSON.parse(out), [
-      ["first/h1/1", "second/h2/1"],
-      ["first/h1/1", "second/h2/1"],
-      ["first/h1/1", "second/h2/1"],
-    ]);
   });
 
   it("the Promise facade rejects with the tagged error, message and all", async () => {
