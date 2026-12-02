@@ -154,3 +154,35 @@ describe.skipIf(!hasChromium)("loading spans", () => {
     assert.match(loading[0], /^step 1 \(click [^)]*Load[^)]*\): a loading indicator \(\.spinner\) was on screen for 1\.\ds\. The video plays it 4x faster; `loading: false`/);
   });
 });
+
+describe.skipIf(!hasChromium)("loading spans on a page with a clock of its own", () => {
+  let manifest: RecordingManifest;
+  let stamps: { shown: number; hidden: number };
+  // `clean.clock` starts the page's clock in 2026, whatever this machine's says.
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-loading-clock-"));
+    writeFileSync(join(dir, "loads.html"), PAGE);
+    const url = pathToFileURL(join(dir, "loads.html")).href;
+    const scenario = defineScenario(
+      { name: "clock", viewport: { width: 640, height: 400, deviceScaleFactor: 1 }, zoom: { auto: false }, dryRun: { contactSheet: false }, clean: { clock: "2026-06-09T09:30:00Z" } },
+      async (s) => {
+        await s.goto(url);
+        await s.startRecording();
+        await s.click({ role: "button", name: "Load" });
+        await s.waitFor({ text: "Loaded" });
+        await s.stopRecording();
+        stamps = await s.page.evaluate(() => (window as unknown as { stamps: typeof stamps }).stamps);
+      },
+    );
+    ({ manifest } = await Effect.runPromise(record(scenario, { outDir: join(dir, "take"), session: false })));
+  }, 60_000);
+
+  test("the span is on the take's clock, not the page's", () => {
+    const spinner = manifest.events.find((e): e is Loading => e.type === "loading")!;
+    const up = manifest.events.find((e) => e.type === "mouseup")!;
+    // The spinner shows on the click, which fires on the mouseup.
+    assert.ok(spinner.t >= up.t - 50 && spinner.t <= up.t + 150, `the span starts at ${spinner.t}, the mouseup was at ${up.t}`);
+    const len = spinner.end - spinner.t;
+    assert.ok(Math.abs(len - (stamps.hidden - stamps.shown)) <= 50, `a ${len} ms span; the page drew the spinner for ${stamps.hidden - stamps.shown} ms`);
+  });
+});

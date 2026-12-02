@@ -7,6 +7,10 @@
  * with, as the redaction tracker does (track.ts). The elements that could be indicators are found
  * again only when the DOM changes; each frame only checks whether one of them shows, which takes
  * microseconds. The loop paints nothing, so Chromium sends no extra frames for it.
+ *
+ * The page's clock is this machine's, unless `clean.clock` gave it one of its own, which starts at
+ * a set moment and runs on in real time. Its `Date`, `performance` and requestAnimationFrame are all
+ * that clock then, so the watch measures how far it is from this process's and takes it off.
  */
 import type { Page } from "playwright";
 import { Effect } from "effect";
@@ -104,7 +108,23 @@ export interface LoadingLog {
 }
 
 /**
- * Watch a page for loading indicators for the rest of the take. `toTake` turns the page's
+ * How far the page's clock is ahead of this process's, in ms. Measured across a call to the page,
+ * it is known to half the call's round trip, a few ms, so anything under a second is the same
+ * clock: the machine's.
+ */
+const clockSkew = (page: Page): Effect.Effect<number> =>
+  Effect.gen(function* () {
+    const sent = Date.now();
+    const there = yield* tryPage(() => page.evaluate(() => Date.now()));
+    const skew = there - (sent + Date.now()) / 2;
+    return Math.abs(skew) < 1000 ? 0 : skew;
+  }).pipe(
+    // A page mid-navigation is measured again once its new document has loaded.
+    Effect.catchTag("BrowserError", () => Effect.succeed(0)),
+  );
+
+/**
+ * Watch a page for loading indicators for the rest of the take. `toTake` turns this process's
  * wall-clock time into the take's. Every document the page loads runs the watcher from its start.
  */
 export const watchLoading = Effect.fnUntraced(function* (page: Page, toTake: (wall: number) => number) {
@@ -116,11 +136,15 @@ export const watchLoading = Effect.fnUntraced(function* (page: Page, toTake: (wa
     if (open) done.push({ type: "loading", t: open.t, end: Math.max(open.t, t), what: open.what });
     open = null;
   };
+  let skew = yield* clockSkew(page);
+  // A page clock of its own may be set to another moment as a page loads (a session tab's is).
+  const services = yield* Effect.context();
+  page.on("domcontentloaded", () => void Effect.runPromiseWith(services)(clockSkew(page)).then((s) => (skew = s)));
   yield* tryPage(() =>
     page.exposeBinding(BINDING, (source, json: string) => {
       if (source.frame !== page.mainFrame()) return;
       const { t: wall, what } = JSON.parse(json) as { t: number; what: string | null };
-      const t = toTake(wall);
+      const t = toTake(wall - skew);
       // One span for as long as anything is loading, however the indicator changes on the way.
       if (what && !open) open = { t, what };
       else if (!what) end(t);
