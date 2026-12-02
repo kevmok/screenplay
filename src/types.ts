@@ -14,6 +14,8 @@ export type {
   OutputSpec,
   PageBox,
   CameraEdit,
+  NamedElement,
+  EditSeconds,
   MotionBlurConfig,
   WindowConfig,
   ShadowConfig,

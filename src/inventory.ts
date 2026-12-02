@@ -49,6 +49,8 @@ export interface InventoryElement {
   label?: number;
   /** Behind the open dialog: outside it, and covered, out of view or inert. Left out of the view. */
   behind?: boolean;
+  /** The part of the element that is drawn, when an `ink` reader was given and it differs from the box. */
+  ink?: { x: number; y: number; width: number; height: number };
 }
 
 export interface InventoryPage {
@@ -74,11 +76,25 @@ export interface InventoryBundle {
 }
 
 /**
+ * What `collectInventory` reads. `layout` reads the layout log's snapshot instead of the view's:
+ * every named element on screen, landmarks and groups as well as controls, with its role, name
+ * and box and nothing else, so it stays cheap enough to read after every step. `ink`, a page
+ * function such as the session's `inkRect`, adds what of each element is drawn; it can only be
+ * passed by building the evaluated source, since a function does not cross into the page.
+ */
+export interface InventoryOptions {
+  max: number;
+  scroll: boolean;
+  layout?: boolean;
+  ink?: (el: Element) => { x: number; y: number; width: number; height: number } | null;
+}
+
+/**
  * Runs inside the page. Walks interactive elements in visual order and reports the
  * best available address for each. Kept dependency-free so it can be dropped into
  * any Playwright page.
  */
-export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean }) => {
+export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions) => {
   // Roles and names are computed the way Playwright's getByRole computes them (its roleUtils, after
   // the W3C accessible name computation), so the role and name the view shows are an address that
   // finds the same element when a journaled step replays. Hidden text is no part of a name: an
@@ -582,20 +598,34 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
     return { covered: describeTop(top) };
   };
 
-  const selector = "a[href], button, input, select, textarea, [role], summary, h1, h2, h3";
+  // The layout log also keeps what a zoom or a spotlight frames: landmarks, groups, tables, images.
+  const viewSelector = "a[href], button, input, select, textarea, [role], summary, h1, h2, h3";
+  const selector = layout ? `${viewSelector}, h4, h5, h6, section, fieldset, details, dialog, nav, main, aside, header, footer, form, article, figure, table, tr, img, svg, ul, ol` : viewSelector;
+  const onScreen = (r: DOMRect) => r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
   const seen = new Set<Element>();
   const found: { el: Element; box: Element; r: DOMRect; role: string; name: string; nameFrom: string }[] = [];
 
   const scan = () => {
+    // A table row off screen holds nothing on screen, so what is inside it is not measured.
+    let offRow: Element | null = null;
     for (const el of Array.from(document.querySelectorAll(selector))) {
       if (seen.has(el)) continue;
+      if (offRow?.contains(el)) continue;
       const box = drawingLabel(el) ?? el;
+      // Off screen is the cheaper test, and most of a long page is off screen.
+      if (layout && !onScreen(box.getBoundingClientRect())) {
+        if (tagOf(el) === "TR" || el.getAttribute("role") === "row") offRow = el;
+        continue;
+      }
       const r = visible(box);
       if (!r) continue;
       const role = listedRole(el);
       if (!role) continue;
       seen.add(el);
-      const { name, from } = nameOf(el);
+      // The log finds an element by name: one the view would not list goes by its accessible
+      // name alone, not by all of its text.
+      const { name, from } = layout && !el.matches(viewSelector) ? accessibleName(el) : nameOf(el);
+      if (layout && !name) continue;
       const live = isLiveRegion(el);
       found.push({
         el,
@@ -627,6 +657,29 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
     if (Math.abs(ay - by) > 8) return ay - by;
     return a.r.left - b.r.left;
   });
+
+  if (layout) {
+    const box = (r: { left?: number; top?: number; x?: number; y?: number; width: number; height: number }) => ({
+      x: Math.round(r.left ?? r.x ?? 0), y: Math.round(r.top ?? r.y ?? 0), width: Math.round(r.width), height: Math.round(r.height),
+    });
+    return {
+      url: location.href,
+      title: document.title,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      scrollHeight: document.documentElement.scrollHeight,
+      elements: found.slice(0, max).map((f, i): InventoryElement => {
+        const b = box(f.r);
+        // One bigger than the screen is never framed whole, and measuring what of it is drawn
+        // walks all of it.
+        const drawn = f.r.width <= window.innerWidth && f.r.height <= window.innerHeight ? ink?.(f.box) : null;
+        const d = drawn ? box(drawn) : null;
+        const differs = d && Math.abs(d.x - b.x) + Math.abs(d.y - b.y) + Math.abs(d.width - b.width) + Math.abs(d.height - b.height) > 2;
+        return { handle: `@e${i + 1}`, tag: f.el.tagName.toLowerCase(), role: f.role, name: f.name.slice(0, 80), nameFrom: f.nameFrom, disabled: false, ...b, ...(differs ? { ink: d } : {}) };
+      }),
+      ambiguous: [],
+      truncated: found.length > max,
+    };
+  }
 
   const counts = new Map<string, number>();
   for (const f of found) {

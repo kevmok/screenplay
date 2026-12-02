@@ -76,10 +76,10 @@ describe("a take's zooms", () => {
     m.events.unshift({ type: "step", t: -400, name: "goto", detail: "http://localhost:3000" });
     m.events[1] = { type: "recording", t: 0, state: "start" };
     assert.deepEqual(listSteps(m, cfg), [
-      { at: 2.5, step: 'click role=button name="Deploy"' },
-      { at: 3.5, step: "wait" },
-      // 1.6 s of waiting at 8x is 0.2 s of video.
-      { at: 3.6, step: "time-lapse x8", until: 3.8 },
+      { step: 1, at: 2.5, name: 'click role=button name="Deploy"' },
+      { step: 2, at: 3.5, name: "wait" },
+      // 1.6 s of waiting at 8x is 0.2 s of video. Not a step, it has no number.
+      { at: 3.6, name: "time-lapse x8", until: 3.8 },
     ]);
   });
 
@@ -166,7 +166,7 @@ describe("a camera edit that can't be made", () => {
     ["removes without saying which", [{ remove: true }], /doesn't say which/],
     ["removes and changes at once", [{ zoom: 1, remove: true, scale: 2 }], /removes zoom 1, so it takes nothing else/],
     ["changes nothing", [{ zoom: 1 }], /changes nothing/],
-    ["ends before it starts", [{ at: 2, until: 1, box }], /ends at 1 s, before it starts at 2 s/],
+    ["ends before it starts", [{ at: 2, until: 1, box }], /ends at 1 s, before it starts at 2\.0 s/],
     ["is past the end", [{ at: 5, until: 9, box }], /at 9 s, past the end of the take at 6\.0 s/],
     ["changes one zoom twice", [{ zoom: 1, scale: 2 }, { zoom: 1, at: 1.2 }], /camera\[0\] and camera\[1\] both change zoom 1/],
     ["overlaps a manual zoom", [{ at: 2, until: 3, box }], /camera\[0\] \(2\.0 s to 3\.0 s\) overlaps zoom 1 \(1\.0 s to 2\.5 s\)/],

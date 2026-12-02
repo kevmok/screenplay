@@ -1,14 +1,23 @@
 /**
- * Camera edits: a take's zooms changed at render time. A zoom's target was measured while the
- * take was recorded, but the frames hold the whole page, so a zoom can go anywhere on it later.
+ * Camera edits: a take's zooms, captions and spotlights changed at render time. A zoom's target
+ * was measured while the take was recorded, but the frames hold the whole page, so a zoom can go
+ * anywhere on it later; the layout log says where each named element was, so it can go onto an
+ * element by name.
  *
- * Edits are turned into the events a recording logs (zoom, zoomOut, autoZoomOff, autoZoomOn), so
- * the camera, the cuts that keep camera moves whole, and a fill crop treat an edited zoom exactly
- * as a recorded one.
+ * Edits are turned into the events a recording logs (zoom, zoomOut, autoZoomOff, autoZoomOn,
+ * caption, spotlight), so the camera, the cuts that keep camera moves whole, and a fill crop
+ * treat an edited zoom exactly as a recorded one. This file makes the zoom edits; the captions
+ * and spotlights are made in overlay-edits.ts.
  */
 import type { CameraEdit, CameraTarget, PageBox, RecordedEvent, RecordingManifest, ScenarioConfig } from "../types.js";
+import type { LayoutLog } from "../layout-log.js";
 import { clamp, fitScale } from "../motion.js";
-import { buildTimeline, cameraBusyWindows, outToSource, planZooms, sourceToOut, type KeptRange, type ZoomSpan } from "./plan.js";
+import type { ZoomSpan } from "./plan.js";
+import { checkOverlaps, EditContext, EditError, handOver, isNamed, round, type EditTarget, type FixedSpan, type StepInfo } from "./edit-context.js";
+import { captionEdits, spotlightEdits, type CaptionInfo, type SpotlightInfo } from "./overlay-edits.js";
+
+export { introLength, type StepInfo } from "./edit-context.js";
+export type { CaptionInfo, SpotlightInfo } from "./overlay-edits.js";
 
 /**
  * One zoom as a render lists it, timed in seconds into the video without camera edits. The
@@ -29,12 +38,9 @@ export interface ZoomInfo {
   /** The part of the page it shows, in viewport CSS pixels. */
   box: PageBox;
   scale: number;
+  /** The element an edit put it on, as the layout log names it. */
+  element?: string;
 }
-
-/** How long the intro card plays before the take, in ms. */
-export const introLength = (cfg: ScenarioConfig) => (cfg.cards.intro ? cfg.cards.intro.duration ?? 2400 : 0);
-
-const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
 
 /** The part of the page a camera target shows: the viewport over its scale, kept on the page. */
 export function boxOf(t: CameraTarget, vw: number, vh: number): PageBox {
@@ -53,160 +59,179 @@ export function targetOf(box: PageBox, scale: number | undefined, vw: number, vh
   return { cx: box.x + box.width / 2, cy: box.y + box.height / 2, scale: clamp(fit, 1, cfg.zoom.maxScale) };
 }
 
-/**
- * The take as it plays without camera edits: its zooms and its timeline. Edits are numbered and
- * timed against this, so an edit means the same zoom and the same moment however many others
- * are made with it.
- */
-interface Reference {
-  zooms: ZoomSpan[];
-  ranges: KeptRange[];
-  intro: number;
-  body: number;
-}
-
-function reference(manifest: RecordingManifest, cfg: ScenarioConfig): Reference {
-  const { keys, zooms } = planZooms(manifest, cfg);
-  const { ranges, outDuration } = buildTimeline(manifest, cfg, cameraBusyWindows(keys));
-  return { zooms, ranges, intro: introLength(cfg), body: outDuration };
-}
-
-/** Seconds into the video at which a source moment plays. */
-function videoTime(ref: Reference, tSrc: number): number {
-  const out = sourceToOut(ref.ranges, tSrc);
-  const body = out ?? (ref.ranges.length && tSrc < ref.ranges[0].srcStart ? 0 : ref.body);
-  return round((ref.intro + body) / 1000);
-}
+/** A zoom below this scale reads as a wobble, not a zoom. The same as `s.zoom()` holds to. */
+const MIN_USEFUL_ZOOM = 1.15;
 
 /**
- * The take's zooms, numbered as edits name them, with `cfg.camera`'s edits made: a changed zoom
- * shows its new times, box and scale, a removed one says so, and an added one comes last. The
- * edits must be ones `applyCameraEdits` can make.
+ * The camera target for an element, by the rules `s.zoom()` frames one with: what of it is
+ * drawn, fitted with `zoom.margin` around it; when that barely moves the camera, `zoom.autoScale`
+ * on its centre instead.
  */
-export function listZooms(manifest: RecordingManifest, cfg: ScenarioConfig): ZoomInfo[] {
-  const ref = reference(manifest, cfg);
-  const { width: vw, height: vh } = manifest.viewport;
-  const view = (target: CameraTarget) => ({ box: boxOf(target, vw, vh), scale: round(target.scale) });
-  const zooms: ZoomInfo[] = ref.zooms.map((z, i) => ({ zoom: i + 1, kind: z.kind, at: videoTime(ref, z.start), until: videoTime(ref, z.end), ...view(z.target) }));
-  const added: ZoomInfo[] = [];
-  for (const [i, e] of (cfg.camera ?? []).entries()) {
-    const edit = `camera[${i}]`;
-    const target = (from?: CameraTarget) =>
-      e.box ? targetOf(e.box, e.scale, vw, vh, cfg) : e.scale !== undefined && from ? { ...from, scale: clamp(e.scale, 1, cfg.zoom.maxScale) } : from!;
-    if (e.zoom === undefined) {
-      if (e.at !== undefined && e.until !== undefined && e.box) added.push({ kind: "manual", edit, at: e.at, until: e.until, ...view(target()) });
-      continue;
-    }
-    const z = zooms[e.zoom - 1];
-    if (!z) continue;
-    if (e.remove) {
-      Object.assign(z, { edit, removed: true });
-      continue;
-    }
-    // Changed, an automatic zoom holds still like a manual one.
-    Object.assign(z, { kind: "manual", edit, at: e.at ?? z.at, until: e.until ?? z.until, ...view(target(ref.zooms[e.zoom - 1].target)) });
+function elementTarget(box: PageBox, scale: number | undefined, ctx: EditContext, notes: string[], label: string): CameraTarget {
+  const z = ctx.cfg.zoom;
+  let fit = scale ?? fitScale(box, { width: ctx.vw, height: ctx.vh }, z.margin);
+  if (scale === undefined && fit < MIN_USEFUL_ZOOM) {
+    notes.push(`${label}: its element is ${Math.round(box.width)}x${Math.round(box.height)}px, too big to zoom onto whole; zoomed x${z.autoScale} on its centre. Give a scale, or name something smaller inside it.`);
+    fit = z.autoScale;
   }
-  return [...zooms, ...added];
+  return { cx: box.x + box.width / 2, cy: box.y + box.height / 2, scale: clamp(fit, 1, z.maxScale) };
 }
+
+/** Everything a render lists and draws once the edits are made. */
+export interface Edited {
+  manifest: RecordingManifest;
+  zooms: ZoomInfo[];
+  captions: CaptionInfo[];
+  spotlights: SpotlightInfo[];
+  timeline: StepInfo[];
+  /** What an edit did that the author should know, such as an element too big to zoom onto whole. */
+  notes: string[];
+}
+
+/** What one kind of edit does to the take's events. */
+export interface EventChanges {
+  drop: Set<RecordedEvent>;
+  replace: Map<RecordedEvent, RecordedEvent>;
+  add: RecordedEvent[];
+}
+
+const KINDS = ["zoom", "spotlight", "caption"] as const;
+export type EditKind = (typeof KINDS)[number];
+
+/** Which kind an edit changes. An edit with none and a box adds a zoom, as camera edits first did. */
+export function kindOf(e: CameraEdit, label: string): EditKind {
+  const kinds = KINDS.filter((k) => e[k] !== undefined);
+  if (kinds.length > 1) throw new EditError(`${label} names a ${kinds.join(" and a ")}. Make one edit for each.`);
+  return kinds[0] ?? "zoom";
+}
+
+const ALLOWED: Record<EditKind, (keyof CameraEdit)[]> = {
+  zoom: ["zoom", "remove", "at", "step", "until", "hold", "box", "scale"],
+  spotlight: ["spotlight", "remove", "at", "step", "until", "hold", "box"],
+  caption: ["caption", "remove", "at", "step", "until", "hold", "text"],
+};
 
 /**
- * A step of the take, timed in seconds into the video: where to put a zoom the take lacks. A
- * time-lapse or a trimmed wait is one too, with the moment it ends.
+ * The take with `cfg.camera`'s edits made, and its zooms, captions, spotlights and steps as the
+ * render lists them; or why an edit can't be made. Without edits the manifest is the take's own.
+ * `layout` is the take's layout log, which an edit naming an element needs.
  */
-export interface StepInfo {
-  at: number;
-  step: string;
-  until?: number;
-}
-
-/**
- * The take's steps, timed like its zooms, leaving out the setup before the recording starts and
- * the zoom steps, which `listZooms` already lists.
- */
-export function listSteps(manifest: RecordingManifest, cfg: ScenarioConfig): StepInfo[] {
-  const ref = reference(manifest, cfg);
-  const steps: (StepInfo & { t: number })[] = [];
-  for (const e of manifest.events) {
-    if (sourceToOut(ref.ranges, e.t) === null) continue;
-    if (e.type === "step" && e.name !== "zoom" && e.name !== "zoomOut") steps.push({ t: e.t, at: videoTime(ref, e.t), step: e.detail ? `${e.name} ${e.detail}` : e.name });
-    // Inside a time-lapse, a second of this clock is many of the take's, and an added zoom's moves play in real time.
-    const edit = e.type === "idle" ? e.edit : undefined;
-    if (e.type === "idle" && (typeof edit === "number" ? edit > 1 : edit === "trim")) {
-      steps.push({ t: e.t, at: videoTime(ref, e.t), step: typeof edit === "number" ? `time-lapse x${edit}` : "trimmed wait", until: videoTime(ref, e.end) });
-    }
-  }
-  return steps.sort((a, b) => a.t - b.t).map(({ t: _t, ...step }) => step);
-}
-
-/** Source time, in ms, that plays at `seconds` into the video without camera edits. */
-export function sourceAt(manifest: RecordingManifest, cfg: ScenarioConfig, seconds: number): number {
-  const ref = reference(manifest, cfg);
-  return outToSource(ref.ranges, clamp(seconds * 1000 - ref.intro, 0, ref.body));
-}
-
-/** How long the video is without camera edits, in seconds. */
-export function videoLength(manifest: RecordingManifest, cfg: ScenarioConfig): number {
-  const ref = reference(manifest, cfg);
-  return round((ref.intro + ref.body + (cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0)) / 1000);
-}
-
-class EditError extends Error {}
-
-/**
- * The manifest with `cfg.camera`'s edits made to its events, or why an edit can't be made.
- * Without edits it is the manifest itself.
- */
-export function applyCameraEdits(manifest: RecordingManifest, cfg: ScenarioConfig): { manifest: RecordingManifest } | { error: string } {
-  const edits = cfg.camera ?? [];
-  if (!edits.length) return { manifest };
+export function applyEdits(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null = null): Edited | { error: string } {
   try {
-    return { manifest: { ...manifest, events: editedEvents(manifest, cfg, edits) } };
+    return edit(manifest, cfg, layout);
   } catch (e) {
     if (e instanceof EditError) return { error: e.message };
     throw e;
   }
 }
 
-function editedEvents(manifest: RecordingManifest, cfg: ScenarioConfig, edits: CameraEdit[]): RecordedEvent[] {
-  const ref = reference(manifest, cfg);
-  const { width: vw, height: vh } = manifest.viewport;
+function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null): Edited {
+  const ctx = new EditContext(manifest, cfg, layout);
+  const edits = (cfg.camera ?? []).map((e, i) => {
+    const label = `camera[${i}]`;
+    const kind = kindOf(e, label);
+    const extra = (Object.keys(e) as (keyof CameraEdit)[]).filter((k) => e[k] !== undefined && !ALLOWED[kind].includes(k));
+    if (extra.length) throw new EditError(`${label} is a ${kind} edit, which takes no ${extra.join(" or ")}.`);
+    return { e, label, kind };
+  });
+  const notes: string[] = [];
+  const zooms = zoomEdits(ctx, edits.filter((x) => x.kind === "zoom"), notes);
+  const captions = captionEdits(ctx, edits.filter((x) => x.kind === "caption"));
+  const spotlights = spotlightEdits(ctx, edits.filter((x) => x.kind === "spotlight"), notes);
+  const timeline = ctx.steps.map(({ t: _t, mark: _mark, ...step }) => step);
+  if (!edits.length) return { manifest, zooms: zooms.list, captions: captions.list, spotlights: spotlights.list, timeline, notes };
+  const changes = [zooms.changes, captions.changes, spotlights.changes];
+  const dropped = (ev: RecordedEvent) => changes.some((c) => c.drop.has(ev));
+  const replaced = (ev: RecordedEvent) => changes.find((c) => c.replace.has(ev))?.replace.get(ev) ?? ev;
+  const events = [...manifest.events.filter((ev) => !dropped(ev)).map(replaced), ...changes.flatMap((c) => c.add)];
+  return { manifest: { ...manifest, events }, zooms: zooms.list, captions: captions.list, spotlights: spotlights.list, timeline, notes };
+}
+
+/** The manifest with `cfg.camera`'s edits made, or why an edit can't be made. */
+export function applyCameraEdits(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null = null): { manifest: RecordingManifest } | { error: string } {
+  if (!cfg.camera?.length) return { manifest };
+  const edited = applyEdits(manifest, cfg, layout);
+  return "error" in edited ? edited : { manifest: edited.manifest };
+}
+
+/**
+ * The take's zooms, numbered as edits name them, with `cfg.camera`'s edits made: a changed zoom
+ * shows its new times, box and scale, a removed one says so, and an added one comes last. With
+ * edits that can't be made, the take's zooms as recorded.
+ */
+export function listZooms(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null = null): ZoomInfo[] {
+  const edited = applyEdits(manifest, cfg, layout);
+  return "error" in edited ? (applyEdits(manifest, { ...cfg, camera: [] }) as Edited).zooms : edited.zooms;
+}
+
+/** The take's steps, numbered and timed like its zooms. */
+export function listSteps(manifest: RecordingManifest, cfg: ScenarioConfig): StepInfo[] {
+  return (applyEdits(manifest, { ...cfg, camera: [] }) as Edited).timeline;
+}
+
+/** Source time, in ms, that plays at `seconds` into the video without camera edits. */
+export function sourceAt(manifest: RecordingManifest, cfg: ScenarioConfig, seconds: number): number {
+  const ctx = new EditContext(manifest, cfg, null);
+  return ctx.toSource(Math.min(seconds, ctx.end), "");
+}
+
+/** How long the video is without camera edits, in seconds. */
+export function videoLength(manifest: RecordingManifest, cfg: ScenarioConfig): number {
+  const ctx = new EditContext(manifest, cfg, null);
+  return round(ctx.end + (cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0) / 1000);
+}
+
+type Labelled = { e: CameraEdit; label: string };
+
+function zoomEdits(ctx: EditContext, edits: Labelled[], notes: string[]): { list: ZoomInfo[]; changes: EventChanges } {
+  const { ref, vw, vh, cfg, manifest } = ctx;
   const z = cfg.zoom;
-  const end = round((ref.intro + ref.body) / 1000);
-  const secs = (tSrc: number) => `${videoTime(ref, tSrc).toFixed(1)} s`;
-  const toSource = (seconds: number, label: string) => {
-    if (seconds > end) throw new EditError(`${label} is at ${seconds} s, past the end of the take at ${end.toFixed(1)} s.`);
-    return outToSource(ref.ranges, clamp(seconds * 1000 - ref.intro, 0, ref.body));
-  };
-  const onPage = (box: PageBox, label: string) => {
-    if (box.x >= vw || box.y >= vh || box.x + box.width <= 0 || box.y + box.height <= 0) {
-      throw new EditError(`${label}'s box is off the ${vw}x${vh} page. Boxes are in viewport CSS pixels, as screenplay frame draws them.`);
-    }
-    return box;
-  };
+  const view = (target: CameraTarget) => ({ box: boxOf(target, vw, vh), scale: round(target.scale) });
+  const list: ZoomInfo[] = ref.zooms.map((span, i) => ({ zoom: i + 1, kind: span.kind, at: ctx.videoTime(span.start), until: ctx.videoTime(span.end), ...view(span.target) }));
+  const added: ZoomInfo[] = [];
 
   const zoomIn = (t: number, target: CameraTarget): RecordedEvent => ({ type: "zoom", t, target, duration: z.duration, easing: z.easing, follow: false, source: "manual" });
   const zoomOut = (t: number): RecordedEvent => ({ type: "zoomOut", t, duration: z.duration, easing: z.easing, source: "manual" });
-  const drop = new Set<RecordedEvent>();
-  const replace = new Map<RecordedEvent, RecordedEvent>();
-  const add: RecordedEvent[] = [];
+  const changes: EventChanges = { drop: new Set(), replace: new Map(), add: [] };
+  const { drop, replace, add } = changes;
   // An automatic zoom is left out by turning automatic zooming off just before its first
   // interaction and back on just after its last, as `s.autoZoom(false)` would have.
   const withoutAuto = (span: ZoomSpan) => add.push({ type: "autoZoomOff", t: span.first! - 0.5 }, { type: "autoZoomOn", t: span.last! + 0.5 });
+  /** Where a zoom onto `target` points, starting at `t`, and the element it found. */
+  const aim = (target: EditTarget, scale: number | undefined, t: number, label: string) => {
+    const { box, found } = ctx.target(target, t, label);
+    return { target: found ? elementTarget(box, scale, ctx, notes, label) : targetOf(box, scale, vw, vh, cfg), element: found?.label };
+  };
 
   /** Zooms with a set start and end once the edits are made, which must not overlap. */
-  const spans: { label: string; start: number; end: number; fixed: boolean }[] = [];
+  const spans: FixedSpan[] = [];
   const edited = new Map<number, string>();
+  const removing = new Set(edits.flatMap(({ e }) => (e.remove && typeof e.zoom === "number" ? [e.zoom] : [])));
+  /** When an edit starts. Next to another zoom's end, as that zoom ends: its own times are checked for overlap after. */
+  const begin = (e: CameraEdit, label: string) => {
+    const start = ctx.start(e, label);
+    const others = ref.zooms.filter((span, i) => span.kind === "manual" && e.zoom !== i + 1 && !removing.has(i + 1));
+    return start === undefined ? undefined : handOver(start, others);
+  };
 
-  for (const [i, e] of edits.entries()) {
-    const label = `camera[${i}]`;
-    if (e.until !== undefined && e.at !== undefined && e.until <= e.at) throw new EditError(`${label} ends at ${e.until} s, before it starts at ${e.at} s.`);
-    if (e.zoom === undefined) {
-      if (e.remove) throw new EditError(`${label} removes a zoom but doesn't say which: add "zoom": n, from the render's zooms list.`);
-      if (e.at === undefined || e.until === undefined || !e.box) throw new EditError(`${label} adds a zoom, which needs at, until and box.`);
-      const start = toSource(e.at, label);
-      const stop = toSource(e.until, label);
-      add.push(zoomIn(start, targetOf(onPage(e.box, label), e.scale, vw, vh, cfg)), zoomOut(stop));
+  for (const { e, label } of edits) {
+    if (typeof e.zoom !== "number") {
+      // Added: onto the element or box `zoom` gives, or, as camera edits first had it, `box`.
+      const onto = e.zoom ?? e.box;
+      if (e.zoom === undefined) {
+        if (e.remove) throw new EditError(`${label} removes a zoom but doesn't say which: add "zoom": n, from the render's zooms list.`);
+        if ((e.at === undefined && e.step === undefined) || (e.until === undefined && e.hold === undefined) || !e.box) throw new EditError(`${label} adds a zoom, which needs at, until and box.`);
+      } else if (e.remove || e.box) {
+        throw new EditError(`${label} adds a zoom onto ${isNamed(e.zoom) ? "an element" : "a box"}, so it takes no ${e.remove ? "remove" : "box"}. To change zoom n, give "zoom": n.`);
+      }
+      const start = begin(e, label);
+      if (start === undefined) throw new EditError(`${label} adds a zoom, which needs at or step for when it starts.`);
+      const stop = ctx.stop(e, start, label);
+      if (stop === undefined) throw new EditError(`${label} adds a zoom, which needs until or hold for when it ends.`);
+      const { target, element } = aim(onto!, e.scale, start, label);
+      add.push(zoomIn(start, target), zoomOut(stop));
       spans.push({ label, start, end: stop, fixed: true });
+      added.push({ kind: "manual", edit: label, at: ctx.videoTime(start), until: ctx.videoTime(stop), ...view(target), ...(element ? { element } : {}) });
       continue;
     }
 
@@ -219,62 +244,58 @@ function editedEvents(manifest: RecordingManifest, cfg: ScenarioConfig, edits: C
     const earlier = edited.get(n);
     if (earlier) throw new EditError(`${earlier} and ${label} both change zoom ${n}. Make it one edit.`);
     edited.set(n, label);
+    const info = list[n - 1];
 
     if (e.remove) {
-      if (e.at !== undefined || e.until !== undefined || e.box || e.scale !== undefined) throw new EditError(`${label} removes zoom ${n}, so it takes nothing else.`);
+      if (e.at !== undefined || e.step !== undefined || e.until !== undefined || e.hold !== undefined || e.box || e.scale !== undefined) {
+        throw new EditError(`${label} removes zoom ${n}, so it takes nothing else.`);
+      }
+      Object.assign(info, { edit: label, removed: true });
       if (span.kind === "manual") {
         drop.add(span.event!);
         // Its zoomOut goes too, or it would end whatever zoom is on at that moment, such as one
         // an edit adds. When this zoom took over from the one before, that one now lasts until
         // the zoomOut instead, as if this zoom had never been recorded.
         const before = ref.zooms[n - 2];
-        const handedOver = before?.kind === "manual" && !before.endEvent && before.end === span.start;
+        const handedOver = before?.kind === "manual" && !before.endEvent && before.end === span.start && !removing.has(n - 1);
         if (span.endEvent && !handedOver) drop.add(span.endEvent);
       } else withoutAuto(span);
       continue;
     }
-    if (e.at === undefined && e.until === undefined && !e.box && e.scale === undefined) {
-      throw new EditError(`${label} names zoom ${n} but changes nothing: give at, until, box or scale, or remove: true.`);
+    if (e.at === undefined && e.step === undefined && e.until === undefined && e.hold === undefined && !e.box && e.scale === undefined) {
+      throw new EditError(`${label} names zoom ${n} but changes nothing: give at, step, until, hold, box or scale, or remove: true.`);
     }
-    const start = e.at !== undefined ? toSource(e.at, label) : span.start;
-    const stop = e.until !== undefined ? toSource(e.until, label) : span.end;
-    if (stop <= start) throw new EditError(`${label} moves zoom ${n} to start at ${secs(start)}, after it ends at ${secs(stop)}. Give until as well.`);
-    const target = e.box ? targetOf(onPage(e.box, label), e.scale, vw, vh, cfg) : e.scale !== undefined ? { ...span.target, scale: clamp(e.scale, 1, z.maxScale) } : span.target;
+    const start = begin(e, label) ?? span.start;
+    const stop = ctx.stop(e, start, label) ?? span.end;
+    if (stop <= start) throw new EditError(`${label} moves zoom ${n} to start at ${ctx.secs(start)}, after it ends at ${ctx.secs(stop)}. Give until as well.`);
+    const aimed = e.box ? aim(e.box, e.scale, start, label) : null;
+    const target = aimed?.target ?? (e.scale !== undefined ? { ...span.target, scale: clamp(e.scale, 1, z.maxScale) } : span.target);
+    // Changed, an automatic zoom holds still like a manual one.
+    Object.assign(info, { kind: "manual", edit: label, at: ctx.videoTime(start), until: ctx.videoTime(stop), ...view(target), ...(aimed?.element ? { element: aimed.element } : {}) });
 
     if (span.kind === "manual") {
       // Without a zoomOut, the zoom lasted until the next one took over, or to the end.
       const takenOver = !span.endEvent && span.end < manifest.duration;
       if (takenOver && stop > span.end) {
-        throw new EditError(`${label} keeps zoom ${n} until ${secs(stop)}, but zoom ${n + 1} takes over at ${secs(span.end)}. Change zoom ${n + 1} in the same render, or end zoom ${n} before then.`);
+        throw new EditError(`${label} keeps zoom ${n} until ${ctx.secs(stop)}, but zoom ${n + 1} takes over at ${ctx.secs(span.end)}. Change zoom ${n + 1} in the same render, or end zoom ${n} before then.`);
       }
       replace.set(span.event!, { ...span.event!, t: start, target });
-      if (e.until !== undefined) {
+      if (e.until !== undefined || e.hold !== undefined) {
         if (span.endEvent) replace.set(span.endEvent, { ...span.endEvent, t: stop });
         else add.push(zoomOut(stop));
       }
-      spans.push({ label: `zoom ${n}`, start, end: stop, fixed: true });
     } else {
-      // Changed, an automatic zoom becomes a manual one: it holds still on what it frames.
       withoutAuto(span);
       add.push(zoomIn(start, target), zoomOut(stop));
-      spans.push({ label: `zoom ${n}`, start, end: stop, fixed: true });
     }
+    spans.push({ label: `zoom ${n}`, start, end: stop, fixed: true });
   }
 
-  // Manual zooms no edit touched still hold the camera where and when they did.
+  // Manual zooms no edit touched still hold the camera where and when they did. An automatic
+  // zoom gives way to a manual one, as it always has.
   ref.zooms.forEach((span, i) => {
     if (span.kind === "manual" && !edited.has(i + 1)) spans.push({ label: `zoom ${i + 1}`, start: span.start, end: span.end, fixed: false });
   });
-  // Two zooms at once would end each other early. An automatic zoom gives way to a manual one, as it always has.
-  for (const [i, a] of spans.entries()) {
-    for (const b of spans.slice(i + 1)) {
-      if (!(a.fixed || b.fixed) || a.start >= b.end || b.start >= a.end) continue;
-      const [edit, other] = a.label.startsWith("camera") || !b.fixed ? [a, b] : [b, a];
-      throw new EditError(
-        `${edit.label} (${secs(edit.start)} to ${secs(edit.end)}) overlaps ${other.label} (${secs(other.start)} to ${secs(other.end)}). Remove or move ${other.label} in the same render, or pick other times.`,
-      );
-    }
-  }
-
-  return [...manifest.events.filter((ev) => !drop.has(ev)).map((ev) => replace.get(ev) ?? ev), ...add];
+  checkOverlaps(ctx, spans);
+  return { list: [...list, ...added], changes };
 }
