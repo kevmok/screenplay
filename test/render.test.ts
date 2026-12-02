@@ -394,6 +394,62 @@ describe("camera edits", () => {
     }).pipe(Effect.provide(RenderLayer)));
 });
 
+describe("redaction", () => {
+  /** A take of fine black and white stripes, with a box of it redacted for the whole take. */
+  const striped = (name: string) => {
+    const dir = recording(name, 1, (m) => {
+      const events = m.events as unknown[];
+      events.splice(1, 0, { type: "redact", t: 0, id: "r1", target: ".pnl" }, { type: "track", t: 0, id: "r1", rects: [{ x: 600, y: 300, width: 600, height: 300 }] });
+    });
+    const canvas = createCanvas(192, 108);
+    const ctx = canvas.getContext("2d");
+    for (let x = 0; x < 192; x++) {
+      ctx.fillStyle = x % 2 ? "#000" : "#fff";
+      ctx.fillRect(x, 0, 1, 108);
+    }
+    const jpeg = canvas.toBuffer("image/png");
+    for (const f of readdirSync(join(dir, "frames"))) writeFileSync(join(dir, "frames", f), jpeg);
+    return dir;
+  };
+  /** The spread of the luma in a box of the middle frame of a 320x180 video. */
+  const spread = (file: string, box: { x: number; y: number; w: number; h: number }) => {
+    const yuv = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", file, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 1 << 28 });
+    const frame = 320 * 180 * 1.5;
+    const y0 = 15 * frame;
+    let lo = 255, hi = 0;
+    for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) {
+      const v = yuv[y0 + y * 320 + x];
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+    return hi - lo;
+  };
+  const look = { frame: { padding: 0 }, output: { lossless: true } };
+  /** The take rendered as it is and with redact: false: the luma's spread inside the redaction and beside it, and what was logged. */
+  let rendered: { dir: string; on: { inside: number; beside: number }; off: number; logs: string[] };
+  // The page is 1920 CSS px over 320 output px: the redacted box is 100,50 100x50 in the video.
+  const inside = { x: 110, y: 60, w: 80, h: 30 }, beside = { x: 10, y: 60, w: 80, h: 30 };
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        const dir = striped("redact");
+        const on = yield* render({ recordingDir: dir, config: look, contactSheet: false, log: () => {} });
+        const logs: string[] = [];
+        const off = yield* render({ recordingDir: dir, outFile: join(dir, "check.mp4"), config: { ...look, redact: false }, contactSheet: false, log: (m) => void logs.push(m) });
+        rendered = { dir, on: { inside: spread(on.outFile, inside), beside: spread(on.outFile, beside) }, off: spread(off.outFile, inside), logs };
+      }).pipe(Effect.provide(RenderLayer)),
+    30_000,
+  );
+
+  it("hides what the take redacted, under the camera, and redact: false shows it without saving that", () => {
+    assert.isBelow(rendered.on.inside, 40, "inside the redaction");
+    assert.isAbove(rendered.on.beside, 120, "the stripes beside it");
+    assert.isAbove(rendered.off, 120, "redact: false draws the page as captured");
+    assert.ok(rendered.logs.some((l) => /redact: false: this render shows what the take's redactions hide/.test(l)), rendered.logs.join("\n"));
+    assert.notProperty(JSON.parse(readFileSync(join(rendered.dir, "manifest.json"), "utf8")).renderConfig ?? {}, "redact");
+  });
+});
+
 describe("ffmpeg", () => {
   it.live("an ffmpeg that fails says why, with its stderr", () =>
     Effect.gen(function* () {

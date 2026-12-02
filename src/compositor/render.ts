@@ -23,6 +23,8 @@ import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
 import type { BackgroundSpec, NativeBatch, NativeReply, NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
+import { planRedactions } from "./redact.js";
+import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
@@ -160,6 +162,11 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
   const captions = planCaptions(events, ranges);
   const spots = planSpotlights(events);
+  const redactions = planRedactions(manifest, cfg);
+  const callouts = planCallouts(events, cfg);
+  const calloutFont = cfg.callouts.fontSize * (H / 1080);
+  const calloutMaxW = W * 0.32;
+  const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
 
   const { content, window, bar } = layout(cfg, vw, vh);
   const fill = cfg.frame.fit === "fill";
@@ -221,6 +228,15 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
     const cap = captionAt(captions, tBody);
+    // A redaction hides what the source frame shows, so it follows the frame's own time.
+    const frameT = manifest.frames[fi].t;
+    const hide = redactions.at(frameT, tSrc).map((r) => ({ ...rectToComp(r, toComp, uiBase), style: r.style, amount: r.amount * uiBase }));
+    const shownCallouts = calloutsAt(callouts, frameT, tSrc).map((c) => {
+      const box = rectToComp(c.rect, toComp, uiBase);
+      const a = toOut(box), b = toOut({ x: box.x + box.w, y: box.y + box.h });
+      return { ...c, box: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y } };
+    });
+    const placed = placeCallouts(shownCallouts);
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
@@ -230,6 +246,10 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
       hud: keyHudAt(keyToasts, tSrc),
       url: urlEv ? displayUrl(urlEv.url) : undefined,
       spotlight: spot ? { ...rectToComp(spot.rect, toComp, uiBase), alpha: spot.alpha } : null,
+      ...(hide.length ? { redact: hide } : {}),
+      ...(shownCallouts.length
+        ? { callouts: shownCallouts.map((c, j) => ({ text: c.span.text, style: c.span.style, alpha: c.alpha, ...c.box, ...placed[j] })) }
+        : {}),
       caption: cap,
       card: cardAt(cfg, tAll, introMs, bodyDuration, outroMs),
     });
@@ -251,6 +271,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cfg.cursor.style, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
     keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
     captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
+    callouts: { fontSize: calloutFont, color: cfg.callouts.color, maxWidth: calloutMaxW },
     font: OVERLAY_FONT,
   };
   return { setup, instructions, outDuration, sounds };
@@ -479,6 +500,8 @@ export const render = Effect.fn("render.render")(function* (
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
   const plans = [...groups.values()].map((group) => ({ group, plan: planRender(manifest, group[0].cfg, layoutLog) }));
+  if (targets.some((t) => t.cfg.redact === false) && manifest.events.some((e) => e.type === "redact"))
+    log("! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again");
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   yield* nativeCanvas;
 
@@ -812,7 +835,7 @@ const mixAudio = Effect.fnUntraced(function* (
 });
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio", "camera"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio", "camera", "redact", "callouts"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
@@ -822,6 +845,14 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
     if (section && (Array.isArray(section) || Object.keys(section).length)) picked[key] = section;
   }
   const look = picked as UserScenarioConfig;
+  // What a take hides was recorded with it; at render time only the style and the boxes are the look.
+  // `redact: false` never gets this far: a render without redaction is a check, not a look to keep.
+  if (Array.isArray(look.redact)) delete look.redact;
+  else if (look.redact) {
+    const { targets: _targets, ...rest } = look.redact;
+    if (Object.keys(rest).length) look.redact = rest;
+    else delete look.redact;
+  }
   // A relative image is found from wherever render runs; saved absolute, a later render from elsewhere still finds it.
   const bg = look.frame?.background;
   if (typeof bg === "object" && bg.image && !isAbsolute(bg.image)) look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };

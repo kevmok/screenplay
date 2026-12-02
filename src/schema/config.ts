@@ -445,6 +445,62 @@ export const DryRunConfig = Schema.Struct({
 });
 export interface DryRunConfig extends Types.DeepMutable<typeof DryRunConfig.Type> {}
 
+/** A scenario's RegExp, which a config written in TypeScript may give where a name or a text goes. */
+const RegExpValue = Schema.declare((u: unknown): u is RegExp => u instanceof RegExp, { expected: "a RegExp" });
+
+/**
+ * Something a take hides, as a scenario config names it: a CSS selector, which covers every
+ * element it matches, including ones that appear later; a `{ role, name }`; or a `{ text }`.
+ */
+export const RedactTarget = Schema.Union([
+  Schema.String,
+  Schema.Struct({ role: Schema.String, name: Schema.Union([Schema.String, RegExpValue]), exact: Schema.optional(Schema.Boolean) }),
+  Schema.Struct({ text: Schema.Union([Schema.String, RegExpValue]), exact: Schema.optional(Schema.Boolean) }),
+]);
+export type RedactTarget = typeof RedactTarget.Type;
+
+export const RedactStyle = Schema.Literals(["blur", "pixelate", "solid"]);
+export type RedactStyle = typeof RedactStyle.Type;
+
+/** A box a render hides, for a take recorded without the redaction it needed. */
+export const RedactBox = Schema.Struct({
+  /** The box, in viewport CSS pixels, as `screenplay frame` draws its grid. */
+  box: PageBox,
+  /** Seconds into the video it starts, as `screenplay frame --at` counts them. Default the start. */
+  from: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Seconds into the video it ends. Default the end. */
+  until: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+});
+export interface RedactBox extends Types.DeepMutable<typeof RedactBox.Type> {}
+
+export const RedactConfig = Schema.Struct({
+  /** `blur` (default) smears what is hidden, `pixelate` turns it to blocks, `solid` paints over it. */
+  style: Schema.optional(RedactStyle),
+  /**
+   * How strong, in page CSS pixels: the blur's radius, or the size of a block. Never less than a
+   * third of the hidden box's height, so large text is hidden as well as small. Default 12.
+   */
+  amount: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** What the take hides for its whole length, as `s.redact()` would from its first step. */
+  targets: Schema.optional(Schema.mutable(Schema.Array(RedactTarget))),
+  /** Boxes the render hides, on any take. Saved with the look like any other; `[]` drops them. */
+  boxes: Schema.optional(Schema.mutable(Schema.Array(RedactBox))),
+});
+export interface RedactConfig extends Types.DeepMutable<typeof RedactConfig.Type> {}
+
+export const CalloutStyle = Schema.Literals(["arrow", "box"]);
+export const CalloutSide = Schema.Literals(["top", "bottom", "left", "right"]);
+
+export const CalloutsConfig = Schema.Struct({
+  /** `arrow` (default) points at the element from its label; `box` draws round it, the label on its edge. */
+  style: CalloutStyle,
+  /** The arrow's or the box's colour. Default "#ffb020". */
+  color: Schema.String,
+  /** The label's font size in output px at 1080p. Default 28. */
+  fontSize: Schema.Finite.check(Schema.isGreaterThan(0)),
+});
+export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.Type> {}
+
 export const ScenarioConfig = Schema.Struct({
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
@@ -475,6 +531,14 @@ export const ScenarioConfig = Schema.Struct({
    * wrong place needs no new recording. Saved with the look like any other; `[]` drops them.
    */
   camera: Schema.optional(Schema.mutable(Schema.Array(CameraEdit))),
+  /**
+   * What the take hides. A list of targets: the take hides them for its whole length. An object
+   * also sets the style, and boxes a render hides on any take. `false` renders without any
+   * redaction, to check what it covers; that render's look is not saved.
+   */
+  redact: Schema.optional(Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig])),
+  /** How every callout looks. */
+  callouts: CalloutsConfig,
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 
