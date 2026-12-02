@@ -9,7 +9,8 @@ import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
-import { applyCameraEdits, introLength, listSteps, listZooms, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import { COLOR, drawingKey, encodeGif, formatBytes, formatOfFile, gifDrawing, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveWindow } from "../config.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
@@ -81,7 +82,10 @@ export interface RenderResult {
   warnings: string[];
   /** The take's zooms, numbered as `camera` edits name them, with the edits made. */
   zooms: ZoomInfo[];
-  /** The take's steps, timed like its zooms. */
+  /** The take's captions and spotlights, numbered and timed like its zooms. */
+  captions: CaptionInfo[];
+  spotlights: SpotlightInfo[];
+  /** The take's steps, numbered and timed like its zooms. */
   timeline: StepInfo[];
 }
 
@@ -138,8 +142,8 @@ export function displayUrl(url: string): string {
  * Plan every output frame up front: which source frame, where the camera and cursor are, and
  * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
  */
-export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig): RenderPlan {
-  const edited = applyCameraEdits(recorded, cfg);
+export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null): RenderPlan {
+  const edited = applyCameraEdits(recorded, cfg, layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new Error(edited.error);
   const manifest = edited.manifest;
@@ -460,10 +464,14 @@ export const render = Effect.fn("render.render")(function* (
     targets.push({ spec, cfg, file });
   }
 
-  // Edits that can't be made fail here, naming the edit, before any frame is drawn.
+  // Edits that can't be made fail here, naming the edit, before any frame is drawn. One that
+  // names an element finds it in the take's layout log.
+  const layoutLog = targets.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
+  const edits: Edited[] = [];
   for (const t of targets) {
-    const check = applyCameraEdits(manifest, t.cfg);
+    const check = applyEdits(manifest, t.cfg, layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
+    edits.push(check);
   }
 
   // Outputs that draw the same frames, in the order they were first asked for.
@@ -473,7 +481,7 @@ export const render = Effect.fn("render.render")(function* (
     const key = `${t.cfg.output.format === "gif" ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  const plans = [...groups.values()].map((group) => ({ group, plan: planRender(manifest, group[0].cfg) }));
+  const plans = [...groups.values()].map((group) => ({ group, plan: planRender(manifest, group[0].cfg, layoutLog) }));
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   yield* nativeCanvas;
 
@@ -484,7 +492,7 @@ export const render = Effect.fn("render.render")(function* (
   let done = 0;
   const report = () => opts.onProgress?.(done, totalFrames);
   const written = new Map<Target, RenderedOutput>();
-  const warnings: string[] = [];
+  const warnings: string[] = [...new Set(edits.flatMap((e) => e.notes))];
 
   for (const [g, { group, plan }] of plans.entries()) {
     const cfg = group[0].cfg;
@@ -545,9 +553,8 @@ export const render = Effect.fn("render.render")(function* (
     }
   }
   for (const w of warnings) log(`! ${w}`);
-  const zooms = listZooms(manifest, targets[0].cfg);
-  const timeline = listSteps(manifest, targets[0].cfg);
-  return { outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs, warnings, zooms, timeline };
+  const { zooms, captions, spotlights, timeline } = edits[0];
+  return { outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs, warnings, zooms, captions, spotlights, timeline };
 });
 
 /**
