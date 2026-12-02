@@ -17,7 +17,7 @@ import { NodeRuntime } from "@effect/platform-node";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import { absurd } from "effect/Function";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright";
-import { resolveExecutablePath, ensureChromium, captureArgs, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT, type PlaywrightStorageState } from "../browser.js";
+import { resolveExecutablePath, ensureChromium, captureArgs, tabOfTarget, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT, type PlaywrightStorageState } from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, StepError } from "../errors.js";
 import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportReply, type ExportRequest, type ElementRef, type JournalReply, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
@@ -945,19 +945,6 @@ const CommandsLive = SessionRpcs.toLayer(
       ),
     );
 
-    const pageForTarget = Effect.fnUntraced(function* (targetId: string) {
-      for (const p of context.pages()) {
-        // A tab that closes while it is looked at is not the one asked for.
-        const cdp = yield* browserCall(() => context.newCDPSession(p)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
-        if (!cdp) continue;
-        const info = yield* browserCall(() => cdp.send("Target.getTargetInfo")).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
-        // A session whose tab went away has detached itself.
-        yield* browserCall(() => cdp.detach()).pipe(Effect.catchTag("BrowserError", () => Effect.void));
-        if (info?.targetInfo.targetId === targetId) return p;
-      }
-      return undefined;
-    });
-
     const captureOf = (id: string) => {
       const cap = captures.get(id);
       return cap ? Effect.succeed(cap) : Effect.fail(new BrowserError({ message: `No capture ${id}.` }));
@@ -971,7 +958,8 @@ const CommandsLive = SessionRpcs.toLayer(
       Export: (req) => queued("export", budgetOf(req), exportCommand(req)),
       // Capture runs beside commands: a take records while `do` and `look` stay usable.
       CaptureStart: Effect.fnUntraced(function* (req) {
-        const tab = yield* pageForTarget(req.target);
+        // The take made the tab over its own connection, so this one may not have listed it yet.
+        const tab = yield* tabOfTarget(context, req.target);
         if (!tab) return yield* new BrowserError({ message: `No tab ${req.target} in the session browser.` });
         const cap = new FrameCapture(tab, req.dir, req.cfg ?? cfg.capture);
         yield* browserCall(() => cap.start());
