@@ -443,9 +443,10 @@ export class ChapterRecorder {
         const lines = [header];
         let last = new Map<string, string>();
         // The log writes a snapshot only when the page changed, so the one in force as the chapter
-        // began opens its log, at its first moment.
-        const opening = layout.snapshots.filter((x) => x.t <= ch.start).at(-1);
+        // began opens its log, at its first moment. A read is timed as it starts, so reads queued
+        // behind a slow one can all land after the chapter began: its first read opens it then.
         const within = layout.snapshots.filter((x) => x.t > ch.start && x.t <= ch.end);
+        const opening = layout.snapshots.filter((x) => x.t <= ch.start).at(-1) ?? within.shift();
         for (const snap of opening ? [{ ...opening, t: ch.start }, ...within] : within) {
           const next = new Map(snap.elements.map((e) => [entryKey(e.role, e.name, e.nth), JSON.stringify(toEntry(e))]));
           const set = [...next].filter(([k, v]) => last.get(k) !== v).map(([, v]) => JSON.parse(v) as unknown);
