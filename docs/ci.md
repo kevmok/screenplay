@@ -1,16 +1,16 @@
 # CI
 
-`.github/workflows/ci.yml` runs lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`): on Linux for every pull request, and on Linux and macOS for every push to `main` and every run from the Actions tab.
+`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`): on Linux for every pull request, and on Linux and macOS for every push to `main` and every run from the Actions tab.
 
 ## Which tests run where
 
 **A test file that launches Chromium or starts the CLI is named `*.e2e.test.ts`.** Those files run only on your machine. CI runs the rest, installs no browser and does not need `dist/`.
 
-| | runs | where |
-|---|---|---|
-| `bun run validate` | lint, typecheck, every test file, build | your machine |
-| `bun run validate:ci` | lint, typecheck, `bun run test:ci`, build | CI, the release workflow, your machine |
-| `bun run test:ci` | every test file but `*.e2e.test.ts`, with no browser | |
+|                       | runs                                                    | where                                  |
+| --------------------- | ------------------------------------------------------- | -------------------------------------- |
+| `bun run validate`    | format check, lint, typecheck, build, every test file   | your machine                           |
+| `bun run validate:ci` | format check, lint, typecheck, `bun run test:ci`, build | CI, the release workflow, your machine |
+| `bun run test:ci`     | every test file but `*.e2e.test.ts`, with no browser    |                                        |
 
 `bun run test:ci` points `PLAYWRIGHT_BROWSERS_PATH` at `/dev/null/no-browser`, a path that can never exist, and clears `SCREENPLAY_CHROMIUM_PATH`, so on your machine too it has no browser and cannot download one. A file that breaks the rule fails there, and `scripts/ci-e2e-rule.mjs`, a vitest reporter, says which rule it broke instead of leaving you with Playwright's advice to install a browser.
 
@@ -24,12 +24,12 @@ CI's test files run side by side with vitest's default workers (3 on the Linux r
 
 code-mode's tests give a script a budget of 0.3 s to 2.5 s of wall-clock time and check where the script was when it ran out. The budget used to start as the script's thread was spawned, and from source that thread boots tsx before the script runs, so on a busy machine the start ate a short budget and the run called a sleeping script "a loop that never ends?". code-mode then ran alone, after the other files. Measured in a CI-like container (Node 22.19), each setup alternated run by run with all files one at a time, so the busy host slowed both alike:
 
-| | passed | median | one at a time, same window |
-|---|--:|--:|--:|
-| 4 CPUs, all side by side (3 workers) | 4 of 6 | 23.9 s | 6 of 6, 44.4 s |
-| 4 CPUs, side by side, code-mode alone after | 6 of 6 | 26.8 s | 6 of 6, 35.4 s |
-| 3 CPUs, all side by side (2 workers) | 6 of 9 | 19.5 s | not run alongside |
-| 3 CPUs, side by side, code-mode alone after | 6 of 6 | 47.1 s | 5 of 6, 61.0 s |
+|                                             | passed | median | one at a time, same window |
+| ------------------------------------------- | -----: | -----: | -------------------------: |
+| 4 CPUs, all side by side (3 workers)        | 4 of 6 | 23.9 s |             6 of 6, 44.4 s |
+| 4 CPUs, side by side, code-mode alone after | 6 of 6 | 26.8 s |             6 of 6, 35.4 s |
+| 3 CPUs, all side by side (2 workers)        | 6 of 9 | 19.5 s |          not run alongside |
+| 3 CPUs, side by side, code-mode alone after | 6 of 6 | 47.1 s |             5 of 6, 61.0 s |
 
 All side by side, code-mode failed "out of budget in a sleep, or waiting on a promise, says so" and "a step that answers after the run reported is left out of the reply", and when the host stalled, render, code-mode and structured-look tests ran past the 5 s test timeout while the run one at a time just before slowed as much and passed.
 
@@ -57,20 +57,20 @@ A cache entry belongs to the branch whose run saved it. A pull request reads its
 
 These are the runs before this pipeline, when each OS's `validate` job installed Chromium and ran `bun run validate`, every test file included:
 
-| run | commit | job | result | waiting | setup | running | post | job | run start to job end |
-|---|---|---|---|--:|--:|--:|--:|--:|--:|
-| 46900478292 | 018d7b2 | validate (ubuntu-latest) | success | 2s | 39s | 6m36s | 1s | 7m20s | 7m23s |
-| 46900478292 | 018d7b2 | validate (macos-latest) | success | 2s | 30s | 7m44s | 6s | 8m25s | 8m28s |
-| 46898264193 | 70fbb07 | validate (macos-latest) | success | 3s | 43s | 8m35s | 27s | 9m49s | 9m53s |
-| 46898264193 | 70fbb07 | validate (ubuntu-latest) | success | 4s | 2m46s | 5m13s | 10s | 8m12s | 8m17s |
-| 46852639517 | 9da7b04 | validate (macos-latest) | success | 5m04s | 40s | 8m18s | 26s | 9m27s | 14m32s |
-| 46852639517 | 9da7b04 | validate (ubuntu-latest) | success | 2s | 30s | 6m29s | 1s | 7m04s | 7m07s |
-| 46841551693 | b783161 | validate (macos-latest) | failure | 5m12s | 42s | 9m28s | 6s | 10m19s | 15m31s |
-| 46841551693 | b783161 | validate (ubuntu-latest) | failure | 2s | 28s | 3m54s | 0s | 4m25s | 4m27s |
-| 46839135599 | 588d909 | validate (ubuntu-latest) | success | 2s | 36s | 3m12s | 12s | 4m04s | 4m08s |
-| 46839135599 | 588d909 | validate (macos-latest) | failure | 3s | 6m44s | 6m17s | 13s | 13m19s | 13m24s |
-| 46837842803 | a7aed0b | validate (ubuntu-latest) | failure | 2s | 34s | 3m26s | 0s | 4m04s | 4m07s |
-| 46837842803 | a7aed0b | validate (macos-latest) | cancelled | | | | | | |
+| run         | commit  | job                      | result    | waiting | setup | running | post |    job | run start to job end |
+| ----------- | ------- | ------------------------ | --------- | ------: | ----: | ------: | ---: | -----: | -------------------: |
+| 46900478292 | 018d7b2 | validate (ubuntu-latest) | success   |      2s |   39s |   6m36s |   1s |  7m20s |                7m23s |
+| 46900478292 | 018d7b2 | validate (macos-latest)  | success   |      2s |   30s |   7m44s |   6s |  8m25s |                8m28s |
+| 46898264193 | 70fbb07 | validate (macos-latest)  | success   |      3s |   43s |   8m35s |  27s |  9m49s |                9m53s |
+| 46898264193 | 70fbb07 | validate (ubuntu-latest) | success   |      4s | 2m46s |   5m13s |  10s |  8m12s |                8m17s |
+| 46852639517 | 9da7b04 | validate (macos-latest)  | success   |   5m04s |   40s |   8m18s |  26s |  9m27s |               14m32s |
+| 46852639517 | 9da7b04 | validate (ubuntu-latest) | success   |      2s |   30s |   6m29s |   1s |  7m04s |                7m07s |
+| 46841551693 | b783161 | validate (macos-latest)  | failure   |   5m12s |   42s |   9m28s |   6s | 10m19s |               15m31s |
+| 46841551693 | b783161 | validate (ubuntu-latest) | failure   |      2s |   28s |   3m54s |   0s |  4m25s |                4m27s |
+| 46839135599 | 588d909 | validate (ubuntu-latest) | success   |      2s |   36s |   3m12s |  12s |  4m04s |                4m08s |
+| 46839135599 | 588d909 | validate (macos-latest)  | failure   |      3s | 6m44s |   6m17s |  13s | 13m19s |               13m24s |
+| 46837842803 | a7aed0b | validate (ubuntu-latest) | failure   |      2s |   34s |   3m26s |   0s |  4m04s |                4m07s |
+| 46837842803 | a7aed0b | validate (macos-latest)  | cancelled |         |       |         |      |        |                      |
 
 Before 9da7b04, Linux ran test files side by side (and so did macOS before b783161), and a different file timed out each run. 9da7b04 and 70fbb07 run them one at a time on both. In those runs:
 
@@ -83,14 +83,14 @@ Before 9da7b04, Linux ran test files side by side (and so did macOS before b7831
 
 Estimated from run 46852639517's steps and the container's measurements before this pipeline ran, with its first run, 46909831481 (pull request #12, no cache at all), in the last row (`node scripts/ci-audit.mjs`):
 
-| | Linux | macOS |
-|---|--:|--:|
-| waiting for a runner | 2 to 4 s | 3 s, or 5 minutes when GitHub's macOS queue is long |
-| setup, caches warm | about 9 s | about 15 s |
-| lint, typecheck, build | 5.2 s | 6.3 s |
-| tests | 30 to 40 s | 40 to 51 s |
-| job | 45 to 55 s | 62 to 73 s |
-| before (9da7b04, 70fbb07) | 7m04s, 8m12s | 9m27s, 9m49s |
-| measured (a9977e5) | 1m06s: setup 16 s, checks 35 s, post 12 s | 1m15s, after 10m05s waiting |
+|                           |                                     Linux |                                               macOS |
+| ------------------------- | ----------------------------------------: | --------------------------------------------------: |
+| waiting for a runner      |                                  2 to 4 s | 3 s, or 5 minutes when GitHub's macOS queue is long |
+| setup, caches warm        |                                 about 9 s |                                          about 15 s |
+| lint, typecheck, build    |                                     5.2 s |                                               6.3 s |
+| tests                     |                                30 to 40 s |                                          40 to 51 s |
+| job                       |                                45 to 55 s |                                          62 to 73 s |
+| before (9da7b04, 70fbb07) |                              7m04s, 8m12s |                                        9m27s, 9m49s |
+| measured (a9977e5)        | 1m06s: setup 16 s, checks 35 s, post 12 s |                         1m15s, after 10m05s waiting |
 
 The tests are a range because they are estimates two ways. One at a time they took 52.5 s on Linux and 66.5 s on macOS in run 46852639517; side by side with code-mode alone took 0.76 and 0.77 of that in the container, which gives the upper ends. The container is arm64, where render runs slower than on the x64 runner, so the lower ends come from the slowest files instead: render (16 s) beside the rest, then code-mode (12 s) alone. They were made while code-mode ran alone after the rest; it now runs beside them.

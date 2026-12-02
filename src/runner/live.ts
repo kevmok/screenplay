@@ -58,17 +58,36 @@ export type Step =
   | { verb: "calloutOff"; target?: PlainTarget };
 
 /** A step that opens a lapse or a trim, whose steps follow it in the journal. */
-export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim" }> => s.verb === "lapse" || s.verb === "trim";
+export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim" }> =>
+  s.verb === "lapse" || s.verb === "trim";
 
 /** Steps that only move the camera or the clock. They never change page state. */
 export const isCameraStep = (s: Step) =>
-  s.verb === "zoom" || s.verb === "zoomOut" || s.verb === "wait" || s.verb === "mark" || s.verb === "hover" ||
-  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "say" || s.verb === "sound" || opensGroup(s) ||
-  s.verb === "redact" || s.verb === "unredact" || s.verb === "callout" || s.verb === "calloutOff";
+  s.verb === "zoom" ||
+  s.verb === "zoomOut" ||
+  s.verb === "wait" ||
+  s.verb === "mark" ||
+  s.verb === "hover" ||
+  s.verb === "spotlight" ||
+  s.verb === "spotlightOff" ||
+  s.verb === "caption" ||
+  s.verb === "say" ||
+  s.verb === "sound" ||
+  opensGroup(s) ||
+  s.verb === "redact" ||
+  s.verb === "unredact" ||
+  s.verb === "callout" ||
+  s.verb === "calloutOff";
 
 /** Steps that only add something drawn over the video, and need no beat of their own. */
 const isOverlayStep = (s: Step) =>
-  s.verb === "caption" || s.verb === "say" || s.verb === "sound" || s.verb === "spotlightOff" || s.verb === "redact" || s.verb === "unredact" || s.verb === "calloutOff";
+  s.verb === "caption" ||
+  s.verb === "say" ||
+  s.verb === "sound" ||
+  s.verb === "spotlightOff" ||
+  s.verb === "redact" ||
+  s.verb === "unredact" ||
+  s.verb === "calloutOff";
 
 export interface JournalEntry {
   id: number;
@@ -95,9 +114,44 @@ export interface JournalEntry {
 // Intent -> element
 // ---------------------------------------------------------------------------
 
-const CLICKY = new Set(["button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "checkbox", "radio", "switch", "combobox", "treeitem", "row"]);
+const CLICKY = new Set([
+  "button",
+  "link",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "checkbox",
+  "radio",
+  "switch",
+  "combobox",
+  "treeitem",
+  "row",
+]);
 const TYPEY = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
-const ROLES = new Set([...CLICKY, ...TYPEY, "heading", "img", "dialog", "navigation", "status", "alert", "cell", "listitem", "slider", "region", "banner", "main", "form", "list", "table", "tablist", "menu", "application"]);
+const ROLES = new Set([
+  ...CLICKY,
+  ...TYPEY,
+  "heading",
+  "img",
+  "dialog",
+  "navigation",
+  "status",
+  "alert",
+  "cell",
+  "listitem",
+  "slider",
+  "region",
+  "banner",
+  "main",
+  "form",
+  "list",
+  "table",
+  "tablist",
+  "menu",
+  "application",
+]);
 
 export interface Pick {
   el: InventoryElement;
@@ -124,7 +178,10 @@ const ROLE_WORDS: Record<string, readonly string[]> = {
 };
 
 /** Does a word of the query say what kind of element this is: "button", "menu" for a menuitem, "field" for a textbox? */
-const namesRole = (word: string, role: string) => word === role || (word.length >= 4 && role.startsWith(word)) || !!ROLE_WORDS[word]?.includes(role);
+const namesRole = (word: string, role: string) =>
+  word === role ||
+  (word.length >= 4 && role.startsWith(word)) ||
+  !!ROLE_WORDS[word]?.includes(role);
 
 /**
  * Choose the element an agent means by a phrase like "new project". Exact names beat
@@ -137,7 +194,12 @@ const namesRole = (word: string, role: string) => word === role || (word.length 
  * so no threshold on a share of the words could tell a near miss from a match. An element that
  * misses a word is no match at all, and the step fails with the closest ones instead.
  */
-export function pickElement(obs: Observation, query: string, verb: Step["verb"], opts: { role?: string; nth?: number } = {}): Pick | null {
+export function pickElement(
+  obs: Observation,
+  query: string,
+  verb: Step["verb"],
+  opts: { role?: string; nth?: number } = {},
+): Pick | null {
   const q = norm(query);
   const qTokens = q.split(" ").filter(Boolean);
   const words = qTokens.filter((t) => !ARTICLES.has(t));
@@ -153,12 +215,19 @@ export function pickElement(obs: Observation, query: string, verb: Step["verb"],
       else if (n.includes(q)) score = 56;
       else if (qTokens.length > 1 && qTokens.every((t) => n.includes(t))) score = 46;
       // The rest of the words say what kind of element it is; one at least has to be in the name.
-      else if (words.some((t) => n.includes(t)) && words.every((t) => n.includes(t) || namesRole(t, el.role))) score = 40;
+      else if (
+        words.some((t) => n.includes(t)) &&
+        words.every((t) => n.includes(t) || namesRole(t, el.role))
+      )
+        score = 40;
       if (score > 0) {
         if (verb === "type") score += TYPEY.has(el.role) ? 30 : -40;
-        else if (verb === "click" || verb === "dblclick") score += CLICKY.has(el.role) ? 10 : el.role === "heading" ? -20 : 0;
+        else if (verb === "click" || verb === "dblclick")
+          score += CLICKY.has(el.role) ? 10 : el.role === "heading" ? -20 : 0;
         // "region" means the select, not a heading or a label that says the same.
-        else if (verb === "select") score += el.role === "combobox" || el.role === "listbox" || el.opens === "listbox" ? 30 : -20;
+        else if (verb === "select")
+          score +=
+            el.role === "combobox" || el.role === "listbox" || el.opens === "listbox" ? 30 : -20;
         else if (verb === "upload") score += el.upload ? 30 : -20;
         if (el.disabled) score -= 15;
         // Among equally good matches, the tighter name is the more specific element.
@@ -179,9 +248,14 @@ export function pickElement(obs: Observation, query: string, verb: Step["verb"],
 
 /** The elements nearest to a phrase, for a miss. */
 export function nearest(obs: Observation, query: string, limit = 6): InventoryElement[] {
-  const qTokens = norm(query).split(" ").filter((t) => t.length > 1);
+  const qTokens = norm(query)
+    .split(" ")
+    .filter((t) => t.length > 1);
   return obs.elements
-    .map((el) => ({ el, s: qTokens.filter((t) => norm(`${el.role} ${el.name}`).includes(t)).length }))
+    .map((el) => ({
+      el,
+      s: qTokens.filter((t) => norm(`${el.role} ${el.name}`).includes(t)).length,
+    }))
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s)
     .slice(0, limit)
@@ -193,8 +267,12 @@ export function nearest(obs: Observation, query: string, limit = 6): InventoryEl
  * Playwright agrees it points at this exact element, then text, then a stable attribute,
  * and the point as a last resort. `nth` is set by matching boxes, not by guessing order.
  */
-export const addressFor = Effect.fnUntraced(function* (page: Page, el: InventoryElement): Effect.fn.Return<PlainTarget, BrowserError> {
-  const sameBox = (b: { x: number; y: number } | null) => !!b && Math.abs(b.x - el.x) <= 3 && Math.abs(b.y - el.y) <= 3;
+export const addressFor = Effect.fnUntraced(function* (
+  page: Page,
+  el: InventoryElement,
+): Effect.fn.Return<PlainTarget, BrowserError> {
+  const sameBox = (b: { x: number; y: number } | null) =>
+    !!b && Math.abs(b.x - el.x) <= 3 && Math.abs(b.y - el.y) <= 3;
   // A checkbox or radio its label draws is in the view at the label's box, not its own.
   const drawnBox = (loc: Locator, box: { x: number; y: number }) =>
     browserCall(() => loc.evaluate(labelBoxOffset)).pipe(
@@ -202,7 +280,9 @@ export const addressFor = Effect.fnUntraced(function* (page: Page, el: Inventory
       // A match detached since the count is not this element.
       Effect.catchTag("BrowserError", () => Effect.succeed(null)),
     );
-  const nthOf = Effect.fnUntraced(function* (loc: Locator): Effect.fn.Return<{ count: number; nth: number; near?: string } | null, BrowserError> {
+  const nthOf = Effect.fnUntraced(function* (
+    loc: Locator,
+  ): Effect.fn.Return<{ count: number; nth: number; near?: string } | null, BrowserError> {
     const count = yield* browserCall(() => loc.count()).pipe(
       // A locator that cannot be counted (the page navigated mid-way) matches nothing; the next
       // kind of address is tried, down to the point itself.
@@ -213,14 +293,19 @@ export const addressFor = Effect.fnUntraced(function* (page: Page, el: Inventory
         // An element detached since the count has no box, so it is not this one.
         Effect.catchTag("BrowserError", () => Effect.succeed(null)),
       );
-      if (!sameBox(box) && !(el.tag === "input" && box && sameBox(yield* drawnBox(loc.nth(i), box)))) continue;
+      if (
+        !sameBox(box) &&
+        !(el.tag === "input" && box && sameBox(yield* drawnBox(loc.nth(i), box)))
+      )
+        continue;
       // A tie is better broken by what sits next to the element than by its position.
       const near = count > 1 ? (yield* browserCall(() => distinguish(loc)))[i] : undefined;
       return { count, nth: i + 1, near };
     }
     return null;
   });
-  const tie = (hit: { count: number; nth: number; near?: string }) => (hit.count <= 1 ? {} : hit.near ? { near: hit.near } : { nth: hit.nth });
+  const tie = (hit: { count: number; nth: number; near?: string }) =>
+    hit.count <= 1 ? {} : hit.near ? { near: hit.near } : { nth: hit.nth };
 
   // "Issues 157" or "v1.64 Popular": the leading label is the element, the rest is a count or a
   // badge that changes. Address the label, so the scenario survives the next issue or badge.
@@ -243,7 +328,10 @@ export const addressFor = Effect.fnUntraced(function* (page: Page, el: Inventory
     if (byText) return { text: el.name, ...tie(byText) };
   }
   if (el.stable) {
-    const css = el.stable.kind === "id" ? `#${el.stable.value.replace(/([^\w-])/g, "\\$1")}` : `[${el.stable.kind}="${el.stable.value.replace(/"/g, '\\"')}"]`;
+    const css =
+      el.stable.kind === "id"
+        ? `#${el.stable.value.replace(/([^\w-])/g, "\\$1")}`
+        : `[${el.stable.kind}="${el.stable.value.replace(/"/g, '\\"')}"]`;
     const hit = yield* nthOf(page.locator(css));
     if (hit && hit.count === 1) return css;
   }
@@ -259,7 +347,8 @@ export const coveredBy = (page: Page, el: InventoryElement): Effect.Effect<strin
         if (!top) return null;
         const r = top.getBoundingClientRect();
         // The element itself, something inside it, or a wrapper of about the same box.
-        const inside = r.left >= ex - 2 && r.top >= ey - 2 && r.right <= ex + ew + 2 && r.bottom <= ey + eh + 2;
+        const inside =
+          r.left >= ex - 2 && r.top >= ey - 2 && r.right <= ex + ew + 2 && r.bottom <= ey + eh + 2;
         if (inside) return null;
         let p: Element | null = top;
         while (p) {
@@ -267,10 +356,20 @@ export const coveredBy = (page: Page, el: InventoryElement): Effect.Effect<strin
           if (Math.abs(pr.left - ex) <= 3 && Math.abs(pr.top - ey) <= 3) return null;
           p = p.parentElement;
         }
-        const label = top.getAttribute("aria-label") || (top as HTMLElement).innerText?.trim().slice(0, 40) || "";
+        const label =
+          top.getAttribute("aria-label") ||
+          (top as HTMLElement).innerText?.trim().slice(0, 40) ||
+          "";
         return `<${top.tagName.toLowerCase()}${top.getAttribute("role") ? ` role=${top.getAttribute("role")}` : ""}> ${JSON.stringify(label)}`;
       },
-      { x: el.x + el.width / 2, y: el.y + el.height / 2, ex: el.x, ey: el.y, ew: el.width, eh: el.height },
+      {
+        x: el.x + el.width / 2,
+        y: el.y + el.height / 2,
+        ex: el.x,
+        ey: el.y,
+        ew: el.width,
+        eh: el.height,
+      },
     ),
   ).pipe(
     // Only a note on the reply. A page that navigated away mid-check has nothing on top to report.
@@ -281,7 +380,11 @@ export const coveredBy = (page: Page, el: InventoryElement): Effect.Effect<strin
  * Explicit address forms, for when the agent already knows what it wants:
  * `button:New project`, `text=Deployed`, `css=#project-name`, `120,340`.
  */
-export function parseExplicit(query: string): { target?: PlainTarget; role?: string; phrase: string } {
+export function parseExplicit(query: string): {
+  target?: PlainTarget;
+  role?: string;
+  phrase: string;
+} {
   const css = /^css=(.+)$/s.exec(query);
   if (css) return { target: css[1], phrase: query };
   const text = /^text=(.+)$/s.exec(query);
@@ -298,7 +401,10 @@ export function parseExplicit(query: string): { target?: PlainTarget; role?: str
 // ---------------------------------------------------------------------------
 
 /** A plain target as the session takes it: a pattern becomes a RegExp name. */
-const live = (t: PlainTarget): any => (typeof t === "object" && "pattern" in t ? { role: t.role, name: new RegExp(t.pattern), nth: t.nth, near: t.near } : t);
+const live = (t: PlainTarget): any =>
+  typeof t === "object" && "pattern" in t
+    ? { role: t.role, name: new RegExp(t.pattern), nth: t.nth, near: t.near }
+    : t;
 
 /** A step as the session's own program. */
 const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | BrowserError> => {
@@ -322,7 +428,10 @@ const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | Br
     case "scroll":
       return s.scrollEffect({ dy: step.dy });
     case "waitFor":
-      return s.waitForEffect(live(step.target), { state: step.gone ? "hidden" : "visible", timeout: step.timeout });
+      return s.waitForEffect(live(step.target), {
+        state: step.gone ? "hidden" : "visible",
+        timeout: step.timeout,
+      });
     case "waitUrl":
       return s.waitForURLEffect(new RegExp(step.pattern), { timeout: step.timeout });
     case "wait":
@@ -372,18 +481,30 @@ export const runStep = (s: Session, step: Step): Effect.Effect<void, StepError> 
     // A step that throws is a failed step all the same, journaled and reported as one, as it was
     // when the session's methods ran as Promises.
     Effect.catchDefect(Effect.fail),
-    Effect.mapError((cause) => new StepError({ step: stepToCode(step), message: messageOf(cause), cause })),
+    Effect.mapError(
+      (cause) => new StepError({ step: stepToCode(step), message: messageOf(cause), cause }),
+    ),
   );
 
 const lit = (t: PlainTarget | null): string => {
   if (t && typeof t === "object" && "pattern" in t) {
     const { pattern, role, ...rest } = t;
-    const tail = Object.entries(rest).filter(([, v]) => v !== undefined).map(([k, v]) => `, ${k}: ${JSON.stringify(v)}`).join("");
+    const tail = Object.entries(rest)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) => `, ${k}: ${JSON.stringify(v)}`)
+      .join("");
     return `{ role: ${JSON.stringify(role)}, name: /${pattern.replace(/\//g, "\\/")}/${tail} }`;
   }
   return litPlain(t);
 };
-const litPlain = (t: object | string | null) => (t === null ? "null" : JSON.stringify(t).replace(/"(\w+)":/g, "$1: ").replace(/,(\w)/g, ", $1").replace(/^\{/, "{ ").replace(/\}$/, " }"));
+const litPlain = (t: object | string | null) =>
+  t === null
+    ? "null"
+    : JSON.stringify(t)
+        .replace(/"(\w+)":/g, "$1: ")
+        .replace(/,(\w)/g, ", $1")
+        .replace(/^\{/, "{ ")
+        .replace(/\}$/, " }");
 
 /** A path as the scenario at `dir` reads it, which is relative to its own folder. */
 const fromScenario = (file: string, dir: string | undefined) => {
@@ -473,7 +594,12 @@ export function markDetours(journal: JournalEntry[]): void {
   const after = new Map<JournalEntry, string>();
   journal.forEach((e, i) => {
     const next = journal.slice(i + 1).find((n) => n.ok);
-    after.set(e, e.stateAfter === e.stateBefore && next && next.stateBefore !== e.stateAfter ? next.stateBefore : e.stateAfter);
+    after.set(
+      e,
+      e.stateAfter === e.stateBefore && next && next.stateBefore !== e.stateAfter
+        ? next.stateBefore
+        : e.stateAfter,
+    );
   });
   const changed = (e: JournalEntry) => after.get(e) !== e.stateBefore;
   // Walk forward keeping the "live path": a stack of entries whose states are all distinct.
@@ -538,7 +664,10 @@ export function phases(journal: JournalEntry[]): Phase[] {
 }
 
 /** Entries that make it into the export, split into unrecorded setup and the recording. */
-export function keptEntries(journal: JournalEntry[]): { setup: JournalEntry[]; record: JournalEntry[] } {
+export function keptEntries(journal: JournalEntry[]): {
+  setup: JournalEntry[];
+  record: JournalEntry[];
+} {
   const phase = phases(journal);
   const setup: JournalEntry[] = [];
   const record: JournalEntry[] = [];
@@ -549,7 +678,8 @@ export function keptEntries(journal: JournalEntry[]): { setup: JournalEntry[]; r
     // A redaction made while looking around still has to hide the data in the take, so it runs first.
     const hides = e.ok && (e.step.verb === "redact" || e.step.verb === "unredact");
     // Asking to keep (or set up) a step from before the marks can only mean: run it first.
-    if (e.setup || phase[i] === "setup" || (phase[i] === "explore" && (e.keep || hides))) setup.push(e);
+    if (e.setup || phase[i] === "setup" || (phase[i] === "explore" && (e.keep || hides)))
+      setup.push(e);
     else if (phase[i] === "record") record.push(e);
   });
   return { setup, record };
@@ -562,11 +692,27 @@ export function journalLines(journal: JournalEntry[]): JournalLine[] {
   const record = new Set(kept.record.map((e) => e.id));
   const phase = phases(journal);
   return journal.map((e, i) => {
-    let lands: JournalLine["lands"] = setup.has(e.id) ? "setup" : record.has(e.id) ? "record" : e.drop ? "drop" : !e.ok ? "failed" : e.detour ? "detour" : phase[i] === "explore" ? "explore" : "mark";
+    let lands: JournalLine["lands"] = setup.has(e.id)
+      ? "setup"
+      : record.has(e.id)
+        ? "record"
+        : e.drop
+          ? "drop"
+          : !e.ok
+            ? "failed"
+            : e.detour
+              ? "detour"
+              : phase[i] === "explore"
+                ? "explore"
+                : "mark";
     // A lapse or trim lands where its steps do. One with none kept yet lands where a step taken now would.
     if (opensGroup(e.step) && e.ok && !e.drop) {
       const members = journal.filter((m) => m.group?.id === e.id);
-      lands = members.some((m) => record.has(m.id)) ? "record" : members.some((m) => setup.has(m.id)) ? "setup" : phase[i];
+      lands = members.some((m) => record.has(m.id))
+        ? "record"
+        : members.some((m) => setup.has(m.id))
+          ? "setup"
+          : phase[i];
     }
     return { id: e.id, code: e.code, lands, ...(e.group ? { group: e.group.id } : {}) };
   });
@@ -590,16 +736,23 @@ export const SETUP_BEGIN = "// screenplay:setup-begin";
 export const SETUP_END = "// screenplay:setup-end";
 
 export type BlockKind = "steps" | "setup";
-const markers = (kind: BlockKind) => (kind === "setup" ? [SETUP_BEGIN, SETUP_END] : [STEPS_BEGIN, STEPS_END]);
+const markers = (kind: BlockKind) =>
+  kind === "setup" ? [SETUP_BEGIN, SETUP_END] : [STEPS_BEGIN, STEPS_END];
 
-const blockHash = (lines: string) => createHash("sha1").update(lines.replace(/\s+/g, " ").trim()).digest("hex").slice(0, 10);
+const blockHash = (lines: string) =>
+  createHash("sha1").update(lines.replace(/\s+/g, " ").trim()).digest("hex").slice(0, 10);
 
 /**
  * Journal entries as scenario lines, wrapped in markers so a later export can replace just
  * them. Recorded steps get beats between them so the video can be read; setup steps run
  * back to back because nobody watches them.
  */
-export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: BlockKind = "steps", indent = "    "): string {
+export function stepsBlock(
+  startUrl: string,
+  entries: JournalEntry[],
+  kind: BlockKind = "steps",
+  indent = "    ",
+): string {
   const body: string[] = [];
   let prevUrl = startUrl;
   // Nobody watches setup, so a lapse or trim there would change nothing: its steps are written bare.
@@ -625,7 +778,8 @@ export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: Bloc
       continue;
     }
     // A navigation needs the new page to be usable; anything else needs a beat to read.
-    if (e.urlAfter.split(/[?#]/)[0] !== prevUrl.split(/[?#]/)[0] || e.step.verb === "goto") push("await s.ready();");
+    if (e.urlAfter.split(/[?#]/)[0] !== prevUrl.split(/[?#]/)[0] || e.step.verb === "goto")
+      push("await s.ready();");
     prevUrl = e.urlAfter;
     close();
     if (kind === "setup") continue;
@@ -633,7 +787,8 @@ export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: Bloc
     // beat. An explicit wait that follows is that time already, so none is added on top of it.
     const next = entries.slice(i + 1).find((n) => n.step.verb !== "mark");
     if (isOverlayStep(e.step) || e.step.verb === "wait" || next?.step.verb === "wait") continue;
-    if (e.step.verb === "zoom" || e.step.verb === "spotlight" || e.step.verb === "callout") push("await s.wait(1400);");
+    if (e.step.verb === "zoom" || e.step.verb === "spotlight" || e.step.verb === "callout")
+      push("await s.wait(1400);");
     else if (next) push(`await s.wait(${e.step.verb === "type" ? 600 : 800});`);
   }
   const [begin, end] = markers(kind);
@@ -646,7 +801,11 @@ export function stepsBlock(startUrl: string, entries: JournalEntry[], kind: Bloc
  * (config, imports, helpers, login) is the author's and is left alone. Refuses when the
  * file has no such block, or when the block was edited by hand since it was written.
  */
-export function replaceStepsBlock(source: string, block: string, kind: BlockKind = "steps"): { source?: string; refused?: string } {
+export function replaceStepsBlock(
+  source: string,
+  block: string,
+  kind: BlockKind = "steps",
+): { source?: string; refused?: string } {
   const lines = source.split("\n");
   // Files exported before a rename carry "// takeone:" or "// avr:" markers. Find any; write the new ones.
   let [begin, end] = markers(kind);
@@ -672,17 +831,29 @@ export function replaceStepsBlock(source: string, block: string, kind: BlockKind
   const current = lines.slice(b + 1, e).join("\n");
   // Empty markers are a placeholder the author put there: fill them.
   const placeholder = !recorded && !current.trim();
-  if (!placeholder && recorded !== blockHash(current)) return { refused: `the ${kind} block was edited by hand since the last export` };
+  if (!placeholder && recorded !== blockHash(current))
+    return { refused: `the ${kind} block was edited by hand since the last export` };
   const indent = /^\s*/.exec(lines[b])![0];
   const fresh = block.split("\n").map((l) => indent + l.trimStart());
   return { source: [...lines.slice(0, b), ...fresh, ...lines.slice(e + 1)].join("\n") };
 }
 
 /** A new scenario file around a steps block. */
-export function exportScenario(opts: { name: string; startUrl: string; block: string; setupBlock?: string; importFrom?: string; hasSetup?: boolean; pkg: string; viewport?: { width: number; height: number; deviceScaleFactor: number } }): string {
-  const cfg = opts.importFrom ? `{ ...base.config, name: ${JSON.stringify(opts.name)} }` : `{ name: ${JSON.stringify(opts.name)}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
+export function exportScenario(opts: {
+  name: string;
+  startUrl: string;
+  block: string;
+  setupBlock?: string;
+  importFrom?: string;
+  hasSetup?: boolean;
+  pkg: string;
+  viewport?: { width: number; height: number; deviceScaleFactor: number };
+}): string {
+  const cfg = opts.importFrom
+    ? `{ ...base.config, name: ${JSON.stringify(opts.name)} }`
+    : `{ name: ${JSON.stringify(opts.name)}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
   const scenario = `defineScenario(${cfg}, async (s) => {
-${opts.hasSetup ? "    // Log in the same way the session did. Not recorded.\n    await s.run(base.explore!.setup!, \"setup\");\n" : ""}    await s.goto(${JSON.stringify(opts.startUrl)});
+${opts.hasSetup ? '    // Log in the same way the session did. Not recorded.\n    await s.run(base.explore!.setup!, "setup");\n' : ""}    await s.goto(${JSON.stringify(opts.startUrl)});
     await s.ready();
 ${opts.setupBlock ? `\n    // Not recorded: puts the app in the state the video starts from.\n${opts.setupBlock}\n` : ""}
     await s.startRecording();
@@ -698,5 +869,9 @@ export default ${opts.importFrom ? `withExplore(\n  ${scenario},\n  base.explore
 `;
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

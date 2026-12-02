@@ -7,10 +7,20 @@ import type { Types } from "effect";
 import { ConfigError } from "../errors.js";
 import { describeIssue } from "./issue.js";
 
-export const EasingName = Schema.Literals(["linear", "smooth", "snappy", "spring", "easeOut", "easeIn"]);
+export const EasingName = Schema.Literals([
+  "linear",
+  "smooth",
+  "snappy",
+  "spring",
+  "easeOut",
+  "easeIn",
+]);
 export type EasingName = typeof EasingName.Type;
 /** A named curve, or a cubic bezier's four control values. */
-export const Easing = Schema.Union([EasingName, Schema.mutable(Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]))]);
+export const Easing = Schema.Union([
+  EasingName,
+  Schema.mutable(Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite])),
+]);
 export type Easing = Types.DeepMutable<typeof Easing.Type>;
 export const isEasing = Schema.is(Easing);
 
@@ -50,11 +60,24 @@ export interface MotionBlurConfig extends Types.DeepMutable<typeof MotionBlurCon
  */
 export const ByteSize = Schema.Union([
   Schema.Finite.check(Schema.isGreaterThan(0)),
-  Schema.String.check(Schema.isPattern(/^\s*\d+(\.\d+)?\s*(B|KB|MB|GB)\s*$/i, { expected: 'a size such as "10MB", "800KB" or a number of bytes' })),
+  Schema.String.check(
+    Schema.isPattern(/^\s*\d+(\.\d+)?\s*(B|KB|MB|GB)\s*$/i, {
+      expected: 'a size such as "10MB", "800KB" or a number of bytes',
+    }),
+  ),
 ]);
 export type ByteSize = typeof ByteSize.Type;
 
-export const PresetName = Schema.Literals(["readme", "webp", "github", "landscape", "vertical", "square", "portrait", "phone"]);
+export const PresetName = Schema.Literals([
+  "readme",
+  "webp",
+  "github",
+  "landscape",
+  "vertical",
+  "square",
+  "portrait",
+  "phone",
+]);
 export type PresetName = typeof PresetName.Type;
 
 /** One file a render writes. */
@@ -128,7 +151,9 @@ export interface NamedElement extends Types.DeepMutable<typeof NamedElement.Type
 /** Seconds into the video: a number, or a string such as `"4.2s"`. */
 export const EditSeconds = Schema.Union([
   Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  Schema.String.check(Schema.isPattern(/^\s*\d+(\.\d+)?\s*s\s*$/, { expected: 'seconds, such as 4.2 or "4.2s"' })),
+  Schema.String.check(
+    Schema.isPattern(/^\s*\d+(\.\d+)?\s*s\s*$/, { expected: 'seconds, such as 4.2 or "4.2s"' }),
+  ),
 ]);
 export type EditSeconds = typeof EditSeconds.Type;
 
@@ -211,7 +236,9 @@ export const OutputConfig = Schema.Struct({
    * `demo.mp4` -> `demo.vtt`. Each cue starts and ends where the caption fades in and out in the
    * file. A take with no captions writes none. Default none.
    */
-  subtitles: Schema.optional(Schema.Union([SubtitleFormat, Schema.mutable(Schema.Array(SubtitleFormat))])),
+  subtitles: Schema.optional(
+    Schema.Union([SubtitleFormat, Schema.mutable(Schema.Array(SubtitleFormat))]),
+  ),
   /**
    * The most the file may weigh. A video's bitrate is capped to fit; a GIF or WebP that comes out
    * larger is made again at a lower frame rate and size until it fits. Not with `lossless`. A GIF
@@ -275,7 +302,10 @@ export const FrameConfig = Schema.Struct({
   /** CSS color, gradient, or `{ image: "path" }`. Default a soft gradient. */
   background: Schema.Union([
     Schema.String,
-    Schema.Struct({ image: Schema.String, fit: Schema.optional(Schema.Literals(["cover", "contain"])) }),
+    Schema.Struct({
+      image: Schema.String,
+      fit: Schema.optional(Schema.Literals(["cover", "contain"])),
+    }),
   ]),
   /** Corner radius of the browser content, in output pixels. Default 16. */
   borderRadius: Schema.Finite,
@@ -359,7 +389,8 @@ export const VoiceCommand = Schema.Union([
   Schema.mutable(Schema.Array(Schema.String)),
 ]).check(
   Schema.makeFilter((c) => (typeof c === "string" ? c : c.join(" ")).includes("{out}"), {
-    expected: "a command that writes its audio to {out}, such as \"piper --model en.onnx --output_file {out}\"",
+    expected:
+      'a command that writes its audio to {out}, such as "piper --model en.onnx --output_file {out}"',
   }),
 );
 export type VoiceCommand = Types.DeepMutable<typeof VoiceCommand.Type>;
@@ -615,7 +646,9 @@ export const DryRunConfig = Schema.Struct({
 export interface DryRunConfig extends Types.DeepMutable<typeof DryRunConfig.Type> {}
 
 /** A scenario's RegExp, which a config written in TypeScript may give where a name or a text goes. */
-const RegExpValue = Schema.declare((u: unknown): u is RegExp => u instanceof RegExp, { expected: "a RegExp" });
+const RegExpValue = Schema.declare((u: unknown): u is RegExp => u instanceof RegExp, {
+  expected: "a RegExp",
+});
 
 /**
  * Something a take hides, as a scenario config names it: a CSS selector, which covers every
@@ -623,8 +656,15 @@ const RegExpValue = Schema.declare((u: unknown): u is RegExp => u instanceof Reg
  */
 export const RedactTarget = Schema.Union([
   Schema.String,
-  Schema.Struct({ role: Schema.String, name: Schema.Union([Schema.String, RegExpValue]), exact: Schema.optional(Schema.Boolean) }),
-  Schema.Struct({ text: Schema.Union([Schema.String, RegExpValue]), exact: Schema.optional(Schema.Boolean) }),
+  Schema.Struct({
+    role: Schema.String,
+    name: Schema.Union([Schema.String, RegExpValue]),
+    exact: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    text: Schema.Union([Schema.String, RegExpValue]),
+    exact: Schema.optional(Schema.Boolean),
+  }),
 ]);
 export type RedactTarget = typeof RedactTarget.Type;
 
@@ -760,7 +800,9 @@ export const ScenarioConfig = Schema.Struct({
    * also sets the style, and boxes a render hides on any take. `false` renders without any
    * redaction, to check what it covers; that render's look is not saved.
    */
-  redact: Schema.optional(Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig])),
+  redact: Schema.optional(
+    Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig]),
+  ),
   /**
    * How every callout looks. `false` renders the video without any, for labels added in an editor
    * later; it is saved with the look, and a later `callouts: {…}` brings them back.
@@ -775,7 +817,9 @@ export const ScenarioConfig = Schema.Struct({
    * badges and overlays, cookie banners, a blinking caret, a clock that moves on. `true` turns on
    * all four; an object turns on the ones it does not set to false. Default off.
    */
-  clean: Schema.optional(Schema.Union([Schema.Boolean, CleanConfig.mapFields(Struct.map(Schema.optional))])),
+  clean: Schema.optional(
+    Schema.Union([Schema.Boolean, CleanConfig.mapFields(Struct.map(Schema.optional))]),
+  ),
   /**
    * Speak the take's captions and `s.say()` lines, made on this machine at render time and mixed
    * under the video. `true` or an object turns it on. Nothing is sent anywhere. Default false.
@@ -810,9 +854,18 @@ type PartialFields<F extends Schema.Struct.Fields> = {
  * it: `{ frame: { shadow: { blur: 10 } } }` keeps the default shadow's offset and colour.
  */
 const mergedUnions = new Map<Schema.Constraint, Schema.Constraint>([
-  [FrameShadow, Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
-  [Loading, Schema.Union([LoadingConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
-  [Callouts, Schema.Union([CalloutsConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+  [
+    FrameShadow,
+    Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)]),
+  ],
+  [
+    Loading,
+    Schema.Union([LoadingConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)]),
+  ],
+  [
+    Callouts,
+    Schema.Union([CalloutsConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)]),
+  ],
 ]);
 
 const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields> =>
@@ -823,10 +876,16 @@ const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields
  * A union stays whole, as its type does, except the ones in `mergedUnions`. Built from the full schema so a
  * new field can never be missing here, where decoding would silently drop it.
  */
-function partialStruct<F extends Schema.Struct.Fields>(struct: Schema.Struct<F>): Schema.Struct<PartialFields<F>> {
+function partialStruct<F extends Schema.Struct.Fields>(
+  struct: Schema.Struct<F>,
+): Schema.Struct<PartialFields<F>> {
   const fields: Record<string, Schema.Constraint> = {};
   for (const [key, field] of Object.entries(struct.fields)) {
-    fields[key] = SchemaAST.isOptional(field.ast) ? field : Schema.optional(isStruct(field) ? partialStruct(field) : (mergedUnions.get(field) ?? field));
+    fields[key] = SchemaAST.isOptional(field.ast)
+      ? field
+      : Schema.optional(
+          isStruct(field) ? partialStruct(field) : (mergedUnions.get(field) ?? field),
+        );
   }
   return Schema.Struct(fields) as unknown as Schema.Struct<PartialFields<F>>;
 }
@@ -842,7 +901,10 @@ const RenamedToEdits = Schema.Any.check(
 );
 
 /** What a scenario, `--config` or a saved look may set: any part of the config. */
-export const UserScenarioConfig = Schema.Struct({ ...partialStruct(ScenarioConfig).fields, camera: Schema.optional(RenamedToEdits) });
+export const UserScenarioConfig = Schema.Struct({
+  ...partialStruct(ScenarioConfig).fields,
+  camera: Schema.optional(RenamedToEdits),
+});
 
 const decodeUser = Schema.decodeUnknownEffect(UserScenarioConfig);
 

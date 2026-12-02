@@ -2,8 +2,12 @@ import type { Easing, Point } from "./types.js";
 
 /** Cubic bezier easing solver (same semantics as CSS cubic-bezier). */
 export function cubicBezier(p1x: number, p1y: number, p2x: number, p2y: number) {
-  const cx = 3 * p1x, bx = 3 * (p2x - p1x) - cx, ax = 1 - cx - bx;
-  const cy = 3 * p1y, by = 3 * (p2y - p1y) - cy, ay = 1 - cy - by;
+  const cx = 3 * p1x,
+    bx = 3 * (p2x - p1x) - cx,
+    ax = 1 - cx - bx;
+  const cy = 3 * p1y,
+    by = 3 * (p2y - p1y) - cy,
+    ay = 1 - cy - by;
   const sampleX = (t: number) => ((ax * t + bx) * t + cx) * t;
   const sampleY = (t: number) => ((ay * t + by) * t + cy) * t;
   const sampleDX = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
@@ -16,12 +20,14 @@ export function cubicBezier(p1x: number, p1y: number, p2x: number, p2y: number) 
       if (Math.abs(d) < 1e-6) break;
       t -= dx / d;
     }
-    let lo = 0, hi = 1;
+    let lo = 0,
+      hi = 1;
     t = x;
     while (lo < hi) {
       const sx = sampleX(t);
       if (Math.abs(sx - x) < 1e-6) return t;
-      if (x > sx) lo = t; else hi = t;
+      if (x > sx) lo = t;
+      else hi = t;
       t = (lo + hi) / 2;
     }
     return t;
@@ -49,7 +55,11 @@ export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.ma
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /** The scale at which a rectangle, with a margin around it, fills the viewport. */
-export function fitScale(rect: { width: number; height: number }, vp: { width: number; height: number }, margin: number): number {
+export function fitScale(
+  rect: { width: number; height: number },
+  vp: { width: number; height: number },
+  margin: number,
+): number {
   const fitW = vp.width / (rect.width * (1 + 2 * margin));
   const fitH = vp.height / (rect.height * (1 + 2 * margin));
   return Math.min(fitW, fitH);
@@ -60,7 +70,8 @@ export function fitScale(rect: { width: number; height: number }, vp: { width: n
  * segment so long moves arc slightly instead of tracking a ruler.
  */
 export function curvedPath(a: Point, b: Point, curvature = 0.12): (t: number) => Point {
-  const dx = b.x - a.x, dy = b.y - a.y;
+  const dx = b.x - a.x,
+    dy = b.y - a.y;
   const dist = Math.hypot(dx, dy);
   if (dist < 1) return () => ({ ...b });
   const sign = (a.x + a.y) % 2 === 0 ? 1 : -1; // deterministic per start point

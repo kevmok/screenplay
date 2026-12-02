@@ -21,7 +21,13 @@ export interface Patch {
  * averages blocks of `amount` pixels and is drawn back without smoothing. Solid is the box's
  * average colour. None of them keeps detail finer than `amount`, at any zoom.
  */
-export function makePatch(img: any, src: { x: number; y: number; w: number; h: number }, style: RedactStyle, amount: number, makeCanvas: (w: number, h: number) => any): Patch | null {
+export function makePatch(
+  img: any,
+  src: { x: number; y: number; w: number; h: number },
+  style: RedactStyle,
+  amount: number,
+  makeCanvas: (w: number, h: number) => any,
+): Patch | null {
   const size = Math.max(amount, src.h / 3);
   if (src.w < 1 || src.h < 1) return null;
   if (style === "solid" || style === "pixelate") {
@@ -38,11 +44,14 @@ export function makePatch(img: any, src: { x: number; y: number; w: number; h: n
   }
   // Blur: the margin lets the edges blur with what is round them rather than fade to nothing.
   const margin = Math.ceil(size * 2);
-  const x0 = Math.max(0, Math.floor(src.x - margin)), y0 = Math.max(0, Math.floor(src.y - margin));
-  const x1 = Math.min(img.width, Math.ceil(src.x + src.w + margin)), y1 = Math.min(img.height, Math.ceil(src.y + src.h + margin));
+  const x0 = Math.max(0, Math.floor(src.x - margin)),
+    y0 = Math.max(0, Math.floor(src.y - margin));
+  const x1 = Math.min(img.width, Math.ceil(src.x + src.w + margin)),
+    y1 = Math.min(img.height, Math.ceil(src.y + src.h + margin));
   if (x1 - x0 < 1 || y1 - y0 < 1) return null;
   const k = Math.max(1, size / 4);
-  const w = Math.max(1, Math.round((x1 - x0) / k)), h = Math.max(1, Math.round((y1 - y0) / k));
+  const w = Math.max(1, Math.round((x1 - x0) / k)),
+    h = Math.max(1, Math.round((y1 - y0) / k));
   const small = shrink(img, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, w, h, makeCanvas);
   const c = makeCanvas(w, h);
   const g = c.getContext("2d");
@@ -59,15 +68,32 @@ export function makePatch(img: any, src: { x: number; y: number; w: number; h: n
   // Only the box itself is drawn, from where it sits in the blurred surroundings.
   const out = makeCanvas(Math.max(1, Math.round(src.w / k)), Math.max(1, Math.round(src.h / k)));
   const og = out.getContext("2d");
-  og.drawImage(c, (src.x - x0) / k, (src.y - y0) / k, src.w / k, src.h / k, 0, 0, out.width, out.height);
+  og.drawImage(
+    c,
+    (src.x - x0) / k,
+    (src.y - y0) / k,
+    src.w / k,
+    src.h / k,
+    0,
+    0,
+    out.width,
+    out.height,
+  );
   return { canvas: out, smooth: true };
 }
 
 /** `src` of the image scaled to about `w` x `h`, in steps of a half so every pixel is averaged in. */
-function shrink(img: any, src: { x: number; y: number; w: number; h: number }, w: number, h: number, makeCanvas: (w: number, h: number) => any) {
+function shrink(
+  img: any,
+  src: { x: number; y: number; w: number; h: number },
+  w: number,
+  h: number,
+  makeCanvas: (w: number, h: number) => any,
+) {
   let cur: { canvas: any; x: number; y: number; w: number; h: number } = { canvas: img, ...src };
   while (cur.w / 2 > w * 1.5 || cur.h / 2 > h * 1.5) {
-    const nw = Math.max(w, Math.ceil(cur.w / 2)), nh = Math.max(h, Math.ceil(cur.h / 2));
+    const nw = Math.max(w, Math.ceil(cur.w / 2)),
+      nh = Math.max(h, Math.ceil(cur.h / 2));
     const c = makeCanvas(nw, nh);
     const g = c.getContext("2d");
     g.imageSmoothingEnabled = true;
@@ -80,13 +106,15 @@ function shrink(img: any, src: { x: number; y: number; w: number; h: number }, w
 
 /** One pass of a box blur over RGBA, along rows or columns. Edges repeat their last pixel. */
 function boxBlur(px: Uint8ClampedArray, w: number, h: number, r: number, rows: boolean) {
-  const n = rows ? w : h, lines = rows ? h : w;
+  const n = rows ? w : h,
+    lines = rows ? h : w;
   const step = rows ? 4 : w * 4;
   const line = new Float32Array(n * 4);
   const span = 2 * r + 1;
   for (let l = 0; l < lines; l++) {
     const base = rows ? l * w * 4 : l * 4;
-    for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) line[i * 4 + c] = px[base + i * step + c];
+    for (let i = 0; i < n; i++)
+      for (let c = 0; c < 4; c++) line[i * 4 + c] = px[base + i * step + c];
     for (let c = 0; c < 4; c++) {
       let sum = 0;
       for (let i = -r; i <= r; i++) sum += line[Math.min(n - 1, Math.max(0, i)) * 4 + c];
@@ -99,14 +127,29 @@ function boxBlur(px: Uint8ClampedArray, w: number, h: number, r: number, rows: b
 }
 
 /** Draw a patch over the box `dest` in the context's current coordinates, its corners rounded by `radius`. */
-export function drawPatch(ctx: any, patch: Patch, dest: { x: number; y: number; w: number; h: number }, radius: number) {
+export function drawPatch(
+  ctx: any,
+  patch: Patch,
+  dest: { x: number; y: number; w: number; h: number },
+  radius: number,
+) {
   ctx.save();
   ctx.beginPath();
   ctx.roundRect(dest.x, dest.y, dest.w, dest.h, Math.min(radius, dest.w / 2, dest.h / 2));
   ctx.clip();
   ctx.imageSmoothingEnabled = patch.smooth;
   if (patch.smooth) ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(patch.canvas, 0, 0, patch.canvas.width, patch.canvas.height, dest.x, dest.y, dest.w, dest.h);
+  ctx.drawImage(
+    patch.canvas,
+    0,
+    0,
+    patch.canvas.width,
+    patch.canvas.height,
+    dest.x,
+    dest.y,
+    dest.w,
+    dest.h,
+  );
   ctx.restore();
 }
 
@@ -114,10 +157,20 @@ export function drawPatch(ctx: any, patch: Patch, dest: { x: number; y: number; 
  * Hide boxes on a still image drawn at its own size at the origin of `ctx`: a screenshot, a
  * step sheet's tile. `rects` are in page CSS px, `cssWidth` the page's width in them.
  */
-export function redactStill(ctx: any, img: any, rects: RedactRect[], cssWidth: number, makeCanvas: (w: number, h: number) => any) {
+export function redactStill(
+  ctx: any,
+  img: any,
+  rects: RedactRect[],
+  cssWidth: number,
+  makeCanvas: (w: number, h: number) => any,
+) {
   const k = img.width / cssWidth;
   for (const r of rects) {
-    const src = clip({ x: r.x * k, y: r.y * k, w: r.width * k, h: r.height * k }, img.width, img.height);
+    const src = clip(
+      { x: r.x * k, y: r.y * k, w: r.width * k, h: r.height * k },
+      img.width,
+      img.height,
+    );
     if (!src) continue;
     const patch = makePatch(img, src, r.style, r.amount * k, makeCanvas);
     if (patch) drawPatch(ctx, patch, src, 4 * k);
@@ -126,7 +179,10 @@ export function redactStill(ctx: any, img: any, rects: RedactRect[], cssWidth: n
 
 /** A box cut to the image. */
 export function clip(b: { x: number; y: number; w: number; h: number }, W: number, H: number) {
-  const x0 = Math.max(0, b.x), y0 = Math.max(0, b.y), x1 = Math.min(W, b.x + b.w), y1 = Math.min(H, b.y + b.h);
+  const x0 = Math.max(0, b.x),
+    y0 = Math.max(0, b.y),
+    x1 = Math.min(W, b.x + b.w),
+    y1 = Math.min(H, b.y + b.h);
   return x1 - x0 >= 1 && y1 - y0 >= 1 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
 }
 
@@ -134,7 +190,13 @@ export function clip(b: { x: number; y: number; w: number; h: number }, W: numbe
  * A JPEG screenshot with boxes hidden, as a JPEG. `rects` are in page CSS px over a page
  * `cssWidth` wide. Used for the stills a take or a rehearsal writes: views, dry-run shots.
  */
-export function redactJpeg(native: typeof import("@napi-rs/canvas"), jpeg: Buffer, rects: RedactRect[], cssWidth: number, quality = 80): Buffer {
+export function redactJpeg(
+  native: typeof import("@napi-rs/canvas"),
+  jpeg: Buffer,
+  rects: RedactRect[],
+  cssWidth: number,
+  quality = 80,
+): Buffer {
   if (!rects.length) return jpeg;
   const img = new native.Image();
   img.src = jpeg;

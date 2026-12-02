@@ -19,10 +19,23 @@ const VIEW_WIDTH = 1280;
 /** Views kept on disk; older ones are deleted as new ones are written. */
 const KEEP = 12;
 
-const PALETTE = ["#e11d48", "#2563eb", "#16a34a", "#d97706", "#9333ea", "#0891b2", "#db2777", "#4d7c0f"];
+const PALETTE = [
+  "#e11d48",
+  "#2563eb",
+  "#16a34a",
+  "#d97706",
+  "#9333ea",
+  "#0891b2",
+  "#db2777",
+  "#4d7c0f",
+];
 
 /** The labelled screenshot page for an observation. */
-function viewHtml(obs: Observation, raw: Buffer, vp: { width: number; height: number }): { html: string; height: number } {
+function viewHtml(
+  obs: Observation,
+  raw: Buffer,
+  vp: { width: number; height: number },
+): { html: string; height: number } {
   const k = VIEW_WIDTH / vp.width;
   const H = Math.round(vp.height * k);
   const regions = [...new Set(obs.elements.map((e) => e.region ?? "page"))];
@@ -30,11 +43,15 @@ function viewHtml(obs: Observation, raw: Buffer, vp: { width: number; height: nu
     .filter((e) => e.label && !e.offscreen && e.width > 0 && e.height > 0)
     .map((e) => {
       const color = PALETTE[regions.indexOf(e.region ?? "page") % PALETTE.length];
-      const x = Math.max(0, e.x * k), y = Math.max(0, e.y * k), w = e.width * k, h = e.height * k;
+      const x = Math.max(0, e.x * k),
+        y = Math.max(0, e.y * k),
+        w = e.width * k,
+        h = e.height * k;
       // The badge sits just outside the box so it never hides the element's own text:
       // above it, else to its left, else inside the corner as a last resort.
       const bw = 7 * String(e.label).length + 6;
-      const [bx, by, pos] = y >= 15 ? [x, y - 15, "top"] : x >= bw + 1 ? [x - bw - 1, y, "left"] : [x, y, "in"];
+      const [bx, by, pos] =
+        y >= 15 ? [x, y - 15, "top"] : x >= bw + 1 ? [x - bw - 1, y, "left"] : [x, y, "in"];
       return (
         `<div style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;border:1.5px solid ${color}${e.covered ? ";border-style:dashed" : ""}" class="b"></div>` +
         `<div style="left:${bx}px;top:${by}px;background:${color}" class="n ${pos}">${e.label}</div>`
@@ -60,7 +77,13 @@ export class Views extends Context.Service<
      * Screenshot the page and draw the observation's numbers on it. Succeeds with the file path.
      * `redact` hides what the session redacts, in page CSS px, before anything is drawn on it.
      */
-    readonly write: (context: BrowserContext, page: Page, obs: Observation, name: string, redact?: RedactRect[]) => Effect.Effect<string, BrowserError>;
+    readonly write: (
+      context: BrowserContext,
+      page: Page,
+      obs: Observation,
+      name: string,
+      redact?: RedactRect[],
+    ) => Effect.Effect<string, BrowserError>;
   }
 >()("screenplay/runner/view/Views") {
   static readonly layer = (port: number): Layer.Layer<Views> =>
@@ -78,18 +101,36 @@ export class Views extends Context.Service<
         );
         let seq = 0;
         const prune = () => {
-          const files = readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort();
-          for (const f of files.slice(0, Math.max(0, files.length - KEEP))) rmSync(join(dir, f), { force: true });
+          const files = readdirSync(dir)
+            .filter((f) => f.endsWith(".jpg"))
+            .sort();
+          for (const f of files.slice(0, Math.max(0, files.length - KEEP)))
+            rmSync(join(dir, f), { force: true });
         };
-        const write = Effect.fnUntraced(function* (context: BrowserContext, page: Page, obs: Observation, name: string, redact: RedactRect[] = []) {
+        const write = Effect.fnUntraced(function* (
+          context: BrowserContext,
+          page: Page,
+          obs: Observation,
+          name: string,
+          redact: RedactRect[] = [],
+        ) {
           const vp = page.viewportSize() ?? { width: 1920, height: 1080 };
-          let raw = yield* browserCall(() => page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 }));
+          let raw = yield* browserCall(() =>
+            page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 }),
+          );
           if (redact.length) {
             const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
-            const { redactJpeg } = yield* Effect.promise(() => import("../compositor/redact-pixels.js"));
+            const { redactJpeg } = yield* Effect.promise(
+              () => import("../compositor/redact-pixels.js"),
+            );
             const native = yield* nativeCanvas.pipe(
               // A view the canvas cannot redact is not shown at all: it would show what is meant to be hidden.
-              Effect.mapError((e) => new BrowserErrorCtor({ message: `The view was not drawn, because the redaction could not be: ${e.message}` })),
+              Effect.mapError(
+                (e) =>
+                  new BrowserErrorCtor({
+                    message: `The view was not drawn, because the redaction could not be: ${e.message}`,
+                  }),
+              ),
             );
             raw = redactJpeg(native, raw, redact, vp.width);
           }
@@ -101,7 +142,9 @@ export class Views extends Context.Service<
               Effect.gen(function* () {
                 yield* browserCall(() => tab.setViewportSize({ width: VIEW_WIDTH, height }));
                 yield* browserCall(() => tab.setContent(html, { waitUntil: "load" }));
-                yield* browserCall(() => tab.screenshot({ path: file, type: "jpeg", quality: 75, scale: "css" }));
+                yield* browserCall(() =>
+                  tab.screenshot({ path: file, type: "jpeg", quality: 75, scale: "css" }),
+                );
               }),
             (tab) =>
               browserCall(() => tab.close()).pipe(

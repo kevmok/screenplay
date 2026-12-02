@@ -3,7 +3,9 @@ import { SchemaIssue } from "effect";
 const toEntries = SchemaIssue.makeFormatterStandardSchemaV1();
 
 /** `["events", 3, "x"]` as `events[3].x`. */
-export function formatPath(path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string {
+export function formatPath(
+  path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>,
+): string {
   return path
     .map((segment, i) => {
       const key = typeof segment === "object" ? segment.key : segment;
@@ -12,7 +14,8 @@ export function formatPath(path: ReadonlyArray<PropertyKey | { readonly key: Pro
     .join("");
 }
 
-const listed = (options: string[]) => (options.length < 2 ? options.join("") : `${options.slice(0, -1).join(", ")} or ${options.at(-1)}`);
+const listed = (options: string[]) =>
+  options.length < 2 ? options.join("") : `${options.slice(0, -1).join(", ")} or ${options.at(-1)}`;
 
 /** Effect's "Expected a | b, got c" as "must be a or b, not c". */
 function reword(message: string): string {

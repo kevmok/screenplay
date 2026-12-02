@@ -86,7 +86,12 @@ describe.skipIf(!hasChromium)("loading spans", () => {
     writeFileSync(join(dir, "loads.html"), PAGE);
     const url = pathToFileURL(join(dir, "loads.html")).href;
     const scenario = defineScenario(
-      { name: "loads", viewport: { width: 640, height: 400, deviceScaleFactor: 1 }, zoom: { auto: false }, dryRun: { contactSheet: false } },
+      {
+        name: "loads",
+        viewport: { width: 640, height: 400, deviceScaleFactor: 1 },
+        zoom: { auto: false },
+        dryRun: { contactSheet: false },
+      },
       async (s) => {
         await s.goto(url);
         await s.startRecording();
@@ -103,23 +108,44 @@ describe.skipIf(!hasChromium)("loading spans", () => {
         const mark = s.events.find((e) => e.type === "step" && e.name === "mark")!;
         origin = (before + after) / 2 - mark.t;
         slack = (after - before) / 2;
-        stamps = await s.page.evaluate(() => (window as unknown as { stamps: typeof stamps }).stamps);
+        stamps = await s.page.evaluate(
+          () => (window as unknown as { stamps: typeof stamps }).stamps,
+        );
       },
     );
     const take = join(dir, "take");
-    ({ manifest, warnings } = await Effect.runPromise(record(scenario, { outDir: take, session: false })));
+    ({ manifest, warnings } = await Effect.runPromise(
+      record(scenario, { outDir: take, session: false }),
+    ));
     const look = { output: { width: 320, height: 200, fps: 30, motionBlur: { enabled: false } } };
     fast = await Effect.runPromise(
-      render({ recordingDir: take, outFile: join(dir, "fast.mp4"), config: look, contactSheet: false, log: (l) => void renderLog.push(l) }).pipe(Effect.provide(RenderLayer)),
+      render({
+        recordingDir: take,
+        outFile: join(dir, "fast.mp4"),
+        config: look,
+        contactSheet: false,
+        log: (l) => void renderLog.push(l),
+      }).pipe(Effect.provide(RenderLayer)),
     );
-    real = await Effect.runPromise(render({ recordingDir: take, outFile: join(dir, "real.mp4"), config: { ...look, loading: false }, contactSheet: false }).pipe(Effect.provide(RenderLayer)));
+    real = await Effect.runPromise(
+      render({
+        recordingDir: take,
+        outFile: join(dir, "real.mp4"),
+        config: { ...look, loading: false },
+        contactSheet: false,
+      }).pipe(Effect.provide(RenderLayer)),
+    );
   }, 90_000);
 
-  const spans = () => manifest.events.filter((e): e is Loading => e.type === "loading").sort((a, b) => a.t - b.t);
+  const spans = () =>
+    manifest.events.filter((e): e is Loading => e.type === "loading").sort((a, b) => a.t - b.t);
   /** A page moment on the take's clock, give or take how well the clock is known plus a frame or three. */
   const near = (take: number, page: number, label: string) => {
     const off = Math.abs(take - (page - origin));
-    assert.ok(off <= 50 + slack, `${label}: the take says ${take.toFixed(0)}, the page ${(page - origin).toFixed(0)} (${off.toFixed(0)} ms apart)`);
+    assert.ok(
+      off <= 50 + slack,
+      `${label}: the take says ${take.toFixed(0)}, the page ${(page - origin).toFixed(0)} (${off.toFixed(0)} ms apart)`,
+    );
   };
 
   test("the spinner is one span, timed as the page showed and hid it; indicators that never show are not", () => {
@@ -143,15 +169,24 @@ describe.skipIf(!hasChromium)("loading spans", () => {
     // Two full ramps cover 2 * 250 * (1 + 4) / 2 = 1250 ms of the take in 500 ms; the rest plays at 4x.
     assert.ok(len >= 1250, `a ${len} ms span`);
     const saved = len - (500 + (len - 1250) / 4);
-    assert.ok(Math.abs(real.durationMs - fast.durationMs - saved) < 1, `${real.durationMs - fast.durationMs} ms shorter, expected ${saved}`);
+    assert.ok(
+      Math.abs(real.durationMs - fast.durationMs - saved) < 1,
+      `${real.durationMs - fast.durationMs} ms shorter, expected ${saved}`,
+    );
     // The short busy panel plays in real time: it is under the 1 s minimum.
-    assert.match(renderLog.join("\n"), /Sped up 1 loading span 4x: 1\.\ds of loading indicators play in 0\.\ds/);
+    assert.match(
+      renderLog.join("\n"),
+      /Sped up 1 loading span 4x: 1\.\ds of loading indicators play in 0\.\ds/,
+    );
   });
 
   test("the take's review says the spinner will be sped up and how to keep it in real time", () => {
     const loading = warnings.filter((w) => w.includes("loading indicator"));
     assert.equal(loading.length, 1, loading.join("\n"));
-    assert.match(loading[0], /^step 1 \(click [^)]*Load[^)]*\): a loading indicator \(\.spinner\) was on screen for 1\.\ds\. The video plays it 4x faster; `loading: false`/);
+    assert.match(
+      loading[0],
+      /^step 1 \(click [^)]*Load[^)]*\): a loading indicator \(\.spinner\) was on screen for 1\.\ds\. The video plays it 4x faster; `loading: false`/,
+    );
   });
 });
 
@@ -164,25 +199,41 @@ describe.skipIf(!hasChromium)("loading spans on a page with a clock of its own",
     writeFileSync(join(dir, "loads.html"), PAGE);
     const url = pathToFileURL(join(dir, "loads.html")).href;
     const scenario = defineScenario(
-      { name: "clock", viewport: { width: 640, height: 400, deviceScaleFactor: 1 }, zoom: { auto: false }, dryRun: { contactSheet: false }, clean: { clock: "2026-06-09T09:30:00Z" } },
+      {
+        name: "clock",
+        viewport: { width: 640, height: 400, deviceScaleFactor: 1 },
+        zoom: { auto: false },
+        dryRun: { contactSheet: false },
+        clean: { clock: "2026-06-09T09:30:00Z" },
+      },
       async (s) => {
         await s.goto(url);
         await s.startRecording();
         await s.click({ role: "button", name: "Load" });
         await s.waitFor({ text: "Loaded" });
         await s.stopRecording();
-        stamps = await s.page.evaluate(() => (window as unknown as { stamps: typeof stamps }).stamps);
+        stamps = await s.page.evaluate(
+          () => (window as unknown as { stamps: typeof stamps }).stamps,
+        );
       },
     );
-    ({ manifest } = await Effect.runPromise(record(scenario, { outDir: join(dir, "take"), session: false })));
+    ({ manifest } = await Effect.runPromise(
+      record(scenario, { outDir: join(dir, "take"), session: false }),
+    ));
   }, 60_000);
 
   test("the span is on the take's clock, not the page's", () => {
     const spinner = manifest.events.find((e): e is Loading => e.type === "loading")!;
     const up = manifest.events.find((e) => e.type === "mouseup")!;
     // The spinner shows on the click, which fires on the mouseup.
-    assert.ok(spinner.t >= up.t - 50 && spinner.t <= up.t + 150, `the span starts at ${spinner.t}, the mouseup was at ${up.t}`);
+    assert.ok(
+      spinner.t >= up.t - 50 && spinner.t <= up.t + 150,
+      `the span starts at ${spinner.t}, the mouseup was at ${up.t}`,
+    );
     const len = spinner.end - spinner.t;
-    assert.ok(Math.abs(len - (stamps.hidden - stamps.shown)) <= 50, `a ${len} ms span; the page drew the spinner for ${stamps.hidden - stamps.shown} ms`);
+    assert.ok(
+      Math.abs(len - (stamps.hidden - stamps.shown)) <= 50,
+      `a ${len} ms span; the page drew the spinner for ${stamps.hidden - stamps.shown} ms`,
+    );
   });
 });

@@ -19,13 +19,13 @@ Deterministic capture has Chromium draw exactly one frame per output tick of pag
 
 Checked with the browsers Playwright installed here (`~/Library/Caches/ms-playwright`, revision 1255, Chromium 159.0.8154.6), and with the same revision in the `mcr.microsoft.com/playwright:v1.65.1-noble` image (Linux, arm64, no GPU):
 
-| Build | How Playwright launches it | Begin-frame control |
-|---|---|---|
-| Headless shell, Linux | `headless: true` | Works |
-| Headless shell, macOS | `headless: true` | `Target.createTarget` refuses: "BeginFrameControl is not supported on MacOS yet" |
-| New headless (full Chromium), Linux and macOS | `headless: true, channel: "chromium"` | The tab is created, but `'HeadlessExperimental.beginFrame' wasn't found` |
-| Headed, Linux (under Xvfb) | `headless: false` | `'HeadlessExperimental.beginFrame' wasn't found` |
-| Windows | | Not tested. The protocol says "headless shell only, not supported on MacOS yet" |
+| Build                                         | How Playwright launches it            | Begin-frame control                                                              |
+| --------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------- |
+| Headless shell, Linux                         | `headless: true`                      | Works                                                                            |
+| Headless shell, macOS                         | `headless: true`                      | `Target.createTarget` refuses: "BeginFrameControl is not supported on MacOS yet" |
+| New headless (full Chromium), Linux and macOS | `headless: true, channel: "chromium"` | The tab is created, but `'HeadlessExperimental.beginFrame' wasn't found`         |
+| Headed, Linux (under Xvfb)                    | `headless: false`                     | `'HeadlessExperimental.beginFrame' wasn't found`                                 |
+| Windows                                       |                                       | Not tested. The protocol says "headless shell only, not supported on MacOS yet"  |
 
 Playwright 1.65.2 (the lockfile's version of `^1.63.0`) launches the headless shell for `headless: true`: `getExecutableName` returns `"chromium-headless-shell"` unless a channel is given. `chromium.executablePath()` still names the full Chromium, which is what `setup` and `doctor` print. A `browser.executablePath` or `SCREENPLAY_CHROMIUM_PATH` pointing at Chrome or Chromium has no begin-frame control.
 
@@ -51,15 +51,15 @@ Two begin frames can't be in flight at once: the second fails with "Another fram
 
 Per-frame cost of `beginFrame` at 3840x2160 in the Linux container, median of 30 frames, median of three runs (load average 6 to 17). The moving page is `heavy.html?mode=2d&n=1500`; the still page has only a small CSS spinner:
 
-| Returned with the frame | Moving canvas page | Still page |
-|---|---|---|
-| Nothing | 7.2 ms | 0.6 ms |
-| JPEG, quality 92 (screenplay's frames) | 46.2 ms, 554 KB | 35.0 ms, 61 KB |
-| JPEG 92, `optimizeForSpeed` | 43.2 ms | 32.0 ms |
-| JPEG, quality 80 | 41.8 ms | 31.2 ms |
-| PNG | 112.6 ms | 47.4 ms |
-| PNG, `optimizeForSpeed` | 50.5 ms | 30.5 ms |
-| WebP, quality 92 | 260.6 ms | 192.4 ms |
+| Returned with the frame                | Moving canvas page | Still page     |
+| -------------------------------------- | ------------------ | -------------- |
+| Nothing                                | 7.2 ms             | 0.6 ms         |
+| JPEG, quality 92 (screenplay's frames) | 46.2 ms, 554 KB    | 35.0 ms, 61 KB |
+| JPEG 92, `optimizeForSpeed`            | 43.2 ms            | 32.0 ms        |
+| JPEG, quality 80                       | 41.8 ms            | 31.2 ms        |
+| PNG                                    | 112.6 ms           | 47.4 ms        |
+| PNG, `optimizeForSpeed`                | 50.5 ms            | 30.5 ms        |
+| WebP, quality 92                       | 260.6 ms           | 192.4 ms       |
 
 So a begin frame with its screenshot holds at most 22 fps on a moving 4K page and 29 fps on a still one. The screenshot is the cost: Chromium reads back and encodes it on the call's path, one frame at a time. The screencast encodes on other threads. A begin frame without a screenshot, with the screencast on, comes back as one screencast frame for each frame that changed (120 of 120 in each run). With at most two frames waiting, the next frame is drawn while the last is encoded: 25 ms a frame (40 fps) on the moving page, median of three, against 46 ms with screenshots. With one frame at a time it was 43.6 ms a frame, and 185 ms in an earlier run under more load: an image comes back sooner when the next frame is drawn.
 
@@ -82,14 +82,14 @@ Measured (table below): real-time begin frames drew 4.6 fps on the WebGL page an
 
 The take's clock is page time. `now()` reads it, and the Session's runtime gets an Effect `Clock` whose `sleep` waits for the frames to reach its end.
 
-| What | On page time? |
-|---|---|
-| Cursor travel, click holds, typing cadence, `wait`, the pause in a scroll | Yes: they are `Effect.sleep`s, and the Session already runs them on the Clock |
-| `waitFor` a role or text target, `ready()`, the retries that resolve a target | Yes: their deadlines read `Clock.currentTimeMillis`, so a 60 s timeout is 60 s of page time |
-| Event timestamps, idle trims, `lapse`, `trim`, `caption`, `sound`, recording start and stop | Yes: they are stamped with `now()` |
-| `waitFor` a CSS selector, `waitForURL`, `goto`, Playwright's own action timeouts | No: Playwright times these on the wall clock. On a slow page they end sooner in page time |
-| Network requests | Take their wall-clock time, which is less page time while frames are slow |
-| The step sheet, page problems, the loading check | Stamped with `now()`, so they line up with the frames |
+| What                                                                                        | On page time?                                                                               |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Cursor travel, click holds, typing cadence, `wait`, the pause in a scroll                   | Yes: they are `Effect.sleep`s, and the Session already runs them on the Clock               |
+| `waitFor` a role or text target, `ready()`, the retries that resolve a target               | Yes: their deadlines read `Clock.currentTimeMillis`, so a 60 s timeout is 60 s of page time |
+| Event timestamps, idle trims, `lapse`, `trim`, `caption`, `sound`, recording start and stop | Yes: they are stamped with `now()`                                                          |
+| `waitFor` a CSS selector, `waitForURL`, `goto`, Playwright's own action timeouts            | No: Playwright times these on the wall clock. On a slow page they end sooner in page time   |
+| Network requests                                                                            | Take their wall-clock time, which is less page time while frames are slow                   |
+| The step sheet, page problems, the loading check                                            | Stamped with `now()`, so they line up with the frames                                       |
 
 ### What breaks, and what doesn't
 
@@ -112,37 +112,37 @@ The spike harness (`scripts/capture-bench.mjs`) captures `test/fixtures/heavy.ht
 
 WebGL page (a fragment shader at 24 iterations a pixel, every frame):
 
-| Where | Capture | Page frames drawn | Frames kept | Page frames missed | Out of order | Frame gap p50 / p95 / max | Wall time for 10 s |
-|---|---|---|---|---|---|---|---|
-| Linux | screencast | 55 (5.5 fps) | 55 | 0 | 1, 0, 0 | 33 / 117 / 350 ms | 10 s |
-| Linux | real-time begin frames, screenshots | 46 (4.6 fps) | 46 | 0 | 0 | 217 / 250 / 467 ms | 10 s |
-| Linux | virtual time, images through the screencast (dropped: see above) | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 127 s |
-| Linux | **deterministic**: virtual time, each frame's own screenshot | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 111 s (5.4 fps on the wall clock) |
-| macOS | screencast | 599 (60 fps) | 402 | 187 | 1, 2, 1 | 16.7 / 50 / 100 ms | 10 s |
+| Where | Capture                                                          | Page frames drawn | Frames kept | Page frames missed | Out of order | Frame gap p50 / p95 / max | Wall time for 10 s                |
+| ----- | ---------------------------------------------------------------- | ----------------- | ----------- | ------------------ | ------------ | ------------------------- | --------------------------------- |
+| Linux | screencast                                                       | 55 (5.5 fps)      | 55          | 0                  | 1, 0, 0      | 33 / 117 / 350 ms         | 10 s                              |
+| Linux | real-time begin frames, screenshots                              | 46 (4.6 fps)      | 46          | 0                  | 0            | 217 / 250 / 467 ms        | 10 s                              |
+| Linux | virtual time, images through the screencast (dropped: see above) | 600 (60 fps)      | 600         | 0                  | 0            | 16.7 / 16.7 / 16.7 ms     | 127 s                             |
+| Linux | **deterministic**: virtual time, each frame's own screenshot     | 600 (60 fps)      | 600         | 0                  | 0            | 16.7 / 16.7 / 16.7 ms     | 111 s (5.4 fps on the wall clock) |
+| macOS | screencast                                                       | 599 (60 fps)      | 402         | 187                | 1, 2, 1      | 16.7 / 50 / 100 ms        | 10 s                              |
 
 2D canvas page (6,000 particles, every frame):
 
-| Where | Capture | Page frames drawn | Frames kept | Page frames missed | Out of order | Frame gap p50 / p95 / max | Wall time for 10 s |
-|---|---|---|---|---|---|---|---|
-| Linux | screencast | 262 (26 fps) | 254 | 7 | 0, 0, 4 | 33 / 83 / 233 ms | 10 s |
-| Linux | real-time begin frames, screenshots | 127 (12.7 fps) | 127 | 0 | 0 | 83 / 100 / 150 ms | 10 s |
-| Linux | virtual time, images through the screencast (dropped: see above) | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 22 s |
-| Linux | **deterministic**: virtual time, each frame's own screenshot | 600 (60 fps) | 600 | 0 | 0 | 16.7 / 16.7 / 16.7 ms | 43 s (14 fps on the wall clock) |
-| macOS | screencast | 597 (60 fps) | 445 | 147 | 21, 6, 0 | 16.7 / 67 / 167 ms | 10 s |
+| Where | Capture                                                          | Page frames drawn | Frames kept | Page frames missed | Out of order | Frame gap p50 / p95 / max | Wall time for 10 s              |
+| ----- | ---------------------------------------------------------------- | ----------------- | ----------- | ------------------ | ------------ | ------------------------- | ------------------------------- |
+| Linux | screencast                                                       | 262 (26 fps)      | 254         | 7                  | 0, 0, 4      | 33 / 83 / 233 ms          | 10 s                            |
+| Linux | real-time begin frames, screenshots                              | 127 (12.7 fps)    | 127         | 0                  | 0            | 83 / 100 / 150 ms         | 10 s                            |
+| Linux | virtual time, images through the screencast (dropped: see above) | 600 (60 fps)      | 600         | 0                  | 0            | 16.7 / 16.7 / 16.7 ms     | 22 s                            |
+| Linux | **deterministic**: virtual time, each frame's own screenshot     | 600 (60 fps)      | 600         | 0                  | 0            | 16.7 / 16.7 / 16.7 ms     | 43 s (14 fps on the wall clock) |
+| macOS | screencast                                                       | 597 (60 fps)      | 445         | 147                | 21, 6, 0     | 16.7 / 67 / 167 ms        | 10 s                            |
 
 The deterministic rows were measured again, three runs each at load average 4 to 13, once frames came from the begin frame's reply. "Frames kept" counts distinct page frames; the screencast also sends frames where only the CSS animation moved. "Out of order" is a frame whose page number is lower than the one before it, by timestamp: the screencast's timestamps don't always follow what it painted.
 
 Real takes through `screenplay record`, median of three (load average 10 to 28 for the screencast takes, 4 to 14 for the deterministic ones, which were recorded again once frames came from the begin frame's reply). The hero take is `examples/hero.ts` (1280x720 at 2x, 2560x1440 frames, about 27 s recorded, with the 20 s build as a time-lapse); the heavy take is `test/fixtures/heavy-take.ts` (the WebGL page at 1920x1080 and 2x, about 5.4 s recorded). "Gaps" counts consecutive frames more than one frame (17 ms) apart while the take ran: the page stood still for none of them on the hero take, whose build animates throughout.
 
-| Take | Where | Capture | Frames recorded | Gaps over one frame | Longest gap | Page frames missed | Wall time |
-|---|---|---|---|---|---|---|---|
-| hero | Linux | screencast | 1,516 | 91 | 133 ms | (no counter) | real time |
-| hero | Linux | **deterministic** | 1,636 | 0 | 17 ms | (no counter) | 40.8 s for 28.4 s of page time (42 fps) |
-| hero | macOS | screencast | 1,614 | 5 | 350 ms | (no counter) | real time |
-| heavy | Linux | screencast | 134 (42 distinct page frames) | 128 | 100 ms | 0 of 42: the page drew 6 fps | real time |
-| heavy | Linux | **deterministic** | 328 | 0 | 17 ms | 0 of 328 | 65.4 s for 5.9 s of page time (5 fps) |
-| heavy | Linux | **deterministic**, `capture.fps: 30` (one run) | 164 | 0 (33 ms apart) | 34 ms | 0 of 164 | 49.6 s for 5.9 s of page time (4 fps) |
-| heavy | macOS | screencast | 279 | 47 | 83 ms | 50 of 329 | real time |
+| Take  | Where | Capture                                        | Frames recorded               | Gaps over one frame | Longest gap | Page frames missed           | Wall time                               |
+| ----- | ----- | ---------------------------------------------- | ----------------------------- | ------------------- | ----------- | ---------------------------- | --------------------------------------- |
+| hero  | Linux | screencast                                     | 1,516                         | 91                  | 133 ms      | (no counter)                 | real time                               |
+| hero  | Linux | **deterministic**                              | 1,636                         | 0                   | 17 ms       | (no counter)                 | 40.8 s for 28.4 s of page time (42 fps) |
+| hero  | macOS | screencast                                     | 1,614                         | 5                   | 350 ms      | (no counter)                 | real time                               |
+| heavy | Linux | screencast                                     | 134 (42 distinct page frames) | 128                 | 100 ms      | 0 of 42: the page drew 6 fps | real time                               |
+| heavy | Linux | **deterministic**                              | 328                           | 0                   | 17 ms       | 0 of 328                     | 65.4 s for 5.9 s of page time (5 fps)   |
+| heavy | Linux | **deterministic**, `capture.fps: 30` (one run) | 164                           | 0 (33 ms apart)     | 34 ms       | 0 of 164                     | 49.6 s for 5.9 s of page time (4 fps)   |
+| heavy | macOS | screencast                                     | 279                           | 47                  | 83 ms       | 50 of 329                    | real time                               |
 
 Before the switch to screenshots, one of nine deterministic takes of the heavy page, and the one take at 30 fps, misplaced most of their frames by the screencast's timestamps, as "Getting the frames out" says. None of the takes since has: every frame of every deterministic take above sits one frame from the next, and the heavy takes show every page frame in order.
 

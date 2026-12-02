@@ -55,10 +55,21 @@ export function cleanPlan(config: Pick<ScenarioConfig, "clean" | "browser">): Cl
 /** A zone's offset from UTC at an instant, in ms. Undefined is this machine's zone, which is the browser's too. */
 function zoneOffset(timeZone: string | undefined, at: number): number {
   const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
   }).formatToParts(new Date(at));
-  const n = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value);
-  return Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second")) - Math.floor(at / 1000) * 1000;
+  const n = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value);
+  return (
+    Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second")) -
+    Math.floor(at / 1000) * 1000
+  );
 }
 
 /**
@@ -114,28 +125,39 @@ export const CONSENT_SELECTORS = [
   // OneTrust
   "#onetrust-consent-sdk",
   // Cookiebot
-  "#CybotCookiebotDialog", "#CybotCookiebotDialogBodyUnderlay", "#CookiebotWidget",
+  "#CybotCookiebotDialog",
+  "#CybotCookiebotDialogBodyUnderlay",
+  "#CookiebotWidget",
   // Osano
   ".osano-cm-window",
   // Didomi
   "#didomi-host",
   // Usercentrics, versions 2 and 3
-  "#usercentrics-root", "#usercentrics-cmp-ui",
+  "#usercentrics-root",
+  "#usercentrics-cmp-ui",
   // TrustArc
-  "#truste-consent-track", "#consent_blackbar", ".truste_overlay", ".truste_box_overlay",
+  "#truste-consent-track",
+  "#consent_blackbar",
+  ".truste_overlay",
+  ".truste_box_overlay",
   // Quantcast Choice
   "#qc-cmp2-container",
   // Klaro: `elementID` in its config, "klaro" unless changed
   "#klaro",
   // CookieYes
-  ".cky-consent-container", ".cky-overlay", ".cky-btn-revisit-wrapper",
+  ".cky-consent-container",
+  ".cky-overlay",
+  ".cky-btn-revisit-wrapper",
   // Termly
   "#termly-code-snippet-support",
 ];
 
 /** The style sheet a plan adds to every document, or "" when it adds none. */
 function cleanCss(plan: CleanPlan): string {
-  const hide = [...(plan.devTools ? DEV_TOOLS_SELECTORS : []), ...(plan.cookieBanners ? CONSENT_SELECTORS : [])];
+  const hide = [
+    ...(plan.devTools ? DEV_TOOLS_SELECTORS : []),
+    ...(plan.cookieBanners ? CONSENT_SELECTORS : []),
+  ];
   return [
     hide.length ? `${hide.join(",\n")} { display: none !important; }` : "",
     // `manual` leaves the caret on and lets nothing but the page animate it (CSS UI 4). Chromium
@@ -162,7 +184,8 @@ const cleanPage = (o: { css: string; consent: boolean }) => {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(o.css);
     const adopt = () => {
-      if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      if (!document.adoptedStyleSheets.includes(sheet))
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     };
     adopt();
     // A page that sets the list itself replaces ours; it goes back on as the page finishes loading.
@@ -179,22 +202,40 @@ const cleanPage = (o: { css: string; consent: boolean }) => {
     done.add(name);
     // A platform whose API changed keeps its banner hidden, which is all a take needs; the console
     // says why it was not told no, for anyone looking at the page.
-    const failed = (e: unknown) => console.debug(`screenplay clean: ${name} did not take the answer`, e);
+    const failed = (e: unknown) =>
+      console.debug(`screenplay clean: ${name} did not take the answer`, e);
     try {
       const r = act();
-      if (r && typeof (r as Promise<unknown>).catch === "function") (r as Promise<unknown>).catch(failed);
+      if (r && typeof (r as Promise<unknown>).catch === "function")
+        (r as Promise<unknown>).catch(failed);
     } catch (e) {
       failed(e);
     }
   };
   w.didomiOnReady = w.didomiOnReady || [];
-  w.didomiOnReady.push((D: any) => once("didomi", true, () => (D.shouldConsentBeCollected?.() ?? true) && D.setUserDisagreeToAll()));
+  w.didomiOnReady.push((D: any) =>
+    once(
+      "didomi",
+      true,
+      () => (D.shouldConsentBeCollected?.() ?? true) && D.setUserDisagreeToAll(),
+    ),
+  );
   const answer = () => {
     const { OneTrust, Cookiebot, __ucCmp, Osano, klaro } = w;
-    once("onetrust", typeof OneTrust?.RejectAll === "function", () => !OneTrust.IsAlertBoxClosed?.() && OneTrust.RejectAll());
-    once("cookiebot", typeof Cookiebot?.submitCustomConsent === "function", () => !Cookiebot.hasResponse && Cookiebot.submitCustomConsent(false, false, false));
+    once(
+      "onetrust",
+      typeof OneTrust?.RejectAll === "function",
+      () => !OneTrust.IsAlertBoxClosed?.() && OneTrust.RejectAll(),
+    );
+    once(
+      "cookiebot",
+      typeof Cookiebot?.submitCustomConsent === "function",
+      () => !Cookiebot.hasResponse && Cookiebot.submitCustomConsent(false, false, false),
+    );
     once("usercentrics", typeof __ucCmp?.denyAllConsents === "function", () =>
-      Promise.resolve(__ucCmp.isConsentRequired?.() ?? true).then((required) => required && __ucCmp.denyAllConsents()),
+      Promise.resolve(__ucCmp.isConsentRequired?.() ?? true).then(
+        (required) => required && __ucCmp.denyAllConsents(),
+      ),
     );
     // Osano's API can only close its dialog.
     once("osano", typeof Osano?.cm?.hideDialog === "function", () => Osano.cm.hideDialog());
@@ -225,7 +266,10 @@ export function cleanScript(plan: CleanPlan): string {
  * Put the config's `clean` on a browser context, for every page in it, or on one tab. Call it before
  * the first navigation: what is already loaded stays as it is, the clock aside.
  */
-export const applyClean = Effect.fnUntraced(function* (target: BrowserContext | Page, config: ScenarioConfig): Effect.fn.Return<void, BrowserError> {
+export const applyClean = Effect.fnUntraced(function* (
+  target: BrowserContext | Page,
+  config: ScenarioConfig,
+): Effect.fn.Return<void, BrowserError> {
   const plan = cleanPlan(config);
   if (!plan) return;
   const script = cleanScript(plan);
@@ -241,7 +285,10 @@ export const applyClean = Effect.fnUntraced(function* (target: BrowserContext | 
  * Set a tab's clock back to the moment `clean` starts it at, as a navigation is about to load a
  * page. The session's tab lives for hours; this makes a page it loads read the time a take's does.
  */
-export const restartCleanClock = Effect.fnUntraced(function* (page: Page, config: ScenarioConfig): Effect.fn.Return<void, BrowserError> {
+export const restartCleanClock = Effect.fnUntraced(function* (
+  page: Page,
+  config: ScenarioConfig,
+): Effect.fn.Return<void, BrowserError> {
   const time = cleanPlan(config)?.clock;
   if (time !== undefined) yield* browserCall(() => page.clock.setSystemTime(time));
 });
@@ -254,9 +301,14 @@ export const devErrorOverlay = (): string | null => {
   const next = document.querySelector("nextjs-portal")?.shadowRoot;
   if (next?.querySelector("[data-nextjs-dialog-overlay]")) return "Next.js error overlay";
   // Next.js 15 and later show a runtime error as a count on the badge, without opening the overlay.
-  if (next?.querySelector('[data-next-badge][data-error="true"]')) return "Next.js dev tools issue badge";
+  if (next?.querySelector('[data-next-badge][data-error="true"]'))
+    return "Next.js dev tools issue badge";
   if (document.querySelector("vite-error-overlay")) {
-    const by = document.querySelector("astro-dev-toolbar") ? "Astro" : document.getElementById("__nuxt") ? "Nuxt" : null;
+    const by = document.querySelector("astro-dev-toolbar")
+      ? "Astro"
+      : document.getElementById("__nuxt")
+        ? "Nuxt"
+        : null;
     return `Vite error overlay${by ? ` (${by})` : ""}`;
   }
   return null;
@@ -267,7 +319,12 @@ export const devErrorOverlay = (): string | null => {
  * none, when `clean.devTools` is off (the overlay is then in the video for anyone to see), or when
  * the page cannot be read, as mid-navigation.
  */
-export const devErrorNote = (page: Page, config: ScenarioConfig, seen: Set<string>, after: string): Effect.Effect<string | null> =>
+export const devErrorNote = (
+  page: Page,
+  config: ScenarioConfig,
+  seen: Set<string>,
+  after: string,
+): Effect.Effect<string | null> =>
   cleanPlan(config)?.devTools
     ? browserCall(() => page.evaluate(devErrorOverlay)).pipe(
         Effect.map((found) => {

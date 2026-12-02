@@ -40,7 +40,7 @@ jobs:
           chromium: "false"
           build: "false"
 
-      - name: Lint, typecheck, test and build
+      - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
   publish:

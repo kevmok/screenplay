@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  renameSync,
+  statSync,
+} from "node:fs";
 import { basename, join, resolve, dirname, isAbsolute } from "node:path";
 import { cpus } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -7,14 +15,78 @@ import { chromium } from "playwright";
 import { Deferred, Effect, Layer, ManagedRuntime, Predicate, Queue, Stream } from "effect";
 import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
-import type { CalloutsConfig, RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
+import type {
+  CalloutsConfig,
+  RecordingManifest,
+  ScenarioConfig,
+  UserScenarioConfig,
+  Point,
+  RecordedEvent,
+  OutputSpec,
+  PresetName,
+} from "../types.js";
 import { presets } from "../presets.js";
-import { applyEdits, editManifest, introLength, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
+import {
+  applyEdits,
+  editManifest,
+  introLength,
+  type CalloutInfo,
+  type CaptionInfo,
+  type Edited,
+  type SpotlightInfo,
+  type StepInfo,
+  type Unedited,
+  type ZoomInfo,
+} from "./edits.js";
 import { readLayoutLog, snapshotAt, type LayoutLog } from "../layout-log.js";
-import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
-import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
-import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
-import { deepMerge, defaultConfig, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow, withThemeFontFrom } from "../config.js";
+import {
+  chapterEdits,
+  editedChapters,
+  openChapters,
+  planChapters,
+  saveTakeLook,
+  seconds,
+  singleTakeEditError,
+  writeYoutubeChapters,
+  type ChapteredPlan,
+  type ChapterStart,
+  type YoutubeChapters,
+} from "./chapters.js";
+import {
+  checkEncoder,
+  COLOR,
+  draftDrawing,
+  draftEncoder,
+  drawingKey,
+  drawingOf,
+  encodeGif,
+  encodeWebp,
+  formatBytes,
+  formatOfFile,
+  isImage,
+  sizeLimit,
+  videoEncoder,
+  type OutputFormat,
+} from "./outputs.js";
+import {
+  captionCues,
+  formatSubtitles,
+  sidecarFile,
+  subtitleFormatOfFile,
+  subtitleFormats,
+  type SubtitleFormat,
+} from "./subtitles.js";
+import {
+  deepMerge,
+  defaultConfig,
+  resolveConfig,
+  resolveCursorSize,
+  resolveCursorStyle,
+  resolveDevice,
+  resolveVoiceover,
+  resolveWindow,
+  withThemeFontFrom,
+} from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -25,17 +97,55 @@ import { overlayFont, overlayFontFiles, themeFace, type FontFace } from "./fonts
 import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
-import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeLook, type NativeReply, type NativeWorkerData } from "./native-worker.js";
+import {
+  addStats,
+  type BackgroundSpec,
+  type DrawStats,
+  type NativeBatch,
+  type NativeLook,
+  type NativeReply,
+  type NativeWorkerData,
+} from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { planRedactions, typingHidden } from "./redact.js";
-import { calloutPlacer, calloutsAt, frameReader, overlayBoxes, pageView, planCallouts, type BusyGrid } from "./callouts.js";
+import {
+  calloutPlacer,
+  calloutsAt,
+  frameReader,
+  overlayBoxes,
+  pageView,
+  planCallouts,
+  type BusyGrid,
+} from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
 import {
-  buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
-  frameIndexAt, crossesCut, holdStill, planKeyToasts, keyHudAt, readingTime, touchAt, type KeptRange, type LoadingSpeedUp,
+  buildTimeline,
+  cameraBusyWindows,
+  outToSource,
+  sourceToOut,
+  planCamera,
+  makeCameraEvaluator,
+  extractCursor,
+  cursorAt,
+  frameIndexAt,
+  crossesCut,
+  holdStill,
+  planKeyToasts,
+  keyHudAt,
+  readingTime,
+  touchAt,
+  type KeptRange,
+  type LoadingSpeedUp,
 } from "./plan.js";
-import { duckedVolume, linesToSpeak, planSpeech, speakLines, type SpeechPlan, type VoiceClips } from "./voiceover.js";
+import {
+  duckedVolume,
+  linesToSpeak,
+  planSpeech,
+  speakLines,
+  type SpeechPlan,
+  type VoiceClips,
+} from "./voiceover.js";
 import type { ChildProcessSpawner } from "effect/process";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -128,7 +238,10 @@ export interface SubtitleFile {
 }
 
 /** Fade lengths for overlays, ms. */
-const CAPTION_IN = 180, CAPTION_OUT = 240, SPOT_FADE = 280, CARD_FADE = 600;
+const CAPTION_IN = 180,
+  CAPTION_OUT = 240,
+  SPOT_FADE = 280,
+  CARD_FADE = 600;
 
 export interface RenderPlan {
   setup: CompositorSetup;
@@ -142,7 +255,11 @@ export interface RenderPlan {
 }
 
 /** Where the page and its window, or its device, sit in the output. */
-export function layout(cfg: ScenarioConfig, vw: number, vh: number): { content: Box; window: Box; bar: CompositorSetup["bar"]; device: CompositorSetup["device"] } {
+export function layout(
+  cfg: ScenarioConfig,
+  vw: number,
+  vh: number,
+): { content: Box; window: Box; bar: CompositorSetup["bar"]; device: CompositorSetup["device"] } {
   const { width: W, height: H } = cfg.output;
   // A device replaces the window. Its body is the "window"; the page is on its screen.
   const look = resolveDevice(cfg.frame);
@@ -154,15 +271,25 @@ export function layout(cfg: ScenarioConfig, vw: number, vh: number): { content: 
   const pad = cfg.frame.fit === "fill" ? 0 : cfg.frame.padding;
   const barH = win ? Math.round(H * 0.04) : 0;
   const aspect = vw / vh;
-  const availW = W - 2 * pad, availH = H - 2 * pad;
-  let cw = availW, ch = availW / aspect;
-  if (ch + barH > availH) { ch = availH - barH; cw = ch * aspect; }
-  const wx = (W - cw) / 2, wy = (H - ch - barH) / 2;
+  const availW = W - 2 * pad,
+    availH = H - 2 * pad;
+  let cw = availW,
+    ch = availW / aspect;
+  if (ch + barH > availH) {
+    ch = availH - barH;
+    cw = ch * aspect;
+  }
+  const wx = (W - cw) / 2,
+    wy = (H - ch - barH) / 2;
   const window = { x: wx, y: wy, w: cw, h: ch + barH };
   const content = { x: wx, y: wy + barH, w: cw, h: ch };
-  return { content, window, bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null, device: null };
+  return {
+    content,
+    window,
+    bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null,
+    device: null,
+  };
 }
-
 
 /** "https://app.acme.dev/projects?x=1" -> "app.acme.dev/projects" */
 export function displayUrl(url: string): string {
@@ -197,7 +324,8 @@ export function planRender(
   if ("error" in edited) throw new Error(edited.error);
   const manifest = edited.manifest;
   const { width: W, height: H, fps } = cfg.output;
-  const vw = manifest.viewport.width, vh = manifest.viewport.height;
+  const vw = manifest.viewport.width,
+    vh = manifest.viewport.height;
   const cameraKeys = planCamera(manifest, cfg);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
   const timeline = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
@@ -206,18 +334,33 @@ export function planRender(
   // The voiceover holds the video still where a line needs longer than the take gave it.
   const vo = voice && resolveVoiceover(cfg.voiceover);
   // A hold only has to miss the camera's moves themselves, not the margin a cut keeps round them.
-  const speech = vo ? planSpeech(events, timeline.ranges, timeline.outDuration, vo, voice, cameraBusyWindows(cameraKeys, 0)) : null;
-  const held = speech ? holdStill(timeline.ranges, speech.holds) : { ranges: timeline.ranges, added: 0 };
+  const speech = vo
+    ? planSpeech(
+        events,
+        timeline.ranges,
+        timeline.outDuration,
+        vo,
+        voice,
+        cameraBusyWindows(cameraKeys, 0),
+      )
+    : null;
+  const held = speech
+    ? holdStill(timeline.ranges, speech.holds)
+    : { ranges: timeline.ranges, added: 0 };
   const ranges = held.ranges;
   const bodyDuration = timeline.outDuration + held.added;
   const introMs = introLength(cfg);
-  const outroMs = cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0;
+  const outroMs = cfg.cards.outro ? (cfg.cards.outro.duration ?? 2400) : 0;
   const outDuration = introMs + bodyDuration + outroMs;
   const totalFrames = Math.max(1, Math.ceil((outDuration / 1000) * fps));
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
   // Typing stays off the overlay while the take or a box redacted anything, the boxes timed as planRedactions times them.
-  const keyToasts = planKeyToasts(manifest.events, cfg, typingHidden(unedited.manifest, unedited.cfg));
+  const keyToasts = planKeyToasts(
+    manifest.events,
+    cfg,
+    typingHidden(unedited.manifest, unedited.cfg),
+  );
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
@@ -230,7 +373,11 @@ export function planRender(
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
   const overlayLook = {
     captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
-    keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
+    keys: {
+      fontSize: cfg.keys.fontSize * (H / 1080),
+      position: cfg.keys.position,
+      offset: cfg.keys.offset,
+    },
   };
 
   const { content, window, bar, device } = layout(cfg, vw, vh);
@@ -251,7 +398,9 @@ export function planRender(
   // A touch shows only around a tap, where the finger came down, and fades between taps.
   const touchCursor = (t: number, toOut: (p: Point) => Point): CursorDraw => {
     const touch = touchAt(samples, downs, t);
-    return touch ? { ...toOut(toComp(touch)), pressed: touch.pressed, visible: true, alpha: touch.alpha } : { x: 0, y: 0, pressed: false, visible: false };
+    return touch
+      ? { ...toOut(toComp(touch)), pressed: touch.pressed, visible: true, alpha: touch.alpha }
+      : { x: 0, y: 0, pressed: false, visible: false };
   };
   let prevSrc = -1;
   let followOffset: Point = { x: 0, y: 0 };
@@ -268,12 +417,16 @@ export function planRender(
     const cut = prevSrc >= 0 && crossesCut(ranges, prevSrc, tSrc);
     if (cut) followOffset = { x: 0, y: 0 };
     cuts.push(cut);
-    const visW = view.w / s, visH = view.h / s;
+    const visW = view.w / s,
+      visH = view.h / s;
     // Filling, the crop pans after the cursor, except while a manual zoom frames its target.
     if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || (fill && !cam.framed)) {
-      const cx = target.x + followOffset.x, cy = target.y + followOffset.y;
-      const inX = visW * 0.35, inY = visH * 0.35;
-      let tx = followOffset.x, ty = followOffset.y;
+      const cx = target.x + followOffset.x,
+        cy = target.y + followOffset.y;
+      const inX = visW * 0.35,
+        inY = visH * 0.35;
+      let tx = followOffset.x,
+        ty = followOffset.y;
       if (cur.x > cx + inX) tx += cur.x - (cx + inX);
       if (cur.x < cx - inX) tx -= cx - inX - cur.x;
       if (cur.y > cy + inY) ty += cur.y - (cy + inY);
@@ -282,7 +435,8 @@ export function planRender(
         // What the zoom fitted, inside its margin, stays in view: the pan stops where its edge
         // would leave the frame, and where it is wider than the frame the camera stays centred on it.
         const fit = cam.scale * (1 + 2 * cfg.zoom.margin);
-        const slackX = Math.max(0, (visW - content.w / fit) / 2), slackY = Math.max(0, (visH - content.h / fit) / 2);
+        const slackX = Math.max(0, (visW - content.w / fit) / 2),
+          slackY = Math.max(0, (visH - content.h / fit) / 2);
         tx = clamp(tx, -slackX, slackX);
         ty = clamp(ty, -slackY, slackY);
       }
@@ -294,10 +448,15 @@ export function planRender(
     const px = clampCentre(target.x + followOffset.x, visW, bounds.x, bounds.w);
     const py = clampCentre(target.y + followOffset.y, visH, bounds.y, bounds.h);
     prevSrc = tSrc;
-    const toOut = (p: Point) => ({ x: view.x + view.w / 2 + (p.x - px) * s, y: view.y + view.h / 2 + (p.y - py) * s });
+    const toOut = (p: Point) => ({
+      x: view.x + view.w / 2 + (p.x - px) * s,
+      y: view.y + view.h / 2 + (p.y - py) * s,
+    });
     const pressed = downs.some((d) => tSrc >= d.t && tSrc <= d.up);
     const ripples = cfg.cursor.clickRipple
-      ? downs.filter((d) => tSrc >= d.t && tSrc - d.t < 450).map((d) => ({ ...toOut(toComp(d)), p: (tSrc - d.t) / 450 }))
+      ? downs
+          .filter((d) => tSrc >= d.t && tSrc - d.t < 450)
+          .map((d) => ({ ...toOut(toComp(d)), p: (tSrc - d.t) / 450 }))
       : [];
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
@@ -305,23 +464,41 @@ export function planRender(
     const hud = keyHudAt(keyToasts, tSrc);
     // A redaction hides what the source frame shows, so it follows the frame's own time.
     const frameT = manifest.frames[fi].t;
-    const hide = redactions.at(frameT, tSrc).map((r) => ({ ...rectToComp(r, toComp, uiBase), style: r.style, amount: r.amount * uiBase }));
+    const hide = redactions.at(frameT, tSrc).map((r) => ({
+      ...rectToComp(r, toComp, uiBase),
+      style: r.style,
+      amount: r.amount * uiBase,
+    }));
     const shownCallouts = calloutsAt(callouts, frameT, tSrc).map((c) => {
       const box = rectToComp(c.rect, toComp, uiBase);
-      const a = toOut(box), b = toOut({ x: box.x + box.w, y: box.y + box.h });
+      const a = toOut(box),
+        b = toOut({ x: box.x + box.w, y: box.y + box.h });
       return { ...c, box: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y } };
     });
     const placed = shownCallouts.length
       ? placeCallouts(shownCallouts, {
           overlays: overlayBoxes(cap, hud, overlayLook, W, H),
           // The page as this frame shows it: the snapshot read by then, and the frame itself.
-          ...(layoutLog ? { page: () => pageView(snapshotAt(layoutLog, frameT), (p) => toOut(toComp(p)), readFrame?.(manifest.frames[fi].file) ?? null) } : {}),
+          ...(layoutLog
+            ? {
+                page: () =>
+                  pageView(
+                    snapshotAt(layoutLog, frameT),
+                    (p) => toOut(toComp(p)),
+                    readFrame?.(manifest.frames[fi].file) ?? null,
+                  ),
+              }
+            : {}),
         })
       : [];
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
-      cursor: !cfg.cursor.enabled ? null : cursorStyle === "touch" ? touchCursor(tSrc, toOut) : { ...toOut(cur), pressed, visible: samples.length > 0 },
+      cursor: !cfg.cursor.enabled
+        ? null
+        : cursorStyle === "touch"
+          ? touchCursor(tSrc, toOut)
+          : { ...toOut(cur), pressed, visible: samples.length > 0 },
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
       hud,
@@ -329,7 +506,15 @@ export function planRender(
       spotlight: spot ? { ...rectToComp(spot.rect, toComp, uiBase), alpha: spot.alpha } : null,
       ...(hide.length ? { redact: hide } : {}),
       ...(shownCallouts.length
-        ? { callouts: shownCallouts.map((c, j) => ({ text: c.span.text, style: c.span.style, alpha: c.alpha, ...c.box, ...placed[j] })) }
+        ? {
+            callouts: shownCallouts.map((c, j) => ({
+              text: c.span.text,
+              style: c.span.style,
+              alpha: c.alpha,
+              ...c.box,
+              ...placed[j],
+            })),
+          }
         : {}),
       caption: cap,
       card: cardAt(cfg, tAll, introMs, bodyDuration, outroMs),
@@ -343,18 +528,38 @@ export function planRender(
       const at = sourceToOut(ranges, e.t);
       return at === null ? [] : [{ at: introMs + at, file: e.file, volume: e.volume ?? 1 }];
     });
-  for (const line of speech?.lines ?? []) sounds.push({ at: introMs + line.start, file: line.file, volume: vo!.volume, speech: line.end - line.start });
+  for (const line of speech?.lines ?? [])
+    sounds.push({
+      at: introMs + line.start,
+      file: line.file,
+      volume: vo!.volume,
+      speech: line.end - line.start,
+    });
 
   const setup: CompositorSetup = {
-    width: W, height: H, content, window, bar, device,
+    width: W,
+    height: H,
+    content,
+    window,
+    bar,
+    device,
     borderRadius: fill ? 0 : cfg.frame.borderRadius,
     uiBase,
     // A device draws its own shadow, around its body.
     shadow: fill || device ? false : cfg.frame.shadow,
-    cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cursorStyle, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
+    cursor: {
+      size: resolveCursorSize(cfg.cursor.size, H),
+      style: cursorStyle,
+      color: cfg.cursor.color,
+      clickScale: cfg.cursor.clickScale,
+    },
     keys: overlayLook.keys,
     captions: overlayLook.captions,
-    callouts: { fontSize: calloutFont, color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR, maxWidth: calloutMaxW },
+    callouts: {
+      fontSize: calloutFont,
+      color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR,
+      maxWidth: calloutMaxW,
+    },
     font: overlayFont(cfg.theme.font),
     ...labelLook(cfg.theme, H),
   };
@@ -376,26 +581,44 @@ function lastAtOrBefore<T extends { t: number }>(list: T[], t: number): T | unde
   return found;
 }
 
-function rectToComp(r: { x: number; y: number; width: number; height: number }, toComp: (p: Point) => Point, k: number) {
+function rectToComp(
+  r: { x: number; y: number; width: number; height: number },
+  toComp: (p: Point) => Point,
+  k: number,
+) {
   const p = toComp(r);
   return { x: p.x, y: p.y, w: r.width * k, h: r.height * k };
 }
 
 /** A caption's time on screen, in ms of the body of the video. */
-interface CaptionSpan { start: number; end: number; text: string }
+interface CaptionSpan {
+  start: number;
+  end: number;
+  text: string;
+}
 
 /**
  * Captions in video time: a hold and a reading time are time the viewer has to read, so a
  * time-lapse or a cut under a caption must not shorten it. A spoken caption comes up with its
  * line and stays until the line ends, even past a clear.
  */
-function planCaptions(events: RecordedEvent[], ranges: KeptRange[], speech: SpeechPlan | null): CaptionSpan[] {
-  const spoken = new Map<RecordedEvent, SpeechPlan["lines"][number]>(speech?.lines.map((l) => [l.event, l]) ?? []);
+function planCaptions(
+  events: RecordedEvent[],
+  ranges: KeptRange[],
+  speech: SpeechPlan | null,
+): CaptionSpan[] {
+  const spoken = new Map<RecordedEvent, SpeechPlan["lines"][number]>(
+    speech?.lines.map((l) => [l.event, l]) ?? [],
+  );
   const caps = events.flatMap((e) => {
     if (e.type !== "caption") return [];
     const line = spoken.get(e);
     // One set before the recording starts comes up with its first frame; one after it ends never does.
-    const at = line ? line.start : ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t);
+    const at = line
+      ? line.start
+      : ranges.length && e.t < ranges[0].srcStart
+        ? 0
+        : sourceToOut(ranges, e.t);
     return at === null ? [] : [{ ...e, at, spokenUntil: line?.end }];
   });
   const out: CaptionSpan[] = [];
@@ -412,13 +635,23 @@ function captionAt(spans: CaptionSpan[], t: number): FrameInstruction["caption"]
   for (let i = spans.length - 1; i >= 0; i--) {
     const c = spans[i];
     if (t < c.start || t > c.end + CAPTION_OUT) continue;
-    const alpha = t < c.start + CAPTION_IN ? (t - c.start) / CAPTION_IN : t > c.end ? 1 - (t - c.end) / CAPTION_OUT : 1;
+    const alpha =
+      t < c.start + CAPTION_IN
+        ? (t - c.start) / CAPTION_IN
+        : t > c.end
+          ? 1 - (t - c.end) / CAPTION_OUT
+          : 1;
     return { text: c.text, alpha: clamp(alpha, 0, 1) };
   }
   return null;
 }
 
-interface SpotSpan { start: number; end: number; rect: { x: number; y: number; width: number; height: number }; from?: SpotSpan["rect"] }
+interface SpotSpan {
+  start: number;
+  end: number;
+  rect: { x: number; y: number; width: number; height: number };
+  from?: SpotSpan["rect"];
+}
 
 function planSpotlights(events: RecordedEvent[]): SpotSpan[] {
   const out: SpotSpan[] = [];
@@ -428,12 +661,16 @@ function planSpotlights(events: RecordedEvent[]): SpotSpan[] {
     const open = prev && prev.end === Infinity;
     if (open) prev.end = e.t;
     // A spotlight moving straight to another target glides there instead of fading out and in.
-    if (e.rect) out.push({ start: e.t, end: Infinity, rect: e.rect, from: open ? prev.rect : undefined });
+    if (e.rect)
+      out.push({ start: e.t, end: Infinity, rect: e.rect, from: open ? prev.rect : undefined });
   }
   return out;
 }
 
-function spotlightAt(spans: SpotSpan[], t: number): { rect: SpotSpan["rect"]; alpha: number } | null {
+function spotlightAt(
+  spans: SpotSpan[],
+  t: number,
+): { rect: SpotSpan["rect"]; alpha: number } | null {
   const ease = resolveEasing("smooth");
   for (let i = spans.length - 1; i >= 0; i--) {
     const s = spans[i];
@@ -444,7 +681,12 @@ function spotlightAt(spans: SpotSpan[], t: number): { rect: SpotSpan["rect"]; al
     const p = clamp((t - s.start) / SPOT_FADE, 0, 1);
     const e = ease(p);
     const rect = s.from
-      ? { x: lerp(s.from.x, s.rect.x, e), y: lerp(s.from.y, s.rect.y, e), width: lerp(s.from.width, s.rect.width, e), height: lerp(s.from.height, s.rect.height, e) }
+      ? {
+          x: lerp(s.from.x, s.rect.x, e),
+          y: lerp(s.from.y, s.rect.y, e),
+          width: lerp(s.from.width, s.rect.width, e),
+          height: lerp(s.from.height, s.rect.height, e),
+        }
       : s.rect;
     const alpha = t > s.end ? 1 - ease((t - s.end) / SPOT_FADE) : s.from ? 1 : e;
     return { rect, alpha };
@@ -452,7 +694,13 @@ function spotlightAt(spans: SpotSpan[], t: number): { rect: SpotSpan["rect"]; al
   return null;
 }
 
-function cardAt(cfg: ScenarioConfig, t: number, introMs: number, bodyMs: number, outroMs: number): FrameInstruction["card"] {
+function cardAt(
+  cfg: ScenarioConfig,
+  t: number,
+  introMs: number,
+  bodyMs: number,
+  outroMs: number,
+): FrameInstruction["card"] {
   const { intro, outro } = cfg.cards;
   if (intro && t < introMs) {
     const alpha = t < introMs - CARD_FADE ? 1 : (introMs - t) / CARD_FADE;
@@ -470,7 +718,13 @@ function cardAt(cfg: ScenarioConfig, t: number, introMs: number, bodyMs: number,
  * where only the cursor moves fast a short cursor trail. Sub-frames interpolate between this
  * frame and its neighbours, so a cut (a jump, not a move) is never blurred.
  */
-function addMotionBlur(ins: FrameInstruction[], cuts: boolean[], cfg: ScenarioConfig, introMs: number, bodyMs: number) {
+function addMotionBlur(
+  ins: FrameInstruction[],
+  cuts: boolean[],
+  cfg: ScenarioConfig,
+  introMs: number,
+  bodyMs: number,
+) {
   const { samples: maxSamples, shutter } = cfg.output.motionBlur;
   const { width: W, height: H, fps } = cfg.output;
   const half = clamp(shutter, 0, 1) / 2;
@@ -479,15 +733,21 @@ function addMotionBlur(ins: FrameInstruction[], cuts: boolean[], cfg: ScenarioCo
     const b = o < 0 ? ins[i - 1] : ins[i + 1];
     if (!b) return { ...a.cam, cursor: a.cursor };
     const f = Math.abs(o);
-    const cursor = a.cursor && b.cursor ? { ...a.cursor, x: lerp(a.cursor.x, b.cursor.x, f), y: lerp(a.cursor.y, b.cursor.y, f) } : a.cursor;
+    const cursor =
+      a.cursor && b.cursor
+        ? { ...a.cursor, x: lerp(a.cursor.x, b.cursor.x, f), y: lerp(a.cursor.y, b.cursor.y, f) }
+        : a.cursor;
     // Scale interpolates in log space, like the camera itself.
     const scale = Math.exp(lerp(Math.log(a.cam.scale), Math.log(b.cam.scale), f));
     return { px: lerp(a.cam.px, b.cam.px, f), py: lerp(a.cam.py, b.cam.py, f), scale, cursor };
   };
   // How far, in output px, a point at the frame's edge travels while the shutter is open.
-  const travel = (p: { px: number; py: number; scale: number }, q: { px: number; py: number; scale: number }) => {
+  const travel = (
+    p: { px: number; py: number; scale: number },
+    q: { px: number; py: number; scale: number },
+  ) => {
     const pan = Math.hypot((q.px - p.px) * q.scale, (q.py - p.py) * q.scale);
-    const zoom = Math.abs(Math.log(q.scale / p.scale)) * Math.hypot(W, H) / 2;
+    const zoom = (Math.abs(Math.log(q.scale / p.scale)) * Math.hypot(W, H)) / 2;
     return pan + zoom;
   };
   const blurred = ins.map((f, i) => {
@@ -495,18 +755,30 @@ function addMotionBlur(ins: FrameInstruction[], cuts: boolean[], cfg: ScenarioCo
     if (f.card && f.card.alpha >= 0.999) return f;
     if (t < introMs || t > introMs + bodyMs) return f;
     if (cuts[i] || cuts[i + 1]) return f;
-    const a = camAt(i, -half), b = camAt(i, half);
+    const a = camAt(i, -half),
+      b = camAt(i, half);
     const move = travel(a, b);
     if (move > 2) {
       const n = clamp(Math.ceil(move / 1.5), 2, maxSamples);
       const subs = Array.from({ length: n }, (_, j) => camAt(i, -half + (2 * half * j) / (n - 1)));
-      return { ...f, blur: subs.map((s) => ({ px: s.px, py: s.py, scale: s.scale, cursor: s.cursor as CursorDraw | null })) };
+      return {
+        ...f,
+        blur: subs.map((s) => ({
+          px: s.px,
+          py: s.py,
+          scale: s.scale,
+          cursor: s.cursor as CursorDraw | null,
+        })),
+      };
     }
     if (f.cursor && a.cursor && b.cursor) {
       const d = Math.hypot(b.cursor.x - a.cursor.x, b.cursor.y - a.cursor.y);
       if (d > 6) {
         const n = clamp(Math.ceil(d / 4), 2, maxSamples);
-        const trail = Array.from({ length: n }, (_, j) => camAt(i, -half + (2 * half * j) / (n - 1)).cursor!).map((c) => ({ x: c.x, y: c.y }));
+        const trail = Array.from(
+          { length: n },
+          (_, j) => camAt(i, -half + (2 * half * j) / (n - 1)).cursor!,
+        ).map((c) => ({ x: c.x, y: c.y }));
         return { ...f, cursor: { ...f.cursor, trail } };
       }
     }
@@ -541,59 +813,114 @@ interface Target {
  */
 export const render = Effect.fn("render.render")(function* (
   opts: RenderOptions,
-): Effect.fn.Return<RenderResult, RenderError | FfmpegError | BrowserError, Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner> {
+): Effect.fn.Return<
+  RenderResult,
+  RenderError | FfmpegError | BrowserError,
+  Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner
+> {
   const log = opts.log ?? (() => {});
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
   // A take recorded in chapters is planned chapter by chapter (./chapters.ts); a folder without take.json is one take.
   const chaptered = yield* openChapters(dir, opts.resetLook);
-  if (!chaptered && !existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
+  if (!chaptered && !existsSync(manifestPath))
+    return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
   const { manifest, dropped } = chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
   for (const w of chaptered?.left ?? []) log(`! ${w}`);
   const saved = opts.resetLook ? undefined : manifest.renderConfig;
-  if (saved) log(`Using the look saved by earlier renders (renderConfig in ${chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`);
+  if (saved)
+    log(
+      `Using the look saved by earlier renders (renderConfig in ${chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`,
+    );
   if (!manifest.frames.length) {
-    return yield* new RenderError({ message: "Recording has no frames. Did the scenario call startRecording() and do something visible?", recording: dir });
+    return yield* new RenderError({
+      message:
+        "Recording has no frames. Did the scenario call startRecording() and do something visible?",
+      recording: dir,
+    });
   }
 
   const asked = [...(opts.outFile ? [{ file: opts.outFile }] : []), ...(opts.outputs ?? [])];
   if (opts.draft) {
-    if (asked.length > 1) return yield* new RenderError({ message: "A draft is one file: give it one output file or one preset at most, and render the rest without draft.", recording: dir });
-    const named = asked[0]?.file && (formatOfFile(asked[0].file) ?? subtitleFormatOfFile(asked[0].file));
-    if (named && named !== "mp4") return yield* new RenderError({ message: `A draft is an MP4, so it can't be ${basename(asked[0].file!)}: name it .mp4, or render without draft.`, recording: dir });
+    if (asked.length > 1)
+      return yield* new RenderError({
+        message:
+          "A draft is one file: give it one output file or one preset at most, and render the rest without draft.",
+        recording: dir,
+      });
+    const named =
+      asked[0]?.file && (formatOfFile(asked[0].file) ?? subtitleFormatOfFile(asked[0].file));
+    if (named && named !== "mp4")
+      return yield* new RenderError({
+        message: `A draft is an MP4, so it can't be ${basename(asked[0].file!)}: name it .mp4, or render without draft.`,
+        recording: dir,
+      });
   }
   // A draft of a preset has the preset's look, at half its size.
   const specs: ReadonlyArray<OutputSpec> = opts.draft
     ? [{ ...asked[0], file: asked[0]?.file ?? join(dir, "draft.mp4") }]
-    : asked.length ? asked : (resolveConfig(manifest.config, saved, opts.config).outputs ?? [{}]);
-  if (!specs.length) return yield* new RenderError({ message: "The config's outputs list is empty, so there is nothing to write.", recording: dir });
+    : asked.length
+      ? asked
+      : (resolveConfig(manifest.config, saved, opts.config).outputs ?? [{}]);
+  if (!specs.length)
+    return yield* new RenderError({
+      message: "The config's outputs list is empty, so there is nothing to write.",
+      recording: dir,
+    });
   const targets: Target[] = [];
   // Subtitle files asked for with `-o x.vtt`: no frames are drawn for them.
   const subtitleTargets: (Target & { format: SubtitleFormat })[] = [];
   const silentImages: string[] = [];
   for (const spec of specs) {
     // A theme's font that is still relative was given outside a scenario, so it is found from here.
-    const resolved = withThemeFontFrom(resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config));
+    const resolved = withThemeFontFrom(
+      resolveConfig(
+        manifest.config,
+        saved,
+        opts.config,
+        spec.preset && presets[spec.preset].config,
+      ),
+    );
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
     const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
-    const drawn = opts.draft ? draftDrawing(resolved) : drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    const drawn = opts.draft
+      ? draftDrawing(resolved)
+      : drawingOf({ ...resolved, output: { ...resolved.output, format } });
     // A GIF or WebP has no sound, so it plays without the voiceover and without the holds made for it.
-    const cfg = isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
+    const cfg =
+      isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
     const subtitles = spec.file && subtitleFormatOfFile(spec.file);
     if (subtitles) {
-      subtitleTargets.push({ spec, cfg, file: resolve(spec.file!), format: subtitles, draft: false });
+      subtitleTargets.push({
+        spec,
+        cfg,
+        file: resolve(spec.file!),
+        format: subtitles,
+        draft: false,
+      });
       continue;
     }
     const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
     const voiced = cfg !== drawn;
     if (voiced) silentImages.push(basename(file));
     const { width: W, height: H } = cfg.output;
-    if (W % 2 || H % 2) return yield* new RenderError({ message: `Output size ${W}x${H} must be even in both directions (${file}).`, recording: dir });
+    if (W % 2 || H % 2)
+      return yield* new RenderError({
+        message: `Output size ${W}x${H} must be even in both directions (${file}).`,
+        recording: dir,
+      });
     if (!isImage(format) && cfg.output.lossless && sizeLimit(cfg) !== undefined) {
-      return yield* new RenderError({ message: `${file} is lossless, which no size limit can hold: drop output.maxBytes or lossless.`, recording: dir });
+      return yield* new RenderError({
+        message: `${file} is lossless, which no size limit can hold: drop output.maxBytes or lossless.`,
+        recording: dir,
+      });
     }
     const twin = targets.find((t) => t.file === file);
-    if (twin) return yield* new RenderError({ message: `Two outputs write ${file}. Give one of them its own file.`, recording: dir });
+    if (twin)
+      return yield* new RenderError({
+        message: `Two outputs write ${file}. Give one of them its own file.`,
+        recording: dir,
+      });
     targets.push({ spec, cfg, file, draft: !!opts.draft, ...(voiced ? { voiced } : {}) });
   }
 
@@ -601,11 +928,19 @@ export const render = Effect.fn("render.render")(function* (
   // drawn. An edit that names an element finds it in the take's layout log, and a callout's label
   // keeps off what it names.
   const all = [...targets, ...subtitleTargets];
-  const layoutLog = !chaptered && (all.some((t) => t.cfg.edits?.length) || manifest.events.some((e) => e.type === "callout")) ? yield* readLayoutLog(dir) : null;
+  const layoutLog =
+    !chaptered &&
+    (all.some((t) => t.cfg.edits?.length) || manifest.events.some((e) => e.type === "callout"))
+      ? yield* readLayoutLog(dir)
+      : null;
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
-    const check = chaptered ? chapterEdits(chaptered, t.cfg) : stray ? { error: stray } : applyEdits(manifest, t.cfg, layoutLog);
+    const check = chaptered
+      ? chapterEdits(chaptered, t.cfg)
+      : stray
+        ? { error: stray }
+        : applyEdits(manifest, t.cfg, layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
     edits.push(check);
   }
@@ -613,8 +948,14 @@ export const render = Effect.fn("render.render")(function* (
 
   if (silentImages.length) {
     const one = silentImages.length === 1;
-    const kind = silentImages.every((f) => /\.gif$/i.test(f)) ? "GIF" : silentImages.every((f) => /\.webp$/i.test(f)) ? "WebP" : "GIF or WebP";
-    log(`A ${kind} has no sound, so ${silentImages.join(", ")} leave${one ? "s" : ""} the voiceover and any music and sound cues out, and play${one ? "s" : ""} without the pauses made for the voiceover`);
+    const kind = silentImages.every((f) => /\.gif$/i.test(f))
+      ? "GIF"
+      : silentImages.every((f) => /\.webp$/i.test(f))
+        ? "WebP"
+        : "GIF or WebP";
+    log(
+      `A ${kind} has no sound, so ${silentImages.join(", ")} leave${one ? "s" : ""} the voiceover and any music and sound cues out, and play${one ? "s" : ""} without the pauses made for the voiceover`,
+    );
   }
   // A plan needs each line's length, so every line is spoken first, once for each voice asked for.
   // Subtitles on their own are timed as the video of their look plays, holds and all.
@@ -622,23 +963,55 @@ export const render = Effect.fn("render.render")(function* (
   for (const [i, t] of all.entries()) {
     const key = voiceKey(t.cfg);
     if (!key) continue;
-    const lines = linesToSpeak(chaptered ? editedChapters(chaptered, t.cfg) : [edits[i].manifest], t.cfg);
+    const lines = linesToSpeak(
+      chaptered ? editedChapters(chaptered, t.cfg) : [edits[i].manifest],
+      t.cfg,
+    );
     voices.set(key, new Set([...(voices.get(key) ?? []), ...lines]));
   }
   const clips = new Map<string, VoiceClips>();
   for (const [key, lines] of voices) {
     const t = all.find((x) => voiceKey(x.cfg) === key)!;
-    clips.set(key, yield* speakLines([...lines], resolveVoiceover(t.cfg.voiceover)!, join(dir, "voiceover"), log));
+    clips.set(
+      key,
+      yield* speakLines(
+        [...lines],
+        resolveVoiceover(t.cfg.voiceover)!,
+        join(dir, "voiceover"),
+        log,
+      ),
+    );
   }
   const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
   // A label picks its side from the source frame too, so the frames are read where one may be
   // drawn. Subtitles alone draw nothing, and their timing doesn't depend on where a label goes.
-  const canvas = targets.some((t) => t.cfg.callouts !== false) && (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
-  const framesOf = (framesDir: string, m: RecordingManifest) => (canvas ? frameReader(canvas, framesDir, m.viewport.width, m.viewport.height) : null);
+  const canvas =
+    targets.some((t) => t.cfg.callouts !== false) &&
+    (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog)
+      ? yield* nativeCanvas
+      : null;
+  const framesOf = (framesDir: string, m: RecordingManifest) =>
+    canvas ? frameReader(canvas, framesDir, m.viewport.width, m.viewport.height) : null;
   const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
     chaptered
-      ? planChapters(chaptered, cfg, (m, c, unedited, ch) => planRender(m, c, ch.layout, clipsFor(c), unedited, ch.layout ? framesOf(join(dir, ch.rel, "frames"), m) : null))
-      : planRender(manifest, cfg, layoutLog, clipsFor(cfg), undefined, layoutLog ? framesOf(join(dir, "frames"), manifest) : null);
+      ? planChapters(chaptered, cfg, (m, c, unedited, ch) =>
+          planRender(
+            m,
+            c,
+            ch.layout,
+            clipsFor(c),
+            unedited,
+            ch.layout ? framesOf(join(dir, ch.rel, "frames"), m) : null,
+          ),
+        )
+      : planRender(
+          manifest,
+          cfg,
+          layoutLog,
+          clipsFor(cfg),
+          undefined,
+          layoutLog ? framesOf(join(dir, "frames"), manifest) : null,
+        );
 
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
@@ -647,15 +1020,23 @@ export const render = Effect.fn("render.render")(function* (
     const key = `${isImage(t.cfg.output.format) ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  const plans = [...groups.values()].map((group): { group: Target[]; plan: RenderPlan | ChapteredPlan } => ({
-    group,
-    plan: planOf(group[0].cfg),
-  }));
-  const recorded = chaptered ? chaptered.chapters.flatMap((c) => c.manifest.events) : manifest.events;
+  const plans = [...groups.values()].map(
+    (group): { group: Target[]; plan: RenderPlan | ChapteredPlan } => ({
+      group,
+      plan: planOf(group[0].cfg),
+    }),
+  );
+  const recorded = chaptered
+    ? chaptered.chapters.flatMap((c) => c.manifest.events)
+    : manifest.events;
   if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
-    log("! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again");
+    log(
+      "! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again",
+    );
   if (targets.some((t) => t.cfg.callouts === false) && recorded.some((e) => e.type === "callout"))
-    log(`callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`);
+    log(
+      `callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`,
+    );
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   // A theme's colours and font are checked against the text each look draws, before any frame is.
   const themeNotes: string[] = [];
@@ -665,8 +1046,16 @@ export const render = Effect.fn("render.render")(function* (
     for (const { group, plan } of plans) {
       const theme = group[0].cfg.theme;
       if (!Object.keys(theme).length) continue;
-      themeNotes.push(...(yield* checkTheme(theme, overlayText(plan.instructions, !!plan.setup.bar?.url), canvas, dir)));
-      if (theme.font && !themeFonts.some((f) => f.path === theme.font)) themeFonts.push(themeFace(theme.font));
+      themeNotes.push(
+        ...(yield* checkTheme(
+          theme,
+          overlayText(plan.instructions, !!plan.setup.bar?.url),
+          canvas,
+          dir,
+        )),
+      );
+      if (theme.font && !themeFonts.some((f) => f.path === theme.font))
+        themeFonts.push(themeFace(theme.font));
     }
   }
 
@@ -678,54 +1067,106 @@ export const render = Effect.fn("render.render")(function* (
   const report = () => opts.onProgress?.(done, totalFrames);
   const written = new Map<Target, RenderedOutput>();
   const deviceNotes = targets.flatMap((t) => deviceWarning(t.cfg, manifest.viewport) ?? []);
-  const warnings: string[] = [...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes, ...themeNotes])];
+  const warnings: string[] = [
+    ...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes, ...themeNotes]),
+  ];
 
-  const workersOf = (cfg: ScenarioConfig) => clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
+  const workersOf = (cfg: ScenarioConfig) =>
+    clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
   // As many workers as the busiest look can use.
-  const poolSize = Math.max(0, ...plans.map(({ group, plan }) => workersFor(plan.instructions.length, workersOf(group[0].cfg))));
-  yield* Effect.scoped(Effect.gen(function* () {
-    const pool = yield* renderPool(poolSize, opts.profile, themeFonts);
-    for (const [g, { group, plan }] of plans.entries()) {
-      const cfg = group[0].cfg;
-      const { width: W, height: H, fps } = cfg.output;
-      const workers = workersOf(cfg);
-      const names = group.map((t) => basename(t.file)).join(", ");
-      log(`Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
-      if (plan.loading.length) log(loadingLine(plan.loading));
-      const segDir = join(root, `draw-${g}`);
-      mkdirSync(segDir, { recursive: true });
-      const background = yield* nativeBackground(cfg, segDir);
-      const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
-      // A chaptered plan names each frame by its chapter's folder.
-      const frames = pool.frames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }).pipe(
-        Stream.tap(() =>
-          Effect.sync(() => {
-            done++;
-            if (done % 30 === 0) report();
-          }),
-        ),
-      );
-      const encodeAll = (streams: ReadonlyArray<Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>>) =>
-        Effect.forEach(group, (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log), { concurrency: "unbounded" });
-      // One output takes the frames as they come. Several share them: the drawing waits for the
-      // slowest encoder, so no frame piles up in memory.
-      const results = group.length === 1 ? yield* encodeAll([frames]) : yield* Effect.scoped(Effect.flatMap(Stream.broadcastN(frames, { n: group.length, capacity: 4 }), encodeAll));
-      for (const [i, r] of results.entries()) {
-        written.set(group[i], r.output);
-        if (r.warning) warnings.push(r.warning);
+  const poolSize = Math.max(
+    0,
+    ...plans.map(({ group, plan }) =>
+      workersFor(plan.instructions.length, workersOf(group[0].cfg)),
+    ),
+  );
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const pool = yield* renderPool(poolSize, opts.profile, themeFonts);
+      for (const [g, { group, plan }] of plans.entries()) {
+        const cfg = group[0].cfg;
+        const { width: W, height: H, fps } = cfg.output;
+        const workers = workersOf(cfg);
+        const names = group.map((t) => basename(t.file)).join(", ");
+        log(
+          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`,
+        );
+        if (plan.loading.length) log(loadingLine(plan.loading));
+        const segDir = join(root, `draw-${g}`);
+        mkdirSync(segDir, { recursive: true });
+        const background = yield* nativeBackground(cfg, segDir);
+        const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
+        // A chaptered plan names each frame by its chapter's folder.
+        const frames = pool
+          .frames(plan.instructions, {
+            setup: plan.setup,
+            framesDir: chaptered ? dir : join(dir, "frames"),
+            background,
+            pixels,
+          })
+          .pipe(
+            Stream.tap(() =>
+              Effect.sync(() => {
+                done++;
+                if (done % 30 === 0) report();
+              }),
+            ),
+          );
+        const encodeAll = (
+          streams: ReadonlyArray<
+            Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>
+          >,
+        ) =>
+          Effect.forEach(
+            group,
+            (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log),
+            { concurrency: "unbounded" },
+          );
+        // One output takes the frames as they come. Several share them: the drawing waits for the
+        // slowest encoder, so no frame piles up in memory.
+        const results =
+          group.length === 1
+            ? yield* encodeAll([frames])
+            : yield* Effect.scoped(
+                Effect.flatMap(
+                  Stream.broadcastN(frames, { n: group.length, capacity: 4 }),
+                  encodeAll,
+                ),
+              );
+        for (const [i, r] of results.entries()) {
+          written.set(group[i], r.output);
+          if (r.warning) warnings.push(r.warning);
+        }
       }
-    }
-  }));
+    }),
+  );
   report();
   rmSync(root, { recursive: true, force: true });
   const took = Date.now() - start;
-  if (targets.length) log(`Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${targets.map((t) => t.file).join(", ")}`);
+  if (targets.length)
+    log(
+      `Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${targets.map((t) => t.file).join(", ")}`,
+    );
 
   // Subtitles on the clock of the video they go with: a sidecar reads the plan its video was
   // drawn from, and a `-o x.vtt` plans its own, which draws nothing.
   const asks = [
-    ...plans.flatMap(({ group, plan }) => group.flatMap((t) => subtitleFormats(t.cfg.output.subtitles).map((format) => ({ file: sidecarFile(t.file, format), format, plan, cfg: t.cfg })))),
-    ...subtitleTargets.map((t) => ({ file: t.file, format: t.format, plan: undefined, cfg: t.cfg })),
+    ...plans.flatMap(({ group, plan }) =>
+      group.flatMap((t) =>
+        subtitleFormats(t.cfg.output.subtitles).map((format) => ({
+          file: sidecarFile(t.file, format),
+          format,
+          plan,
+          cfg: t.cfg,
+        })),
+      ),
+    ),
+    ...subtitleTargets.map((t) => ({
+      file: t.file,
+      format: t.format,
+      plan: undefined,
+      cfg: t.cfg,
+    })),
   ];
   const subtitles: SubtitleFile[] = [];
   for (const ask of asks) {
@@ -734,7 +1175,9 @@ export const render = Effect.fn("render.render")(function* (
     const plan = ask.plan ?? planOf(ask.cfg);
     const cues = captionCues(plan.instructions, ask.cfg.output.fps);
     if (!cues.length) {
-      warnings.push(`The take has no captions, so ${ask.file} was not written. Add s.caption() steps to the scenario for subtitles.`);
+      warnings.push(
+        `The take has no captions, so ${ask.file} was not written. Add s.caption() steps to the scenario for subtitles.`,
+      );
       continue;
     }
     mkdirSync(dirname(ask.file), { recursive: true });
@@ -743,7 +1186,10 @@ export const render = Effect.fn("render.render")(function* (
     log(`Wrote ${cues.length} caption${cues.length > 1 ? "s" : ""} to ${ask.file}`);
   }
   if (!targets.length && !subtitles.length) {
-    return yield* new RenderError({ message: `The take has no captions, so there are no subtitles to write to ${subtitleTargets.map((t) => t.file).join(", ")}.`, recording: dir });
+    return yield* new RenderError({
+      message: `The take has no captions, so there are no subtitles to write to ${subtitleTargets.map((t) => t.file).join(", ")}.`,
+      recording: dir,
+    });
   }
 
   // Remember this look, so a later render without overrides still looks like this one. A
@@ -753,11 +1199,16 @@ export const render = Effect.fn("render.render")(function* (
   // `edits: []` has done its job of replacing the saved edits.
   if (look.edits?.length === 0) delete look.edits;
   if (opts.draft) {
-    if (opts.config && Object.keys(lookOf(opts.config)).length) log("A draft does not save the look: render without --draft to keep it");
+    if (opts.config && Object.keys(lookOf(opts.config)).length)
+      log("A draft does not save the look: render without --draft to keep it");
   } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     const lookFile = chaptered?.takePath ?? manifestPath;
     yield* chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
-    log(Object.keys(look).length ? `Saved the look in ${lookFile}; later renders start from it` : `Dropped the saved look from ${lookFile}`);
+    log(
+      Object.keys(look).length
+        ? `Saved the look in ${lookFile}; later renders start from it`
+        : `Dropped the saved look from ${lookFile}`,
+    );
   }
 
   // One keyframe sheet for each set of frames drawn: an MP4 and a WebM of one look show the same
@@ -779,13 +1230,30 @@ export const render = Effect.fn("render.render")(function* (
   const { zooms, captions, spotlights, callouts, timeline } = edits[0];
   // A render of subtitles alone plans nothing to draw, and reports its first subtitle file as its file.
   // Cast, because `??` folds ChapteredPlan into the RenderPlan it extends.
-  const first = (plans.find((p) => p.group.includes(targets[0]))?.plan ?? planOf(subtitleTargets[0].cfg)) as RenderPlan | ChapteredPlan;
-  const starts = "chapterStarts" in first ? first.chapterStarts.map((c) => ({ ...c, at: seconds(c.at) })) : undefined;
-  const youtube = starts && outputs.length ? writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log) : undefined;
+  const first = (plans.find((p) => p.group.includes(targets[0]))?.plan ??
+    planOf(subtitleTargets[0].cfg)) as RenderPlan | ChapteredPlan;
+  const starts =
+    "chapterStarts" in first
+      ? first.chapterStarts.map((c) => ({ ...c, at: seconds(c.at) }))
+      : undefined;
+  const youtube =
+    starts && outputs.length
+      ? writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log)
+      : undefined;
   return {
-    outFile: outputs[0]?.file ?? subtitles[0].file, contactSheet: outputs[0]?.contactSheet, durationMs: plans[0]?.plan.outDuration ?? first.outDuration,
-    frames: totalFrames, renderer: "native", outputs, subtitles,
-    warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, callouts, timeline,
+    outFile: outputs[0]?.file ?? subtitles[0].file,
+    contactSheet: outputs[0]?.contactSheet,
+    durationMs: plans[0]?.plan.outDuration ?? first.outDuration,
+    frames: totalFrames,
+    renderer: "native",
+    outputs,
+    subtitles,
+    warnings: [...(chaptered?.left ?? []), ...warnings],
+    zooms,
+    captions,
+    spotlights,
+    callouts,
+    timeline,
     ...(starts ? { chapters: starts, youtube } : {}),
   };
 });
@@ -801,28 +1269,72 @@ const encodeTarget = Effect.fnUntraced(function* (
   segDir: string,
   dir: string,
   log: (m: string) => void,
-): Effect.fn.Return<{ output: RenderedOutput; warning?: string }, RenderError | FfmpegError | BrowserError, Ffmpeg | Worker.WorkerPlatform> {
+): Effect.fn.Return<
+  { output: RenderedOutput; warning?: string },
+  RenderError | FfmpegError | BrowserError,
+  Ffmpeg | Worker.WorkerPlatform
+> {
   const ffmpeg = yield* Ffmpeg;
   const { cfg, file } = t;
   const { width: W, height: H, fps, format } = cfg.output;
   mkdirSync(segDir, { recursive: true });
   mkdirSync(dirname(file), { recursive: true });
-  const raw = ["-f", "rawvideo", "-pix_fmt", isImage(format) ? "rgba" : "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-"];
+  const raw = [
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    isImage(format) ? "rgba" : "yuv420p",
+    "-s",
+    `${W}x${H}`,
+    "-framerate",
+    String(fps),
+    "-i",
+    "-",
+  ];
   const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
   const base = { file, preset: t.spec.preset, format };
   if (isImage(format)) {
-    const image = format === "gif" ? yield* encodeGif(raw, frames, file, cfg, segDir, log) : yield* encodeWebp(raw, frames, file, cfg, segDir, log);
-    if (hasAudio && !t.voiced) log(`A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`);
-    return { output: { ...base, width: image.width, height: image.height, fps: image.fps, bytes: image.bytes }, warning: image.warning };
+    const image =
+      format === "gif"
+        ? yield* encodeGif(raw, frames, file, cfg, segDir, log)
+        : yield* encodeWebp(raw, frames, file, cfg, segDir, log);
+    if (hasAudio && !t.voiced)
+      log(
+        `A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`,
+      );
+    return {
+      output: {
+        ...base,
+        width: image.width,
+        height: image.height,
+        fps: image.fps,
+        bytes: image.bytes,
+      },
+      warning: image.warning,
+    };
   }
   const seconds = plan.outDuration / 1000;
   const picture = hasAudio ? join(segDir, `picture.${format}`) : file;
   const encoder = t.draft ? draftEncoder(cfg) : videoEncoder(cfg, seconds, hasAudio);
-  yield* ffmpeg.run([...raw, ...encoder, ...COLOR, "-r", String(fps), ...(format === "webm" ? [] : ["-movflags", "+faststart"]), picture], frames);
+  yield* ffmpeg.run(
+    [
+      ...raw,
+      ...encoder,
+      ...COLOR,
+      "-r",
+      String(fps),
+      ...(format === "webm" ? [] : ["-movflags", "+faststart"]),
+      picture,
+    ],
+    frames,
+  );
   if (hasAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
   const bytes = statSync(file).size;
   const limit = sizeLimit(cfg);
-  const warning = limit !== undefined && bytes > limit ? `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit. Lower output.fps or the size, or trim the take.` : undefined;
+  const warning =
+    limit !== undefined && bytes > limit
+      ? `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit. Lower output.fps or the size, or trim the take.`
+      : undefined;
   return { output: { ...base, width: W, height: H, fps, bytes }, warning };
 });
 
@@ -830,16 +1342,38 @@ const encodeTarget = Effect.fnUntraced(function* (
  * A tiled sheet of frames from the finished file, about 12. The file is done and good, so a
  * sheet that fails is only logged; a sheet at that path from an earlier render is not reported.
  */
-const keyframeSheet = Effect.fnUntraced(function* (file: string, sheet: string, durationMs: number, log: (m: string) => void): Effect.fn.Return<string | undefined, never, Ffmpeg> {
+const keyframeSheet = Effect.fnUntraced(function* (
+  file: string,
+  sheet: string,
+  durationMs: number,
+  log: (m: string) => void,
+): Effect.fn.Return<string | undefined, never, Ffmpeg> {
   const ffmpeg = yield* Ffmpeg;
   const secs = durationMs / 1000;
   const every = Math.max(1, Math.round(secs / 12));
   const tiles = Math.max(1, Math.ceil(secs / every));
   const cols = Math.min(4, tiles);
-  return yield* ffmpeg.run(["-i", file, "-vf", `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`, "-frames:v", "1", "-q:v", "4", sheet]).pipe(
-    Effect.as<string | undefined>(sheet),
-    Effect.catchTag("FfmpegError", (e) => Effect.as(Effect.sync(() => log(`Keyframe sheet failed: ${e.message}`)), undefined)),
-  );
+  return yield* ffmpeg
+    .run([
+      "-i",
+      file,
+      "-vf",
+      `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`,
+      "-frames:v",
+      "1",
+      "-q:v",
+      "4",
+      sheet,
+    ])
+    .pipe(
+      Effect.as<string | undefined>(sheet),
+      Effect.catchTag("FfmpegError", (e) =>
+        Effect.as(
+          Effect.sync(() => log(`Keyframe sheet failed: ${e.message}`)),
+          undefined,
+        ),
+      ),
+    );
 });
 
 /** The settings that change how a voiceover sounds, or null when it is off. */
@@ -852,7 +1386,9 @@ const voiceKey = (cfg: ScenarioConfig) => {
 export const RenderLayer = Layer.mergeAll(
   Ffmpeg.layer,
   NodeWorkerPlatform.layerPlatform,
-  NodeChildProcessSpawner.layer.pipe(Layer.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer))),
+  NodeChildProcessSpawner.layer.pipe(
+    Layer.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)),
+  ),
 );
 
 let runtime: ManagedRuntime.ManagedRuntime<Layer.Success<typeof RenderLayer>, never> | undefined;
@@ -866,7 +1402,12 @@ export function renderRecording(opts: RenderOptions): Promise<RenderResult> {
 const readManifestJson = (file: string) =>
   Effect.try({
     try: (): unknown => JSON.parse(readFileSync(file, "utf8")),
-    catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${messageOf(cause)}`, recording: dirname(file), cause }),
+    catch: (cause) =>
+      new RenderError({
+        message: `${file} is not valid JSON: ${messageOf(cause)}`,
+        recording: dirname(file),
+        cause,
+      }),
   });
 
 /**
@@ -876,7 +1417,10 @@ const readManifestJson = (file: string) =>
 export const readManifest = (file: string, withoutLook = false) =>
   Effect.flatMap(readManifestJson(file), (json) => {
     const hadLook = Predicate.isObject(json) && json.renderConfig !== undefined;
-    return Effect.map(decodeManifest(withoutLook ? dropLook(json) : json, file), (manifest) => ({ manifest, dropped: withoutLook && hadLook }));
+    return Effect.map(decodeManifest(withoutLook ? dropLook(json) : json, file), (manifest) => ({
+      manifest,
+      dropped: withoutLook && hadLook,
+    }));
   });
 
 const dropLook = (json: unknown) => {
@@ -890,7 +1434,11 @@ const dropLook = (json: unknown) => {
  */
 const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDir: string) {
   const bg = cfg.frame.background;
-  if (typeof bg === "object") return { image: isAbsolute(bg.image) ? bg.image : resolve(bg.image), fit: bg.fit } satisfies BackgroundSpec;
+  if (typeof bg === "object")
+    return {
+      image: isAbsolute(bg.image) ? bg.image : resolve(bg.image),
+      fit: bg.fit,
+    } satisfies BackgroundSpec;
   const { createCanvas } = yield* nativeCanvas;
   const probe = createCanvas(4, 4).getContext("2d");
   if (paintBackground(probe, bg, 4, 4)) return { css: bg } satisfies BackgroundSpec;
@@ -901,20 +1449,36 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
         Effect.tryPromise({
           try: () => {
             ensureChromium(cfg.browser);
-            return chromium.launch({ headless: true, executablePath: resolveExecutablePath(cfg.browser) });
+            return chromium.launch({
+              headless: true,
+              executablePath: resolveExecutablePath(cfg.browser),
+            });
           },
-          catch: (cause) => new BrowserError({ message: `Could not start Chromium to draw the background: ${messageOf(cause)}`, cause }),
+          catch: (cause) =>
+            new BrowserError({
+              message: `Could not start Chromium to draw the background: ${messageOf(cause)}`,
+              cause,
+            }),
         }),
         // Closing a browser that already went away has nothing left to close.
         (b) => Effect.promise(() => b.close().catch(() => {})),
       );
       yield* Effect.tryPromise({
         try: async () => {
-          const page = await browser.newPage({ viewport: { width: cfg.output.width, height: cfg.output.height }, deviceScaleFactor: 1 });
-          await page.setContent(`<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:${bg.replace(/"/g, "&quot;")}"></body></html>`);
+          const page = await browser.newPage({
+            viewport: { width: cfg.output.width, height: cfg.output.height },
+            deviceScaleFactor: 1,
+          });
+          await page.setContent(
+            `<!doctype html><html><body style="margin:0;width:100vw;height:100vh;background:${bg.replace(/"/g, "&quot;")}"></body></html>`,
+          );
           await page.screenshot({ path: png, type: "png" });
         },
-        catch: (cause) => new BrowserError({ message: `Could not draw the background ${bg}: ${messageOf(cause)}`, cause }),
+        catch: (cause) =>
+          new BrowserError({
+            message: `Could not draw the background ${bg}: ${messageOf(cause)}`,
+            cause,
+          }),
       });
     }),
   );
@@ -926,7 +1490,8 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
  * this repo), the worker registers tsx itself first: a worker does not inherit the loader.
  */
 function spawnWorker(data: NativeWorkerData): NodeWorker {
-  if (!fromSource) return new NodeWorker(distFile("compositor/native-worker.js"), { workerData: data });
+  if (!fromSource)
+    return new NodeWorker(distFile("compositor/native-worker.js"), { workerData: data });
   const target = pathToFileURL(join(packageRoot, "src/compositor/native-worker.ts")).href;
   const boot = `import("tsx/esm/api").then((m) => { m.register(); return import(${JSON.stringify(target)}); });`;
   return new NodeWorker(boot, { eval: true, workerData: data });
@@ -936,7 +1501,8 @@ function spawnWorker(data: NativeWorkerData): NodeWorker {
 const BATCH = 4;
 
 /** The workers a look of `frames` frames can keep busy, of the `workers` asked for. */
-export const workersFor = (frames: number, workers: number) => Math.min(workers, Math.ceil(frames / BATCH));
+export const workersFor = (frames: number, workers: number) =>
+  Math.min(workers, Math.ceil(frames / BATCH));
 
 interface RenderWorker {
   worker: Worker.Worker<NativeReply, NativeBatch>;
@@ -955,7 +1521,10 @@ export interface RenderPool {
    * they come free, so a slow stretch (motion blur) holds up only the worker drawing it, while the
    * others draw ahead. How far ahead is bounded, so only so many frames wait to be written.
    */
-  readonly frames: (instructions: FrameInstruction[], look: NativeLook) => Stream.Stream<Uint8Array, RenderError>;
+  readonly frames: (
+    instructions: FrameInstruction[],
+    look: NativeLook,
+  ) => Stream.Stream<Uint8Array, RenderError>;
 }
 
 /**
@@ -964,7 +1533,11 @@ export interface RenderPool {
  * first batch of it. What the frames cost is added to `stats`. Each worker loads the bundled Inter
  * and `themeFonts`, the font files of the render's themes, checked by `checkTheme` first.
  */
-export const renderPool = Effect.fnUntraced(function* (size: number, stats?: DrawStats, themeFonts: FontFace[] = []) {
+export const renderPool = Effect.fnUntraced(function* (
+  size: number,
+  stats?: DrawStats,
+  themeFonts: FontFace[] = [],
+) {
   const platform = yield* Worker.WorkerPlatform;
   const exitCodes = new Map<number, number>();
   const data: NativeWorkerData = { fonts: [...overlayFontFiles(), ...themeFonts] };
@@ -979,7 +1552,10 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
   for (let id = 0; id < size; id++) {
     const worker = yield* platform.spawn<NativeReply, NativeBatch>(id).pipe(
       Effect.provideService(Worker.Spawner, spawn),
-      Effect.mapError((e) => new RenderError({ message: `Could not start a render worker: ${e.message}`, cause: e })),
+      Effect.mapError(
+        (e) =>
+          new RenderError({ message: `Could not start a render worker: ${e.message}`, cause: e }),
+      ),
     );
     const slot: RenderWorker = { worker };
     yield* worker
@@ -999,14 +1575,20 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
           // A crash reports the error it threw; a worker that only exited reports its exit code.
           const cause = e.reason.cause;
           const code = exitCodes.get(id);
-          const message = cause instanceof Error ? cause.message : code !== undefined ? `Render worker exited with code ${code}` : e.message;
+          const message =
+            cause instanceof Error
+              ? cause.message
+              : code !== undefined
+                ? `Render worker exited with code ${code}`
+                : e.message;
           return Deferred.fail(failed, new RenderError({ message, cause: e }));
         }),
         Effect.forkScoped,
       );
     yield* Queue.offer(idle, slot);
   }
-  let looks = 0, sent = 0;
+  let looks = 0,
+    sent = 0;
   const frames = (instructions: FrameInstruction[], look: NativeLook) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -1014,10 +1596,15 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
         // For the first look, found while the workers start, which takes about as long.
         const { drawn, repeats } = yield* Effect.try({
           try: () => collapseRepeats(instructions, look.framesDir),
-          catch: (cause) => new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
+          catch: (cause) =>
+            new RenderError({
+              message: `Could not read the take's frames: ${messageOf(cause)}`,
+              cause,
+            }),
         });
         const batches: { from: number; instructions: FrameInstruction[] }[] = [];
-        for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
+        for (let i = 0; i < drawn.length; i += BATCH)
+          batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
         const draw = (instructions: FrameInstruction[]) =>
           Effect.acquireUseRelease(
             Queue.take(idle),
@@ -1031,7 +1618,15 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
                 slot.look = id;
                 yield* slot.worker
                   .send(first ? { batch, instructions, look } : { batch, instructions })
-                  .pipe(Effect.mapError((e) => new RenderError({ message: `Could not reach a render worker: ${e.message}`, cause: e })));
+                  .pipe(
+                    Effect.mapError(
+                      (e) =>
+                        new RenderError({
+                          message: `Could not reach a render worker: ${e.message}`,
+                          cause: e,
+                        }),
+                    ),
+                  );
                 return yield* Deferred.await(reply);
               }),
             (slot) => Queue.offer(idle, slot),
@@ -1040,7 +1635,9 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
         // bytes, which no encoder changes.
         const repeated = (batch: (typeof batches)[number]) =>
           Effect.map(draw(batch.instructions), (frames) =>
-            frames.flatMap((frame, k) => Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame))),
+            frames.flatMap((frame, k) =>
+              Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame)),
+            ),
           );
         return Stream.fromIterable(batches).pipe(
           // In order, and up to three batches per worker in flight: the ones waiting for a worker
@@ -1060,7 +1657,11 @@ export const nativeFrames = (
   workers: number,
   stats?: DrawStats,
 ): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
-  Stream.unwrap(Effect.map(renderPool(workersFor(instructions.length, workers), stats), (pool) => pool.frames(instructions, look)));
+  Stream.unwrap(
+    Effect.map(renderPool(workersFor(instructions.length, workers), stats), (pool) =>
+      pool.frames(instructions, look),
+    ),
+  );
 
 /** Lay the music bed and sound cues under the video. The picture is copied, not re-encoded. */
 const mixAudio = Effect.fnUntraced(function* (
@@ -1077,15 +1678,20 @@ const mixAudio = Effect.fnUntraced(function* (
   const labels: string[] = [];
   let n = 1;
   const find = (file: string) => {
-    for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)]) if (existsSync(p)) return Effect.succeed(p);
-    return Effect.fail(new RenderError({ message: `Sound file not found: ${file}`, recording: dir }));
+    for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)])
+      if (existsSync(p)) return Effect.succeed(p);
+    return Effect.fail(
+      new RenderError({ message: `Sound file not found: ${file}`, recording: dir }),
+    );
   };
   if (cfg.audio.music) {
     inputs.push("-stream_loop", "-1", "-i", yield* find(cfg.audio.music));
     const fo = Math.min(cfg.audio.fadeOut / 1000, dur / 2);
     // Under a voiceover the music ducks while each line speaks.
     const speech = plan.sounds.flatMap((s) => (s.speech ? [{ at: s.at, ms: s.speech }] : []));
-    chains.push(`[${n}:a]atrim=0:${dur.toFixed(3)},${duckedVolume(cfg.audio.musicVolume, speech)},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`);
+    chains.push(
+      `[${n}:a]atrim=0:${dur.toFixed(3)},${duckedVolume(cfg.audio.musicVolume, speech)},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`,
+    );
     labels.push("[m]");
     n++;
   }
@@ -1096,15 +1702,34 @@ const mixAudio = Effect.fnUntraced(function* (
     labels.push(`[s${n}]`);
     n++;
   }
-  const mix = labels.length > 1 ? `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest[a]` : `${labels[0]}anull[a]`;
+  const mix =
+    labels.length > 1
+      ? `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest[a]`
+      : `${labels[0]}anull[a]`;
   const isWebm = cfg.output.format === "webm";
   yield* (yield* Ffmpeg).run([
-    ...inputs, "-filter_complex", [...chains, mix].join(";"), "-map", "0:v", "-map", "[a]",
-    "-c:v", "copy", "-c:a", isWebm ? "libopus" : "aac", "-b:a", "192k", "-t", dur.toFixed(3),
-    ...(isWebm ? [] : ["-movflags", "+faststart"]), outFile,
+    ...inputs,
+    "-filter_complex",
+    [...chains, mix].join(";"),
+    "-map",
+    "0:v",
+    "-map",
+    "[a]",
+    "-c:v",
+    "copy",
+    "-c:a",
+    isWebm ? "libopus" : "aac",
+    "-b:a",
+    "192k",
+    "-t",
+    dur.toFixed(3),
+    ...(isWebm ? [] : ["-movflags", "+faststart"]),
+    outFile,
   ]);
   const lines = plan.sounds.filter((s) => s.speech).length;
-  log(`Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video${lines ? `, ${lines} of them voiceover lines${cfg.audio.music ? ", with the music ducked under them" : ""}` : ""}`);
+  log(
+    `Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video${lines ? `, ${lines} of them voiceover lines${cfg.audio.music ? ", with the music ducked under them" : ""}` : ""}`,
+  );
 });
 
 /** The render log's line about the loading spans it sped up, so the author knows the pace was edited. */
@@ -1117,7 +1742,24 @@ export function loadingLine(spans: LoadingSpeedUp[]): string {
 }
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "edits", "redact", "callouts", "theme", "chapters", "voiceover"] as const;
+const LOOK_KEYS = [
+  "output",
+  "frame",
+  "cursor",
+  "zoom",
+  "idleTrim",
+  "loading",
+  "keys",
+  "captions",
+  "cards",
+  "audio",
+  "edits",
+  "redact",
+  "callouts",
+  "theme",
+  "chapters",
+  "voiceover",
+] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
@@ -1133,7 +1775,8 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const look = picked as UserScenarioConfig;
   // A voiceover turned on or off is the look either way. `true` is kept as `{}`, so it merges
   // with the voice saved before rather than replacing it.
-  if (config?.voiceover !== undefined) look.voiceover = config.voiceover === true ? {} : config.voiceover;
+  if (config?.voiceover !== undefined)
+    look.voiceover = config.voiceover === true ? {} : config.voiceover;
   // What a take hides was recorded with it; at render time only the style and the boxes are the look.
   // `redact: false` never gets this far: a render without redaction is a check, not a look to keep.
   if (Array.isArray(look.redact)) delete look.redact;
@@ -1144,8 +1787,10 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   }
   // A relative image is found from wherever render runs; saved absolute, a later render from elsewhere still finds it.
   const bg = look.frame?.background;
-  if (typeof bg === "object" && bg.image && !isAbsolute(bg.image)) look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
-  if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music)) look.audio = { ...look.audio, music: resolve(look.audio.music) };
+  if (typeof bg === "object" && bg.image && !isAbsolute(bg.image))
+    look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
+  if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music))
+    look.audio = { ...look.audio, music: resolve(look.audio.music) };
   return withThemeFontFrom(look);
 }
 
@@ -1159,7 +1804,9 @@ const saveLook = (manifestPath: string, look: UserScenarioConfig) =>
     const raw = json as RecordingManifest;
     const { version, createdAt, config, ...rest } = raw;
     // Next to `config`, where someone editing the manifest sees what overrides it.
-    const next = Object.keys(look).length ? { version, createdAt, config, renderConfig: look, ...rest } : raw;
+    const next = Object.keys(look).length
+      ? { version, createdAt, config, renderConfig: look, ...rest }
+      : raw;
     writeFileSync(`${manifestPath}.tmp`, JSON.stringify(next, null, 2));
     renameSync(`${manifestPath}.tmp`, manifestPath);
   });

@@ -16,26 +16,69 @@ const view = (elements: Array<[role: string, name: string]>): Observation =>
     title: "Harbor",
     behind: 0,
     fingerprint: "",
-    elements: elements.map(([role, name], i): InventoryElement => ({ handle: `@e${i}`, tag: "div", role, name, nameFrom: "contents", disabled: false, x: 0, y: i * 40, width: 100, height: 30 })),
+    elements: elements.map(([role, name], i): InventoryElement => ({
+      handle: `@e${i}`,
+      tag: "div",
+      role,
+      name,
+      nameFrom: "contents",
+      disabled: false,
+      x: 0,
+      y: i * 40,
+      width: 100,
+      height: 30,
+    })),
   }) as unknown as Observation;
 
 const DASHBOARD = view([
-  ["link", "Acme Inc"], ["link", "Projects"], ["textbox", "Search projects"], ["button", "Switch team"], ["heading", "dashboard"],
-  ["button", "Visit"], ["button", "Redeploy"], ["button", "Project settings"], ["heading", "Production"], ["link", "dashboard-acme.harbor.app"],
-  ["status", "Ready. Deployed in 26.8s"], ["heading", "Build results"], ["heading", "Preview deployments"], ["button", "Promote dark-mode"],
-  ["button", "Promote chart-tooltips"], ["link", "Projects"], ["link", "Deployments"], ["link", "Domains"], ["link", "Usage"],
-  ["group", "Production status"], ["group", "Live deployment"], ["progressbar", "Build progress"], ["group", "Build results"],
+  ["link", "Acme Inc"],
+  ["link", "Projects"],
+  ["textbox", "Search projects"],
+  ["button", "Switch team"],
+  ["heading", "dashboard"],
+  ["button", "Visit"],
+  ["button", "Redeploy"],
+  ["button", "Project settings"],
+  ["heading", "Production"],
+  ["link", "dashboard-acme.harbor.app"],
+  ["status", "Ready. Deployed in 26.8s"],
+  ["heading", "Build results"],
+  ["heading", "Preview deployments"],
+  ["button", "Promote dark-mode"],
+  ["button", "Promote chart-tooltips"],
+  ["link", "Projects"],
+  ["link", "Deployments"],
+  ["link", "Domains"],
+  ["link", "Usage"],
+  ["group", "Production status"],
+  ["group", "Live deployment"],
+  ["progressbar", "Build progress"],
+  ["group", "Build results"],
 ]);
 
 const PROJECTS = view([
-  ["link", "Acme Inc"], ["textbox", "Search projects"], ["button", "Switch team"], ["heading", "Projects"], ["button", "New project"],
-  ["link", "A docs acme/docs Ready 2 hours ago main"], ["link", "N dashboard acme/dashboard Ready 5 hours ago main"],
-  ["link", "V api-gateway acme/api-gateway Ready Yesterday main"], ["heading", "Recent deploys"],
-  ["link", "Projects"], ["link", "Deployments"], ["link", "Domains"], ["link", "Usage"],
+  ["link", "Acme Inc"],
+  ["textbox", "Search projects"],
+  ["button", "Switch team"],
+  ["heading", "Projects"],
+  ["button", "New project"],
+  ["link", "A docs acme/docs Ready 2 hours ago main"],
+  ["link", "N dashboard acme/dashboard Ready 5 hours ago main"],
+  ["link", "V api-gateway acme/api-gateway Ready Yesterday main"],
+  ["heading", "Recent deploys"],
+  ["link", "Projects"],
+  ["link", "Deployments"],
+  ["link", "Domains"],
+  ["link", "Usage"],
 ]);
 
 const NEW_PROJECT = view([
-  ["heading", "New project"], ["textbox", "Project name"], ["combobox", "Repository"], ["button", "Cancel"], ["button", "Create project"], ["dialog", "New project"],
+  ["heading", "New project"],
+  ["textbox", "Project name"],
+  ["combobox", "Repository"],
+  ["button", "Cancel"],
+  ["button", "Create project"],
+  ["dialog", "New project"],
 ]);
 
 const picked = (obs: Observation, query: string, verb: Step["verb"] = "click", role?: string) => {
@@ -68,7 +111,8 @@ test("plain words find the element by its name in any case, by part of a word, a
     [NEW_PROJECT, "the name field", "type", "textbox Project name"],
     [NEW_PROJECT, "repository dropdown", "click", "combobox Repository"],
   ];
-  for (const [obs, query, verb, want] of cases) assert.equal(picked(obs, query, verb), want, `${verb} ${JSON.stringify(query)}`);
+  for (const [obs, query, verb, want] of cases)
+    assert.equal(picked(obs, query, verb), want, `${verb} ${JSON.stringify(query)}`);
 });
 
 test("plain words with a word the element's name lacks pick nothing, however much of the rest matches", () => {
@@ -85,5 +129,6 @@ test("plain words with a word the element's name lacks pick nothing, however muc
     // A role word alone names no element.
     [NEW_PROJECT, "the button", "click"],
   ];
-  for (const [obs, query, verb] of cases) assert.equal(picked(obs, query, verb), null, `${verb} ${JSON.stringify(query)}`);
+  for (const [obs, query, verb] of cases)
+    assert.equal(picked(obs, query, verb), null, `${verb} ${JSON.stringify(query)}`);
 });

@@ -10,7 +10,10 @@ import { messageOf } from "./errors.js";
  * What a take says stopped it when it is interrupted. An entry point that turns signals into
  * interruption provides the signal it caught.
  */
-export const StoppedBy = Context.Reference<() => string | undefined>("screenplay/runner/StoppedBy", { defaultValue: () => () => undefined });
+export const StoppedBy = Context.Reference<() => string | undefined>(
+  "screenplay/runner/StoppedBy",
+  { defaultValue: () => () => undefined },
+);
 
 /**
  * Whether Playwright closes the browsers it launched on Ctrl-C (exiting the process) and on
@@ -18,7 +21,10 @@ export const StoppedBy = Context.Reference<() => string | undefined>("screenplay
  * scope closes the browser after the finalizers that still need it, such as the one that saves a
  * take's manifest. Left on, Playwright closes the browser under them and exits first.
  */
-export const PlaywrightSignals = Context.Reference<boolean>("screenplay/browser/PlaywrightSignals", { defaultValue: () => true });
+export const PlaywrightSignals = Context.Reference<boolean>(
+  "screenplay/browser/PlaywrightSignals",
+  { defaultValue: () => true },
+);
 
 /**
  * A run's last word: called when a second signal ends the process before the run's finalizers
@@ -32,7 +38,9 @@ export type LastWord = () => string;
  * provides the set, and on a second signal prints {@link secondSignal} and exits. A run that a
  * hard exit would cost something leaves its word with {@link leaveLastWord}.
  */
-export const LastWords = Context.Reference<Set<LastWord>>("screenplay/signals/LastWords", { defaultValue: () => new Set() });
+export const LastWords = Context.Reference<Set<LastWord>>("screenplay/signals/LastWords", {
+  defaultValue: () => new Set(),
+});
 
 /** Leave `word` for a second signal for as long as the scope is open. */
 export const leaveLastWord = Effect.fnUntraced(function* (word: LastWord) {

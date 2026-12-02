@@ -41,10 +41,16 @@ describe.skipIf(process.platform !== "darwin")("deterministic capture on macOS",
   it.effect("a take is refused before a browser starts, saying why", () =>
     Effect.gen(function* () {
       const scenario = defineScenario({ capture: { mode: "deterministic" } }, async () => {});
-      const error = yield* Effect.flip(record(scenario, { outDir: mkdtempSync(join(tmpdir(), "screenplay-deterministic-")), session: false }));
+      const error = yield* Effect.flip(
+        record(scenario, {
+          outDir: mkdtempSync(join(tmpdir(), "screenplay-deterministic-")),
+          session: false,
+        }),
+      );
       assert.strictEqual(error._tag, "CaptureError");
       assert.include(error.message, "BeginFrameControl is not supported on MacOS yet");
-    }));
+    }),
+  );
 
   describe.skipIf(!hasChromium)("doctor's probe", () => {
     let why: string | undefined;
@@ -68,7 +74,13 @@ describe.skipIf(process.platform !== "linux" || !hasChromium)("a deterministic t
     let clicked: string | null = null;
     let date = "";
     const scenario = defineScenario(
-      { viewport: { width: 320, height: 200, deviceScaleFactor: 1 }, zoom: { auto: false }, capture: { mode: "deterministic" }, clean: { clock: "2026-06-09T09:30:00" }, redact: ["#secret"] },
+      {
+        viewport: { width: 320, height: 200, deviceScaleFactor: 1 },
+        zoom: { auto: false },
+        capture: { mode: "deterministic" },
+        clean: { clock: "2026-06-09T09:30:00" },
+        redact: ["#secret"],
+      },
       async (s) => {
         await s.goto(pathToFileURL(join(dir, "slow.html")).href);
         date = await s.page.evaluate(() => new Date().toISOString());
@@ -83,7 +95,9 @@ describe.skipIf(process.platform !== "linux" || !hasChromium)("a deterministic t
         await s.stopRecording();
       },
     );
-    const { manifest } = await Effect.runPromise(record(scenario, { outDir: join(dir, "take"), session: false }));
+    const { manifest } = await Effect.runPromise(
+      record(scenario, { outDir: join(dir, "take"), session: false }),
+    );
     take = { manifest, wallMs, clicked, date };
   }, 120_000);
 
@@ -107,12 +121,14 @@ describe.skipIf(process.platform !== "linux" || !hasChromium)("a deterministic t
     const { frames, events, frameSize } = take.manifest;
     assert.deepStrictEqual(frameSize, { width: 320, height: 200 });
     // Floored to the millisecond, so a frame is never named after its own time.
-    for (const f of frames) assert.strictEqual(f.t, Math.floor(Math.round(f.t / interval) * interval));
+    for (const f of frames)
+      assert.strictEqual(f.t, Math.floor(Math.round(f.t / interval) * interval));
     const start = events.find((e) => e.type === "recording" && e.state === "start")!.t;
     const stop = events.find((e) => e.type === "recording" && e.state === "stop")!.t;
     const recorded = frames.filter((f) => f.t >= start && f.t <= stop);
     assert.isAbove(recorded.length, 60);
-    for (let i = 1; i < recorded.length; i++) assert.oneOf(recorded[i].t - recorded[i - 1].t, [16, 17]);
+    for (let i = 1; i < recorded.length; i++)
+      assert.oneOf(recorded[i].t - recorded[i - 1].t, [16, 17]);
   });
 
   it("where a redacted element was is stamped with the frame the page measured it for", () => {
@@ -123,7 +139,11 @@ describe.skipIf(process.platform !== "linux" || !hasChromium)("a deterministic t
     // off, a frame would hide where the box was a frame away from it.
     for (const e of reports) {
       const frame = Math.floor(Math.round(e.t / interval) * interval);
-      assert.isAtMost(Math.abs(e.t - frame), 1.01, `a report at ${e.t} ms, the nearest frame at ${frame} ms`);
+      assert.isAtMost(
+        Math.abs(e.t - frame),
+        1.01,
+        `a report at ${e.t} ms, the nearest frame at ${frame} ms`,
+      );
     }
   });
 });

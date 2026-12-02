@@ -9,7 +9,12 @@ export default defineScenario(
   {
     name: "interrupt-dry-run",
     viewport: { width: 640, height: 360, deviceScaleFactor: 1 },
-    browser: { args: [`--screenplay-test-marker=${process.env.SCREENPLAY_TEST_MARKER ?? ""}`, "--remote-debugging-port=0"] },
+    browser: {
+      args: [
+        `--screenplay-test-marker=${process.env.SCREENPLAY_TEST_MARKER ?? ""}`,
+        "--remote-debugging-port=0",
+      ],
+    },
   },
   async (s) => {
     await s.goto(process.env.SCREENPLAY_TEST_URL ?? "");
