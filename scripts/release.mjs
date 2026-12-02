@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Cuts a release: `bun run release 0.3.1`.
 //
-// On a clean main, it sets package.json's version, renames CHANGELOG.md's `## Unreleased` to
-// `## <version>` under a fresh empty `## Unreleased`, commits that as "Release <version>", and tags
-// it `v<version>`. It never pushes: it prints the push command, and pushing the tag runs
-// .github/workflows/release.yml, which publishes to npm and makes the GitHub release.
+// On a clean main, it sets package.json's version, sets the demo-video skill's workspace template
+// to install that version (`^<version>`, the one place that skill keeps it), renames CHANGELOG.md's
+// `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, commits that as
+// "Release <version>", and tags it `v<version>`. It never pushes: it prints the push command, and
+// pushing the tag runs .github/workflows/release.yml, which publishes to npm and makes the GitHub
+// release.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 const version = process.argv[2]?.replace(/^v/, "");
 const semver = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
@@ -18,6 +20,7 @@ const root = git("rev-parse", "--show-toplevel");
 process.chdir(root);
 const pkgFile = join(root, "package.json");
 const changelogFile = join(root, "CHANGELOG.md");
+const templateFile = join(root, "skills/demo-video/templates/workspace/package.json");
 const pkgText = readFileSync(pkgFile, "utf8");
 const current = JSON.parse(pkgText).version;
 const tag = `v${version}`;
@@ -43,10 +46,15 @@ const section = after
 if (!section)
   fail("The `## Unreleased` section of CHANGELOG.md is empty: there is nothing to release.");
 
-// Text edits, so package.json keeps its formatting.
+// Text edits, so package.json and the template keep their formatting.
 const versionLine = /^(\s*"version":\s*")[^"]+(")/m;
 if (!versionLine.test(pkgText)) fail('package.json has no "version" line.');
+const templateText = readFileSync(templateFile, "utf8");
+const pinLine = /^(\s*"screenplay-video":\s*")[^"]+(")/m;
+if (!pinLine.test(templateText))
+  fail(`${relative(root, templateFile)} has no "screenplay-video" line to set.`);
 writeFileSync(pkgFile, pkgText.replace(versionLine, `$1${version}$2`));
+writeFileSync(templateFile, templateText.replace(pinLine, `$1^${version}$2`));
 writeFileSync(
   changelogFile,
   changelog.slice(0, unreleased.index) +
@@ -54,7 +62,7 @@ writeFileSync(
     changelog.slice(unreleased.index + unreleased[0].length),
 );
 
-git("add", "package.json", "CHANGELOG.md");
+git("add", "package.json", "CHANGELOG.md", relative(root, templateFile));
 git("commit", "--quiet", "-m", `Release ${version}`);
 git("tag", "-a", tag, "-m", `screenplay-video ${version}`);
 

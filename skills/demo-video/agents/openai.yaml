@@ -1,0 +1,7 @@
+interface:
+  display_name: "Demo Video"
+  short_description: "Produce a demo video from plan to publish"
+  default_prompt: "Use $demo-video to continue a demo video from its dashboard."
+
+policy:
+  allow_implicit_invocation: true

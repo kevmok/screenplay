@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Demo video</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <link rel="stylesheet" href="./brand/fonts.css" />
+    <link rel="stylesheet" href="./brand/tokens.css" />
+    <link rel="stylesheet" href="./styles.css" />
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--stage);
+        font-family: var(--font-sans);
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      The root composition, 16:9. The footage is one edited clip that scripts/build-footage.mjs
+      builds from the takes by scripts/edit-list.json, with blurs baked in. The overlay layer
+      (captions, badges, markers, callouts, and app chips) sits on top, and the end card closes.
+
+      STARTER TIMES: the four times below fit the starter's example edit list. Set them from
+      timeline.json once the footage is built:
+        footage data-duration   timeline.json's duration, to 2 decimals
+        end card data-start     about 0.5 s before the footage ends, so the card covers its last frames
+        root data-duration      the end card's start plus its length, 7.0
+        tl.set time             the same as the root's data-duration
+      The end card's length also sits in five places in compositions/endcard.html. To shorten it,
+      change those five and the two root times here together.
+    -->
+    <div
+      id="root"
+      data-composition-id="root"
+      data-start="0"
+      data-duration="28.3"
+      data-width="1920"
+      data-height="1080"
+    >
+      <video
+        id="footage"
+        class="clip footage"
+        src="assets/footage/base.mp4"
+        muted
+        playsinline
+        data-start="0"
+        data-duration="21.8"
+        data-media-start="0"
+        data-track-index="0"
+      ></video>
+
+      <!-- Every caption, badge, marker, callout, and app chip. Mounted at 0 so its times match this timeline. -->
+      <div
+        id="overlays"
+        data-composition-id="overlays"
+        data-composition-src="compositions/overlays.html"
+        data-start="0"
+        data-track-index="1"
+        style="z-index: 2"
+      ></div>
+
+      <!-- The end card, 7 seconds. Its background is opaque before the footage ends. -->
+      <div
+        id="endcard"
+        data-composition-id="endcard"
+        data-composition-src="compositions/endcard.html"
+        data-start="21.3"
+        data-track-index="2"
+        style="z-index: 3"
+      ></div>
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+      tl.set({}, {}, 28.3);
+      window.__timelines["root"] = tl;
+    </script>
+  </body>
+</html>
