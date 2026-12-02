@@ -298,7 +298,7 @@ Speech made on this machine at render time from the take's captions and `s.say()
 
 A line starts when its caption or `s.say()` happens. When it would still be speaking as the next line starts, the next action begins (the cursor moves, a click, a key, a scroll, a new page) or the take ends, the video holds still on that frame until the line ends and 250 ms more; a hold that would fall inside a camera move comes before the move. A spoken caption stays up until its line ends, even past `s.caption(null)`. The music ducks to 0.3 of its volume from 150 ms before each line to 400 ms after it.
 
-Clips are cached in `<take>/voiceover/<hash>.wav` (48 kHz mono), by engine, voice, rate, command and words; `volume` and `captions` don't change a clip. A GIF output leaves the voiceover out and plays without its holds. The lists a render prints and `screenplay frame --at` keep the take's clock without the holds; `durationMs` is the voiced video's length.
+Clips are cached in `<take>/voiceover/<hash>.wav` (48 kHz mono), by engine, voice, rate, command and words; `volume` and `captions` don't change a clip. A GIF or WebP output leaves the voiceover out and plays without its holds; subtitle files are timed as the voiced video plays. The lists a render prints and `screenplay frame --at` keep the take's clock without the holds; `durationMs` is the voiced video's length.
 
 ## Capture keys
 
