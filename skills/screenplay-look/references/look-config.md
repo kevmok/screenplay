@@ -225,7 +225,7 @@ A camera move inside a span plays in real time (with `idleTrim.protectCamera`), 
 
 | Key | Default | Notes |
 |---|---|---|
-| `mode` | `"shortcuts"` | `shortcuts`: chords and special keys from `press()`. `all`: typed text too, except while anything is redacted. `manual`: only steps with `showKeys: true`. `off` |
+| `mode` | `"shortcuts"` | `shortcuts`: chords and special keys from `press()`. `all`: typed text too. `manual`: only steps with `showKeys: true`. `off`. While anything is redacted, none shows typed text or a key that types a character, such as `"KeyS"` or `"Shift+Digit1"` |
 | `hold` | 1200 | ms a shortcut stays after its last key |
 | `gap` | 900 | ms; typed characters closer than this join one pill |
 | `platform` | `"mac"` | ⌘ ⌥ ⌃ ⇧, or `"windows"` for Ctrl, Alt, Win |

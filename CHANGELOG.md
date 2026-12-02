@@ -51,6 +51,8 @@
 - `s.redact("css=.name")` and `"text=…"` are matched by the page, so an element that appears later is hidden from its first frame, and `text=` keeps its words out of the take's log. The page used to skip `css=`. A selector it can't follow on its own (`xpath=`, `role=`, a `>>` chain), or CSS it can't parse, fails the step; a config's fails its first step.
 - Text typed while anything is redacted, into any field, is logged as `•` and stays off the key overlay and out of the sheets' labels, as text typed while paused does, and so does a character `s.press()` types. With `keys.mode: "all"` the overlay used to show it. A render keeps it off the overlay of an older take too.
 - A dry run's screenshot of a failure hides what the scenario redacts, as its other screenshots do. It used to be kept as captured, and the contact sheet showed it. A dry-run screenshot or a session view that can't be redacted, as when the page can't be measured, is left out rather than kept as captured.
+- A tile in `steps.jpg` for a step just before `stopRecording()`, `pauseRecording()` or the end of the take shows the moment the video leaves off on. It used to be read 150 ms later, off camera, so an `s.unredact()` there uncovered the last frame, which still showed what was redacted.
+- A key pressed by its code while anything is redacted, such as `s.press("KeyS")`, `"Shift+Digit1"` or `"Space"`, is hidden as a typed character is: logged as `•`, off the key overlay and out of the sheets' labels, and a render leaves it off an older take's overlay. Only a single character was hidden, so pressing `KeyS`, `KeyE`, `KeyC`, `KeyR`, `KeyE`, `KeyT` showed "secret". A chord with Control, Alt or Meta and a named key such as Enter or Tab still show.
 
 ## 0.3.0
 

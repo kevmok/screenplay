@@ -90,6 +90,34 @@ test("a step's tile hides what was redacted by when it is shown, though the page
   assert.equal(stepTile(m, planRedactions(m, cfg), 100).rects.length, 0);
 });
 
+test("a step's tile stays inside its recording segment, so what the scenario does off camera never uncovers it", () => {
+  const cfg = resolveConfig();
+  const redacted: RecordedEvent[] = [
+    { type: "redact", t: 100, id: "r1", target: "#secret" },
+    { type: "track", t: 100, id: "r1", rects: [row(300)] },
+  ];
+  // caption(), stopRecording(), unredact(), all in the same millisecond. The take keeps frames
+  // for 100 ms past the stop.
+  const stopped = manifest(redacted, { config: cfg, duration: 1000 });
+  stopped.events.push({ type: "unredact", t: 1000, id: "r1" });
+  stopped.frames.push({ t: 1023, file: "after1.jpg" }, { t: 1056, file: "after2.jpg" });
+  const last = stepTile(stopped, planRedactions(stopped, cfg), 990);
+  assert.ok(last.frame.t <= 1000, `the tile shows ${last.frame.file}, captured after the stop`);
+  assert.deepEqual(last.rects.map((r) => r.y), [297]);
+
+  // A step just before a pause, unredacted while paused.
+  const paused = manifest([...redacted, { type: "recording", t: 2000, state: "pause" }, { type: "unredact", t: 2050, id: "r1" }, { type: "recording", t: 3000, state: "resume" }], { config: cfg });
+  const before = stepTile(paused, planRedactions(paused, cfg), 1950);
+  assert.ok(before.frame.t <= 2000, `the tile shows ${before.frame.file}, captured while paused`);
+  assert.deepEqual(before.rects.map((r) => r.y), [297]);
+
+  // The take's last step, with the recording running to its end and a look's box until then.
+  const boxed = resolveConfig({ redact: { boxes: [{ box: row(10), until: 4 }] } });
+  const open = manifest([], { config: boxed, duration: 4000 });
+  open.events.pop();
+  assert.equal(stepTile(open, planRedactions(open, boxed), 3950).rects.length, 1);
+});
+
 test("the key overlay leaves out what a take typed while anything was redacted, though the take logged the keys", () => {
   const cfg = resolveConfig({ keys: { mode: "all" }, redact: { boxes: [{ box: row(10), from: 5, until: 6 }] } });
   const key = (t: number, k: string, source: "type" | "press" = "type"): RecordedEvent => ({ type: "key", t, key: k, x: 0, y: 0, source });
@@ -110,6 +138,24 @@ test("the key overlay leaves out what a take typed while anything was redacted, 
   assert.deepEqual(keys, [keyLabels("Enter", cfg.keys.platform)]);
   // So does everything with nothing redacted.
   assert.equal(planKeyToasts(m.events, cfg).flatMap((t) => (t.kind === "text" ? t.chars : [])).length, 10);
+});
+
+test("the key overlay leaves out a key pressed by its code while anything was redacted, when it types a character", () => {
+  const cfg = resolveConfig({ keys: { mode: "all" } });
+  const press = (t: number, k: string): RecordedEvent => ({ type: "key", t, key: k, x: 0, y: 0, source: "press" });
+  // As a take recorded before the session hid them logged them.
+  const m = manifest([
+    { type: "redact", t: 1000, id: "r1", target: "#secret" },
+    ...["KeyS", "KeyE", "KeyC", "KeyR", "KeyE", "KeyT", "Shift+Digit1", "Space", "Numpad4", "Shift++"].map((k, i) => press(1100 + 40 * i, k)),
+    press(1600, "Control+KeyA"), press(1650, "Enter"),
+    { type: "unredact", t: 2000, id: "r1" },
+    press(3000, "KeyO"),
+  ], { config: cfg });
+  const toasts = planKeyToasts(m.events, cfg, typingHidden(m, cfg));
+  assert.deepEqual(toasts.flatMap((t) => (t.kind === "text" ? t.chars : [])), []);
+  // A shortcut or a named key is no secret typed, and a code pressed once nothing is redacted shows.
+  const keys = toasts.flatMap((t) => (t.kind === "shortcut" ? t.groups : []));
+  assert.deepEqual(keys, ["Control+KeyA", "Enter", "KeyO"].map((k) => keyLabels(k, cfg.keys.platform)));
 });
 
 test("the frames to draw carry the redaction in composition px", () => {
