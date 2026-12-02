@@ -549,6 +549,16 @@ export const CaptureConfig = Schema.Struct({
   format: Schema.Literals(["jpeg", "png"]),
   /** JPEG quality 0-100. Default 92. */
   quality: Schema.Finite,
+  /**
+   * `screencast` takes the frames the page paints, on the wall clock. `deterministic` has
+   * Chromium draw one frame for each 1/fps second of page time, and runs the page's clock only
+   * between frames, so no frame is dropped; the take runs slower than real time when frames take
+   * longer to draw. Deterministic needs Linux and the headless shell, and launches its own
+   * browser. Default screencast.
+   */
+  mode: Schema.Literals(["screencast", "deterministic"]),
+  /** Frames a second of page time in deterministic mode. Default 60. */
+  fps: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 120 })),
 });
 export interface CaptureConfig extends Types.DeepMutable<typeof CaptureConfig.Type> {}
 

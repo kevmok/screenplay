@@ -1,13 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
-import { Cause, Effect, Exit, Scope } from "effect";
+import { Cause, Clock, Effect, Exit, Scope } from "effect";
 import type { FrameIndexEntry, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
-import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
-import { applyClean } from "./clean.js";
+import { DETERMINISTIC_ARGS, beginFrameTab, deterministic, deterministicUnsupported, screencast, sessionScreencast, type TakeCapture } from "./capture.js";
+import { applyClean, cleanPlan } from "./clean.js";
 import { Session } from "./session.js";
 import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
 import { loadingNow, watchLoading, type LoadingLog } from "./loading.js";
@@ -81,6 +81,26 @@ const openTarget = Effect.fnUntraced(function* (
   return { ...open, page: open.page ?? (yield* firstPage(open.context)) };
 });
 
+/**
+ * A browser of the take's own for deterministic capture, with a tab Chromium draws only when
+ * asked. A session tab can't be switched to that: begin-frame control is set as Chromium starts
+ * and as a tab is made.
+ */
+const deterministicTarget = Effect.fnUntraced(function* (
+  config: ScenarioConfig,
+  log: (s: string) => void,
+): Effect.fn.Return<Target, BrowserError | ConfigError | CaptureError, Scope.Scope> {
+  const unsupported = deterministicUnsupported(config.browser);
+  if (unsupported) return yield* new CaptureError({ message: unsupported });
+  const { viewport } = config;
+  log(`Launching Chromium for deterministic capture (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x, ${config.capture.fps} frames a second of page time). A session's tabs can't be drawn frame by frame, so the session browser is not used.`);
+  const open = yield* acquireBrowser({ ...config.browser, args: [...(config.browser.args ?? []), ...DETERMINISTIC_ARGS] }, viewport, log);
+  // `clean` without its clock: the capture runs the page's clock itself, from the moment `clean`
+  // starts it at, and Playwright's clock would fake the same things a second time.
+  yield* applyClean(open.context, config.clean ? { ...config, clean: { ...(config.clean === true ? {} : config.clean), clock: false } } : config);
+  return { ...open, page: yield* beginFrameTab(open.context) };
+});
+
 /** The scenario's own code. What it throws fails the run as a `StepError`, with the original as its cause. */
 const runScenarioCode = (run: () => Promise<unknown>) =>
   Effect.tryPromise({
@@ -143,6 +163,8 @@ interface Take {
   chapters: ChapterRecorder;
   /** Why the capture could not be stopped or saved. */
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
+  /** What the capture said about itself once it stopped, such as frames it lost. */
+  captureNotes?: string[];
 }
 
 interface TakeStep {
@@ -220,7 +242,7 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
   const { manifest, manifestPath } = take.saved! as { manifest: RecordingManifest; manifestPath: string };
 
   const shown = onCamera(take, manifest, config);
-  const warnings = [...take.session.drainNotes(), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
+  const warnings = [...take.session.drainNotes(), ...(take.captureNotes ?? []), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
   for (const w of warnings) log(`! ${w}`);
   const stepSheet = yield* takeSheet(manifest, shown.steps, outDir, config).pipe(
     // The sheet is a review aid. The take is saved, and should not fail for want of one.
@@ -284,20 +306,23 @@ const shootTake = Effect.fnUntraced(function* (
   yield* leaveLastWord(() => lastWord());
   // Added before the layout log, so it runs once the log's last reads are written.
   yield* Effect.addFinalizer(() => chapters.splitLayout(outDir, log));
-  const target = yield* openTarget(config, config.viewport, opts.session, true, log);
+  const target = config.capture.mode === "deterministic" ? yield* deterministicTarget(config, log) : yield* openTarget(config, config.viewport, opts.session, true, log);
   const { page } = target;
-  // The screencast runs for the whole scenario so the recording boundary can be placed anywhere.
+  // The capture runs for the whole scenario so the recording boundary can be placed anywhere.
   const capture: TakeCapture = target.session
     ? yield* sessionScreencast(target.session, page, framesDir, config.capture)
-    : yield* screencast(page, framesDir, config.capture);
-  const started = Date.now();
+    : config.capture.mode === "deterministic"
+      ? yield* deterministic(page, framesDir, config.capture, log, cleanPlan(config)?.clock)
+      : yield* screencast(page, framesDir, config.capture);
 
   // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
   const steps: TakeStep[] = [];
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
-  // The page stamps its reports with the clock the capture's origin is on.
-  const loading = yield* watchLoading(page, (wall) => wall - capture.origin).pipe(
+  // The page stamps its reports with the clock the capture's origin is on. A deterministic take's
+  // page reads its page time, so the watcher reads that clock too.
+  const watching = watchLoading(page, (wall) => wall - capture.origin);
+  const loading = yield* (capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching).pipe(
     // The spans are an edit the render makes. A take without them renders every spinner in real time.
     Effect.catchTag("BrowserError", (e) =>
       Effect.sync((): LoadingLog => {
@@ -337,7 +362,7 @@ const shootTake = Effect.fnUntraced(function* (
     }
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
-  });
+  }, capture.clock);
   const chapter = chapters.hook(session, () => capture.now(), log);
   // Don't write frames until the scenario opts in; if it never does we keep everything.
   capture.setWriting(true);
@@ -346,7 +371,7 @@ const shootTake = Effect.fnUntraced(function* (
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
-    take.ended ??= ending(take, Date.now() - started);
+    take.ended ??= ending(take, capture.now());
     const frames = Effect.runSyncWith(services)(Effect.exit(capture.written));
     if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
     take.saved = save(take, take.ended, capture, config, outDir, framesDir, frames.value, () => {});
@@ -354,7 +379,7 @@ const shootTake = Effect.fnUntraced(function* (
     return `The take was saved from the ${kept} frames already on disk; any still being written were left out.${kept ? ` \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`;
   };
   // Added after the capture and the tab, so it runs before either is closed.
-  yield* Effect.addFinalizer((exit) => finishTake(take, capture, config, outDir, framesDir, started, exit, opts.outDir, log));
+  yield* Effect.addFinalizer((exit) => finishTake(take, capture, config, outDir, framesDir, exit, opts.outDir, log));
 
   log("Running scenario");
   yield* runScenarioCode(async () => {
@@ -381,16 +406,17 @@ const finishTake = (
   config: ScenarioConfig,
   outDir: string,
   framesDir: string,
-  started: number,
   exit: Exit.Exit<unknown, unknown>,
   shownOutDir: string,
   log: (s: string) => void,
 ) =>
   Effect.gen(function* () {
     // The take ends when recording stops, not once the capture has: a browser slow to stop would
-    // otherwise add its wait to the video, as a frozen last frame.
-    const ended = (take.ended ??= ending(take, Date.now() - started));
+    // otherwise add its wait to the video, as a frozen last frame. It ends on the capture's clock,
+    // which its events are on too: page time, in a deterministic take.
+    const ended = (take.ended ??= ending(take, capture.now()));
     const stopped = yield* Effect.exit(capture.stop);
+    take.captureNotes = capture.notes?.();
     // A capture that will not stop still has the frames it wrote on disk.
     const frames = Exit.isSuccess(stopped) ? stopped : yield* Effect.exit(capture.written);
     if (Exit.isFailure(stopped)) take.lost = stopped.cause;
