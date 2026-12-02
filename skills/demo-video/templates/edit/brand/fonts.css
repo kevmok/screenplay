@@ -1,0 +1,25 @@
+/* The brand's typefaces. With none declared here, tokens.css must name only fonts
+   that are already on the machine, and a render needs no network and no font file.
+
+   To add your own typeface, declare it here, then name it first in tokens.css
+   (--font-sans or --font-display). The styles set captions at weights 500 and 600,
+   and the end card's product name at --display-weight, so load those weights.
+   Two ways work in a render:
+
+   1. Inline the font file as a base64 data URI. The render needs no network.
+
+      @font-face {
+        font-family: "Your Typeface";
+        font-weight: 400 700;
+        font-display: block;
+        src: url("data:font/woff2;base64,<the file, base64-encoded>") format("woff2");
+      }
+
+      Encode a file with:  base64 -i YourTypeface.woff2 | tr -d '\n'
+
+   2. Import a hosted font. The render needs the network each time.
+
+      @import url("https://fonts.googleapis.com/css2?family=Your+Typeface:wght@400;500;600&display=swap");
+
+   Never load a font file by URL from the edit's assets/ folder: Hyperframes
+   reserves the /assets path, and the font can render with missing glyphs. */

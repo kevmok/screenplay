@@ -57,13 +57,16 @@ Then ask your agent for a video:
 
 > Record a 20 second demo of promoting a preview deployment to production on localhost:3000. Speed up the build, and zoom in on the live URL once it's deployed.
 
-That installs three skills. Each works on its own, so you can install only the ones you want (`npx skills add kevmok/screenplay --skill screenplay`):
+That installs four skills. The first three each work on its own, so you can install only the ones you want (`npx skills add kevmok/screenplay --skill screenplay`):
 
 | Skill                  | What it teaches the agent                                                                                                                                                                                                          |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `screenplay`           | The whole job: install and set up, choose the MCP server or the CLI, rehearse the path with code-mode scripts, export it as a scenario, record the take and review it. Start here.                                                 |
 | `screenplay-scenarios` | Edit an exported scenario or write one by hand: pacing, waits, zooms, spotlights, callouts, captions, redaction, a clean page, phone takes, chapters, logins, dry runs, the SDK and every config key.                              |
 | `screenplay-look`      | Restyle and re-export a take without recording it again: background, window, device frame, cursor, cards, music, voiceover, GIFs, WebPs, subtitles, presets, size limits, drafts, and fixes to its zooms, captions and spotlights. |
+| `demo-video`           | A plan-to-publish workflow built on the other three: a `videos/` workspace with one folder per video, then ideas, a plan and script, prep and sign-in, takes, review, an edit in Hyperframes, a voiceover, and publishing.         |
+
+`demo-video` needs the other three installed beside it, because it follows them for every take. Its Chrome sign-in and privacy check run on macOS only. `npx skills add kevmok/screenplay` installs all four; to add it to the three later, run `npx skills add kevmok/screenplay --skill demo-video`.
 
 It works with Claude Code, Codex, Cursor and the other agents the [skills CLI](https://skills.sh) supports.
 
