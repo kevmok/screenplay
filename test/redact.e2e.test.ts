@@ -27,9 +27,11 @@ beforeAll(async () => {
 });
 afterAll(async () => browser?.close());
 
-async function session(opts: { fast?: boolean; config?: UserScenarioConfig } = {}): Promise<{ s: Session; page: Page }> {
+async function session(opts: { fast?: boolean; config?: UserScenarioConfig; clock?: Date } = {}): Promise<{ s: Session; page: Page }> {
   const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 }, motion: { scrollDuration: 500 } }, opts.config);
   const page = await browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
+  // A clock of the page's own, as `clean.clock` installs.
+  if (opts.clock) await page.clock.install({ time: opts.clock });
   // tsx wraps named functions in a __name() helper, which the page does not have.
   await page.addInitScript("globalThis.__name = (f) => f");
   const t0 = Date.now();
@@ -168,4 +170,15 @@ test("a dry run's screenshots hide what the scenario redacts", async (t) => {
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("on a page with a clock of its own, where a redacted element was is timed on the take's clock", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s } = await session({ fast: false, clock: new Date("2026-06-09T09:30:00Z") });
+  await s.redact(".list li");
+  const id = idOf(s, "redact");
+  await s.scroll({ dy: 300 });
+  const end = s.events.at(-1)!.t;
+  // Each report lands inside the take, so a frame hides where the rows were as it was captured.
+  for (const e of tracks(s, id)) assert.ok(e.t >= 0 && e.t <= end + 50, `a report at ${e.t} ms in a take of ${end} ms`);
 });

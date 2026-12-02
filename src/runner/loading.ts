@@ -112,7 +112,7 @@ export interface LoadingLog {
  * it is known to half the call's round trip, a few ms, so anything under a second is the same
  * clock: the machine's.
  */
-const clockSkew = (page: Page): Effect.Effect<number> =>
+export const clockSkew = (page: Page): Effect.Effect<number> =>
   Effect.gen(function* () {
     const sent = Date.now();
     const there = yield* tryPage(() => page.evaluate(() => Date.now()));
