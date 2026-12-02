@@ -164,7 +164,9 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   outputs:  [{ preset /* readme | webp | github | landscape | vertical | square | portrait | phone */, file }],
   redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
-  callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
+  callouts: { style: "arrow" /* or "box" */, color: "#ffb020" /* default theme.accent */, fontSize: 28 },
+  theme:    { font /* "brand/Acme.woff2", from this file's folder; default Inter */, accent: "#ffb020",
+              surface /* default dark glass */, text: "#ffffff", radius /* px at 1080p; default round ends */ },
   chapters: { transition: "cut" /* or "card", "fade" */, duration /* ms: a card 2400, a fade 500 */ },
   clean:    false /* or true, or { devTools, cookieBanners, caret, clock: true | "2026-03-14T09:30:00" | false } */,
   voiceover: false, // or true, or { voice, rate /* wpm */, command /* "piper … --output_file {out}" */, volume: 1, captions: true }
