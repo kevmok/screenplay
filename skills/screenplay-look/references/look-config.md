@@ -33,6 +33,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 | `-o, --out file` | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm`, `.gif` or `.webp` extension picks the format, and is not saved in the look. A `.vtt` or `.srt` file gets the captions as subtitles, with no frames drawn |
 | `--preset name[=file]` | A file with a preset's settings, at `<take>/<name>.<format>` unless `=file` names it. Repeatable |
 | `--reset-look` | Drop the look saved by earlier renders and start from the recorded config |
+| `--draft` | A quick draft instead of the video: `<take>/draft.mp4` (or one `-o` or `--preset`), half the size, at most 30 fps, no motion blur, x264 `ultrafast`. Saves no look |
 | `--no-contact-sheet` | Skip `<video>-keyframes.jpg` |
 
 With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<take>/output.<format>`, replaced on every render.
@@ -41,7 +42,7 @@ With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<tak
 
 It prints `{ video, keyframes, durationMs, bytes }` for one file, and `subtitles: [{ file, format, cues }]` for each subtitle file written. A render of subtitles alone names the first in `video`, with no `bytes`. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `camera` edits name them, and likewise `captions: [{ caption, at, until, text }]` and `spotlights: [{ spotlight, at, until, box }]`; with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
 
-`record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file.
+`record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file. `record --draft` writes `<take>/draft.mp4` instead of the take's video, and takes no `--preset`.
 
 Each file's config is: defaults, then the recorded `config` in `manifest.json`, then the saved `renderConfig` (unless `--reset-look`), then the flags, then its preset. The render saves the merged look keys of its flags back as `renderConfig`; a preset and a file's extension are never saved.
 

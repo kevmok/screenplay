@@ -292,6 +292,8 @@ What needs to change?
       naming the element as `frame` lists it, then render again.
       Never record again for these: the take keeps its raw frames and where each named
       element was, and a render takes seconds.
+      Try each change as a `--draft` first, then render the chosen look in full
+      (screenplay-look, "Draft, then render").
 ```
 
 ## Logged-in apps
