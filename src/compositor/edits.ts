@@ -1,23 +1,23 @@
 /**
- * A look's `edits`: a take's zooms, captions and spotlights changed at render time. A zoom's target
+ * A look's `edits`: a take's zooms, captions, spotlights and callouts changed at render time. A zoom's target
  * was measured while the take was recorded, but the frames hold the whole page, so a zoom can go
  * anywhere on it later; the layout log says where each named element was, so it can go onto an
  * element by name.
  *
  * Edits are turned into the events a recording logs (zoom, zoomOut, autoZoomOff, autoZoomOn,
- * caption, spotlight), so the camera, the cuts that keep camera moves whole, and a fill crop
- * treat an edited zoom exactly as a recorded one. This file makes the zoom edits; the captions
- * and spotlights are made in overlay-edits.ts.
+ * caption, spotlight, callout, track, calloutOff), so the camera, the cuts that keep camera
+ * moves whole, and a fill crop treat an edited zoom exactly as a recorded one. This file makes
+ * the zoom edits; the captions, spotlights and callouts are made in overlay-edits.ts.
  */
 import type { Edit, CameraTarget, PageBox, RecordedEvent, RecordingManifest, ScenarioConfig } from "../types.js";
 import type { LayoutLog } from "../layout-log.js";
 import { clamp, fitScale } from "../motion.js";
 import type { ZoomSpan } from "./plan.js";
 import { checkOverlaps, EditContext, EditError, handOver, isNamed, round, type EditTarget, type FixedSpan, type StepInfo } from "./edit-context.js";
-import { captionEdits, spotlightEdits, type CaptionInfo, type SpotlightInfo } from "./overlay-edits.js";
+import { calloutEdits, captionEdits, spotlightEdits, type CalloutInfo, type CaptionInfo, type SpotlightInfo } from "./overlay-edits.js";
 
 export { introLength, type StepInfo } from "./edit-context.js";
-export type { CaptionInfo, SpotlightInfo } from "./overlay-edits.js";
+export type { CalloutInfo, CaptionInfo, SpotlightInfo } from "./overlay-edits.js";
 
 /**
  * One zoom as a render lists it, timed in seconds into the video without edits. The
@@ -83,6 +83,9 @@ export interface Edited {
   zooms: ZoomInfo[];
   captions: CaptionInfo[];
   spotlights: SpotlightInfo[];
+  callouts: CalloutInfo[];
+  /** Which callout each id in the edited take is, for `screenplay frame` to name what is on screen. */
+  calloutsById?: ReadonlyMap<string, CalloutInfo>;
   timeline: StepInfo[];
   /** What an edit did that the author should know, such as an element too big to zoom onto whole. */
   notes: string[];
@@ -95,7 +98,7 @@ export interface EventChanges {
   add: RecordedEvent[];
 }
 
-const KINDS = ["zoom", "spotlight", "caption"] as const;
+const KINDS = ["zoom", "spotlight", "caption", "callout"] as const;
 export type EditKind = (typeof KINDS)[number];
 
 /** Which kind an edit changes. An edit with none and a box adds a zoom, as edits first did. */
@@ -109,10 +112,11 @@ const ALLOWED: Record<EditKind, (keyof Edit)[]> = {
   zoom: ["zoom", "remove", "at", "step", "until", "hold", "box", "scale"],
   spotlight: ["spotlight", "remove", "at", "step", "until", "hold", "box"],
   caption: ["caption", "remove", "at", "step", "until", "hold", "text"],
+  callout: ["callout", "remove", "at", "step", "until", "hold", "box", "text", "style", "side"],
 };
 
 /**
- * The take with `cfg.edits` made, and its zooms, captions, spotlights and steps as the
+ * The take with `cfg.edits` made, and its zooms, captions, spotlights, callouts and steps as the
  * render lists them; or why an edit can't be made. Without edits the manifest is the take's own.
  * `layout` is the take's layout log, which an edit naming an element needs.
  */
@@ -138,13 +142,15 @@ function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLo
   const zooms = zoomEdits(ctx, edits.filter((x) => x.kind === "zoom"), notes);
   const captions = captionEdits(ctx, edits.filter((x) => x.kind === "caption"));
   const spotlights = spotlightEdits(ctx, edits.filter((x) => x.kind === "spotlight"), notes);
+  const callouts = calloutEdits(ctx, edits.filter((x) => x.kind === "callout"));
   const timeline = ctx.steps.map(({ t: _t, mark: _mark, ...step }) => step);
-  if (!edits.length) return { manifest, zooms: zooms.list, captions: captions.list, spotlights: spotlights.list, timeline, notes };
-  const changes = [zooms.changes, captions.changes, spotlights.changes];
+  const lists = { zooms: zooms.list, captions: captions.list, spotlights: spotlights.list, callouts: callouts.list, calloutsById: callouts.byId, timeline, notes };
+  if (!edits.length) return { manifest, ...lists };
+  const changes = [zooms.changes, captions.changes, spotlights.changes, callouts.changes];
   const dropped = (ev: RecordedEvent) => changes.some((c) => c.drop.has(ev));
   const replaced = (ev: RecordedEvent) => changes.find((c) => c.replace.has(ev))?.replace.get(ev) ?? ev;
   const events = [...manifest.events.filter((ev) => !dropped(ev)).map(replaced), ...changes.flatMap((c) => c.add)];
-  return { manifest: { ...manifest, events }, zooms: zooms.list, captions: captions.list, spotlights: spotlights.list, timeline, notes };
+  return { manifest: { ...manifest, events }, ...lists };
 }
 
 /** The manifest with `cfg.edits` made, or why an edit can't be made. */
