@@ -26,7 +26,7 @@ import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
 import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeReply, type NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
-import { planRedactions } from "./redact.js";
+import { planRedactions, typingHidden } from "./redact.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
@@ -209,7 +209,8 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const totalFrames = Math.max(1, Math.ceil((outDuration / 1000) * fps));
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
-  const keyToasts = planKeyToasts(manifest.events, cfg);
+  // Typing stays off the overlay while the take or a box redacted anything, the boxes timed as planRedactions times them.
+  const keyToasts = planKeyToasts(manifest.events, cfg, typingHidden(unedited.manifest, unedited.cfg));
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);

@@ -180,7 +180,7 @@ Notes on the keys a scenario author changes most:
 - `loading` plays the take's loading spans faster: those of `minDuration` ms or more at `speed`, rising to it and falling back over `ramp` ms of video. `false` plays them in real time.
 - `browser.timeout` is how long a named target waits to appear, and the default navigation timeout.
 - `browser.sameTabLinks` rewrites `target=_blank` links so navigation stays in the recorded tab.
-- `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.
+- `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text, except while anything is redacted; `manual` shows only steps given `showKeys: true`.
 - `outputs` lists the files `record` and a plain `render` write, one entry each: `[{}, { preset: "readme", file: "docs/media/demo.gif" }]`, where `{}` is the default `output.<format>`. It is not a look key, so a render never saves it. The presets are in the screenplay-look skill.
 - `redact` hides its targets for the whole take, as `s.redact()` would from the first step. Its targets add up across layers: a `--config` with `redact: { style: "solid" }` keeps the scenario's targets. `amount` is the blur radius or block size in CSS px, never less than a third of the hidden box's height.
 - `viewport.isMobile` honours the page's `<meta name="viewport">`, as a phone browser does; `viewport.hasTouch` gives the page a touch screen and a coarse pointer, and makes the drawn cursor a touch. `import { viewports } from "screenplay-video"` has `phone` (390x844 at 3x) and `tablet` (820x1180 at 2x), both mobile and touch.

@@ -722,7 +722,12 @@ export function keyLabels(key: string, platform: "mac" | "windows"): string[] {
 
 const isSpecial = (key: string) => key.includes("+") || key.length > 1;
 
-export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig): KeyToast[] {
+/**
+ * The key overlay's pills. `hidden` says when typing stays off it (see `typingHidden` in
+ * redact.ts): a character typed or pressed then is left out, as a take recorded before the
+ * session hid it logged it as typed.
+ */
+export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidden: (t: number) => boolean = () => false): KeyToast[] {
   const k = cfg.keys;
   if (k.mode === "off") return [];
   const toasts: KeyToast[] = [];
@@ -736,6 +741,7 @@ export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig): Key
   for (const ev of events) {
     if (ev.type !== "key" || ev.key === "insertText") continue;
     const fromPress = ev.source !== "type";
+    if ((!fromPress || !isSpecial(ev.key)) && hidden(ev.t)) continue;
     let show: boolean;
     if (ev.show !== undefined) show = ev.show;
     else if (k.mode === "manual") show = false;

@@ -49,6 +49,7 @@
 - A tile in `steps.jpg` hides what was redacted by when it is shown, as the video does. On a page that had not repainted since before `s.redact()`, the redaction's own step used to show the element.
 - A rectangle redaction, `s.redact({ x, y, width, height })`, is hidden in dry-run screenshots and session views. They used to show it, because only the page's tracker was asked, and it follows elements.
 - `s.redact("css=.name")` and `"text=…"` are matched by the page, so an element that appears later is hidden from its first frame, and `text=` keeps its words out of the take's log. The page used to skip `css=`. A selector it can't follow on its own (`xpath=`, `role=`, a `>>` chain), or CSS it can't parse, fails the step; a config's fails its first step.
+- Text typed while anything is redacted, into any field, is logged as `•` and stays off the key overlay and out of the sheets' labels, as text typed while paused does, and so does a character `s.press()` types. With `keys.mode: "all"` the overlay used to show it. A render keeps it off the overlay of an older take too.
 
 ## 0.3.0
 
