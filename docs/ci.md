@@ -18,6 +18,22 @@ So CI never starts a browser or the CLI: **run `bun run validate` and see it pas
 
 The e2e files are the slow ones (an e2e file takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others), and run side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
+## One test file at a time
+
+CI runs its 28 test files one at a time (`VITEST_MAX_WORKERS: 1`): about 52 s on the Linux runner and 66 s on macOS, going by the files' times in run 46852639517. Side by side they take about half that, but they do not pass every time yet. In a CI-like container (Node 22.19 on 4 CPUs, where vitest's default is 3 workers), alternating the two so that the busy host slowed both alike:
+
+| | passed | median |
+|---|--:|--:|
+| one at a time | 6 of 6 | 44.4 s |
+| side by side, 3 workers | 4 of 6 | 23.9 s |
+
+On 3 CPUs with 2 workers, as on the macOS runner, 6 of 9 runs passed. What failed side by side:
+
+- `code-mode.test.ts` gives a script a budget of 0.3 s to 2.5 s of wall-clock time and checks where the script was when it ran out. Short of CPU beside other files, the script's thread had not reached the line the test expects ("out of budget in a sleep, or waiting on a promise, says so"; "a step that answers after the run reported is left out of the reply").
+- When the host slowed down, render, code-mode and structured-look tests ran past the 5 s test timeout. The run one at a time just before slowed as much and passed.
+
+When those tests pass side by side, delete `VITEST_MAX_WORKERS` from `ci.yml`: Linux would then take about 20 s for its tests.
+
 ## Setup and caches
 
 `.github/actions/setup` restores Node 22.19 into the runner's tool cache before `actions/setup-node` looks there: the images carry only the newest Node 22, so it would download 22.19, the lowest version `engines` allows, on every run. Then it restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
