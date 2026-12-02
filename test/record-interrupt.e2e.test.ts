@@ -9,6 +9,7 @@ import { chromium } from "playwright";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import { resolveConfig } from "../src/config.js";
 import { planRender } from "../src/compositor/render.js";
+import { CLI } from "./e2e.js";
 
 const hasChromium = existsSync(chromium.executablePath());
 const app = pathToFileURL(resolve("test/fixtures/app.html")).href;
@@ -33,12 +34,12 @@ afterAll(() => {
   }
 });
 
-/** A run of `args` under tsx, as a shell starts it, with what it prints on stderr. */
-function run(args: string[]) {
+/** A `node` run of `args`, as a shell starts it, with what it prints on stderr. */
+function run(args: readonly string[]) {
   const out = mkdtempSync(join(tmpdir(), "screenplay-interrupt-"));
   const marker = `screenplay-interrupt-${process.pid}-${Date.now()}`;
   markers.push(marker);
-  const child = spawn(process.execPath, ["--import", "tsx", ...args.map((a) => a.replace("$OUT", out).replace("$MARKER", marker))], {
+  const child = spawn(process.execPath, args.map((a) => a.replace("$OUT", out).replace("$MARKER", marker)), {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, SCREENPLAY_TEST_URL: app, SCREENPLAY_TEST_MARKER: marker },
   });
@@ -135,7 +136,7 @@ describe("Ctrl-C mid-take", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
+    const running = run(["--import", "tsx", "test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     // A few scrolls' worth of frames on disk.
@@ -158,7 +159,7 @@ describe("Ctrl-C with a browser that stopped answering", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["src/cli.ts", "record", "test/fixtures/endless-take.ts", "--no-session", "--no-render", "-o", "$OUT"]);
+    const running = run([...CLI, "record", "test/fixtures/endless-take.ts", "--no-session", "--no-render", "-o", "$OUT"]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     await running.waitFor("Scrolled down and up 2 times");
@@ -185,7 +186,7 @@ describe("a second signal", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
+    const running = run(["--import", "tsx", "test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     await running.waitFor("Scrolled down and up 2 times");
@@ -212,7 +213,7 @@ describe("an interrupted dry run", () => {
   let dry: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["src/cli.ts", "dry-run", "test/fixtures/interrupt-dry-run.ts", "--no-session", "-o", "$OUT"]);
+    const running = run([...CLI, "dry-run", "test/fixtures/interrupt-dry-run.ts", "--no-session", "-o", "$OUT"]);
     await running.waitFor("  3. scroll");
     const browser = await running.browserGone();
     const signalled = Date.now();

@@ -6,6 +6,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
+import { CLI } from "./e2e.js";
 import { mismatches } from "./json-schema.js";
 
 const hasChromium = existsSync(chromium.executablePath());
@@ -21,13 +22,13 @@ interface Reply {
 }
 
 /**
- * `screenplay mcp` from source, run in `cwd` (where its recordings go), and a client that keeps
- * every line stdout carried, and counts the calls made and the bytes of their replies.
+ * `screenplay mcp`, run in `cwd` (where its recordings go), and a client that keeps every line
+ * stdout carried, and counts the calls made and the bytes of their replies.
  */
 function mcpServer(cwd: string, opts: { args?: string[]; env?: Record<string, string>; built?: boolean } = {}) {
   // Built, as an agent runs it: from source, the threads a script and a render run in load tsx
   // from the working folder, which an agent's project does not have.
-  const cli = opts.built ? [resolve("dist/cli.js")] : ["--import", import.meta.resolve("tsx"), resolve("src/cli.ts")];
+  const cli = opts.built ? [resolve("dist/cli.js")] : CLI;
   const child = spawn(process.execPath, [...cli, "mcp", ...(opts.args ?? [])], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
