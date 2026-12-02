@@ -1,13 +1,13 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
 
 A take keeps its raw frames and an event log (`manifest.json`), and the cursor, camera, frame and overlays are drawn from them at render time. Every look key with its default is in `references/look-config.md`.
 
-GIFs, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay frame` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
+GIFs, WebPs, gifski, subtitle files, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay frame` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
 
 ## Render or record again
 
@@ -15,7 +15,7 @@ GIFs, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay 
 What do you want to change?
 ├── Background, padding, corners, shadow, browser window, device frame, fit
 │   cursor, key overlay, caption and callout style, title cards, music
-│   output size, fps, aspect ratio, format (MP4, WebM, GIF), size limit,
+│   output size, fps, aspect ratio, format (MP4, WebM, GIF, WebP), subtitles, size limit,
 │   quality, lossless, motion blur, automatic zoom settings, how trimmed waits are cut
 │   → render the take again (output, frame, cursor, zoom, idleTrim, keys,
 │     captions, callouts, cards, audio)
@@ -39,8 +39,7 @@ Ask where the video will be watched, then pick from this tree. Each leaf is a pr
 
 ```
 Where will it be watched?
-├── Inline in a README, issue or pull request, playing with no click
-│   → --preset readme: a GIF, 960 px at 20 fps, kept under GitHub's 10 MB image limit
+├── Inline in a README, issue or pull request, playing with no click → walk "GIF or WebP?" (below)
 ├── Attached to a GitHub issue or pull request, with sound or over 20 s
 │   → --preset github: an MP4, 1920x1080 at 30 fps, under the 10 MB a free plan attaches
 ├── YouTube, X, a website, a slide
@@ -52,6 +51,8 @@ Where will it be watched?
 └── An editor, for a voiceover or cuts → a lossless master (Masters, below)
 ```
 
+The take has captions and the video goes to YouTube, LinkedIn, a website's `<video>` or a translator → also write subtitles (Subtitles, below).
+
 When the user names several places, give each its own file in one render (next section). Never pick one shape for all of them: a 16:9 video in a 9:16 feed plays as a letterbox a third of the screen high.
 
 ## Render a take
@@ -61,18 +62,34 @@ npx screenplay render <take> -o <take>/demo.mp4 --preset readme --preset vertica
 ```
 
 - **Each `-o` and each `--preset` is one file**, all from one command. `--preset name` writes `<take>/<name>.<format>`; `--preset name=path/file.mp4` names the file. With neither, the render writes the scenario's `outputs` list, or `<take>/output.<format>`, replacing the last one.
-- **The extension picks the format:** `.mp4`, `.webm` or `.gif`. `-o x.gif` needs no config.
+- **The extension picks the format:** `.mp4`, `.webm`, `.gif` or `.webp`, and `.vtt` or `.srt` writes the captions as subtitles. `-o x.gif` needs no config.
 - **The take remembers its look, and a preset is never part of it.** A render saves its `--config` and `--width`/`--height`/`--fps` in `manifest.json` as `renderConfig`, and the next render starts from the recorded config, then that look, then its own flags. A preset sits on top of all of them for the keys it sets, and only for its own file. So after `--preset vertical`, a plain render is still 16:9.
 - **Several files that differ in more than shape** (a dark and a light background, a master and a shareable file) → one render each, each with `--reset-look`, its whole look and its own `-o`. A render merges its flags into the saved look and never removes one, so without the reset the second file inherits the first file's look. The last of those renders leaves its look saved for every later plain render, so run the take's main look last.
 - **Check the keyframe sheet of every file** the JSON lists (`keyframes`, or each entry of `outputs`), because a vertical or square cut can crop away what the 16:9 sheet shows. Files drawn alike, such as an MP4 and a WebM of one look, share one sheet.
 - `record` takes `--preset` too, and the MCP `screenplay_record` takes `{ presets: [...] }`. Both write the take's own video first, then one file per preset. To make a scenario always write the same files, put them in its config: `outputs: [{}, { preset: "readme", file: "docs/media/demo.gif" }]` (`{}` is the default file).
 
-## GIFs
+## GIFs and WebPs
 
+```
+GIF or WebP?
+├── Readers may open it in Safari 15 or older, an email, or anywhere outside a browser
+│   → --preset readme (GIF). Safari before 16 shows only a WebP's first frame, and a GIF
+│     plays everywhere an image shows
+├── A README, issue, pull request or web page in current browsers
+│   → --preset webp. On the 10.6 s hero take the WebP is 1.5 MB against 5.2 MB for the
+│     GIF, at higher fidelity (SSIM 0.989 against 0.986), so a take up to about 60 s
+│     fits GitHub's 10 MB at full size where a GIF fits about 20 s
+└── The user asks for a GIF by name → a GIF. Ask whether gifski is wanted (gifski, below)
+```
+
+Render both in one command when unsure (`--preset readme --preset webp`): they share one drawing, so the second file costs about 2 s of encoding.
+
+- **gifski** (`output.gif.encoder: "gifski"`) gives a GIF a palette per frame: on the hero take 5.9 MB at SSIM 0.996, against 5.2 MB at 0.986 from ffmpeg, whose ordered dithering leaves a dot pattern on dark gradients. Use it for a GIF whose background is a gradient or a photo, or when the user calls the GIF grainy. Run `gifski --version` first; without it the render fails with `brew install gifski`. Never install gifski without asking the user, because it is a system package. Never set it in a scenario's config that CI renders, because CI has no gifski and ffmpeg stays the default for that reason. gifski ignores `gif.colors`.
+- **WebP settings** are `output.webp`: `size` (960), `fps` (20, at most 50), `quality` (85), `lossless`, `loop`. Keep `quality` at 80 or above: at 75 the hero take's gradient shows blocks (SSIM 0.980), and 90 buys 0.003 SSIM for 20% more bytes. Never set `lossless` for a README: the hero take came out 6.5 MB, larger than the GIF. A WebP needs the ffmpeg screenplay installs; with `FFMPEG_PATH` pointing at an ffmpeg without libwebp (Homebrew's), the render fails before drawing. Unset `FFMPEG_PATH`.
 - The defaults are 960 px on the longer side, 20 fps, one 256-colour palette for the whole GIF, looping, and no sound: music and sound cues are left out. `output.gif` changes `size`, `fps` (at most 50, because browsers play a faster GIF in slow motion), `colors` and `loop`: `--config '{"output":{"gif":{"fps":30}}}'`. Never use `--fps` for a GIF: it sets the video's rate, does nothing to the GIF, and is saved for the next MP4. A smoother GIF is also a bigger one, so under the 10 MB limit a long take falls back to a lower rate anyway.
-- **A GIF costs about 0.5 MB a second** at the defaults (the 10.5 s hero take is 5.3 MB as a GIF and 2.9 MB as an MP4). Plan README GIFs at 5 to 15 s. Before rendering a GIF of a take over 15 s, tell the user it will come out under 720 px or 12.5 fps to fit 10 MB, and offer a shorter take or an MP4.
+- **A GIF costs about 0.5 MB a second** at the defaults, a WebP about 0.15 MB (the 10.6 s hero take is 5.2 MB as a GIF, 1.5 MB as a WebP and 2.9 MB as a 1080p MP4). Plan README GIFs at 5 to 15 s. Before rendering a GIF of a take over 15 s, tell the user it will come out under 720 px or 12.5 fps to fit 10 MB, and offer a shorter take or an MP4.
 - **Record a GIF's take with a 1280x720 viewport**: `viewport: { width: 1280, height: 720, deviceScaleFactor: 2 }` in the scenario's config, or `record --viewport 1280x720`. At 960 px, 14 px text from a 1920-wide page is drawn about 6 px tall and blurs; from a 1280-wide page it is about 9 px. The viewport is capture, so an existing take can't change it.
-- **Every GIF is held to 10 MB**, GitHub's image limit: one that comes out larger is made again at a lower frame rate and size until it fits, without drawing the frames again. `output.maxBytes` (`"5MB"`, `"800KB"` or bytes; decimal units) sets another limit. `maxBytes: false` lifts it, only for a GIF that is never shown on GitHub, such as one on your own site. Read the result in the JSON:
+- **Every GIF and WebP is held to 10 MB**, GitHub's image limit: one that comes out larger is made again at a lower frame rate and size until it fits, without drawing the frames again. `output.maxBytes` (`"5MB"`, `"800KB"` or bytes; decimal units) sets another limit. `maxBytes: false` lifts it, only for a GIF that is never shown on GitHub, such as one on your own site. Read the result in the JSON:
 
 ```
 The GIF's entry in the JSON (size, fps, warnings)?
@@ -85,7 +102,16 @@ The GIF's entry in the JSON (size, fps, warnings)?
 └── A warning says it is still over the limit → the smallest GIF it made is kept. Trim the take, or ship an MP4
 ```
 
+- The size ladder is the same for a WebP and a gifski GIF, and so is the tree above: read its size and fps the same way.
 - `output.maxBytes` in `--config` is saved with the look, so it applies to every later file of that take, `false` included. To limit one file, use a preset that sets it (`readme`, `github`) instead.
+
+## Subtitles
+
+- `-o <take>/captions.vtt` (or `.srt`) writes the captions alone, in under a second, without drawing a frame. `output.subtitles: ["vtt", "srt"]` in `--config` writes them next to every video of that render (`demo.mp4` and `demo.vtt`), and is saved with the look like any `output` key.
+- **WebVTT for the web** (a `<track>` in a `<video>`, and most upload forms); **SRT** only when a form or an editor refuses VTT. Both hold the same cues.
+- Cues start where a caption starts fading in and end where it has faded out, on the clock of the file they go with. A caption reworded or moved with a `camera` edit is in the subtitles as edited, so pass the same `camera` list to the subtitle render as to the video's. Write subtitles in the same render as the video they belong to, or with the same look: a different `fps` or cards change the clock.
+- The captions are already drawn into the video. A player that shows the subtitle file as well shows each caption twice, so hand the file to the platform as captions viewers turn on, never as forced subtitles.
+- A take with no `s.caption()` steps writes no subtitle file and the render warns; captions are scenario steps (the screenplay-scenarios skill).
 
 ## Vertical, square and portrait cuts
 
