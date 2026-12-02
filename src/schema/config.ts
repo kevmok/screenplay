@@ -134,12 +134,15 @@ export type EditSeconds = typeof EditSeconds.Type;
 
 const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
+export const CalloutStyle = Schema.Literals(["arrow", "box"]);
+export const CalloutSide = Schema.Literals(["top", "bottom", "left", "right"]);
+
 /**
- * A change to a take made at render time, so a zoom, caption or spotlight in the wrong place
- * needs no new recording. Each edit names one kind. A number changes the take's own one, as the
- * render's `zooms`, `captions` and `spotlights` lists number them: `remove: true` takes it out,
- * and the other keys move or change it. Anything else adds one: a zoom or spotlight onto a
- * named element or a box, a caption with its text. Times are seconds into the video as it plays
+ * A change to a take made at render time, so a zoom, caption, spotlight or callout in the wrong
+ * place needs no new recording. Each edit names one kind. A number changes the take's own one, as
+ * the render's `zooms`, `captions`, `spotlights` and `callouts` lists number them: `remove: true`
+ * takes it out, and the other keys move or change it. Anything else adds one: a zoom, spotlight
+ * or callout onto a named element or a box, a caption with its text. Times are seconds into the video as it plays
  * without edits; `step` starts it at a step of the render's `timeline` instead. In a take
  * recorded in chapters, `chapter` names the chapter, and numbers and times count within it.
  */
@@ -152,22 +155,28 @@ export const Edit = Schema.Struct({
   spotlight: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
   /** The caption to change, from 1, or the text of one to add. */
   caption: Schema.optional(Schema.Union([Nth, Schema.String])),
+  /** The callout to change, from 1, or the element or box to add one on, with `text`. */
+  callout: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
   /** Take it out. */
   remove: Schema.optional(Schema.Literal(true)),
   /** When it starts, in seconds into the video. */
   at: Schema.optional(EditSeconds),
   /** Start at this step of the render's timeline, by its number or its name (a mark's name, or words of the step). */
   step: Schema.optional(Schema.Union([Nth, Schema.String])),
-  /** When it ends, in seconds into the video: a zoom starts moving out, a spotlight fades. */
+  /** When it ends, in seconds into the video: a zoom starts moving out, a spotlight or callout fades. */
   until: Schema.optional(EditSeconds),
   /** How long it lasts from its start, in seconds of video. Instead of `until`. */
   hold: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
-  /** What a changed zoom or spotlight frames: a box in viewport CSS pixels, or a named element. */
+  /** What a changed zoom or spotlight frames, or a changed callout points at: a box in viewport CSS pixels, or a named element. */
   box: Schema.optional(Schema.Union([PageBox, NamedElement])),
   /** The zoom's scale, instead of the one that fits its box. */
   scale: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
-  /** A changed caption's new words. */
+  /** A changed caption's or callout's new words, or an added callout's. */
   text: Schema.optional(Schema.String),
+  /** A callout's style: `arrow` points at its element, `box` draws round it. */
+  style: Schema.optional(CalloutStyle),
+  /** The side of its element a callout's label goes on. */
+  side: Schema.optional(CalloutSide),
 });
 export interface Edit extends Types.DeepMutable<typeof Edit.Type> {}
 
@@ -648,18 +657,39 @@ export const RedactConfig = Schema.Struct({
 });
 export interface RedactConfig extends Types.DeepMutable<typeof RedactConfig.Type> {}
 
-export const CalloutStyle = Schema.Literals(["arrow", "box"]);
-export const CalloutSide = Schema.Literals(["top", "bottom", "left", "right"]);
-
 export const CalloutsConfig = Schema.Struct({
   /** `arrow` (default) points at the element from its label; `box` draws round it, the label on its edge. */
   style: CalloutStyle,
-  /** The arrow's or the box's colour. Default "#ffb020". */
-  color: Schema.String,
+  /** The arrow's or the box's colour. Default the theme's `accent`, "#ffb020". */
+  color: Schema.optional(Schema.String),
   /** The label's font size in output px at 1080p. Default 28. */
   fontSize: Schema.Finite.check(Schema.isGreaterThan(0)),
 });
 export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.Type> {}
+
+const Callouts = Schema.Union([CalloutsConfig, Schema.Literal(false)]);
+
+/**
+ * One brand look for every overlay: callouts, captions, key pills, title cards and the window
+ * bar's title. Each key is optional, and an overlay's own setting (`callouts.color`) wins over it.
+ */
+export const ThemeConfig = Schema.Struct({
+  /**
+   * A font file (.ttf, .otf, .woff or .woff2) for every overlay's text. A relative path in a
+   * scenario's config is found from the scenario's folder, and anywhere else from the folder
+   * screenplay runs in; it is saved absolute. Default the bundled Inter.
+   */
+  font: Schema.optional(Schema.String),
+  /** The callout's arrow or box. Default "#ffb020". */
+  accent: Schema.optional(Schema.String),
+  /** Behind a label's text: callouts, captions and key pills. Default their dark glass, about rgba(14,14,18,0.84). */
+  surface: Schema.optional(Schema.String),
+  /** A label's text, and a key cap's outline. Default "#ffffff". */
+  text: Schema.optional(Schema.String),
+  /** A label's corner radius, in output px at 1080p. Default round ends. */
+  radius: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export interface ThemeConfig extends Types.DeepMutable<typeof ThemeConfig.Type> {}
 
 /**
  * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
@@ -721,7 +751,7 @@ export const ScenarioConfig = Schema.Struct({
    */
   outputs: Schema.optional(Schema.mutable(Schema.Array(OutputSpec))),
   /**
-   * Changes to the take's zooms, captions and spotlights, made at render time, so one in the
+   * Changes to the take's zooms, captions, spotlights and callouts, made at render time, so one in the
    * wrong place needs no new recording. Saved with the look like any other; `[]` drops them.
    */
   edits: Schema.optional(Schema.mutable(Schema.Array(Edit))),
@@ -731,8 +761,13 @@ export const ScenarioConfig = Schema.Struct({
    * redaction, to check what it covers; that render's look is not saved.
    */
   redact: Schema.optional(Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig])),
-  /** How every callout looks. */
-  callouts: CalloutsConfig,
+  /**
+   * How every callout looks. `false` renders the video without any, for labels added in an editor
+   * later; it is saved with the look, and a later `callouts: {…}` brings them back.
+   */
+  callouts: Callouts,
+  /** The brand every overlay is drawn in: font, accent, label surface and text, corner radius. */
+  theme: ThemeConfig,
   /** How a take recorded in chapters joins them. Saved with the look like any other. */
   chapters: ChaptersConfig,
   /**
@@ -777,6 +812,7 @@ type PartialFields<F extends Schema.Struct.Fields> = {
 const mergedUnions = new Map<Schema.Constraint, Schema.Constraint>([
   [FrameShadow, Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
   [Loading, Schema.Union([LoadingConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+  [Callouts, Schema.Union([CalloutsConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
 ]);
 
 const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields> =>

@@ -1,4 +1,5 @@
-import type { DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
+import { isAbsolute, resolve } from "node:path";
+import type { CalloutsConfig, DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
@@ -57,7 +58,8 @@ export const defaultConfig: ScenarioConfig = {
   audio: { musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },
-  callouts: { style: "arrow", color: "#ffb020", fontSize: 28 },
+  callouts: { style: "arrow", fontSize: 28 },
+  theme: {},
   voiceover: false,
 };
 
@@ -151,7 +153,18 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
   }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.
   if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
-  // Likewise a loading setting given in part over `loading: false`.
+  // Likewise a loading setting given in part over `loading: false`, and callouts over `callouts: false`.
   if (cfg.loading) cfg.loading = { ...(defaultConfig.loading as LoadingConfig), ...cfg.loading };
+  if (cfg.callouts) cfg.callouts = { ...(defaultConfig.callouts as CalloutsConfig), ...cfg.callouts };
   return cfg;
+}
+
+/**
+ * A config with its theme's font file made absolute from `base`, so a later render finds it from
+ * any folder. For a scenario's config `base` is the scenario's folder; for any other config, the
+ * folder screenplay runs in.
+ */
+export function withThemeFontFrom<T extends { theme?: { font?: string } }>(cfg: T, base = process.cwd()): T {
+  const font = cfg.theme?.font;
+  return font && !isAbsolute(font) ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } } : cfg;
 }

@@ -69,6 +69,6 @@ describe("in a browser started with the capture args", () => {
 
 test("the overlay font ships with the package", () => {
   const files = overlayFontFiles();
-  assert.deepEqual(files.map((f) => f.weight), [500, 600, 700]);
+  assert.deepEqual(files.map((f) => f.weight), ["500", "600", "700"]);
   for (const f of files) assert.ok(existsSync(f.path));
 });
