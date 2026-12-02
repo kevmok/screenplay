@@ -3,7 +3,14 @@
  * from the captured frame at its own resolution and then drawn under the camera like the page, so
  * zooming in magnifies the smear, never the text. The pixel work is in redact-pixels.ts.
  */
-import type { RecordedEvent, RecordingManifest, Rect, RedactBox, RedactStyle, ScenarioConfig } from "../types.js";
+import type {
+  RecordedEvent,
+  RecordingManifest,
+  Rect,
+  RedactBox,
+  RedactStyle,
+  ScenarioConfig,
+} from "../types.js";
 import { sourceAt } from "./edits.js";
 
 /** One box to hide, in page CSS px. */
@@ -34,11 +41,17 @@ const AHEAD = 1;
 const PAD = 3;
 
 /** The look's redaction settings, filled out. `null`: render without any. */
-export function redactLook(cfg: ScenarioConfig): { style: RedactStyle; amount: number; boxes: RedactBox[] } | null {
+export function redactLook(
+  cfg: ScenarioConfig,
+): { style: RedactStyle; amount: number; boxes: RedactBox[] } | null {
   const r = cfg.redact;
   if (r === false) return null;
   const obj = r && !Array.isArray(r) ? r : {};
-  return { style: obj.style ?? REDACT_DEFAULTS.style, amount: obj.amount ?? REDACT_DEFAULTS.amount, boxes: obj.boxes ?? [] };
+  return {
+    style: obj.style ?? REDACT_DEFAULTS.style,
+    amount: obj.amount ?? REDACT_DEFAULTS.amount,
+    boxes: obj.boxes ?? [],
+  };
 }
 
 interface Rule {
@@ -70,7 +83,12 @@ export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig)
   const rules = rulesOf(manifest.events);
   const boxes = boxesOf(manifest, cfg, look.boxes);
   const of = (r: Rect, style = look.style, amount = look.amount): RedactRect => ({
-    x: r.x - PAD, y: r.y - PAD, width: r.width + 2 * PAD, height: r.height + 2 * PAD, style, amount,
+    x: r.x - PAD,
+    y: r.y - PAD,
+    width: r.width + 2 * PAD,
+    height: r.height + 2 * PAD,
+    style,
+    amount,
   });
   return {
     count: rules.size + boxes.length,
@@ -95,8 +113,14 @@ export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig)
  * the session hid typing is covered too, and `redact: false` leaves it hidden: that render shows
  * what the redactions covered on the page, not what was typed.
  */
-export function typingHidden(manifest: RecordingManifest, cfg: ScenarioConfig): (t: number) => boolean {
-  const spans = [...rulesOf(manifest.events).values()].map((r) => ({ from: r.start, until: r.end }));
+export function typingHidden(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+): (t: number) => boolean {
+  const spans = [...rulesOf(manifest.events).values()].map((r) => ({
+    from: r.start,
+    until: r.end,
+  }));
   spans.push(...boxesOf(manifest, cfg, redactLook(cfg)?.boxes ?? []));
   return (t) => spans.some((s) => t >= s.from && t <= s.until);
 }
@@ -114,7 +138,8 @@ function boxesOf(manifest: RecordingManifest, cfg: ScenarioConfig, boxes: Redact
 function rulesOf(events: RecordedEvent[]): Map<string, Rule> {
   const rules = new Map<string, Rule>();
   for (const e of [...events].sort((a, b) => a.t - b.t)) {
-    if (e.type === "redact") rules.set(e.id, { start: e.t, end: Infinity, style: e.style, amount: e.amount, samples: [] });
+    if (e.type === "redact")
+      rules.set(e.id, { start: e.t, end: Infinity, style: e.style, amount: e.amount, samples: [] });
     else if (e.type === "unredact") {
       const r = rules.get(e.id);
       if (r) r.end = Math.min(r.end, e.t);
@@ -131,10 +156,15 @@ function rulesOf(events: RecordedEvent[]): Map<string, Rule> {
 function rectsAround(samples: { t: number; rects: Rect[] }[], t: number): Rect[] {
   const from = t - LOOKBACK;
   // The last sample at or before the window opens, then every one inside it.
-  let lo = 0, hi = samples.length - 1, first = -1;
+  let lo = 0,
+    hi = samples.length - 1,
+    first = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (samples[mid].t <= from) { first = mid; lo = mid + 1; } else hi = mid - 1;
+    if (samples[mid].t <= from) {
+      first = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
   }
   const out: Rect[] = [];
   const add = (i: number) => {
@@ -146,10 +176,21 @@ function rectsAround(samples: { t: number; rects: Rect[] }[], t: number): Rect[]
   return out;
 }
 
-const same = (a: Rect, b: Rect) => Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.width - b.width) < 0.5 && Math.abs(a.height - b.height) < 0.5;
+const same = (a: Rect, b: Rect) =>
+  Math.abs(a.x - b.x) < 0.5 &&
+  Math.abs(a.y - b.y) < 0.5 &&
+  Math.abs(a.width - b.width) < 0.5 &&
+  Math.abs(a.height - b.height) < 0.5;
 
 /** The boxes a still hides for elements measured live, padded and styled as the render does. */
 export function stillRects(rects: Rect[], cfg: ScenarioConfig): RedactRect[] {
   const look = redactLook(cfg) ?? REDACT_DEFAULTS;
-  return rects.map((r) => ({ x: r.x - PAD, y: r.y - PAD, width: r.width + 2 * PAD, height: r.height + 2 * PAD, style: look.style, amount: look.amount }));
+  return rects.map((r) => ({
+    x: r.x - PAD,
+    y: r.y - PAD,
+    width: r.width + 2 * PAD,
+    height: r.height + 2 * PAD,
+    style: look.style,
+    amount: look.amount,
+  }));
 }

@@ -281,7 +281,10 @@ What did the user give?
 
 ```json
 {
-  "cards": { "intro": { "title": "Acme", "subtitle": "Deploys in seconds" }, "outro": { "title": "Try it at acme.dev" } },
+  "cards": {
+    "intro": { "title": "Acme", "subtitle": "Deploys in seconds" },
+    "outro": { "title": "Try it at acme.dev" }
+  },
   "audio": { "music": "bed.mp3", "musicVolume": 0.35 },
   "chapters": { "transition": "card" }
 }

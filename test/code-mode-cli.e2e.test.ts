@@ -37,7 +37,11 @@ const loopsAfter = (path: string, code: string) => `s.goto("${page}${path}");\n$
 
 /** The CLI run to the end, or sent a signal once `when` settles. */
 function screenplay(args: string[], signal?: { name: NodeJS.Signals; when: Promise<void> }) {
-  const child = spawn(process.execPath, [cli, ...args], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [cli, ...args], {
+    cwd: dir,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
@@ -48,8 +52,11 @@ function screenplay(args: string[], signal?: { name: NodeJS.Signals; when: Promi
       signalled = Date.now();
       child.kill(signal.name);
     });
-  return new Promise<{ code: number | null; stdout: string; stderr: string; afterSignal: number }>((done) =>
-    child.on("exit", (code) => done({ code, stdout, stderr, afterSignal: signalled ? Date.now() - signalled : 0 })),
+  return new Promise<{ code: number | null; stdout: string; stderr: string; afterSignal: number }>(
+    (done) =>
+      child.on("exit", (code) =>
+        done({ code, stdout, stderr, afterSignal: signalled ? Date.now() - signalled : 0 }),
+      ),
   );
 }
 
@@ -65,7 +72,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (built) execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
+  if (built)
+    execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
   await new Promise<void>((done) => pages.close(() => done()));
   rmSync(dir, { recursive: true, force: true });
   dropProfile(env.SCREENPLAY_SESSION_PORT!);
@@ -83,7 +91,10 @@ describe.skipIf(!built)("screenplay run, refused", () => {
     assert.equal(missing.code, 1);
     assert.equal(missing.stderr, "No such file: missing.ts\n");
     assert.equal(zero.code, 1);
-    assert.equal(zero.stderr, `--timeout takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not "0".\n`);
+    assert.equal(
+      zero.stderr,
+      `--timeout takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not "0".\n`,
+    );
     assert.ok(!existsSync(join(dir, ".screenplay")), "a session was started");
   });
 });
@@ -94,14 +105,28 @@ describe.skipIf(!built || !hasChromium)("screenplay run, stopped", () => {
   let int: Awaited<ReturnType<typeof screenplay>>;
   beforeAll(async () => {
     // The first run starts the session.
-    budget = await screenplay(["run", script("loop.ts", "await s.wait(10);\nwhile (true) {}\n"), "--timeout", "4000"]);
-    term = await screenplay(["run", script("term.ts", loopsAfter("/term", "await s.wait(10);\nwhile (true) {}\n"))], { name: "SIGTERM", when: served("/term") });
-    int = await screenplay(["run", script("sync-loop.ts", loopsAfter("/int", "while (true) {}\n"))], { name: "SIGINT", when: served("/int") });
+    budget = await screenplay([
+      "run",
+      script("loop.ts", "await s.wait(10);\nwhile (true) {}\n"),
+      "--timeout",
+      "4000",
+    ]);
+    term = await screenplay(
+      ["run", script("term.ts", loopsAfter("/term", "await s.wait(10);\nwhile (true) {}\n"))],
+      { name: "SIGTERM", when: served("/term") },
+    );
+    int = await screenplay(
+      ["run", script("sync-loop.ts", loopsAfter("/int", "while (true) {}\n"))],
+      { name: "SIGINT", when: served("/int") },
+    );
   }, 60_000);
 
   test("a loop after an await ends at the budget, and SIGTERM or Ctrl-C ends it at once", () => {
     assert.equal(budget.code, 1, budget.stderr);
-    assert.match(budget.stdout, /✗ the run went past its 4s budget and was stopped while the script ran its own code, not a step: a loop that never ends\?/);
+    assert.match(
+      budget.stdout,
+      /✗ the run went past its 4s budget and was stopped while the script ran its own code, not a step: a loop that never ends\?/,
+    );
     assert.match(budget.stdout, /^view: /m, "the view at the end");
 
     assert.equal(term.code, 143, term.stderr);
@@ -117,8 +142,15 @@ describe.skipIf(!built || !hasChromium)("screenplay mcp, while a script loops", 
   let result: { result?: { content?: { text: string }[]; isError?: boolean } };
   let exitCode: number | null;
   beforeAll(async () => {
-    const server = spawn(process.execPath, [cli, "mcp"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
-    const replies = new Map<number, (m: { result?: { content?: { text: string }[]; isError?: boolean } }) => void>();
+    const server = spawn(process.execPath, [cli, "mcp"], {
+      cwd: dir,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const replies = new Map<
+      number,
+      (m: { result?: { content?: { text: string }[]; isError?: boolean } }) => void
+    >();
     let buffer = "";
     server.stdout.setEncoding("utf8").on("data", (d: string) => {
       buffer += d;
@@ -139,10 +171,27 @@ describe.skipIf(!built || !hasChromium)("screenplay mcp, while a script loops", 
       });
     const exited = new Promise<number | null>((done) => server.on("exit", done));
 
-    await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
-    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    await request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "0" },
+    });
+    server.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+    );
     const looping = served("/mcp");
-    const run = request("tools/call", { name: "screenplay_run", arguments: { code: loopsAfter("/mcp", "await s.wait(10);\nwhile (true) {}"), timeout: 3000, screenshot: false } }, "run");
+    const run = request(
+      "tools/call",
+      {
+        name: "screenplay_run",
+        arguments: {
+          code: loopsAfter("/mcp", "await s.wait(10);\nwhile (true) {}"),
+          timeout: 3000,
+          screenshot: false,
+        },
+      },
+      "run",
+    );
     await looping;
     await request("ping", {});
     result = await run;
@@ -153,7 +202,10 @@ describe.skipIf(!built || !hasChromium)("screenplay mcp, while a script loops", 
   test("the MCP server answers while a script loops, and reports the run", () => {
     assert.deepEqual(order.slice(1), ["ping", "run"]);
     assert.equal(result.result?.isError, true);
-    assert.match(result.result?.content?.[0].text ?? "", /stopped while the script ran its own code, not a step/);
+    assert.match(
+      result.result?.content?.[0].text ?? "",
+      /stopped while the script ran its own code, not a step/,
+    );
     assert.equal(exitCode, 0);
   });
 });

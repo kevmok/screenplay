@@ -29,7 +29,9 @@ export default withExplore(
       await s.wait(900);
       await s.zoom({ role: "dialog", name: "Environment variables" });
       await s.wait(700);
-      await s.callout('[data-var="HARBOR_API_KEY"] .env-value', "Blurred in every frame", { style: "box" });
+      await s.callout('[data-var="HARBOR_API_KEY"] .env-value', "Blurred in every frame", {
+        style: "box",
+      });
       await s.wait(1600);
       await s.callout({ role: "button", name: "Add variable" }, "One per environment");
       await s.wait(2000);

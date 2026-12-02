@@ -17,11 +17,17 @@ import { RPC_PATH, SessionRpcs } from "./protocol.js";
 export class CommandQueue extends Context.Service<
   CommandQueue,
   {
-    readonly run: <A, E, R>(what: string, budgetMs: number, command: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SessionError, R>;
+    readonly run: <A, E, R>(
+      what: string,
+      budgetMs: number,
+      command: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | SessionError, R>;
   }
 >()("screenplay/protocol/CommandQueue") {
   /** `timedOut` words the failure when it happens, so it can say where the page is by then. */
-  static readonly layer = (timedOut: (what: string, budgetMs: number) => string): Layer.Layer<CommandQueue> =>
+  static readonly layer = (
+    timedOut: (what: string, budgetMs: number) => string,
+  ): Layer.Layer<CommandQueue> =>
     Layer.effect(
       CommandQueue,
       Effect.gen(function* () {
@@ -33,7 +39,15 @@ export class CommandQueue extends Context.Service<
               Effect.timeoutOrElse({
                 duration: budgetMs,
                 orElse: () =>
-                  Effect.failSync(() => new SessionError({ reason: new SessionTimeout({ message: timedOut(what, budgetMs), timeoutMs: budgetMs }) })),
+                  Effect.failSync(
+                    () =>
+                      new SessionError({
+                        reason: new SessionTimeout({
+                          message: timedOut(what, budgetMs),
+                          timeoutMs: budgetMs,
+                        }),
+                      }),
+                  ),
               }),
               permit.withPermit,
               // A command runs on when its caller goes away (a Ctrl-C'd CLI): stopped halfway, it
@@ -69,7 +83,9 @@ export const layerServe = Layer.effectDiscard(
         // An older screenplay posts its command to /do, /look, ... and reads `lines`.
         return HttpServerResponse.jsonUnsafe({
           ok: false,
-          lines: ["This session was started by a newer screenplay. Run `screenplay session stop` and start it again."],
+          lines: [
+            "This session was started by a newer screenplay. Run `screenplay session stop` and start it again.",
+          ],
         });
       }).pipe(
         // A client that goes away stops only its wait for the answer (see CommandQueue), and
@@ -81,4 +97,6 @@ export const layerServe = Layer.effectDiscard(
 ).pipe(Layer.provide(RpcSerialization.layerJson));
 
 /** The port the server listens on. */
-export const serverPort = Effect.map(HttpServer.HttpServer, ({ address }) => ("port" in address ? address.port : 0));
+export const serverPort = Effect.map(HttpServer.HttpServer, ({ address }) =>
+  "port" in address ? address.port : 0,
+);

@@ -108,71 +108,119 @@ describe.skipIf(noChromium)("what the view reads off a page", () => {
         ],
       );
       // Each one is the element Playwright finds by that role and name, so a journaled step replays.
-      for (const e of els) assert.strictEqual(yield* Effect.promise(() => page.getByRole(e.role as any, { name: e.name, exact: true }).count()), 1, `${e.role} ${e.name}`);
-    }));
+      for (const e of els)
+        assert.strictEqual(
+          yield* Effect.promise(() =>
+            page.getByRole(e.role as any, { name: e.name, exact: true }).count(),
+          ),
+          1,
+          `${e.role} ${e.name}`,
+        );
+    }),
+  );
 
   it.live("journals a found link and a numbered search field by role and name", () =>
     Effect.gen(function* () {
       const page = yield* tab(NAMES);
       const els = listed(yield* look(page));
       const link = els.find((e) => e.role === "link" && e.name.includes("acme/docs"))!;
-      assert.strictEqual(yield* codeFor(page, link), 'await s.click({ role: "link", name: "docs acme/docs Ready" });');
+      assert.strictEqual(
+        yield* codeFor(page, link),
+        'await s.click({ role: "link", name: "docs acme/docs Ready" });',
+      );
       const search = els.find((e) => e.name === "Search projects")!;
-      assert.strictEqual(yield* codeFor(page, search), 'await s.click({ role: "searchbox", name: "Search projects" });');
-    }));
+      assert.strictEqual(
+        yield* codeFor(page, search),
+        'await s.click({ role: "searchbox", name: "Search projects" });',
+      );
+    }),
+  );
 
   it.live("lists a radio or checkbox its label draws, and a click on it lands on the label", () =>
     Effect.gen(function* () {
       const page = yield* tab(RADIOS);
       const els = listed(yield* look(page));
-      const labelBox = (selector: string) => Effect.promise(async () => (await page.locator(selector).boundingBox())!);
+      const labelBox = (selector: string) =>
+        Effect.promise(async () => (await page.locator(selector).boundingBox())!);
       const lines = formatObservation(yield* look(page));
       assert.include(lines, '  1 radio "Next.js" [on]');
       assert.include(lines, '  2 radio "Astro" [off]');
       assert.include(lines, '  3 checkbox "Remember me" [off]');
       // Each is where the viewer sees it: the label's box, not the input's.
-      for (const [name, selector] of [["Astro", ".seg label:nth-of-type(2)"], ["Remember me", "label.remember"]]) {
+      for (const [name, selector] of [
+        ["Astro", ".seg label:nth-of-type(2)"],
+        ["Remember me", "label.remember"],
+      ]) {
         const el = els.find((e) => e.name === name)!;
         const box = yield* labelBox(selector);
-        assert.deepStrictEqual([el.x, el.y, el.width, el.height], [box.x, box.y, box.width, box.height].map(Math.round), name);
+        assert.deepStrictEqual(
+          [el.x, el.y, el.width, el.height],
+          [box.x, box.y, box.width, box.height].map(Math.round),
+          name,
+        );
       }
-      assert.strictEqual(yield* codeFor(page, els.find((e) => e.name === "Remember me")!), 'await s.click({ role: "checkbox", name: "Remember me" });');
+      assert.strictEqual(
+        yield* codeFor(
+          page,
+          els.find((e) => e.name === "Remember me")!,
+        ),
+        'await s.click({ role: "checkbox", name: "Remember me" });',
+      );
 
-      const s = new Session(page, resolveConfig({ viewport: { deviceScaleFactor: 1 } }), () => Date.now(), { dry: true, fast: true, rehearsal: true });
-      const pressedAt = () => [...s.events].reverse().find((e): e is Extract<RecordedEvent, { type: "mousedown" }> => e.type === "mousedown")!;
+      const s = new Session(
+        page,
+        resolveConfig({ viewport: { deviceScaleFactor: 1 } }),
+        () => Date.now(),
+        { dry: true, fast: true, rehearsal: true },
+      );
+      const pressedAt = () =>
+        [...s.events]
+          .reverse()
+          .find((e): e is Extract<RecordedEvent, { type: "mousedown" }> => e.type === "mousedown")!;
       for (const [name, role, selector, input] of [
         ["Astro", "radio", ".seg label:nth-of-type(2)", "input[value=astro]"],
         ["Remember me", "checkbox", "label.remember", "input.sr"],
       ]) {
         yield* s.clickEffect({ role, name });
-        assert.isTrue(yield* Effect.promise(() => page.locator(input).isChecked()), `${name} is checked`);
+        assert.isTrue(
+          yield* Effect.promise(() => page.locator(input).isChecked()),
+          `${name} is checked`,
+        );
         const box = yield* labelBox(selector);
         const at = pressedAt();
-        assert.deepStrictEqual([Math.round(at.x), Math.round(at.y)], [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)], `${name} was clicked on its label`);
+        assert.deepStrictEqual(
+          [Math.round(at.x), Math.round(at.y)],
+          [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)],
+          `${name} was clicked on its label`,
+        );
       }
-    }));
+    }),
+  );
 
-  it.live("with a dialog open, lists what is in it or on top of it, and says the rest is left out", () =>
-    Effect.gen(function* () {
-      const page = yield* tab(DIALOG);
-      const obs = yield* look(page);
-      assert.strictEqual(obs.dialog?.name, "Create project");
-      const lines = formatObservation(obs);
-      assert.deepStrictEqual(lines.slice(1), [
-        `dialog open: "Create project". What is behind it is left out (${obs.behind} elements).`,
-        'dialog "Create project"',
-        '  1 heading "Create project"',
-        '  2 button "Region" [expanded] (opens listbox)',
-        '  3 button "Cancel"',
-        '  4 button "Create"',
-        'listbox "Regions"',
-        '  5 option "Frankfurt"',
-        '  6 option "Oregon"',
-        '  7 option "Tokyo"',
-        '  8 option "Sydney"',
-      ]);
-      // The page's link, heading and button, all under the scrim. The heading sits in the middle,
-      // under the dialog's own box.
-      assert.strictEqual(obs.behind, 3);
-    }));
+  it.live(
+    "with a dialog open, lists what is in it or on top of it, and says the rest is left out",
+    () =>
+      Effect.gen(function* () {
+        const page = yield* tab(DIALOG);
+        const obs = yield* look(page);
+        assert.strictEqual(obs.dialog?.name, "Create project");
+        const lines = formatObservation(obs);
+        assert.deepStrictEqual(lines.slice(1), [
+          `dialog open: "Create project". What is behind it is left out (${obs.behind} elements).`,
+          'dialog "Create project"',
+          '  1 heading "Create project"',
+          '  2 button "Region" [expanded] (opens listbox)',
+          '  3 button "Cancel"',
+          '  4 button "Create"',
+          'listbox "Regions"',
+          '  5 option "Frankfurt"',
+          '  6 option "Oregon"',
+          '  7 option "Tokyo"',
+          '  8 option "Sydney"',
+        ]);
+        // The page's link, heading and button, all under the scrim. The heading sits in the middle,
+        // under the dialog's own box.
+        assert.strictEqual(obs.behind, 3);
+      }),
+  );
 });

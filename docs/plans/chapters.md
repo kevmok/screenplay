@@ -6,17 +6,24 @@ A five minute take that fails at minute four is recorded again from the start. C
 
 ```ts
 export default defineScenario({ name: "training", chapters: { transition: "card" } }, async (s) => {
-  await s.goto(DASHBOARD);                     // outside every chapter: runs on every take, off camera
+  await s.goto(DASHBOARD); // outside every chapter: runs on every take, off camera
   await s.ready();
 
   await s.chapter("Open the dashboard", async () => {
     await s.click({ role: "button", name: "Promote dark-mode" });
   });
-  await s.chapter("Promote to production", {
-    setup: async () => { await s.goto(DASHBOARD); await s.ready(); },   // off camera, every time
-  }, async () => {
-    await s.click({ role: "button", name: "Promote to production" });
-  });
+  await s.chapter(
+    "Promote to production",
+    {
+      setup: async () => {
+        await s.goto(DASHBOARD);
+        await s.ready();
+      }, // off camera, every time
+    },
+    async () => {
+      await s.click({ role: "button", name: "Promote to production" });
+    },
+  );
 });
 ```
 

@@ -16,7 +16,9 @@ export function readCharacterMap(data: Buffer): CharacterMap | { error: string }
     const cmap = findCmap(data);
     return cmap ? parseCmap(cmap) : { error: "it has no character map" };
   } catch (e) {
-    return { error: e instanceof RangeError ? "it ends early" : e instanceof Error ? e.message : String(e) };
+    return {
+      error: e instanceof RangeError ? "it ends early" : e instanceof Error ? e.message : String(e),
+    };
   }
 }
 
@@ -37,7 +39,8 @@ function sfntTable(b: Buffer, at: number, want: string): Buffer | null {
   for (let i = 0; i < n; i++) {
     const rec = at + 12 + i * 16;
     if (tag(b, rec) !== want) continue;
-    const offset = b.readUInt32BE(rec + 8), length = b.readUInt32BE(rec + 12);
+    const offset = b.readUInt32BE(rec + 8),
+      length = b.readUInt32BE(rec + 12);
     return b.subarray(offset, offset + length);
   }
   return null;
@@ -48,7 +51,9 @@ function woffTable(b: Buffer, want: string): Buffer | null {
   for (let i = 0; i < n; i++) {
     const rec = 44 + i * 20;
     if (tag(b, rec) !== want) continue;
-    const offset = b.readUInt32BE(rec + 4), compressed = b.readUInt32BE(rec + 8), length = b.readUInt32BE(rec + 12);
+    const offset = b.readUInt32BE(rec + 4),
+      compressed = b.readUInt32BE(rec + 8),
+      length = b.readUInt32BE(rec + 12);
     const raw = b.subarray(offset, offset + compressed);
     return compressed < length ? inflateSync(raw) : raw;
   }
@@ -74,8 +79,22 @@ function woff2Table(b: Buffer, want: string): Buffer | null {
     throw new Error("its WOFF2 table directory is damaged");
   };
   // The tags the format numbers, as far as the ones that change how a length is read.
-  const known = ["cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post", "cvt ", "fpgm", "glyf", "loca"];
-  let start = 0, found: { start: number; length: number } | null = null;
+  const known = [
+    "cmap",
+    "head",
+    "hhea",
+    "hmtx",
+    "maxp",
+    "name",
+    "OS/2",
+    "post",
+    "cvt ",
+    "fpgm",
+    "glyf",
+    "loca",
+  ];
+  let start = 0,
+    found: { start: number; length: number } | null = null;
   for (let i = 0; i < n; i++) {
     const flags = b.readUInt8(at++);
     const index = flags & 0x3f;
@@ -92,7 +111,10 @@ function woff2Table(b: Buffer, want: string): Buffer | null {
     if (name === want && !found) found = { start, length };
     start += length;
   }
-  if (tag(b, 4) === "ttcf") throw new Error("it is a WOFF2 collection, which is not read: use the font's own .woff2 or .ttf");
+  if (tag(b, 4) === "ttcf")
+    throw new Error(
+      "it is a WOFF2 collection, which is not read: use the font's own .woff2 or .ttf",
+    );
   if (!found) return null;
   const tables = brotliDecompressSync(b.subarray(at, at + compressedSize));
   return tables.subarray(found.start, found.start + found.length);
@@ -105,9 +127,15 @@ function parseCmap(t: Buffer): CharacterMap | { error: string } {
   for (let i = 0; i < n; i++) {
     const rec = 4 + i * 8;
     const at = t.readUInt32BE(rec + 4);
-    subtables.push({ platform: t.readUInt16BE(rec), encoding: t.readUInt16BE(rec + 2), at, format: t.readUInt16BE(at) });
+    subtables.push({
+      platform: t.readUInt16BE(rec),
+      encoding: t.readUInt16BE(rec + 2),
+      at,
+      format: t.readUInt16BE(at),
+    });
   }
-  const unicode = (s: (typeof subtables)[number]) => s.platform === 0 || (s.platform === 3 && (s.encoding === 1 || s.encoding === 10));
+  const unicode = (s: (typeof subtables)[number]) =>
+    s.platform === 0 || (s.platform === 3 && (s.encoding === 1 || s.encoding === 10));
   const full = subtables.find((s) => unicode(s) && s.format === 12);
   if (full) return format12(t, full.at);
   const bmp = subtables.find((s) => unicode(s) && s.format === 4);
@@ -122,12 +150,18 @@ function format12(t: Buffer, at: number): CharacterMap {
     const g = at + 16 + i * 12;
     ranges.push([t.readUInt32BE(g), t.readUInt32BE(g + 4), t.readUInt32BE(g + 8)]);
   }
-  return { has: (c) => ranges.some(([from, to, glyph]) => c >= from && c <= to && glyph + (c - from) !== 0) };
+  return {
+    has: (c) =>
+      ranges.some(([from, to, glyph]) => c >= from && c <= to && glyph + (c - from) !== 0),
+  };
 }
 
 function format4(t: Buffer, at: number): CharacterMap {
   const segs = t.readUInt16BE(at + 6) / 2;
-  const ends = at + 14, starts = ends + segs * 2 + 2, deltas = starts + segs * 2, offsets = deltas + segs * 2;
+  const ends = at + 14,
+    starts = ends + segs * 2 + 2,
+    deltas = starts + segs * 2,
+    offsets = deltas + segs * 2;
   return {
     has: (c) => {
       if (c > 0xffff) return false;
@@ -135,7 +169,8 @@ function format4(t: Buffer, at: number): CharacterMap {
         if (c > t.readUInt16BE(ends + i * 2)) continue;
         const from = t.readUInt16BE(starts + i * 2);
         if (c < from) return false;
-        const delta = t.readUInt16BE(deltas + i * 2), offset = t.readUInt16BE(offsets + i * 2);
+        const delta = t.readUInt16BE(deltas + i * 2),
+          offset = t.readUInt16BE(offsets + i * 2);
         if (!offset) return ((c + delta) & 0xffff) !== 0;
         const glyph = t.readUInt16BE(offsets + i * 2 + offset + (c - from) * 2);
         return glyph !== 0 && ((glyph + delta) & 0xffff) !== 0;

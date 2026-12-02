@@ -26,7 +26,11 @@ export default defineScenario(
   {
     ...base.config,
     name: "chapters",
-    frame: { window: "macos", padding: 56, background: "linear-gradient(135deg, #161d45 0%, #3b3fc4 100%)" },
+    frame: {
+      window: "macos",
+      padding: 56,
+      background: "linear-gradient(135deg, #161d45 0%, #3b3fc4 100%)",
+    },
     zoom: { auto: false },
     chapters: { transition: "card" },
   },

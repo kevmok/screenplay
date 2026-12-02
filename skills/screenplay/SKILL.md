@@ -95,7 +95,10 @@ A phone take starts from a scenario that only sets the browser. Write it before 
 ```ts
 // phone.ts
 import { defineScenario, viewports } from "screenplay-video";
-export default defineScenario({ name: "settings-phone", viewport: viewports.phone /* , clean: true */ }, async () => {});
+export default defineScenario(
+  { name: "settings-phone", viewport: viewports.phone /* , clean: true */ },
+  async () => {},
+);
 ```
 
 ```bash
@@ -172,7 +175,7 @@ How much goes in this script?
 ```ts
 await s.mark("start");
 for (const row of await s.findAll("row", /failed/i)) {
-  const build = row.name.split(" ").slice(0, 2).join(" ");      // "Build 102"
+  const build = row.name.split(" ").slice(0, 2).join(" "); // "Build 102"
   await s.click(await s.find("button", "Retry", { within: row }));
   await s.waitFor(`${build} passed on retry`, { timeout: 60000 });
 }
@@ -228,7 +231,7 @@ await s.lapse(8, async () => {
    ```ts
    const off = (await journal.entries()).filter((e) => e.code.includes("Settings"));
    await journal.drop(off.map((e) => e.id));
-   return journal.export("demo.ts");   // { file, setup, steps, verified, notes }; a failed replay throws
+   return journal.export("demo.ts"); // { file, setup, steps, verified, notes }; a failed replay throws
    ```
    `journal.keep(ids)` rescues a step wrongly taken for a detour, and `journal.setup(ids)` moves steps to the unrecorded setup.
 

@@ -1,13 +1,37 @@
 import { existsSync } from "node:fs";
 import { basename, resolve as resolvePath } from "node:path";
-import { errors as playwrightErrors, type ElementHandle, type Locator, type Page } from "playwright";
+import {
+  errors as playwrightErrors,
+  type ElementHandle,
+  type Locator,
+  type Page,
+} from "playwright";
 import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effect";
-import type { CameraTarget, Easing, Point, Rect, RecordedEvent, RedactStyle, ScenarioConfig, WaitEdit } from "../types.js";
+import type {
+  CameraTarget,
+  Easing,
+  Point,
+  Rect,
+  RecordedEvent,
+  RedactStyle,
+  ScenarioConfig,
+  WaitEdit,
+} from "../types.js";
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
 
-import { cssProblem, dropRule, giveElements, measure, measureNow, pageSelector, trackRules, type PageRule, type Tracked } from "./track.js";
+import {
+  cssProblem,
+  dropRule,
+  giveElements,
+  measure,
+  measureNow,
+  pageSelector,
+  trackRules,
+  type PageRule,
+  type Tracked,
+} from "./track.js";
 import { clockSkew } from "./loading.js";
 
 export { fitScale };
@@ -35,7 +59,16 @@ import {
   type RoleTarget,
 } from "../resolver.js";
 import { devErrorNote } from "./clean.js";
-import { describeOption, fileInputOf, listboxOptionIndex, nativeOptionIndex, openedListbox, selectKind, uploadControl, type SelectOption } from "./forms.js";
+import {
+  describeOption,
+  fileInputOf,
+  listboxOptionIndex,
+  nativeOptionIndex,
+  openedListbox,
+  selectKind,
+  uploadControl,
+  type SelectOption,
+} from "./forms.js";
 
 export type { SelectOption };
 
@@ -173,25 +206,41 @@ export interface SessionMode {
   baseDir?: string;
 }
 
-type GotoOptions = { waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit"; edit?: WaitEdit };
-type WaitForOptions = { state?: "visible" | "attached" | "hidden" | "detached"; timeout?: number; edit?: WaitEdit };
+type GotoOptions = {
+  waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit";
+  edit?: WaitEdit;
+};
+type WaitForOptions = {
+  state?: "visible" | "attached" | "hidden" | "detached";
+  timeout?: number;
+  edit?: WaitEdit;
+};
 type ReadyOptions = { timeout?: number; settle?: number; edit?: WaitEdit };
 
 /** What a step's helpers fail with. A step turns the target errors into its StepError. */
 type Failure = StepError | BrowserError | TargetNotFound | TargetAmbiguous;
 
 /** A target that did not resolve fails the step that used it, under the step's name and with the same message. */
-const asStep = <A, R>(effect: Effect.Effect<A, Failure, R>, step: string): Effect.Effect<A, StepError | BrowserError, R> =>
-  Effect.catchTag(effect, ["TargetNotFound", "TargetAmbiguous"], (e) => Effect.fail(new StepError({ step, message: e.message, cause: e })));
+const asStep = <A, R>(
+  effect: Effect.Effect<A, Failure, R>,
+  step: string,
+): Effect.Effect<A, StepError | BrowserError, R> =>
+  Effect.catchTag(effect, ["TargetNotFound", "TargetAmbiguous"], (e) =>
+    Effect.fail(new StepError({ step, message: e.message, cause: e })),
+  );
 
 /**
  * A wait on the target's own element. Running out of time means the element never showed up,
  * which is a target that was not found; any other failure is the browser's.
  */
-const waitOnTarget = (wait: () => Promise<void>): Effect.Effect<void, TargetNotFound | BrowserError> =>
+const waitOnTarget = (
+  wait: () => Promise<void>,
+): Effect.Effect<void, TargetNotFound | BrowserError> =>
   tryPage(wait).pipe(
     Effect.catchTag("BrowserError", (e): Effect.Effect<never, TargetNotFound | BrowserError> =>
-      e.cause instanceof playwrightErrors.TimeoutError ? Effect.fail(new TargetNotFound({ message: e.message, cause: e.cause })) : Effect.fail(e),
+      e.cause instanceof playwrightErrors.TimeoutError
+        ? Effect.fail(new TargetNotFound({ message: e.message, cause: e.cause }))
+        : Effect.fail(e),
     ),
   );
 
@@ -199,7 +248,18 @@ const waitOnTarget = (wait: () => Promise<void>): Effect.Effect<void, TargetNotF
 const pause = (ms: number): Effect.Effect<void> => Effect.sleep(Math.max(0, ms));
 
 /** Steps that only add to what is drawn over the video, so a spotlight need not be re-measured after them. */
-const OVERLAY_STEPS = new Set(["spotlight", "spotlightOff", "caption", "say", "sound", "mark", "redact", "unredact", "callout", "calloutOff"]);
+const OVERLAY_STEPS = new Set([
+  "spotlight",
+  "spotlightOff",
+  "caption",
+  "say",
+  "sound",
+  "mark",
+  "redact",
+  "unredact",
+  "callout",
+  "calloutOff",
+]);
 
 /**
  * A redaction or callout the session follows. Page rules are matched by the page itself; a
@@ -262,7 +322,9 @@ export class Session {
     private clock: () => number,
     private mode: SessionMode = { dry: false },
     private hooks: SessionHooks = {},
-    private onRecordingChange: (state: "start" | "pause" | "resume" | "stop") => Promise<void> = async () => {},
+    private onRecordingChange: (
+      state: "start" | "pause" | "resume" | "stop",
+    ) => Promise<void> = async () => {},
     pace?: Clock.Clock,
   ) {
     this.runtime = ManagedRuntime.make(pace ? Layer.succeed(Clock.Clock)(pace) : Layer.empty);
@@ -302,7 +364,9 @@ export class Session {
   /** An easing the list lacks is drawn as `smooth`, as it always was; the note says so. */
   private easingOf(given: Easing | undefined, fallback: Easing): Easing {
     if (given === undefined || isEasing(given)) return given ?? fallback;
-    this.note(`easing ${JSON.stringify(given)} is not linear, smooth, snappy, spring, easeOut, easeIn or four bezier numbers; used smooth.`);
+    this.note(
+      `easing ${JSON.stringify(given)} is not linear, smooth, snappy, spring, easeOut, easeIn or four bezier numbers; used smooth.`,
+    );
     return "smooth";
   }
 
@@ -319,19 +383,27 @@ export class Session {
   }
 
   /** The hook a dry run or a recording takes its screenshots and checks in. What it throws fails the step as is. */
-  private readonly step = Effect.fnUntraced({ self: this }, function* (name: string, detail?: string) {
-    if (!OVERLAY_STEPS.has(name)) {
-      yield* this.followSpotlight();
-      yield* this.handFollowed();
-    }
-    this.log({ type: "step", t: this.now(), name, detail });
-    const onStep = this.hooks.onStep;
-    if (onStep) yield* Effect.promise(() => onStep(name, detail));
-    // An overlay step leaves the page as it was.
-    if (OVERLAY_STEPS.has(name)) return;
-    const devError = yield* devErrorNote(this.page, this.config, this.devErrorsSeen, `${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`);
-    if (devError) this.note(devError);
-  });
+  private readonly step = Effect.fnUntraced(
+    { self: this },
+    function* (name: string, detail?: string) {
+      if (!OVERLAY_STEPS.has(name)) {
+        yield* this.followSpotlight();
+        yield* this.handFollowed();
+      }
+      this.log({ type: "step", t: this.now(), name, detail });
+      const onStep = this.hooks.onStep;
+      if (onStep) yield* Effect.promise(() => onStep(name, detail));
+      // An overlay step leaves the page as it was.
+      if (OVERLAY_STEPS.has(name)) return;
+      const devError = yield* devErrorNote(
+        this.page,
+        this.config,
+        this.devErrorsSeen,
+        `${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`,
+      );
+      if (devError) this.note(devError);
+    },
+  );
 
   // ----------------------------------------------------------------------
   // Recording control
@@ -345,7 +417,11 @@ export class Session {
   readonly startRecordingEffect = Effect.fn("Session.startRecording")({ self: this }, function* () {
     if (this.recordingState === "recording") return;
     if (this.chapterState === "between") {
-      return yield* new StepError({ step: "startRecording", message: "s.startRecording() outside a chapter: in a scenario with chapters, only a chapter's body is recorded. Move the steps into an s.chapter()." });
+      return yield* new StepError({
+        step: "startRecording",
+        message:
+          "s.startRecording() outside a chapter: in a scenario with chapters, only a chapter's body is recorded. Move the steps into an s.chapter().",
+      });
     }
     yield* this.armConfigRedactions();
     this.recordingState = "recording";
@@ -372,13 +448,16 @@ export class Session {
     return this.runtime.runPromise(this.pauseRecordingEffect());
   }
 
-  readonly resumeRecordingEffect = Effect.fn("Session.resumeRecording")({ self: this }, function* () {
-    if (this.recordingState !== "paused") return;
-    this.recordingState = "recording";
-    yield* this.recordingChange("resume");
-    this.log({ type: "recording", t: this.now(), state: "resume" });
-    this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
-  });
+  readonly resumeRecordingEffect = Effect.fn("Session.resumeRecording")(
+    { self: this },
+    function* () {
+      if (this.recordingState !== "paused") return;
+      this.recordingState = "recording";
+      yield* this.recordingChange("resume");
+      this.log({ type: "recording", t: this.now(), state: "resume" });
+      this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
+    },
+  );
 
   async resumeRecording() {
     return this.runtime.runPromise(this.resumeRecordingEffect());
@@ -411,17 +490,31 @@ export class Session {
    */
   async chapter(name: string, body: () => Promise<void>): Promise<void>;
   async chapter(name: string, opts: ChapterOptions, body: () => Promise<void>): Promise<void>;
-  async chapter(name: string, a: ChapterOptions | (() => Promise<void>), b?: () => Promise<void>): Promise<void> {
+  async chapter(
+    name: string,
+    a: ChapterOptions | (() => Promise<void>),
+    b?: () => Promise<void>,
+  ): Promise<void> {
     const opts = typeof a === "function" ? {} : (a ?? {});
     const body = typeof a === "function" ? a : b;
     if (typeof name !== "string" || !name.trim()) {
-      throw new StepError({ step: "chapter", message: "s.chapter() needs a name as its first argument: a chapter is re-recorded by it, and its title card shows it." });
+      throw new StepError({
+        step: "chapter",
+        message:
+          "s.chapter() needs a name as its first argument: a chapter is re-recorded by it, and its title card shows it.",
+      });
     }
     if (typeof body !== "function") {
-      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) needs its steps as a function: s.chapter(${JSON.stringify(name)}, async () => { … }).` });
+      throw new StepError({
+        step: `chapter ${name}`,
+        message: `s.chapter(${JSON.stringify(name)}) needs its steps as a function: s.chapter(${JSON.stringify(name)}, async () => { … }).`,
+      });
     }
     if (opts.setup !== undefined && typeof opts.setup !== "function") {
-      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}, { setup }) takes setup as a function: { setup: async () => { … } }.` });
+      throw new StepError({
+        step: `chapter ${name}`,
+        message: `s.chapter(${JSON.stringify(name)}, { setup }) takes setup as a function: { setup: async () => { … } }.`,
+      });
     }
     const spec: ChapterSpec = { name: name.trim(), setup: opts.setup, body };
     if (this.hooks.chapter) return this.hooks.chapter(spec);
@@ -443,9 +536,16 @@ export class Session {
    * the same recorded alone as in a full run.
    */
   beginChapter(name: string, index = this.chaptersBegun + 1) {
-    if (this.chapterState === "inside") throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) is inside another chapter. Chapters follow one another; they don't nest.` });
+    if (this.chapterState === "inside")
+      throw new StepError({
+        step: `chapter ${name}`,
+        message: `s.chapter(${JSON.stringify(name)}) is inside another chapter. Chapters follow one another; they don't nest.`,
+      });
     if (this.recordingState === "recording" || this.recordingState === "paused") {
-      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) began while recording. In a scenario with chapters only a chapter's body is recorded: remove the s.startRecording() before it.` });
+      throw new StepError({
+        step: `chapter ${name}`,
+        message: `s.chapter(${JSON.stringify(name)}) began while recording. In a scenario with chapters only a chapter's body is recorded: remove the s.startRecording() before it.`,
+      });
     }
     this.chapterState = "inside";
     this.recordingState = "idle";
@@ -458,7 +558,8 @@ export class Session {
 
   /** End the chapter, and its recording if it is still on. */
   async endChapter() {
-    if (this.recordingState === "recording" || this.recordingState === "paused") await this.stopRecording();
+    if (this.recordingState === "recording" || this.recordingState === "paused")
+      await this.stopRecording();
     this.chapterState = "between";
   }
 
@@ -473,7 +574,12 @@ export class Session {
   // ----------------------------------------------------------------------
 
   /** Log a wait as idle time, whether it passed, failed or was interrupted. */
-  private idle<A, E, R>(t: number, reason: () => string, edit: WaitEdit | undefined, wait: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
+  private idle<A, E, R>(
+    t: number,
+    reason: () => string,
+    edit: WaitEdit | undefined,
+    wait: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> {
     return Effect.ensuring(
       wait,
       Effect.sync(() => {
@@ -483,42 +589,63 @@ export class Session {
     );
   }
 
-  readonly gotoEffect = Effect.fn("Session.goto")({ self: this }, function* (url: string, opts: GotoOptions = {}): Effect.fn.Return<void, StepError | BrowserError> {
-    // Before the page loads, so the config's redactions cover its first frame.
-    yield* this.armConfigRedactions();
-    const t = this.now();
-    yield* this.idle(
-      t,
-      () => `goto ${url}`,
-      opts.edit,
-      tryPage(() => this.page.goto(url, { waitUntil: opts.waitUntil ?? "load" })).pipe(
-        Effect.mapError((e) => new StepError({ step: `goto ${url}`, message: e.message, cause: e })),
-      ),
-    );
-    yield* this.step("goto", url);
-  });
+  readonly gotoEffect = Effect.fn("Session.goto")(
+    { self: this },
+    function* (
+      url: string,
+      opts: GotoOptions = {},
+    ): Effect.fn.Return<void, StepError | BrowserError> {
+      // Before the page loads, so the config's redactions cover its first frame.
+      yield* this.armConfigRedactions();
+      const t = this.now();
+      yield* this.idle(
+        t,
+        () => `goto ${url}`,
+        opts.edit,
+        tryPage(() => this.page.goto(url, { waitUntil: opts.waitUntil ?? "load" })).pipe(
+          Effect.mapError(
+            (e) => new StepError({ step: `goto ${url}`, message: e.message, cause: e }),
+          ),
+        ),
+      );
+      yield* this.step("goto", url);
+    },
+  );
 
   async goto(url: string, opts: GotoOptions = {}) {
     return this.runtime.runPromise(this.gotoEffect(url, opts));
   }
 
-  readonly waitForEffect = Effect.fn("Session.waitFor")({ self: this }, function* (target: Target, opts: WaitForOptions = {}): Effect.fn.Return<void, StepError> {
-    const t = this.now();
-    const state = opts.state ?? "visible";
-    const timeout = opts.timeout ?? this.config.browser.timeout;
-    const wait: Effect.Effect<void, Failure> =
-      isRoleTarget(target) || isTextTarget(target)
-        ? // A role+name or text target can appear, change name, or disappear, so poll for it
-          // rather than resolving once and waiting on a locator that may not exist yet.
-          this.pollTarget(target, state, timeout)
-        : Effect.flatMap(this.toLocator(target), (loc) => tryPage(() => loc.waitFor({ state, timeout })));
-    yield* this.idle(
-      t,
-      () => `waitFor ${describe(target)}`,
-      opts.edit,
-      Effect.mapError(wait, (e) => new StepError({ step: `waitFor ${describe(target)}`, message: `waitFor ${describe(target)} failed: ${e.message}`, cause: e })),
-    );
-  });
+  readonly waitForEffect = Effect.fn("Session.waitFor")(
+    { self: this },
+    function* (target: Target, opts: WaitForOptions = {}): Effect.fn.Return<void, StepError> {
+      const t = this.now();
+      const state = opts.state ?? "visible";
+      const timeout = opts.timeout ?? this.config.browser.timeout;
+      const wait: Effect.Effect<void, Failure> =
+        isRoleTarget(target) || isTextTarget(target)
+          ? // A role+name or text target can appear, change name, or disappear, so poll for it
+            // rather than resolving once and waiting on a locator that may not exist yet.
+            this.pollTarget(target, state, timeout)
+          : Effect.flatMap(this.toLocator(target), (loc) =>
+              tryPage(() => loc.waitFor({ state, timeout })),
+            );
+      yield* this.idle(
+        t,
+        () => `waitFor ${describe(target)}`,
+        opts.edit,
+        Effect.mapError(
+          wait,
+          (e) =>
+            new StepError({
+              step: `waitFor ${describe(target)}`,
+              message: `waitFor ${describe(target)} failed: ${e.message}`,
+              cause: e,
+            }),
+        ),
+      );
+    },
+  );
 
   /** Wait for an element to reach a state. Time spent here is trimmed in post when idleTrim is on. */
   async waitFor(target: Target, opts: WaitForOptions = {}) {
@@ -526,117 +653,167 @@ export class Session {
   }
 
   /** Poll a role+name or text target until it reaches the state, reporting what is on the page on timeout. */
-  private readonly pollTarget = Effect.fnUntraced({ self: this }, function* (target: RoleTarget | TextTarget, state: string, timeout: number): Effect.fn.Return<void, Failure> {
-    const wantGone = state === "hidden" || state === "detached";
-    // For "visible" and "hidden" only visible elements count, so a hidden match neither
-    // satisfies a visible wait nor holds up a hidden one.
-    const visible = state === "visible" || state === "hidden";
-    const deadline = (yield* Clock.currentTimeMillis) + timeout;
-    const page = this.page;
-    const find = isTextTarget(target) ? resolveTextTargetEffect(page, target, { visible }) : resolveRoleTargetEffect(page, target, { visible });
-    let last: Failure | undefined;
-    // One look at the page: whether the wait is over, and why it is not.
-    const look = Effect.gen(function* () {
-      if ((yield* Clock.currentTimeMillis) >= deadline) return "expired" as const;
-      const seen = yield* Effect.result(Effect.flatMap(find, ({ locator }) => tryPage(() => locator.waitFor({ state: visible ? "visible" : "attached", timeout: 500 }))));
-      if (seen._tag === "Success") return wantGone ? ("pending" as const) : ("done" as const);
-      const e = seen.failure;
-      // A closed or crashed page never changes again, so fail now rather than at the timeout.
-      const gone = page.isClosed() ? "was closed" : /^[\w.]+: (Target|Page) crashed/.test(e.message) ? "crashed" : null;
-      if (gone) return yield* new BrowserError({ message: `the page ${gone} during the wait (${e.message.split("\n")[0].trim()})`, cause: e });
-      // Several matches still means it is on the page, which is all a wait asks.
-      if (e._tag === "TargetAmbiguous") return wantGone ? ("pending" as const) : ("done" as const);
-      last = e;
-      return wantGone ? ("done" as const) : ("pending" as const);
-    });
-    const outcome = yield* Effect.repeat(look, { schedule: Schedule.spaced(200), until: (o) => o !== "pending" });
-    if (outcome === "done") return;
-    if (last) return yield* last;
-    return yield* new StepError({
-      step: `waitFor ${describe(target)}`,
-      message: `${describe(target)} did not ${wantGone ? "disappear" : "appear"} within ${timeout}ms.`,
-    });
-  });
+  private readonly pollTarget = Effect.fnUntraced(
+    { self: this },
+    function* (
+      target: RoleTarget | TextTarget,
+      state: string,
+      timeout: number,
+    ): Effect.fn.Return<void, Failure> {
+      const wantGone = state === "hidden" || state === "detached";
+      // For "visible" and "hidden" only visible elements count, so a hidden match neither
+      // satisfies a visible wait nor holds up a hidden one.
+      const visible = state === "visible" || state === "hidden";
+      const deadline = (yield* Clock.currentTimeMillis) + timeout;
+      const page = this.page;
+      const find = isTextTarget(target)
+        ? resolveTextTargetEffect(page, target, { visible })
+        : resolveRoleTargetEffect(page, target, { visible });
+      let last: Failure | undefined;
+      // One look at the page: whether the wait is over, and why it is not.
+      const look = Effect.gen(function* () {
+        if ((yield* Clock.currentTimeMillis) >= deadline) return "expired" as const;
+        const seen = yield* Effect.result(
+          Effect.flatMap(find, ({ locator }) =>
+            tryPage(() =>
+              locator.waitFor({ state: visible ? "visible" : "attached", timeout: 500 }),
+            ),
+          ),
+        );
+        if (seen._tag === "Success") return wantGone ? ("pending" as const) : ("done" as const);
+        const e = seen.failure;
+        // A closed or crashed page never changes again, so fail now rather than at the timeout.
+        const gone = page.isClosed()
+          ? "was closed"
+          : /^[\w.]+: (Target|Page) crashed/.test(e.message)
+            ? "crashed"
+            : null;
+        if (gone)
+          return yield* new BrowserError({
+            message: `the page ${gone} during the wait (${e.message.split("\n")[0].trim()})`,
+            cause: e,
+          });
+        // Several matches still means it is on the page, which is all a wait asks.
+        if (e._tag === "TargetAmbiguous")
+          return wantGone ? ("pending" as const) : ("done" as const);
+        last = e;
+        return wantGone ? ("done" as const) : ("pending" as const);
+      });
+      const outcome = yield* Effect.repeat(look, {
+        schedule: Schedule.spaced(200),
+        until: (o) => o !== "pending",
+      });
+      if (outcome === "done") return;
+      if (last) return yield* last;
+      return yield* new StepError({
+        step: `waitFor ${describe(target)}`,
+        message: `${describe(target)} did not ${wantGone ? "disappear" : "appear"} within ${timeout}ms.`,
+      });
+    },
+  );
 
-  readonly waitForURLEffect = Effect.fn("Session.waitForURL")({ self: this }, function* (url: string | RegExp, opts: { timeout?: number; edit?: WaitEdit } = {}): Effect.fn.Return<void, StepError> {
-    const t = this.now();
-    yield* this.idle(
-      t,
-      () => `waitForURL ${url}`,
-      opts.edit,
-      tryPage(() => this.page.waitForURL(url, { timeout: opts.timeout })).pipe(
-        Effect.mapError((e) => new StepError({ step: `waitForURL ${url}`, message: e.message, cause: e })),
-      ),
-    );
-  });
+  readonly waitForURLEffect = Effect.fn("Session.waitForURL")(
+    { self: this },
+    function* (
+      url: string | RegExp,
+      opts: { timeout?: number; edit?: WaitEdit } = {},
+    ): Effect.fn.Return<void, StepError> {
+      const t = this.now();
+      yield* this.idle(
+        t,
+        () => `waitForURL ${url}`,
+        opts.edit,
+        tryPage(() => this.page.waitForURL(url, { timeout: opts.timeout })).pipe(
+          Effect.mapError(
+            (e) => new StepError({ step: `waitForURL ${url}`, message: e.message, cause: e }),
+          ),
+        ),
+      );
+    },
+  );
 
   /** Wait for a URL (string, glob or regex). */
   async waitForURL(url: string | RegExp, opts: { timeout?: number; edit?: WaitEdit } = {}) {
     return this.runtime.runPromise(this.waitForURLEffect(url, opts));
   }
 
-  readonly waitForNetworkIdleEffect = Effect.fn("Session.waitForNetworkIdle")({ self: this }, function* (opts: { timeout?: number; edit?: WaitEdit } = {}): Effect.fn.Return<void, StepError> {
-    const t = this.now();
-    yield* this.idle(
-      t,
-      () => "networkidle",
-      opts.edit,
-      tryPage(() => this.page.waitForLoadState("networkidle", { timeout: opts.timeout })).pipe(
-        Effect.mapError((e) => new StepError({ step: "networkidle", message: e.message, cause: e })),
-      ),
-    );
-  });
+  readonly waitForNetworkIdleEffect = Effect.fn("Session.waitForNetworkIdle")(
+    { self: this },
+    function* (
+      opts: { timeout?: number; edit?: WaitEdit } = {},
+    ): Effect.fn.Return<void, StepError> {
+      const t = this.now();
+      yield* this.idle(
+        t,
+        () => "networkidle",
+        opts.edit,
+        tryPage(() => this.page.waitForLoadState("networkidle", { timeout: opts.timeout })).pipe(
+          Effect.mapError(
+            (e) => new StepError({ step: "networkidle", message: e.message, cause: e }),
+          ),
+        ),
+      );
+    },
+  );
 
   /** Wait for the network to go quiet. */
   async waitForNetworkIdle(opts: { timeout?: number; edit?: WaitEdit } = {}) {
     return this.runtime.runPromise(this.waitForNetworkIdleEffect(opts));
   }
 
-  readonly readyForInteractionEffect = Effect.fn("Session.readyForInteraction")({ self: this }, function* (opts: ReadyOptions = {}): Effect.fn.Return<void, StepError> {
-    const t = this.now();
-    const timeout = opts.timeout ?? this.config.browser.timeout;
-    const deadline = (yield* Clock.currentTimeMillis) + timeout;
-    const page = this.page;
-    let prev = -1;
-    const settle = Effect.gen(function* () {
-      yield* tryPage(() => page.waitForLoadState("networkidle", { timeout: Math.min(timeout / 3, 5000) })).pipe(
-        // Apps that poll never go network-idle, so this wait only gets a share of the budget.
-        // The element count below is what decides readiness.
-        Effect.catchTag("BrowserError", () => Effect.void),
-      );
+  readonly readyForInteractionEffect = Effect.fn("Session.readyForInteraction")(
+    { self: this },
+    function* (opts: ReadyOptions = {}): Effect.fn.Return<void, StepError> {
+      const t = this.now();
+      const timeout = opts.timeout ?? this.config.browser.timeout;
+      const deadline = (yield* Clock.currentTimeMillis) + timeout;
+      const page = this.page;
+      let prev = -1;
+      const settle = Effect.gen(function* () {
+        yield* tryPage(() =>
+          page.waitForLoadState("networkidle", { timeout: Math.min(timeout / 3, 5000) }),
+        ).pipe(
+          // Apps that poll never go network-idle, so this wait only gets a share of the budget.
+          // The element count below is what decides readiness.
+          Effect.catchTag("BrowserError", () => Effect.void),
+        );
 
-      let stable = 0;
-      let lastError: BrowserError | undefined;
-      while (stable < 2) {
-        if ((yield* Clock.currentTimeMillis) >= deadline) {
-          const why =
-            prev < 0
-              ? `the page could not be inspected${lastError ? `: ${lastError.message}` : ""}`
-              : prev === 0
-                ? "no interactive element became visible"
-                : `the interactive element count never settled (last count ${prev})`;
-          return yield* new StepError({ step: "ready", message: `Page not ready after ${timeout}ms: ${why}` });
+        let stable = 0;
+        let lastError: BrowserError | undefined;
+        while (stable < 2) {
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            const why =
+              prev < 0
+                ? `the page could not be inspected${lastError ? `: ${lastError.message}` : ""}`
+                : prev === 0
+                  ? "no interactive element became visible"
+                  : `the interactive element count never settled (last count ${prev})`;
+            return yield* new StepError({
+              step: "ready",
+              message: `Page not ready after ${timeout}ms: ${why}`,
+            });
+          }
+          yield* pause(300);
+          const counted = yield* Effect.result(tryPage(() => page.evaluate(countInteractive)));
+          if (counted._tag === "Failure") {
+            // A navigation mid-check destroys the execution context. Start counting again.
+            lastError = counted.failure;
+            stable = 0;
+            continue;
+          }
+          const count = counted.success;
+          if (count === prev && count > 0) stable++;
+          else {
+            stable = 0;
+            prev = count;
+          }
         }
-        yield* pause(300);
-        const counted = yield* Effect.result(tryPage(() => page.evaluate(countInteractive)));
-        if (counted._tag === "Failure") {
-          // A navigation mid-check destroys the execution context. Start counting again.
-          lastError = counted.failure;
-          stable = 0;
-          continue;
-        }
-        const count = counted.success;
-        if (count === prev && count > 0) stable++;
-        else {
-          stable = 0;
-          prev = count;
-        }
-      }
-      if (opts.settle) yield* pause(opts.settle);
-    });
-    yield* this.idle(t, () => `ready (${prev} interactive elements)`, opts.edit, settle);
-    yield* this.step("ready", `${prev}`);
-  });
+        if (opts.settle) yield* pause(opts.settle);
+      });
+      yield* this.idle(t, () => `ready (${prev} interactive elements)`, opts.edit, settle);
+      yield* this.step("ready", `${prev}`);
+    },
+  );
 
   /**
    * Wait until the page is actually usable: network quiet and the interactive element
@@ -682,7 +859,12 @@ export class Session {
 
   /** The callback is the scenario's own code, so what it throws comes back out as is. */
   private withWaitEdit<T>(edit: WaitEdit, fn: () => Promise<T> | T): Promise<T> {
-    return this.runtime.runPromise(this.holdEffect(edit, Effect.promise(async () => fn())));
+    return this.runtime.runPromise(
+      this.holdEffect(
+        edit,
+        Effect.promise(async () => fn()),
+      ),
+    );
   }
 
   /** {@link hold} for an Effect: the waits it performs take this edit mode. */
@@ -732,7 +914,12 @@ export class Session {
 
   /** Run an arbitrary function against the page; treated as idle setup time. What it throws comes back out as is. */
   async run<T>(fn: (page: Page) => Promise<T>, label = "run"): Promise<T> {
-    return this.runtime.runPromise(this.runEffect(Effect.promise(() => fn(this.page)), label));
+    return this.runtime.runPromise(
+      this.runEffect(
+        Effect.promise(() => fn(this.page)),
+        label,
+      ),
+    );
   }
 
   // ----------------------------------------------------------------------
@@ -767,54 +954,71 @@ export class Session {
    * resolved against the live page so a stale or ambiguous address fails with advice
    * rather than acting on the wrong element.
    */
-  private readonly toLocator = Effect.fnUntraced({ self: this }, function* (target: Target): Effect.fn.Return<Locator, Failure> {
-    if (isLocator(target)) return target;
+  private readonly toLocator = Effect.fnUntraced(
+    { self: this },
+    function* (target: Target): Effect.fn.Return<Locator, Failure> {
+      if (isLocator(target)) return target;
 
-    if (typeof target === "string") {
-      if (!isHandle(target)) return this.page.locator(target).first();
-      const page = this.page;
-      const notInInventory = () =>
-        new TargetNotFound({
-          message: `${target} is not in the inventory for ${page.url()}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`,
-        });
-      const entry = this.findByHandle(target);
-      if (!entry) {
-        const collisions = this.handleCollisions(target);
-        if (collisions.length <= 1) return yield* notInInventory();
-        return yield* new TargetNotFound({
-          message: `${target} is defined on ${collisions.length} pages (${collisions.join(", ")}) and not on ${page.url()}. Handles are per page: run \`screenplay explore\` for this page, or address the element by role+name.`,
-        });
-      }
-      const firstMatch = Effect.gen(function* () {
-        for (const cand of candidateLocators(page, entry)) {
-          // A candidate the page cannot count (a selector built from an unusual id) is not a match.
-          const count = yield* tryPage(() => cand.locator.count()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(0)));
-          if (count >= 1) return cand.locator.first();
+      if (typeof target === "string") {
+        if (!isHandle(target)) return this.page.locator(target).first();
+        const page = this.page;
+        const notInInventory = () =>
+          new TargetNotFound({
+            message: `${target} is not in the inventory for ${page.url()}. Run \`screenplay explore\` to refresh it, or address the element by role+name instead.`,
+          });
+        const entry = this.findByHandle(target);
+        if (!entry) {
+          const collisions = this.handleCollisions(target);
+          if (collisions.length <= 1) return yield* notInInventory();
+          return yield* new TargetNotFound({
+            message: `${target} is defined on ${collisions.length} pages (${collisions.join(", ")}) and not on ${page.url()}. Handles are per page: run \`screenplay explore\` for this page, or address the element by role+name.`,
+          });
         }
-        return yield* notInInventory();
+        const firstMatch = Effect.gen(function* () {
+          for (const cand of candidateLocators(page, entry)) {
+            // A candidate the page cannot count (a selector built from an unusual id) is not a match.
+            const count = yield* tryPage(() => cand.locator.count()).pipe(
+              Effect.catchTag("BrowserError", () => Effect.succeed(0)),
+            );
+            if (count >= 1) return cand.locator.first();
+          }
+          return yield* notInInventory();
+        });
+        const fallback = targetOf(entry);
+        // An element with no name (a live region not filled in yet) is addressed by its own handle,
+        // so there is no role+name to fall back to, and resolving the handle again would never end.
+        // Its candidates are looked for until the browser timeout, as a role+name target is.
+        if (isHandle(fallback)) return yield* untilPresent(firstMatch, this.config.browser.timeout);
+        // Nothing matched: fall back to the recorded role+name so the caller gets a real error.
+        return yield* firstMatch.pipe(
+          Effect.catchTag("TargetNotFound", () => this.toLocator(fallback)),
+        );
+      }
+
+      if (isRoleTarget(target)) {
+        const { locator } = yield* untilPresent(
+          resolveRoleTargetEffect(this.page, target),
+          this.config.browser.timeout,
+        );
+        return locator;
+      }
+
+      if (isTextTarget(target)) {
+        const { locator } = yield* untilPresent(
+          resolveTextTargetEffect(this.page, target),
+          this.config.browser.timeout,
+        );
+        return locator;
+      }
+
+      const nameless = "role" in target ? notAPlace(target) : undefined;
+      return yield* new TargetNotFound({
+        message:
+          nameless ??
+          `Cannot use ${describe(target)} for this action: pass a selector, a @eNN handle, or a { role, name } target.`,
       });
-      const fallback = targetOf(entry);
-      // An element with no name (a live region not filled in yet) is addressed by its own handle,
-      // so there is no role+name to fall back to, and resolving the handle again would never end.
-      // Its candidates are looked for until the browser timeout, as a role+name target is.
-      if (isHandle(fallback)) return yield* untilPresent(firstMatch, this.config.browser.timeout);
-      // Nothing matched: fall back to the recorded role+name so the caller gets a real error.
-      return yield* firstMatch.pipe(Effect.catchTag("TargetNotFound", () => this.toLocator(fallback)));
-    }
-
-    if (isRoleTarget(target)) {
-      const { locator } = yield* untilPresent(resolveRoleTargetEffect(this.page, target), this.config.browser.timeout);
-      return locator;
-    }
-
-    if (isTextTarget(target)) {
-      const { locator } = yield* untilPresent(resolveTextTargetEffect(this.page, target), this.config.browser.timeout);
-      return locator;
-    }
-
-    const nameless = "role" in target ? notAPlace(target) : undefined;
-    return yield* new TargetNotFound({ message: nameless ?? `Cannot use ${describe(target)} for this action: pass a selector, a @eNN handle, or a { role, name } target.` });
-  });
+    },
+  );
 
   /** Pages in the index that also define this handle, so the error can explain a collision. */
   private handleCollisions(handle: string): string[] {
@@ -829,34 +1033,55 @@ export class Session {
     return findEntry(index, handle, this.page.url());
   }
 
-  private readonly rectOf = Effect.fnUntraced({ self: this }, function* (target: Target, opts: { scrollIntoView?: boolean } = {}): Effect.fn.Return<Rect, Failure> {
-    if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
-      const loc = yield* this.toLocator(target);
-      yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
-      // A checkbox or radio its label draws is aimed at through the label, where the viewer sees it,
-      // as the view shows it. A page that navigated since the wait has no label to report, and the
-      // element's own box is read next, which says so.
-      const drawn = yield* tryPage(() => loc.evaluate(labelBoxOffset)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
-      const shown = (b: Rect | null): Rect | null => (b && drawn ? { x: b.x + drawn.dx, y: b.y + drawn.dy, width: drawn.width, height: drawn.height } : b);
-      let box = shown(yield* tryPage(() => loc.boundingBox()));
-      if (!box) return yield* new TargetNotFound({ message: `Target not visible: ${describe(target)}` });
-      const vp = this.config.viewport;
-      const outside = box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width;
-      if (outside && opts.scrollIntoView !== false) {
-        yield* this.scrollToEffect(loc);
-        box = shown(yield* tryPage(() => loc.boundingBox())) ?? box;
+  private readonly rectOf = Effect.fnUntraced(
+    { self: this },
+    function* (
+      target: Target,
+      opts: { scrollIntoView?: boolean } = {},
+    ): Effect.fn.Return<Rect, Failure> {
+      if (
+        typeof target === "string" ||
+        isLocator(target) ||
+        isRoleTarget(target) ||
+        isTextTarget(target)
+      ) {
+        const loc = yield* this.toLocator(target);
+        yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
+        // A checkbox or radio its label draws is aimed at through the label, where the viewer sees it,
+        // as the view shows it. A page that navigated since the wait has no label to report, and the
+        // element's own box is read next, which says so.
+        const drawn = yield* tryPage(() => loc.evaluate(labelBoxOffset)).pipe(
+          Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+        );
+        const shown = (b: Rect | null): Rect | null =>
+          b && drawn
+            ? { x: b.x + drawn.dx, y: b.y + drawn.dy, width: drawn.width, height: drawn.height }
+            : b;
+        let box = shown(yield* tryPage(() => loc.boundingBox()));
+        if (!box)
+          return yield* new TargetNotFound({ message: `Target not visible: ${describe(target)}` });
+        const vp = this.config.viewport;
+        const outside =
+          box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width;
+        if (outside && opts.scrollIntoView !== false) {
+          yield* this.scrollToEffect(loc);
+          box = shown(yield* tryPage(() => loc.boundingBox())) ?? box;
+        }
+        return box;
       }
-      return box;
-    }
-    const misnamed = notAPlace(target);
-    if (misnamed) return yield* new TargetNotFound({ message: misnamed });
-    if ("width" in target && "height" in target) return target as Rect;
-    const vp = this.config.viewport;
-    const p = { x: resolveCoord(target.x, vp.width), y: resolveCoord(target.y, vp.height) };
-    return { x: p.x, y: p.y, width: 0, height: 0 };
-  });
+      const misnamed = notAPlace(target);
+      if (misnamed) return yield* new TargetNotFound({ message: misnamed });
+      if ("width" in target && "height" in target) return target as Rect;
+      const vp = this.config.viewport;
+      const p = { x: resolveCoord(target.x, vp.width), y: resolveCoord(target.y, vp.height) };
+      return { x: p.x, y: p.y, width: 0, height: 0 };
+    },
+  );
 
-  readonly resolveRectEffect = (target: Target, opts: { scrollIntoView?: boolean } = {}): Effect.Effect<Rect, StepError | BrowserError> =>
+  readonly resolveRectEffect = (
+    target: Target,
+    opts: { scrollIntoView?: boolean } = {},
+  ): Effect.Effect<Rect, StepError | BrowserError> =>
     asStep(this.rectOf(target, opts), `resolveRect ${describe(target)}`);
 
   /** Resolve a target to a CSS px rectangle, scrolling it into view smoothly when needed. */
@@ -864,15 +1089,19 @@ export class Session {
     return this.runtime.runPromise(this.resolveRectEffect(target, opts));
   }
 
-  private readonly resolvePoint = Effect.fnUntraced({ self: this }, function* (target: Target, offset?: Point) {
-    const r = yield* this.rectOf(target);
-    let ox = offset?.x ?? 0, oy = offset?.y ?? 0;
-    if (Math.abs(ox) <= 0.5 && Math.abs(oy) <= 0.5 && (ox !== 0 || oy !== 0)) {
-      ox *= r.width;
-      oy *= r.height;
-    }
-    return { x: r.x + r.width / 2 + ox, y: r.y + r.height / 2 + oy };
-  });
+  private readonly resolvePoint = Effect.fnUntraced(
+    { self: this },
+    function* (target: Target, offset?: Point) {
+      const r = yield* this.rectOf(target);
+      let ox = offset?.x ?? 0,
+        oy = offset?.y ?? 0;
+      if (Math.abs(ox) <= 0.5 && Math.abs(oy) <= 0.5 && (ox !== 0 || oy !== 0)) {
+        ox *= r.width;
+        oy *= r.height;
+      }
+      return { x: r.x + r.width / 2 + ox, y: r.y + r.height / 2 + oy };
+    },
+  );
 
   readonly moveEffect = Effect.fn("Session.move")(
     { self: this },
@@ -894,35 +1123,40 @@ export class Session {
     return this.move(target, opts);
   }
 
-  private readonly moveToPoint = Effect.fnUntraced({ self: this }, function* (to: Point, opts: MoveOptions = {}) {
-    const from = { ...this.cursor };
-    const dist = Math.hypot(to.x - from.x, to.y - from.y);
-    if (dist < 0.5) return;
-    const m = this.config.motion;
-    if (this.mode.fast) {
+  private readonly moveToPoint = Effect.fnUntraced(
+    { self: this },
+    function* (to: Point, opts: MoveOptions = {}) {
+      const from = { ...this.cursor };
+      const dist = Math.hypot(to.x - from.x, to.y - from.y);
+      if (dist < 0.5) return;
+      const m = this.config.motion;
+      if (this.mode.fast) {
+        yield* tryPage(() => this.page.mouse.move(to.x, to.y));
+        this.cursor = to;
+        this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
+        return;
+      }
+      const duration =
+        opts.duration ??
+        clamp(dist / resolveCursorSpeed(m.cursorSpeed), m.minMoveDuration, m.maxMoveDuration);
+      const ease = resolveEasing(opts.easing ?? m.easing);
+      const path = curvedPath(from, to);
+      const start = this.now();
+      const interval = 1000 / 120;
+      let elapsed = 0;
+      while (elapsed < duration) {
+        const p = path(ease(elapsed / duration));
+        yield* tryPage(() => this.page.mouse.move(p.x, p.y));
+        this.cursor = p;
+        this.log({ type: "mouse", t: this.now(), x: p.x, y: p.y });
+        yield* pause(interval);
+        elapsed = this.now() - start;
+      }
       yield* tryPage(() => this.page.mouse.move(to.x, to.y));
       this.cursor = to;
       this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
-      return;
-    }
-    const duration = opts.duration ?? clamp(dist / resolveCursorSpeed(m.cursorSpeed), m.minMoveDuration, m.maxMoveDuration);
-    const ease = resolveEasing(opts.easing ?? m.easing);
-    const path = curvedPath(from, to);
-    const start = this.now();
-    const interval = 1000 / 120;
-    let elapsed = 0;
-    while (elapsed < duration) {
-      const p = path(ease(elapsed / duration));
-      yield* tryPage(() => this.page.mouse.move(p.x, p.y));
-      this.cursor = p;
-      this.log({ type: "mouse", t: this.now(), x: p.x, y: p.y });
-      yield* pause(interval);
-      elapsed = this.now() - start;
-    }
-    yield* tryPage(() => this.page.mouse.move(to.x, to.y));
-    this.cursor = to;
-    this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
-  });
+    },
+  );
 
   readonly clickEffect = Effect.fn("Session.click")(
     { self: this },
@@ -955,10 +1189,13 @@ export class Session {
     return this.click(target, { ...opts, clickCount: 2 });
   }
 
-  private readonly moveToPointFor = Effect.fnUntraced({ self: this }, function* (target: Target, opts: MoveOptions) {
-    const to = yield* this.resolvePoint(target, opts.offset);
-    yield* this.moveToPoint(to, opts);
-  });
+  private readonly moveToPointFor = Effect.fnUntraced(
+    { self: this },
+    function* (target: Target, opts: MoveOptions) {
+      const to = yield* this.resolvePoint(target, opts.offset);
+      yield* this.moveToPoint(to, opts);
+    },
+  );
 
   readonly dragEffect = Effect.fn("Session.drag")(
     { self: this },
@@ -966,12 +1203,24 @@ export class Session {
       yield* this.moveToPointFor(from, opts);
       yield* tryPage(() => this.page.mouse.down());
       this.pressed = true;
-      this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+      this.log({
+        type: "mousedown",
+        t: this.now(),
+        x: this.cursor.x,
+        y: this.cursor.y,
+        button: "left",
+      });
       if (!this.mode.fast) yield* pause(120);
       yield* this.moveToPointFor(to, opts);
       yield* tryPage(() => this.page.mouse.up());
       this.pressed = false;
-      this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+      this.log({
+        type: "mouseup",
+        t: this.now(),
+        x: this.cursor.x,
+        y: this.cursor.y,
+        button: "left",
+      });
       yield* this.step("drag", `${describe(from)} -> ${describe(to)}`);
     },
     (effect, ...[from, to]) => asStep(effect, `drag ${describe(from)} -> ${describe(to)}`),
@@ -992,37 +1241,70 @@ export class Session {
    * drawn in a headless capture, and would hold the keyboard.
    */
   private readonly shownClick = Effect.fnUntraced({ self: this }, function* () {
-    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    this.log({
+      type: "mousedown",
+      t: this.now(),
+      x: this.cursor.x,
+      y: this.cursor.y,
+      button: "left",
+    });
     if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
-    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    this.log({
+      type: "mouseup",
+      t: this.now(),
+      x: this.cursor.x,
+      y: this.cursor.y,
+      button: "left",
+    });
   });
 
   /** A real click where the cursor is, as click() makes one. */
   private readonly pressHere = Effect.fnUntraced({ self: this }, function* () {
     yield* tryPage(() => this.page.mouse.down());
     this.pressed = true;
-    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    this.log({
+      type: "mousedown",
+      t: this.now(),
+      x: this.cursor.x,
+      y: this.cursor.y,
+      button: "left",
+    });
     if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
     yield* tryPage(() => this.page.mouse.up());
     this.pressed = false;
-    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    this.log({
+      type: "mouseup",
+      t: this.now(),
+      x: this.cursor.x,
+      y: this.cursor.y,
+      button: "left",
+    });
   });
 
   /** The listbox a control opened, once it shows, up to the browser timeout. */
-  private readonly listboxOf = Effect.fnUntraced({ self: this }, function* (loc: Locator, what: string): Effect.fn.Return<ElementHandle, Failure> {
-    const deadline = Date.now() + this.config.browser.timeout;
-    for (;;) {
-      const box = (yield* tryPage(() => loc.evaluateHandle(openedListbox))).asElement();
-      if (box) return box;
-      if (Date.now() >= deadline)
-        return yield* new TargetNotFound({ message: `${what} opened no listbox: no element with role=listbox showed within ${this.config.browser.timeout}ms of the click.` });
-      yield* Effect.sleep(50);
-    }
-  });
+  private readonly listboxOf = Effect.fnUntraced(
+    { self: this },
+    function* (loc: Locator, what: string): Effect.fn.Return<ElementHandle, Failure> {
+      const deadline = Date.now() + this.config.browser.timeout;
+      for (;;) {
+        const box = (yield* tryPage(() => loc.evaluateHandle(openedListbox))).asElement();
+        if (box) return box;
+        if (Date.now() >= deadline)
+          return yield* new TargetNotFound({
+            message: `${what} opened no listbox: no element with role=listbox showed within ${this.config.browser.timeout}ms of the click.`,
+          });
+        yield* Effect.sleep(50);
+      }
+    },
+  );
 
   readonly selectEffect = Effect.fn("Session.select")(
     { self: this },
-    function* (target: Target, option: SelectOption, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+    function* (
+      target: Target,
+      option: SelectOption,
+      opts: MoveOptions = {},
+    ): Effect.fn.Return<void, Failure> {
       const what = describe(target);
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
@@ -1030,7 +1312,10 @@ export class Session {
       const noOption = (options: string[]) =>
         new StepError({
           step: `select ${what}`,
-          message: `${what} has no option ${describeOption(option)}. Its options: ${options.slice(0, 12).map((o) => JSON.stringify(o)).join(", ")}${options.length > 12 ? `, and ${options.length - 12} more` : ""}.`,
+          message: `${what} has no option ${describeOption(option)}. Its options: ${options
+            .slice(0, 12)
+            .map((o) => JSON.stringify(o))
+            .join(", ")}${options.length > 12 ? `, and ${options.length - 12} more` : ""}.`,
         });
       if (!kind)
         return yield* new StepError({
@@ -1058,7 +1343,10 @@ export class Session {
         const item = (yield* tryPage(() => listbox.$$("[role=option]")))[found.index];
         yield* tryPage(() => item.scrollIntoViewIfNeeded());
         const r = yield* tryPage(() => item.boundingBox());
-        if (!r) return yield* new TargetNotFound({ message: `The option ${describeOption(option)} of ${what} does not show.` });
+        if (!r)
+          return yield* new TargetNotFound({
+            message: `The option ${describeOption(option)} of ${what} does not show.`,
+          });
         yield* this.moveToPoint({ x: r.x + r.width / 2, y: r.y + r.height / 2 }, opts);
         yield* this.pressHere();
       }
@@ -1080,12 +1368,26 @@ export class Session {
 
   readonly uploadEffect = Effect.fn("Session.upload")(
     { self: this },
-    function* (target: Target, files: string | ReadonlyArray<string>, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+    function* (
+      target: Target,
+      files: string | ReadonlyArray<string>,
+      opts: MoveOptions = {},
+    ): Effect.fn.Return<void, Failure> {
       const what = describe(target);
-      const paths = (typeof files === "string" ? [files] : [...files]).map((f) => resolvePath(this.mode.baseDir ?? "", f));
-      if (!paths.length) return yield* new StepError({ step: `upload ${what}`, message: "upload needs a file, or a list of files." });
+      const paths = (typeof files === "string" ? [files] : [...files]).map((f) =>
+        resolvePath(this.mode.baseDir ?? "", f),
+      );
+      if (!paths.length)
+        return yield* new StepError({
+          step: `upload ${what}`,
+          message: "upload needs a file, or a list of files.",
+        });
       const missing = paths.filter((p) => !existsSync(p));
-      if (missing.length) return yield* new StepError({ step: `upload ${what}`, message: `No file at ${missing.join(", ")}.` });
+      if (missing.length)
+        return yield* new StepError({
+          step: `upload ${what}`,
+          message: `No file at ${missing.join(", ")}.`,
+        });
       const loc = yield* this.toLocator(target);
       // A file input is often hidden behind the control that shows, so it only has to be there.
       yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
@@ -1093,10 +1395,15 @@ export class Session {
       if (input) {
         const control = yield* tryPage(() => loc.evaluate(uploadControl));
         const shown =
-          control?.via === "self" ? loc
-          : control?.via === "label" ? (control.id ? this.page.locator(`label[for=${JSON.stringify(control.id)}]`).first() : loc.locator("xpath=ancestor::label[1]"))
-          : control ? loc.locator(`xpath=ancestor::*[${control.up}]`)
-          : undefined;
+          control?.via === "self"
+            ? loc
+            : control?.via === "label"
+              ? control.id
+                ? this.page.locator(`label[for=${JSON.stringify(control.id)}]`).first()
+                : loc.locator("xpath=ancestor::label[1]")
+              : control
+                ? loc.locator(`xpath=ancestor::*[${control.up}]`)
+                : undefined;
         if (shown) {
           yield* this.moveToPointFor(shown, opts);
           yield* this.shownClick();
@@ -1105,7 +1412,9 @@ export class Session {
       } else {
         // A control that opens a file chooser from script: it is clicked for real, and the chooser answered.
         yield* this.moveToPointFor(loc, opts);
-        const chooser = tryPage(() => this.page.waitForEvent("filechooser", { timeout: this.config.browser.timeout })).pipe(
+        const chooser = tryPage(() =>
+          this.page.waitForEvent("filechooser", { timeout: this.config.browser.timeout }),
+        ).pipe(
           Effect.catchTag("BrowserError", (e): Effect.Effect<never, StepError | BrowserError> =>
             e.cause instanceof playwrightErrors.TimeoutError
               ? Effect.fail(
@@ -1155,12 +1464,18 @@ export class Session {
 
   /** What has focus now. A page in the middle of navigating cannot say, and that is no reason to stop typing. */
   private focused() {
-    return tryPage(() => this.page.evaluate(focusedEditable)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+    return tryPage(() => this.page.evaluate(focusedEditable)).pipe(
+      Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+    );
   }
 
   readonly typeEffect = Effect.fn("Session.type")(
     { self: this },
-    function* (target: Target | null, text: string, opts: TypeOptions = {}): Effect.fn.Return<void, Failure> {
+    function* (
+      target: Target | null,
+      text: string,
+      opts: TypeOptions = {},
+    ): Effect.fn.Return<void, Failure> {
       if (target && opts.click !== false) {
         yield* this.clickEffect(target, { settle: 80 });
         let focused = yield* this.focused();
@@ -1172,7 +1487,8 @@ export class Session {
         if (focused && !focused.editable) {
           const msg = `${describe(target)} is not a text field: after clicking it, ${focused.what} has focus, so the typing goes nowhere. Pick the input itself, or type with no target if the app reads keys directly.`;
           // A rehearsal stops here so the step never reaches the scenario; an existing scenario keeps running.
-          if (this.mode.rehearsal) return yield* new StepError({ step: `type ${describe(target)}`, message: msg });
+          if (this.mode.rehearsal)
+            return yield* new StepError({ step: `type ${describe(target)}`, message: msg });
           this.note(msg);
         }
       }
@@ -1182,7 +1498,12 @@ export class Session {
       const base = 60000 / (wpm * 5);
       const hidden = this.typingHidden;
       const key = (k: string) => (hidden ? "•" : k);
-      const at = { x: this.cursor.x, y: this.cursor.y, source: "type" as const, show: hidden ? false : opts.showKeys };
+      const at = {
+        x: this.cursor.x,
+        y: this.cursor.y,
+        source: "type" as const,
+        show: hidden ? false : opts.showKeys,
+      };
       const keyboard = this.page.keyboard;
       if (opts.instant || this.mode.fast) {
         yield* tryPage(() => keyboard.insertText(text));
@@ -1220,16 +1541,30 @@ export class Session {
     return this.runtime.runPromise(this.typeEffect(target, text, opts));
   }
 
-  readonly pressEffect = Effect.fn("Session.press")({ self: this }, function* (key: string, opts: { settle?: number; showKeys?: boolean } = {}): Effect.fn.Return<void, BrowserError> {
-    yield* tryPage(() => this.page.keyboard.press(key));
-    // A key that types a character is typing, and hidden as type() hides it: "s", "KeyS" or
-    // "Shift+Digit1". A chord with Control, Alt or Meta, or a named key such as Enter, is not.
-    const hidden = typesCharacter(key) && this.typingHidden;
-    const shown = hidden ? "•" : key;
-    this.log({ type: "key", t: this.now(), key: shown, x: this.cursor.x, y: this.cursor.y, source: "press", show: hidden ? false : opts.showKeys });
-    if (!this.mode.fast) yield* pause(opts.settle ?? 150);
-    yield* this.step("press", shown);
-  });
+  readonly pressEffect = Effect.fn("Session.press")(
+    { self: this },
+    function* (
+      key: string,
+      opts: { settle?: number; showKeys?: boolean } = {},
+    ): Effect.fn.Return<void, BrowserError> {
+      yield* tryPage(() => this.page.keyboard.press(key));
+      // A key that types a character is typing, and hidden as type() hides it: "s", "KeyS" or
+      // "Shift+Digit1". A chord with Control, Alt or Meta, or a named key such as Enter, is not.
+      const hidden = typesCharacter(key) && this.typingHidden;
+      const shown = hidden ? "•" : key;
+      this.log({
+        type: "key",
+        t: this.now(),
+        key: shown,
+        x: this.cursor.x,
+        y: this.cursor.y,
+        source: "press",
+        show: hidden ? false : opts.showKeys,
+      });
+      if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+      yield* this.step("press", shown);
+    },
+  );
 
   /** Press a key or chord, e.g. "Enter", "Control+K". `showKeys` overrides the keys.mode overlay rule. */
   async press(key: string, opts: { settle?: number; showKeys?: boolean } = {}) {
@@ -1243,14 +1578,17 @@ export class Session {
   readonly scrollEffect = Effect.fn("Session.scroll")(
     { self: this },
     function* (opts: ScrollOptions & { within?: Target } = {}): Effect.fn.Return<void, Failure> {
-      const dx = opts.dx ?? 0, dy = opts.dy ?? 0;
+      const dx = opts.dx ?? 0,
+        dy = opts.dy ?? 0;
       if (dx === 0 && dy === 0) return;
       const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
       const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
       const t0 = this.now();
       const within = opts.within ? yield* this.toLocator(opts.within) : null;
       const handle = within ? yield* tryPage(() => within.elementHandle()) : null;
-      yield* tryPage(() => this.page.evaluate(animateScroll, { el: handle, dx, dy, duration, table }));
+      yield* tryPage(() =>
+        this.page.evaluate(animateScroll, { el: handle, dx, dy, duration, table }),
+      );
       this.log({ type: "scroll", t: t0, dx, dy });
       if (!this.mode.fast) yield* pause(100);
       yield* this.step("scroll", `${dx},${dy}`);
@@ -1274,7 +1612,14 @@ export class Session {
       const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
       const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
       const t0 = this.now();
-      const dy = yield* tryPage(() => loc.evaluate(scrollElementIntoView, { block: opts.block ?? "center", margin: opts.margin ?? 40, duration, table }));
+      const dy = yield* tryPage(() =>
+        loc.evaluate(scrollElementIntoView, {
+          block: opts.block ?? "center",
+          margin: opts.margin ?? 40,
+          duration,
+          table,
+        }),
+      );
       this.log({ type: "scroll", t: t0, dx: 0, dy });
       if (!this.mode.fast) yield* pause(100);
       yield* this.step("scrollTo", describe(target));
@@ -1293,7 +1638,9 @@ export class Session {
 
   /** What of an element is drawn. One that cannot be measured is framed by its box. */
   private inkOf(loc: Locator) {
-    return tryPage(() => loc.evaluate(inkRect)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+    return tryPage(() => loc.evaluate(inkRect)).pipe(
+      Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+    );
   }
 
   readonly zoomEffect = Effect.fn("Session.zoom")(
@@ -1302,7 +1649,11 @@ export class Session {
       const z = this.config.zoom;
       const vp = this.config.viewport;
       let rect = yield* this.rectOf(target);
-      const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
+      const isElement =
+        typeof target === "string" ||
+        isLocator(target) ||
+        isRoleTarget(target) ||
+        isTextTarget(target);
       // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
       if (isElement && opts.scale === undefined) {
         const loc = yield* this.toLocator(target);
@@ -1322,11 +1673,23 @@ export class Session {
       }
       scale = clamp(scale, 1, z.maxScale);
       if (scale < MIN_USEFUL_ZOOM) this.note(`zoom x${scale.toFixed(2)} barely moves the camera.`);
-      const cam: CameraTarget = { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2, scale };
+      const cam: CameraTarget = {
+        cx: rect.x + rect.width / 2,
+        cy: rect.y + rect.height / 2,
+        scale,
+      };
       const duration = opts.duration ?? z.duration;
       this.manualZoomActive = true;
       // A zoom frames its target; panning after the cursor would only move the target off its framing.
-      this.log({ type: "zoom", t: this.now(), target: cam, duration, easing: this.easingOf(opts.easing, z.easing), follow: opts.follow ?? false, source: "manual" });
+      this.log({
+        type: "zoom",
+        t: this.now(),
+        target: cam,
+        duration,
+        easing: this.easingOf(opts.easing, z.easing),
+        follow: opts.follow ?? false,
+        source: "manual",
+      });
       if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
       yield* this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
     },
@@ -1338,13 +1701,22 @@ export class Session {
     return this.runtime.runPromise(this.zoomEffect(target, opts));
   }
 
-  readonly zoomOutEffect = Effect.fn("Session.zoomOut")({ self: this }, function* (opts: { duration?: number; easing?: Easing; wait?: boolean } = {}) {
-    const duration = opts.duration ?? this.config.zoom.duration;
-    this.manualZoomActive = false;
-    this.log({ type: "zoomOut", t: this.now(), duration, easing: this.easingOf(opts.easing, this.config.zoom.easing), source: "manual" });
-    if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
-    yield* this.step("zoomOut");
-  });
+  readonly zoomOutEffect = Effect.fn("Session.zoomOut")(
+    { self: this },
+    function* (opts: { duration?: number; easing?: Easing; wait?: boolean } = {}) {
+      const duration = opts.duration ?? this.config.zoom.duration;
+      this.manualZoomActive = false;
+      this.log({
+        type: "zoomOut",
+        t: this.now(),
+        duration,
+        easing: this.easingOf(opts.easing, this.config.zoom.easing),
+        source: "manual",
+      });
+      if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
+      yield* this.step("zoomOut");
+    },
+  );
 
   /** Return the camera to the full frame. */
   async zoomOut(opts: { duration?: number; easing?: Easing; wait?: boolean } = {}) {
@@ -1364,11 +1736,22 @@ export class Session {
     { self: this },
     function* (target: Target, opts: { wait?: number } = {}): Effect.fn.Return<void, Failure> {
       let rect = yield* this.rectOf(target);
-      if (typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target)) {
+      if (
+        typeof target === "string" ||
+        isLocator(target) ||
+        isRoleTarget(target) ||
+        isTextTarget(target)
+      ) {
         rect = (yield* this.inkOf(yield* this.toLocator(target))) ?? rect;
       }
       this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-      this.spotTarget = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target) ? yield* this.toLocator(target) : null;
+      this.spotTarget =
+        typeof target === "string" ||
+        isLocator(target) ||
+        isRoleTarget(target) ||
+        isTextTarget(target)
+          ? yield* this.toLocator(target)
+          : null;
       this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
       if (!this.mode.fast) yield* pause(opts.wait ?? 300);
       yield* this.step("spotlight", describe(target));
@@ -1406,7 +1789,9 @@ export class Session {
   private readonly followSpotlight = Effect.fnUntraced({ self: this }, function* () {
     const spotTarget = this.spotTarget;
     if (!this.spotRect || !spotTarget) return;
-    const now = yield* tryPage(() => spotTarget.evaluate(inkRect, undefined, { timeout: 500 })).pipe(
+    const now = yield* tryPage(() =>
+      spotTarget.evaluate(inkRect, undefined, { timeout: 500 }),
+    ).pipe(
       // Short: a gone element should end the spotlight now, not after the browser timeout.
       Effect.catchTag("BrowserError", () => Effect.undefined),
     );
@@ -1419,7 +1804,14 @@ export class Session {
     }
     if (!now) return;
     const r = this.spotRect;
-    if (Math.abs(now.x - r.x) + Math.abs(now.y - r.y) + Math.abs(now.width - r.width) + Math.abs(now.height - r.height) < 2) return;
+    if (
+      Math.abs(now.x - r.x) +
+        Math.abs(now.y - r.y) +
+        Math.abs(now.width - r.width) +
+        Math.abs(now.height - r.height) <
+      2
+    )
+      return;
     this.spotRect = now;
     this.log({ type: "spotlight", t: this.now(), rect: now });
   });
@@ -1441,8 +1833,16 @@ export class Session {
     // The page stamps its reports on its own clock. Taken as this process's, a pinned clock would
     // put every report months away, and each frame would hide where an element ended up.
     if (!this.loadListener) this.pageSkew = yield* clockSkew(this.page);
-    yield* trackRules(this.page, rules, (t, tracked) => this.logTracked(t - this.pageSkew - (this.wallNow() - this.now()), tracked)).pipe(
-      Effect.catchTag("BrowserError", (e) => Effect.sync(() => this.note(`could not follow the redacted and called-out elements on this page: ${e.message}`))),
+    yield* trackRules(this.page, rules, (t, tracked) =>
+      this.logTracked(t - this.pageSkew - (this.wallNow() - this.now()), tracked),
+    ).pipe(
+      Effect.catchTag("BrowserError", (e) =>
+        Effect.sync(() =>
+          this.note(
+            `could not follow the redacted and called-out elements on this page: ${e.message}`,
+          ),
+        ),
+      ),
     );
     if (!this.loadListener) {
       this.loadListener = true;
@@ -1511,7 +1911,9 @@ export class Session {
     for (const target of given) {
       targets.push(
         yield* this.followable(target as Target, "The config's redact target ").pipe(
-          Effect.catchTag("TargetNotFound", (e) => Effect.fail(new StepError({ step: "redact (config)", message: e.message, cause: e }))),
+          Effect.catchTag("TargetNotFound", (e) =>
+            Effect.fail(new StepError({ step: "redact (config)", message: e.message, cause: e })),
+          ),
         ),
       );
     }
@@ -1527,20 +1929,29 @@ export class Session {
    * it, checked against the page's own CSS parser. A selector the page cannot follow fails here,
    * since the box it left would be empty, or would miss what appears between steps.
    */
-  private readonly followable = Effect.fnUntraced({ self: this }, function* (target: Target, prefix = ""): Effect.fn.Return<Target, TargetNotFound | BrowserError> {
-    if (typeof target !== "string" || isHandle(target)) return target;
-    const what = `${prefix}${JSON.stringify(target)}`;
-    const sel = pageSelector(target);
-    if (sel === null) {
-      return yield* new TargetNotFound({
-        message: `${what} is a Playwright selector, which the page cannot follow on its own: an element it matches that appears between steps would show until the next step. Redact a CSS selector, with or without css=, or a text (text=… or { text }); the page matches those from the frame an element appears in.`,
-      });
-    }
-    if (typeof sel !== "string") return sel;
-    const problem = yield* cssProblem(this.page, sel);
-    if (problem) return yield* new TargetNotFound({ message: `${what} is not a CSS selector the page can match: ${problem}` });
-    return sel;
-  });
+  private readonly followable = Effect.fnUntraced(
+    { self: this },
+    function* (
+      target: Target,
+      prefix = "",
+    ): Effect.fn.Return<Target, TargetNotFound | BrowserError> {
+      if (typeof target !== "string" || isHandle(target)) return target;
+      const what = `${prefix}${JSON.stringify(target)}`;
+      const sel = pageSelector(target);
+      if (sel === null) {
+        return yield* new TargetNotFound({
+          message: `${what} is a Playwright selector, which the page cannot follow on its own: an element it matches that appears between steps would show until the next step. Redact a CSS selector, with or without css=, or a text (text=… or { text }); the page matches those from the frame an element appears in.`,
+        });
+      }
+      if (typeof sel !== "string") return sel;
+      const problem = yield* cssProblem(this.page, sel);
+      if (problem)
+        return yield* new TargetNotFound({
+          message: `${what} is not a CSS selector the page can match: ${problem}`,
+        });
+      return sel;
+    },
+  );
 
   /** Add a redaction rule and log it. A point cannot be redacted; a rect is hidden where it is. */
   private addRedaction(target: Target, opts: RedactOptions, fromConfig = false): Followed {
@@ -1554,18 +1965,45 @@ export class Session {
     } else if (isLocator(target)) {
       f.locator = target;
     } else if (isRoleTarget(target)) {
-      const scope = target.within ? (typeof target.within === "string" ? this.page.locator(target.within).first() : target.within) : this.page;
+      const scope = target.within
+        ? typeof target.within === "string"
+          ? this.page.locator(target.within).first()
+          : target.within
+        : this.page;
       // Every match is hidden: a name on a list shows once per row. A string also hides a longer name that holds it, any case.
-      const name = target.name instanceof RegExp || target.exact ? target.name : new RegExp(escapeRe(target.name), "i");
+      const name =
+        target.name instanceof RegExp || target.exact
+          ? target.name
+          : new RegExp(escapeRe(target.name), "i");
       f.locator = scope.getByRole(target.role as any, { name, exact: target.exact });
     } else if (isTextTarget(target)) {
       const text = target.text;
-      f.rule = { id, text: text instanceof RegExp ? { source: text.source, flags: text.flags } : { value: text, exact: target.exact } };
-      const scope = target.within ? (typeof target.within === "string" ? this.page.locator(target.within).first() : target.within) : this.page;
-      f.locator = scope.getByText(text instanceof RegExp || target.exact ? text : new RegExp(escapeRe(text), "i"), { exact: target.exact });
+      f.rule = {
+        id,
+        text:
+          text instanceof RegExp
+            ? { source: text.source, flags: text.flags }
+            : { value: text, exact: target.exact },
+      };
+      const scope = target.within
+        ? typeof target.within === "string"
+          ? this.page.locator(target.within).first()
+          : target.within
+        : this.page;
+      f.locator = scope.getByText(
+        text instanceof RegExp || target.exact ? text : new RegExp(escapeRe(text), "i"),
+        { exact: target.exact },
+      );
     }
     this.followed.set(id, f);
-    this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
+    this.log({
+      type: "redact",
+      t: this.now(),
+      id,
+      target: unsaid(target),
+      style: opts.style,
+      amount: opts.amount,
+    });
     return f;
   }
 
@@ -1574,16 +2012,31 @@ export class Session {
     function* (given: Target, opts: RedactOptions = {}): Effect.fn.Return<void, Failure> {
       yield* this.armConfigRedactions();
       const target = yield* this.followable(given);
-      if (typeof target === "object" && !isLocator(target) && !isRoleTarget(target) && !isTextTarget(target)) {
+      if (
+        typeof target === "object" &&
+        !isLocator(target) &&
+        !isRoleTarget(target) &&
+        !isTextTarget(target)
+      ) {
         const misnamed = notAPlace(target);
         if (misnamed) return yield* new TargetNotFound({ message: misnamed });
-        if (!("width" in target)) return yield* new TargetNotFound({ message: `${describe(target)} is a point, which has nothing to hide. Pass a selector, { role, name }, { text } or a rect { x, y, width, height }.` });
+        if (!("width" in target))
+          return yield* new TargetNotFound({
+            message: `${describe(target)} is a point, which has nothing to hide. Pass a selector, { role, name }, { text } or a rect { x, y, width, height }.`,
+          });
         // A rect stays where it is on screen: there is no element for it to follow.
         const t = target as Rect;
         const rect = { x: t.x, y: t.y, width: t.width, height: t.height };
         const id = `r${++this.followSeq.redact}`;
         this.followed.set(id, { id, label: describe(target), kind: "redact", rect });
-        this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
+        this.log({
+          type: "redact",
+          t: this.now(),
+          id,
+          target: unsaid(target),
+          style: opts.style,
+          amount: opts.amount,
+        });
         this.log({ type: "track", t: this.now(), id, rects: [rect] });
         return yield* this.step("redact", unsaid(target));
       }
@@ -1598,7 +2051,9 @@ export class Session {
       yield* this.measureFollowed([id]);
       const last = [...this.events].reverse().find((e) => e.type === "track" && e.id === id);
       if (!last || (last.type === "track" && !last.rects.length)) {
-        this.note(`nothing matching ${unsaid(target)} is on screen yet; it is hidden from the frame it appears in.`);
+        this.note(
+          `nothing matching ${unsaid(target)} is on screen yet; it is hidden from the frame it appears in.`,
+        );
       }
       yield* this.step("redact", unsaid(target));
     },
@@ -1615,20 +2070,31 @@ export class Session {
     return this.runtime.runPromise(this.redactEffect(target, opts));
   }
 
-  readonly unredactEffect = Effect.fn("Session.unredact")({ self: this }, function* (target?: Target) {
-    // Read as redact() read it, so unredact("css=.name") ends redact(".name").
-    const read = typeof target === "string" && !isHandle(target) ? (pageSelector(target) ?? target) : target;
-    const label = read === undefined ? undefined : describe(read);
-    const ended = [...this.followed.values()].filter((f) => f.kind === "redact" && (label === undefined ? !f.fromConfig : f.label === label));
-    if (!ended.length) this.note(target !== undefined ? `${unsaid(target)} was not redacted, so there was nothing to unredact.` : "nothing was redacted by s.redact(), so there was nothing to unredact.");
-    for (const f of ended) {
-      this.followed.delete(f.id);
-      this.log({ type: "unredact", t: this.now(), id: f.id });
-      yield* dropRule(this.page, f.id);
-    }
-    if (ended.some((f) => f.rule)) yield* this.retrack();
-    yield* this.step("unredact", target === undefined ? undefined : unsaid(target));
-  });
+  readonly unredactEffect = Effect.fn("Session.unredact")(
+    { self: this },
+    function* (target?: Target) {
+      // Read as redact() read it, so unredact("css=.name") ends redact(".name").
+      const read =
+        typeof target === "string" && !isHandle(target) ? (pageSelector(target) ?? target) : target;
+      const label = read === undefined ? undefined : describe(read);
+      const ended = [...this.followed.values()].filter(
+        (f) => f.kind === "redact" && (label === undefined ? !f.fromConfig : f.label === label),
+      );
+      if (!ended.length)
+        this.note(
+          target !== undefined
+            ? `${unsaid(target)} was not redacted, so there was nothing to unredact.`
+            : "nothing was redacted by s.redact(), so there was nothing to unredact.",
+        );
+      for (const f of ended) {
+        this.followed.delete(f.id);
+        this.log({ type: "unredact", t: this.now(), id: f.id });
+        yield* dropRule(this.page, f.id);
+      }
+      if (ended.some((f) => f.rule)) yield* this.retrack();
+      yield* this.step("unredact", target === undefined ? undefined : unsaid(target));
+    },
+  );
 
   /**
    * Show again what `redact(target)` hid, from now on. With no target, everything `redact()`
@@ -1640,24 +2106,50 @@ export class Session {
 
   readonly calloutEffect = Effect.fn("Session.callout")(
     { self: this },
-    function* (target: Target, text: string, opts: CalloutOptions = {}): Effect.fn.Return<void, Failure> {
+    function* (
+      target: Target,
+      text: string,
+      opts: CalloutOptions = {},
+    ): Effect.fn.Return<void, Failure> {
       const id = `c${++this.followSeq.callout}`;
       const label = describe(target);
       let rect = yield* this.rectOf(target);
-      const isElement = typeof target === "string" || isLocator(target) || isRoleTarget(target) || isTextTarget(target);
+      const isElement =
+        typeof target === "string" ||
+        isLocator(target) ||
+        isRoleTarget(target) ||
+        isTextTarget(target);
       const f: Followed = { id, label, kind: "callout" };
       if (isElement) {
         const loc = yield* this.toLocator(target);
         const ink = yield* this.inkOf(loc);
-        const box = yield* tryPage(() => loc.boundingBox()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+        const box = yield* tryPage(() => loc.boundingBox()).pipe(
+          Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+        );
         if (ink) rect = ink;
         // What is drawn sits at the same place in the box as the element moves.
-        f.inset = ink && box ? { dx: ink.x - box.x, dy: ink.y - box.y, width: ink.width, height: ink.height } : null;
+        f.inset =
+          ink && box
+            ? { dx: ink.x - box.x, dy: ink.y - box.y, width: ink.width, height: ink.height }
+            : null;
         f.locator = loc;
       }
       this.followed.set(id, f);
-      this.log({ type: "callout", t: this.now(), id, target: label, text, style: opts.style, side: opts.side });
-      this.log({ type: "track", t: this.now(), id, rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] });
+      this.log({
+        type: "callout",
+        t: this.now(),
+        id,
+        target: label,
+        text,
+        style: opts.style,
+        side: opts.side,
+      });
+      this.log({
+        type: "track",
+        t: this.now(),
+        id,
+        rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }],
+      });
       if (f.locator) {
         yield* this.retrack();
         yield* giveElements(this.page, id, f.locator, f.inset);
@@ -1676,27 +2168,40 @@ export class Session {
     return this.runtime.runPromise(this.calloutEffect(target, text, opts));
   }
 
-  readonly calloutOffEffect = Effect.fn("Session.calloutOff")({ self: this }, function* (target?: Target) {
-    const label = target === undefined ? undefined : describe(target);
-    const ended = [...this.followed.values()].filter((f) => f.kind === "callout" && (label === undefined || f.label === label));
-    if (!ended.length) this.note(label ? `there was no callout on ${label} to take off.` : "there was no callout to take off.");
-    for (const f of ended) {
-      this.followed.delete(f.id);
-      this.log({ type: "calloutOff", t: this.now(), id: f.id });
-      yield* dropRule(this.page, f.id);
-    }
-    yield* this.step("calloutOff", label);
-  });
+  readonly calloutOffEffect = Effect.fn("Session.calloutOff")(
+    { self: this },
+    function* (target?: Target) {
+      const label = target === undefined ? undefined : describe(target);
+      const ended = [...this.followed.values()].filter(
+        (f) => f.kind === "callout" && (label === undefined || f.label === label),
+      );
+      if (!ended.length)
+        this.note(
+          label
+            ? `there was no callout on ${label} to take off.`
+            : "there was no callout to take off.",
+        );
+      for (const f of ended) {
+        this.followed.delete(f.id);
+        this.log({ type: "calloutOff", t: this.now(), id: f.id });
+        yield* dropRule(this.page, f.id);
+      }
+      yield* this.step("calloutOff", label);
+    },
+  );
 
   /** Take a callout away: the one on `target`, or every one. */
   async calloutOff(target?: Target) {
     return this.runtime.runPromise(this.calloutOffEffect(target));
   }
 
-  readonly captionEffect = Effect.fn("Session.caption")({ self: this }, function* (text: string | null, opts: { hold?: number } = {}) {
-    this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
-    yield* this.step("caption", text ?? "(clear)");
-  });
+  readonly captionEffect = Effect.fn("Session.caption")(
+    { self: this },
+    function* (text: string | null, opts: { hold?: number } = {}) {
+      this.log({ type: "caption", t: this.now(), text, hold: opts.hold });
+      yield* this.step("caption", text ?? "(clear)");
+    },
+  );
 
   /**
    * Show a caption over the video. It stays until the next caption, or until it has been up long
@@ -1722,10 +2227,13 @@ export class Session {
     return this.runtime.runPromise(this.sayEffect(text));
   }
 
-  readonly soundEffect = Effect.fn("Session.sound")({ self: this }, function* (file: string, opts: { volume?: number } = {}) {
-    this.log({ type: "sound", t: this.now(), file: resolvePath(file), volume: opts.volume });
-    yield* this.step("sound", file);
-  });
+  readonly soundEffect = Effect.fn("Session.sound")(
+    { self: this },
+    function* (file: string, opts: { volume?: number } = {}) {
+      this.log({ type: "sound", t: this.now(), file: resolvePath(file), volume: opts.volume });
+      yield* this.step("sound", file);
+    },
+  );
 
   /** Play a sound file (a click, a chime, a voiceover line) from this moment in the video. */
   async sound(file: string, opts: { volume?: number } = {}) {
@@ -1745,7 +2253,8 @@ export class Session {
   // Discovery
   // ----------------------------------------------------------------------
 
-  readonly findEffect = (target: RoleTarget): Effect.Effect<Match[], BrowserError> => findAllRoleTargetsEffect(this.page, target);
+  readonly findEffect = (target: RoleTarget): Effect.Effect<Match[], BrowserError> =>
+    findAllRoleTargetsEffect(this.page, target);
 
   /**
    * List every element matching a role+name target (a RegExp name matches a group).
@@ -1756,19 +2265,26 @@ export class Session {
   }
 
   /** Convenience alias for `find({ role, name })`. */
-  async findAll(role: string, name: string | RegExp, opts: { within?: string | Locator } = {}): Promise<Match[]> {
+  async findAll(
+    role: string,
+    name: string | RegExp,
+    opts: { within?: string | Locator } = {},
+  ): Promise<Match[]> {
     return this.runtime.runPromise(this.findEffect({ role, name, ...opts }));
   }
 
-  readonly inventoryEffect = Effect.fn("Session.inventory")({ self: this }, function* (opts: { scroll?: boolean } = {}) {
-    const { collectInventory } = yield* Effect.promise(() => import("../inventory.js"));
-    return (yield* tryPage(() =>
-      this.page.evaluate(collectInventory, {
-        max: this.config.explore?.max ?? 250,
-        scroll: opts.scroll ?? false,
-      }),
-    )) as InventoryPage;
-  });
+  readonly inventoryEffect = Effect.fn("Session.inventory")(
+    { self: this },
+    function* (opts: { scroll?: boolean } = {}) {
+      const { collectInventory } = yield* Effect.promise(() => import("../inventory.js"));
+      return (yield* tryPage(() =>
+        this.page.evaluate(collectInventory, {
+          max: this.config.explore?.max ?? 250,
+          scroll: opts.scroll ?? false,
+        }),
+      )) as InventoryPage;
+    },
+  );
 
   /**
    * Refresh the inventory for the current page and return it. Lets a scenario inspect
@@ -1783,7 +2299,12 @@ export class Session {
     const index = this.loadIndex();
     if (!index) return [];
     const page = index.pages.find((p) => samePage(p.url, this.page.url()));
-    return (page?.elements ?? []).map((e) => ({ handle: e.handle, role: e.role, name: e.name, nth: e.nth }));
+    return (page?.elements ?? []).map((e) => ({
+      handle: e.handle,
+      role: e.role,
+      name: e.name,
+      nth: e.nth,
+    }));
   }
 }
 
@@ -1793,7 +2314,10 @@ export class Session {
  * `timeout`, looking again every 250 ms; only a target that never shows up is an error.
  * Ambiguity is not waited on: more matches will not make it less ambiguous.
  */
-export const untilPresent = <A, E extends { readonly _tag: string }>(resolve: Effect.Effect<A, E>, timeout: number): Effect.Effect<A, E> =>
+export const untilPresent = <A, E extends { readonly _tag: string }>(
+  resolve: Effect.Effect<A, E>,
+  timeout: number,
+): Effect.Effect<A, E> =>
   Effect.flatMap(Clock.currentTimeMillis, (start) => {
     const deadline = start + timeout;
     return Effect.retry(resolve, {
@@ -1805,7 +2329,9 @@ export const untilPresent = <A, E extends { readonly _tag: string }>(resolve: Ef
 /** Runs inside the page. How many interactive elements and headings are drawn. */
 const countInteractive = () => {
   let n = 0;
-  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role], summary, h1, h2, h3")) {
+  for (const el of document.querySelectorAll(
+    "a[href], button, input, select, textarea, [role], summary, h1, h2, h3",
+  )) {
     const r = el.getBoundingClientRect();
     if (r.width >= 1 && r.height >= 1) n++;
   }
@@ -1851,12 +2377,15 @@ const focusedEditable = () => {
       el = inner.activeElement;
     } else break;
   }
-  if (!el || el === document.body || el === document.documentElement) return { editable: false, what: "nothing" };
+  if (!el || el === document.body || el === document.documentElement)
+    return { editable: false, what: "nothing" };
   const tag = el.tagName.toLowerCase();
   const type = (el as HTMLInputElement).type;
   const editable =
-    tag === "textarea" || tag === "select" ||
-    (tag === "input" && !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(type)) ||
+    tag === "textarea" ||
+    tag === "select" ||
+    (tag === "input" &&
+      !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(type)) ||
     (el as HTMLElement).isContentEditable ||
     /^(textbox|searchbox|combobox|spinbutton)$/.test(el.getAttribute("role") ?? "");
   const label = (el.getAttribute("aria-label") ?? (el.textContent ?? "").trim()).slice(0, 40);
@@ -1867,7 +2396,6 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A zoom below this scale reads as a wobble, not a zoom. */
 const MIN_USEFUL_ZOOM = 1.15;
-
 
 /**
  * Runs inside the page. The part of an element that is actually drawn: its text, images, controls
@@ -1882,27 +2410,45 @@ export const inkRect = (el: Element) => {
   const clear = (color: string) => color === "transparent" || /^rgba\(.*, 0\)$|\/ 0\)$/.test(color);
   const painted = (e: Element) => {
     const cs = getComputedStyle(e);
-    if (cs.backgroundImage !== "none" || !clear(cs.backgroundColor) || cs.boxShadow !== "none") return true;
-    return ["top", "right", "bottom", "left"].every((side) =>
-      parseFloat(cs.getPropertyValue(`border-${side}-width`)) > 0 &&
-      !/^(none|hidden)$/.test(cs.getPropertyValue(`border-${side}-style`)) &&
-      !clear(cs.getPropertyValue(`border-${side}-color`)));
+    if (cs.backgroundImage !== "none" || !clear(cs.backgroundColor) || cs.boxShadow !== "none")
+      return true;
+    return ["top", "right", "bottom", "left"].every(
+      (side) =>
+        parseFloat(cs.getPropertyValue(`border-${side}-width`)) > 0 &&
+        !/^(none|hidden)$/.test(cs.getPropertyValue(`border-${side}-style`)) &&
+        !clear(cs.getPropertyValue(`border-${side}-color`)),
+    );
   };
-  const control = /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|IMG|VIDEO|CANVAS)$/.test(el.tagName) ||
-    /^(button|link|tab|menuitem|switch|checkbox|radio|option|textbox|searchbox|combobox|slider)$/.test(el.getAttribute("role") ?? "");
+  const control =
+    /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|IMG|VIDEO|CANVAS)$/.test(el.tagName) ||
+    /^(button|link|tab|menuitem|switch|checkbox|radio|option|textbox|searchbox|combobox|slider)$/.test(
+      el.getAttribute("role") ?? "",
+    );
   if (control || painted(el)) return { x: box.x, y: box.y, width: box.width, height: box.height };
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
   const add = (r: DOMRect) => {
     if (r.width < 1 || r.height < 1) return;
-    const a = Math.max(r.left, box.left), b = Math.max(r.top, box.top);
-    const c = Math.min(r.right, box.right), d = Math.min(r.bottom, box.bottom);
+    const a = Math.max(r.left, box.left),
+      b = Math.max(r.top, box.top);
+    const c = Math.min(r.right, box.right),
+      d = Math.min(r.bottom, box.bottom);
     if (c <= a || d <= b) return;
-    x0 = Math.min(x0, a); y0 = Math.min(y0, b); x1 = Math.max(x1, c); y1 = Math.max(y1, d);
+    x0 = Math.min(x0, a);
+    y0 = Math.min(y0, b);
+    x1 = Math.max(x1, c);
+    y1 = Math.max(y1, d);
   };
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   const range = document.createRange();
   let n = 0;
-  for (let node: Node | null = walker.currentNode; node && n < 3000; node = walker.nextNode(), n++) {
+  for (
+    let node: Node | null = walker.currentNode;
+    node && n < 3000;
+    node = walker.nextNode(), n++
+  ) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (!node.textContent?.trim()) continue;
       range.selectNodeContents(node);
@@ -1911,8 +2457,13 @@ export const inkRect = (el: Element) => {
       const child = node as Element;
       // A card inside a group is drawn edge to edge, not only where its text is. One faded out or
       // hidden, such as a spinner that is not spinning, is not seen.
-      const seen = painted(child) && child.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-      if (seen || /^(IMG|SVG|VIDEO|CANVAS|INPUT|SELECT|TEXTAREA|BUTTON|PICTURE)$/i.test(child.tagName)) {
+      const seen =
+        painted(child) &&
+        child.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (
+        seen ||
+        /^(IMG|SVG|VIDEO|CANVAS|INPUT|SELECT|TEXTAREA|BUTTON|PICTURE)$/i.test(child.tagName)
+      ) {
         add(child.getBoundingClientRect());
       }
     }
@@ -1935,8 +2486,10 @@ export function describe(t: Target | null): string {
   if (t === null) return "focused";
   if (typeof t === "string") return t;
   if (isLocator(t)) return t.toString();
-  if (isRoleTarget(t)) return `role=${t.role} name="${t.name}"${t.nth ? ` nth=${t.nth}` : ""}${t.near ? ` near="${t.near}"` : ""}`;
-  if (isTextTarget(t)) return `text=${t.text instanceof RegExp ? t.text : JSON.stringify(t.text)}${t.nth ? ` nth=${t.nth}` : ""}`;
+  if (isRoleTarget(t))
+    return `role=${t.role} name="${t.name}"${t.nth ? ` nth=${t.nth}` : ""}${t.near ? ` near="${t.near}"` : ""}`;
+  if (isTextTarget(t))
+    return `text=${t.text instanceof RegExp ? t.text : JSON.stringify(t.text)}${t.nth ? ` nth=${t.nth}` : ""}`;
   if (notAPlace(t)) return JSON.stringify(t);
   if ("width" in t) return `rect(${t.x},${t.y},${t.width}x${t.height})`;
   return `point(${t.x},${t.y})`;
@@ -1948,10 +2501,23 @@ function easingTable(ease: (t: number) => number): number[] {
 }
 
 // Runs inside the page. Animates scrollTop/Left of a container with an eased curve.
-const animateScroll = ({ el, dx, dy, duration, table }: { el: Element | null; dx: number; dy: number; duration: number; table: number[] }) =>
+const animateScroll = ({
+  el,
+  dx,
+  dy,
+  duration,
+  table,
+}: {
+  el: Element | null;
+  dx: number;
+  dy: number;
+  duration: number;
+  table: number[];
+}) =>
   new Promise<void>((resolve) => {
     const target: any = el ?? document.scrollingElement ?? document.documentElement;
-    const x0 = target.scrollLeft, y0 = target.scrollTop;
+    const x0 = target.scrollLeft,
+      y0 = target.scrollTop;
     const ease = (t: number) => {
       const i = Math.min(63, Math.floor(t * 64));
       const f = t * 64 - i;
@@ -1973,16 +2539,27 @@ const animateScroll = ({ el, dx, dy, duration, table }: { el: Element | null; dx
   });
 
 // Runs inside the page. Finds the element's scroll container and eases it so the element lands at `block`.
-const scrollElementIntoView = (el: Element, { block, margin, duration, table }: { block: "start" | "center" | "end"; margin: number; duration: number; table: number[] }) =>
+const scrollElementIntoView = (
+  el: Element,
+  {
+    block,
+    margin,
+    duration,
+    table,
+  }: { block: "start" | "center" | "end"; margin: number; duration: number; table: number[] },
+) =>
   new Promise<number>((resolve) => {
     let container: any = el.parentElement;
     while (container && container !== document.body) {
       const cs = getComputedStyle(container);
-      if (/(auto|scroll)/.test(cs.overflowY) && container.scrollHeight > container.clientHeight + 1) break;
+      if (/(auto|scroll)/.test(cs.overflowY) && container.scrollHeight > container.clientHeight + 1)
+        break;
       container = container.parentElement;
     }
     const isDoc = !container || container === document.body;
-    const scroller: any = isDoc ? document.scrollingElement ?? document.documentElement : container;
+    const scroller: any = isDoc
+      ? (document.scrollingElement ?? document.documentElement)
+      : container;
     const r = el.getBoundingClientRect();
     const cr = isDoc ? { top: 0, height: window.innerHeight } : container.getBoundingClientRect();
     let desiredTop: number;

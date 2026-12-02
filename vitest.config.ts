@@ -14,7 +14,13 @@ export default defineConfig({
     // Each project names its own files: a project inherits the root config, and an include set
     // there would be added to, not replaced by, the project's.
     projects: [
-      { test: { name: "unit", include: ["test/**/*.test.ts"], exclude: [...configDefaults.exclude, e2e] } },
+      {
+        test: {
+          name: "unit",
+          include: ["test/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, e2e],
+        },
+      },
       { test: { name: "e2e", include: [e2e] } },
     ],
   },

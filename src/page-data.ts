@@ -34,7 +34,10 @@ function elementData(e: InventoryElement): PageElement {
   };
 }
 
-type State = Pick<PageElement, "value" | "checked" | "expanded" | "selected" | "pressed" | "current">;
+type State = Pick<
+  PageElement,
+  "value" | "checked" | "expanded" | "selected" | "pressed" | "current"
+>;
 
 /**
  * The inventory's state reading ("on, expanded, = \"acme\"") as fields. The value comes last
@@ -66,7 +69,10 @@ export function stateData(state: string | undefined): State {
  * The elements now on the page with the role and name of one seen before, nearest where it was
  * first. A number from an older view and an element a script found are both found again this way.
  */
-export function refind(o: Observation, was: { role: string; name: string; x: number; y: number }): InventoryElement[] {
+export function refind(
+  o: Observation,
+  was: { role: string; name: string; x: number; y: number },
+): InventoryElement[] {
   return o.elements
     .filter((e) => e.role === was.role && e.name === was.name)
     .sort((a, b) => Math.hypot(a.x - was.x, a.y - was.y) - Math.hypot(b.x - was.x, b.y - was.y));
@@ -78,7 +84,10 @@ export function refind(o: Observation, was: { role: string; name: string; x: num
  * scroll or a banner shifts every row by more than a row), so that is refused, not guessed: a
  * guess acts on the wrong element in the take.
  */
-export function refindElement(o: Observation, was: ElementRef): { found: InventoryElement; moved: boolean } | { missing: string } {
+export function refindElement(
+  o: Observation,
+  was: ElementRef,
+): { found: InventoryElement; moved: boolean } | { missing: string } {
   const same = refind(o, was);
   const [el] = same;
   if (!el) return { missing: goneMessage(o, was) };
@@ -95,7 +104,9 @@ export function goneMessage(o: Observation, was: { role: string; name: string })
   const near = nearest(o, was.name);
   return [
     `The ${was.role} ${JSON.stringify(was.name.slice(0, 56))} the script found is not on the page now.`,
-    ...(near.length ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)] : []),
+    ...(near.length
+      ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)]
+      : []),
     formatGist(o.url, o),
     "  `screenplay look`, or `s.look()` in a script, lists everything on the page.",
   ]

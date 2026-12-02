@@ -35,15 +35,27 @@ export const installLoadingWatch = () => {
   if (window.top !== window) return;
   type Watch = { find: () => string | null };
   // The binding's name is written out: this runs in the page, where nothing of this module is.
-  const w = window as unknown as { __screenplayLoadingWatch?: Watch; __screenplayLoading?: (json: string) => void };
+  const w = window as unknown as {
+    __screenplayLoadingWatch?: Watch;
+    __screenplayLoading?: (json: string) => void;
+  };
   if (w.__screenplayLoadingWatch) return;
-  const SEL = '[aria-busy="true"], [role="progressbar"], progress, .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
+  const SEL =
+    '[aria-busy="true"], [role="progressbar"], progress, .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
   let candidates: Element[] = [];
   let dirty = true;
   const describe = (el: Element): string | null => {
     if (!el.isConnected) return null;
     const r = el.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) return null;
+    if (
+      r.width < 4 ||
+      r.height < 4 ||
+      r.bottom < 0 ||
+      r.top > innerHeight ||
+      r.right < 0 ||
+      r.left > innerWidth
+    )
+      return null;
     // An ancestor at opacity 0 or hidden hides it too; its own opacity mid-fade counts below 0.1.
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
     if (Number(getComputedStyle(el).opacity) < 0.1) return null;
@@ -55,9 +67,16 @@ export const installLoadingWatch = () => {
     } else if (!busy && role === "progressbar") {
       // ARIA's default maximum for a progress bar is 100.
       const max = parseFloat(el.getAttribute("aria-valuemax") ?? "");
-      if (parseFloat(el.getAttribute("aria-valuenow") ?? "") >= (Number.isNaN(max) ? 100 : max)) return null;
+      if (parseFloat(el.getAttribute("aria-valuenow") ?? "") >= (Number.isNaN(max) ? 100 : max))
+        return null;
     }
-    return role ? `role=${role}` : busy ? "aria-busy" : el instanceof HTMLProgressElement ? "<progress>" : `.${(el.getAttribute("class") ?? "").trim().split(/\s+/)[0]}`;
+    return role
+      ? `role=${role}`
+      : busy
+        ? "aria-busy"
+        : el instanceof HTMLProgressElement
+          ? "<progress>"
+          : `.${(el.getAttribute("class") ?? "").trim().split(/\s+/)[0]}`;
   };
   const shown = () => {
     if (dirty) {
@@ -88,7 +107,11 @@ export const installLoadingWatch = () => {
     },
   };
   // Any change to the DOM may add or remove an indicator, so they are found again on the next frame.
-  new MutationObserver(() => (dirty = true)).observe(document, { subtree: true, childList: true, attributes: true });
+  new MutationObserver(() => (dirty = true)).observe(document, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+  });
   // A document on its way out takes its spinner with it. What the next one shows, it reports itself.
   addEventListener("pagehide", () => report(null));
   requestAnimationFrame(tick);
@@ -96,7 +119,14 @@ export const installLoadingWatch = () => {
 
 /** The loading indicator on screen now, by the watcher's own test. Null when there is none, or the page cannot be asked. */
 export const loadingNow = (page: Page): Effect.Effect<string | null> =>
-  tryPage(() => page.evaluate(() => (window as unknown as { __screenplayLoadingWatch?: { find: () => string | null } }).__screenplayLoadingWatch?.find() ?? null)).pipe(
+  tryPage(() =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as { __screenplayLoadingWatch?: { find: () => string | null } }
+        ).__screenplayLoadingWatch?.find() ?? null,
+    ),
+  ).pipe(
     // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
     Effect.catchTag("BrowserError", () => Effect.succeed(null)),
   );
@@ -128,7 +158,10 @@ export const clockSkew = (page: Page): Effect.Effect<number> =>
  * Watch a page for loading indicators for the rest of the take. `toTake` turns this process's
  * wall-clock time into the take's. Every document the page loads runs the watcher from its start.
  */
-export const watchLoading = Effect.fnUntraced(function* (page: Page, toTake: (wall: number) => number) {
+export const watchLoading = Effect.fnUntraced(function* (
+  page: Page,
+  toTake: (wall: number) => number,
+) {
   const done: Extract<RecordedEvent, { type: "loading" }>[] = [];
   let open: { t: number; what: string } | null = null;
   const end = (t: number) => {
@@ -140,7 +173,10 @@ export const watchLoading = Effect.fnUntraced(function* (page: Page, toTake: (wa
   let skew = yield* clockSkew(page);
   // A page clock of its own may be set to another moment as a page loads (a session tab's is).
   const services = yield* Effect.context();
-  page.on("domcontentloaded", () => void Effect.runPromiseWith(services)(clockSkew(page)).then((s) => (skew = s)));
+  page.on(
+    "domcontentloaded",
+    () => void Effect.runPromiseWith(services)(clockSkew(page)).then((s) => (skew = s)),
+  );
   yield* tryPage(() =>
     page.exposeBinding(BINDING, (source, json: string) => {
       if (source.frame !== page.mainFrame()) return;
@@ -157,7 +193,10 @@ export const watchLoading = Effect.fnUntraced(function* (page: Page, toTake: (wa
     Effect.catchTag("BrowserError", () => Effect.void),
   );
   const log: LoadingLog = {
-    spans: (at) => (open ? [...done, { type: "loading", t: open.t, end: Math.max(open.t, at), what: open.what }] : [...done]),
+    spans: (at) =>
+      open
+        ? [...done, { type: "loading", t: open.t, end: Math.max(open.t, at), what: open.what }]
+        : [...done],
   };
   return log;
 });

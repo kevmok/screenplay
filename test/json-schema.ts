@@ -4,7 +4,16 @@
  * same way. Returns what does not match, one line each.
  */
 export function mismatches(schema: Record<string, unknown>, value: unknown, at = "$"): string[] {
-  const known = new Set(["type", "properties", "required", "items", "description", "minimum", "maximum", "enum"]);
+  const known = new Set([
+    "type",
+    "properties",
+    "required",
+    "items",
+    "description",
+    "minimum",
+    "maximum",
+    "enum",
+  ]);
   const unknown = Object.keys(schema).filter((k) => !known.has(k));
   if (unknown.length) return [`${at}: the checker does not know ${unknown.join(", ")}`];
   const type = schema.type as string | undefined;
@@ -16,14 +25,21 @@ export function mismatches(schema: Record<string, unknown>, value: unknown, at =
     integer: Number.isInteger,
     boolean: (v) => typeof v === "boolean",
   };
-  if (type && !is[type](value)) return [`${at}: ${JSON.stringify(value)?.slice(0, 60)} is not ${type}`];
+  if (type && !is[type](value))
+    return [`${at}: ${JSON.stringify(value)?.slice(0, 60)} is not ${type}`];
   const out: string[] = [];
   if (type === "object") {
     const o = value as Record<string, unknown>;
-    for (const key of (schema.required as string[] | undefined) ?? []) if (!(key in o)) out.push(`${at}.${key} is missing`);
-    for (const [key, sub] of Object.entries((schema.properties as Record<string, Record<string, unknown>> | undefined) ?? {}))
+    for (const key of (schema.required as string[] | undefined) ?? [])
+      if (!(key in o)) out.push(`${at}.${key} is missing`);
+    for (const [key, sub] of Object.entries(
+      (schema.properties as Record<string, Record<string, unknown>> | undefined) ?? {},
+    ))
       if (o[key] !== undefined) out.push(...mismatches(sub, o[key], `${at}.${key}`));
   }
-  if (type === "array" && schema.items) (value as unknown[]).forEach((v, i) => out.push(...mismatches(schema.items as Record<string, unknown>, v, `${at}[${i}]`)));
+  if (type === "array" && schema.items)
+    (value as unknown[]).forEach((v, i) =>
+      out.push(...mismatches(schema.items as Record<string, unknown>, v, `${at}[${i}]`)),
+    );
   return out;
 }

@@ -11,12 +11,16 @@ import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { manifest } from "./helpers.js";
 
-const pixel = (c: ReturnType<typeof createCanvas>, x: number, y: number) => Array.from(c.getContext("2d").getImageData(x, y, 1, 1).data);
-const near = (a: number[], b: number[], tol = 6) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
+const pixel = (c: ReturnType<typeof createCanvas>, x: number, y: number) =>
+  Array.from(c.getContext("2d").getImageData(x, y, 1, 1).data);
+const near = (a: number[], b: number[], tol = 6) =>
+  a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
 
 test("linear gradients run along their angle, ends to corners", () => {
   const c = createCanvas(200, 100);
-  assert.ok(paintBackground(c.getContext("2d"), "linear-gradient(90deg, #ff0000, #0000ff)", 200, 100));
+  assert.ok(
+    paintBackground(c.getContext("2d"), "linear-gradient(90deg, #ff0000, #0000ff)", 200, 100),
+  );
   assert.ok(near(pixel(c, 0, 50), [255, 0, 0], 8));
   assert.ok(near(pixel(c, 199, 50), [0, 0, 255], 8));
   const d = createCanvas(200, 100);
@@ -29,22 +33,31 @@ test("colours, layers and radial gradients draw; unknown CSS is refused", () => 
   assert.ok(paintBackground(ctx, "#123456", 10, 10));
   assert.ok(paintBackground(ctx, "black", 10, 10));
   assert.ok(paintBackground(ctx, "radial-gradient(circle at 30% 20%, #fff, #000), #333", 10, 10));
-  assert.ok(paintBackground(ctx, "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)", 10, 10));
+  assert.ok(
+    paintBackground(ctx, "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)", 10, 10),
+  );
   assert.equal(paintBackground(ctx, "conic-gradient(red, blue)", 10, 10), false);
   assert.equal(paintBackground(ctx, "notacolour", 10, 10), false);
   // Stops the canvas cannot take, and sizes it does not draw, go to Chromium instead of throwing.
   assert.equal(paintBackground(ctx, "linear-gradient(#000 10px, #fff)", 10, 10), false);
   assert.equal(paintBackground(ctx, "linear-gradient(red 0% 50%, blue)", 10, 10), false);
   assert.equal(paintBackground(ctx, "linear-gradient(red, 30%, blue)", 10, 10), false);
-  assert.equal(paintBackground(ctx, "radial-gradient(circle 200px at 50% 50%, #fff, #000)", 10, 10), false);
+  assert.equal(
+    paintBackground(ctx, "radial-gradient(circle 200px at 50% 50%, #fff, #000)", 10, 10),
+    false,
+  );
 });
 
 test("a corner gradient runs corner to corner on a wide frame, as in CSS", () => {
-  const W = 400, H = 100;
+  const W = 400,
+    H = 100;
   const c = createCanvas(W, H);
-  assert.ok(paintBackground(c.getContext("2d"), "linear-gradient(to bottom right, #000, #fff)", W, H));
+  assert.ok(
+    paintBackground(c.getContext("2d"), "linear-gradient(to bottom right, #000, #fff)", W, H),
+  );
   // The 50% line joins the other two corners, so those corners get the middle colour.
-  const tr = pixel(c, W - 1, 0)[0], bl = pixel(c, 0, H - 1)[0];
+  const tr = pixel(c, W - 1, 0)[0],
+    bl = pixel(c, 0, H - 1)[0];
   assert.ok(Math.abs(tr - 128) < 12 && Math.abs(bl - 128) < 12, `corners ${tr} ${bl}`);
 });
 
@@ -65,11 +78,14 @@ test("YUV conversion gives the same bytes as the reference, from any start in me
   // The conversion as first written, a byte at a time: luma in one pass, chroma in another.
   const reference = (src: Uint8Array, W: number, H: number) => {
     const out = new Uint8Array((W * H * 3) / 2);
-    const cw = W >> 1, ch = H >> 1;
-    for (let i = 0, p = 0; i < W * H; i++, p += 4) out[i] = (16 * 1024 + 187 * src[p] + 629 * src[p + 1] + 63 * src[p + 2] + 512) >> 10;
+    const cw = W >> 1,
+      ch = H >> 1;
+    for (let i = 0, p = 0; i < W * H; i++, p += 4)
+      out[i] = (16 * 1024 + 187 * src[p] + 629 * src[p + 1] + 63 * src[p + 2] + 512) >> 10;
     for (let y = 0; y < ch; y++) {
       for (let x = 0; x < cw; x++) {
-        const p0 = (2 * y * W + 2 * x) * 4, p1 = p0 + W * 4;
+        const p0 = (2 * y * W + 2 * x) * 4,
+          p1 = p0 + W * 4;
         const r = src[p0] + src[p0 + 4] + src[p1] + src[p1 + 4];
         const g = src[p0 + 1] + src[p0 + 5] + src[p1 + 1] + src[p1 + 5];
         const b = src[p0 + 2] + src[p0 + 6] + src[p1 + 2] + src[p1 + 6];
@@ -79,10 +95,12 @@ test("YUV conversion gives the same bytes as the reference, from any start in me
     }
     return out;
   };
-  const W = 64, H = 36;
+  const W = 64,
+    H = 36;
   // Every byte value, in no order, in a buffer one byte longer than the frame.
   const backing = new Uint8Array(W * H * 4 + 1);
-  for (let i = 0, seed = 7; i < backing.length; i++) backing[i] = (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24;
+  for (let i = 0, seed = 7; i < backing.length; i++)
+    backing[i] = (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24;
   for (const src of [backing.subarray(0, W * H * 4), backing.subarray(1)]) {
     const out = new Uint8Array((W * H * 3) / 2);
     rgbaToI420(src, W, H, out);
@@ -91,10 +109,14 @@ test("YUV conversion gives the same bytes as the reference, from any start in me
 });
 
 test("a drawn frame has the background, the page, and the cursor where planned", () => {
-  const cfg = resolveConfig({ output: { width: 640, height: 360 }, frame: { padding: 32, background: "#203040", shadow: false } });
+  const cfg = resolveConfig({
+    output: { width: 640, height: 360 },
+    frame: { padding: 32, background: "#203040", shadow: false },
+  });
   const m = manifest([{ type: "mouse", t: 0, x: 960, y: 540 }], { config: cfg });
   const plan = planRender(m, cfg);
-  const W = 640, H = 360;
+  const W = 640,
+    H = 360;
   const canvas = createCanvas(W, H);
   const bg = createCanvas(W, H);
   paintBackground(bg.getContext("2d"), "#203040", W, H);
@@ -106,24 +128,44 @@ test("a drawn frame has the background, the page, and the cursor where planned",
   const img = new Image();
   img.src = src.toBuffer("image/png");
   const env: DrawEnv = {
-    ctx: canvas.getContext("2d"), canvas, setup: plan.setup, img, bg,
-    makeCanvas: (w, h) => createCanvas(w, h), makePath: (d) => new Path2D(d), cache: {},
+    ctx: canvas.getContext("2d"),
+    canvas,
+    setup: plan.setup,
+    img,
+    bg,
+    makeCanvas: (w, h) => createCanvas(w, h),
+    makePath: (d) => new Path2D(d),
+    cache: {},
   };
   drawComposite(env, plan.instructions[0]);
   assert.ok(near(pixel(canvas, 5, 5), [0x20, 0x30, 0x40]), "padding shows the background");
   assert.ok(near(pixel(canvas, 100, 100), [255, 255, 255]), "the page fills the content box");
   // The arrow's tip sits on the cursor point; just inside it is the black fill.
   const cur = plan.instructions[0].cursor!;
-  assert.ok(pixel(canvas, Math.round(cur.x + 2), Math.round(cur.y + 6))[0] < 100, "the cursor is drawn");
+  assert.ok(
+    pixel(canvas, Math.round(cur.x + 2), Math.round(cur.y + 6))[0] < 100,
+    "the cursor is drawn",
+  );
 });
 
 test("a render worker loads no Effect, which would hold up every worker's first frame", async () => {
   // Every package the worker's own modules import, as a bundle of it would leave them to Node.
   const { metafile } = await build({
     entryPoints: [fileURLToPath(new URL("../src/compositor/native-worker.ts", import.meta.url))],
-    bundle: true, write: false, metafile: true, platform: "node", format: "esm", packages: "external", logLevel: "silent",
+    bundle: true,
+    write: false,
+    metafile: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    logLevel: "silent",
   });
-  const packages = Object.values(metafile.inputs).flatMap((input) => input.imports.filter((i) => i.external).map((i) => i.path));
+  const packages = Object.values(metafile.inputs).flatMap((input) =>
+    input.imports.filter((i) => i.external).map((i) => i.path),
+  );
   assert.ok(packages.includes("@napi-rs/canvas"), packages.join(", "));
-  assert.deepEqual(packages.filter((p) => /^(effect|@effect\/)/.test(p)), []);
+  assert.deepEqual(
+    packages.filter((p) => /^(effect|@effect\/)/.test(p)),
+    [],
+  );
 });
