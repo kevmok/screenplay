@@ -1,0 +1,30 @@
+# Demo videos keep text in Git. Media, sign-in state, secrets, and personal config stay on this machine.
+
+node_modules/
+.DS_Store
+
+# screenplay working state and captured takes
+.screenplay/
+recordings/
+
+# Personal config (config.example.json is the committed copy), sign-in state, and secrets
+config.local.json
+_shared/auth/local/
+
+# The privacy check's compiled text reader
+_shared/tools/.cache/
+
+# Footage, voice, renders, and snapshots in each video
+*/*/edit/assets/footage/
+*/*/edit/assets/audio/
+*/*/edit/renders/
+*/*/edit/snapshots/
+
+# Hyperframes preview and transcode caches, which hold frames from the footage
+.thumbnails/
+.transcode-cache/
+
+# Voiceover takes and music, and every export except its notes
+*/*/audio/
+*/*/exports/*
+!*/*/exports/*.md
