@@ -1,0 +1,45 @@
+{
+  "_readme": {
+    "about": "Copy this file to config.local.json in the same folder (Git ignores it) and replace every <placeholder>. Scripts read it through _shared/config.mjs, which stops with an error that names any missing key or leftover placeholder. Keys that start with _ are notes. Secrets never go here: they live in _shared/auth/local/<name>.env as KEY=value lines, and _shared/auth/secrets.md lists each file and its keys.",
+    "personal.name": "Your display name.",
+    "personal.tasteFile": "Your taste file, the calls an agent makes for you, relative to this folder.",
+    "personal.voiceFile": "Your voice guide for scripts and voiceovers, relative to this folder.",
+    "identity.email": "Your work email, as the apps you record show it. The privacy check flags it on screen, and an app's scripts can read it to find your account.",
+    "browser.chromeProfile": "The Chrome profile npm run signin copies cookies from: its name in Chrome's profile menu, or its folder name, such as Default.",
+    "demoTag": "Leave empty unless you share a demo environment with someone who seeds the same demo data. Then set a short tag, such as your initials: seed scripts add it to their record names through tagged() in _shared/config.mjs, so your data stays apart. Changing it later orphans records seeded with the old tag.",
+    "brandFolder": "Optional. Your brand folder, relative to this folder: tokens.css (colors and typefaces) and fonts.css. Leave it out to use brand/ in this folder when it exists, and the starter's neutral look when it doesn't. _shared/edit/new-edit.mjs copies it into each new edit.",
+    "editStarter": "Optional. Leave it out to use the bundled edit starter. Set it to your own starter folder, relative to this folder, and _shared/edit/new-edit.mjs copies that instead.",
+    "signin.sites": "The sites npm run signin signs screenplay into, one entry per app that needs a sign-in. Each has a label (name), the page to prove (url), the cookie hosts to copy from Chrome, including the login provider's (cookieHosts), the session cookie and the fewest minutes it must have left (session), what shows once the page is signed in (ready: a CSS selector, or a role and name), and the origins whose saved page data to keep (pageData). The demo-video skill's sign-in reference, under \"Add a site\", has the steps and every field. To record only public pages, leave the list empty: [].",
+    "voiceover.elevenlabs": "Optional, and not below: only the AI voiceover reads it, through _shared/voiceover/generate.mjs. To use it, add \"voiceover\": { \"elevenlabs\": { \"voiceId\": \"your voice's ID\" } }. Every key but voiceId has a default, the recipe the demo-video skill's references/voiceover-ai.md explains. The API key goes in _shared/auth/local/elevenlabs.env, never here.",
+    "voiceover.elevenlabs.voiceId": "Required for the AI voiceover: the ID of your ElevenLabs voice, such as a clone of your own voice.",
+    "voiceover.elevenlabs.model": "Default \"eleven_v4\". Or another model your voice is trained on, such as \"eleven_multilingual_v2\".",
+    "voiceover.elevenlabs.voiceSettings": "Default { \"stability\": 0.65, \"similarity_boost\": 0.8 }. A speed setting is never sent: the picture is fitted to the voice.",
+    "voiceover.elevenlabs.seed": "Default 4242, for every scene. generate.mjs --reroll moves one scene to the next seed.",
+    "voiceover.elevenlabs.languageCode": "Default \"en\". \"\" leaves it out.",
+    "voiceover.elevenlabs.styleTag": "Default \"[relaxed, conversational, measured pace]\", an audio tag put before each scene. \"\" turns it off. Tags are sent only to Eleven v3 and v4 models.",
+    "voiceover.elevenlabs.asideTag": "Default \"[short pause] [lighter, quick aside]\", put before each aside: a sentence the talk track wraps in (( )), or one listed in asides. \"\" turns it off.",
+    "voiceover.elevenlabs.asides": "Default []. Sentences to treat as asides, word for word, for a talk track you'd rather not mark.",
+    "voiceover.elevenlabs.pronunciations": "Default {}. Written text to spoken text, such as { \"CMDB\": \"C M D B\" }, matched as whole words, case-sensitive, and applied only to the text sent.",
+    "voiceover.elevenlabs.outputFormat": "Default \"mp3_44100_192\", which needs ElevenLabs' Creator plan or above. On a lower plan, \"mp3_44100_128\".",
+    "voiceover.revoice": "Optional, and not below: re-voices the AI voiceover's clips through a trained voice clone, with _shared/voiceover/revoice.mjs, whose header lists its keys. Add \"revoice\": { \"voiceId\": \"your trained voice's ID\" } beside \"elevenlabs\".",
+    "voiceover.mix": "Optional, and not below: the AI voiceover's level, which _shared/voiceover/mix.mjs sets. Add \"mix\": { ... } beside \"elevenlabs\" to change a default.",
+    "voiceover.mix.lufs": "Default -19, the integrated loudness to aim for, in LUFS.",
+    "voiceover.mix.truePeak": "Default -2.0, the true-peak limiter's ceiling, in dBTP.",
+    "voiceover.mix.maxLimitDb": "Default 2.5, the most the limiter may take off any peak, in dB. When the loudness target would need more, mix.mjs lowers the level instead."
+  },
+  "personal": {
+    "name": "<Your Name>",
+    "tasteFile": "taste.md",
+    "voiceFile": "voice.md"
+  },
+  "identity": {
+    "email": "<you@your-company.com>"
+  },
+  "browser": {
+    "chromeProfile": "<Chrome profile name>"
+  },
+  "demoTag": "",
+  "signin": {
+    "sites": []
+  }
+}

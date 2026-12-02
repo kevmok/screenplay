@@ -1,0 +1,32 @@
+/* The brand: every color and typeface the edit's overlays and end card use.
+   To use your own brand, change the values and keep the names, since
+   ../styles.css reads each one by name. The demo-video skill's edit reference,
+   under "Make the user's brand", has the steps, and _shared/edit/check-brand.mjs
+   checks the result. */
+
+:root {
+  /* Captions, callouts, and the "Sped up" badge */
+  --paper:          #FFFFFF;  /* caption and callout background */
+  --ink:            #16181D;  /* their text and borders */
+  --accent:         #FFD23F;  /* behind --ink text: a strong caption, callout numbers. Also the chip's dot, the end card's rule */
+  --badge:          #C9D4FF;  /* behind --ink text: the "Sped up" badge */
+
+  /* The highlight laid over recorded text. Keep it light: the text under it must stay readable. */
+  --marker:         #FFD23F;
+
+  /* The app chip that names the product at each scene change */
+  --chip-bg:        #16181D;
+  --chip-fg:        #FFFFFF;
+
+  /* The end card */
+  --endcard-bg:     #F2F2EF;
+  --endcard-fg:     #16181D;
+
+  /* Behind the footage, where a frame doesn't fill the screen */
+  --stage:          #000000;
+
+  /* Typefaces. To use your own, declare it in fonts.css and name it first here, before a fallback that is on every machine. */
+  --font-sans:      system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display:   var(--font-sans);  /* the end card's product name */
+  --display-weight: 600;
+}
