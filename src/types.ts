@@ -39,6 +39,11 @@ export type {
   ScenarioConfig,
   DeepPartial,
   UserScenarioConfig,
+  RedactTarget,
+  RedactStyle,
+  RedactBox,
+  RedactConfig,
+  CalloutsConfig,
 } from "./schema/config.js";
 
 export type { Point, Rect, CameraTarget, RecordedEvent, FrameIndexEntry, RecordingManifest } from "./schema/manifest.js";

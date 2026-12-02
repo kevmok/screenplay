@@ -1,4 +1,6 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
+import { drawCallouts, type CalloutDraw } from "./callouts.js";
+import { clip, drawPatch, makePatch, type Patch } from "./redact.js";
 
 export interface Box {
   x: number;
@@ -24,6 +26,8 @@ export interface CompositorSetup {
   cursor: { size: number; style: "arrow" | "dot"; color: string; clickScale: boolean };
   keys: { fontSize: number; position: "bottom" | "top"; offset: number };
   captions: { fontSize: number; position: "bottom" | "top"; offset: number; maxWidth: number };
+  /** Callout labels: font size and the widest a label gets, output px, and the arrow's colour. */
+  callouts?: { fontSize: number; color: string; maxWidth: number };
   /** CSS font family list for every overlay. */
   font: string;
 }
@@ -49,6 +53,13 @@ export interface FrameInstruction {
   /** Dim everything but this box (composition px), at this strength 0..1. */
   spotlight?: { x: number; y: number; w: number; h: number; alpha: number } | null;
   caption?: { text: string; alpha: number } | null;
+  /**
+   * Boxes of the page to hide, in composition px, worked out from the source frame and drawn with
+   * the page under the camera. `amount` is in composition px.
+   */
+  redact?: { x: number; y: number; w: number; h: number; style: "blur" | "pixelate" | "solid"; amount: number }[];
+  /** Labels pointing at elements, their boxes in output px. */
+  callouts?: CalloutDraw[];
   /** A title card over the frame: alpha 1 hides the composition entirely. */
   card?: { title: string; subtitle?: string; alpha: number } | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
@@ -164,7 +175,19 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.restore();
   };
 
-  // The camera-space composition: background, shadow, window, page, spotlight.
+  // What the frame hides, worked out once from the source frame: motion blur draws the scene many times.
+  const hidden: { patch: Patch; x: number; y: number; w: number; h: number }[] = [];
+  if (img && f.redact?.length) {
+    const fx = img.width / C.w, fy = img.height / C.h;
+    for (const r of f.redact) {
+      const src = clip({ x: (r.x - C.x) * fx, y: (r.y - C.y) * fy, w: r.w * fx, h: r.h * fy }, img.width, img.height);
+      if (!src) continue;
+      const patch = makePatch(img, src, r.style, r.amount * fx, env.makeCanvas);
+      if (patch) hidden.push({ patch, x: C.x + src.x / fx, y: C.y + src.y / fy, w: src.w / fx, h: src.h / fy });
+    }
+  }
+
+  // The camera-space composition: background, shadow, window, page, redaction, spotlight.
   const drawScene = (cam: { px: number; py: number; scale: number }) => {
     const s = cam.scale;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -188,6 +211,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
         ctx.drawImage(img, (x0 - C.x) * fx, (y0 - C.y) * fy, (x1 - x0) * fx, (y1 - y0) * fy, x0, y0, x1 - x0, y1 - y0);
       }
     }
+    for (const h of hidden) drawPatch(ctx, h.patch, h, 4 * cfg.uiBase);
     ctx.restore();
     const sp = f.spotlight;
     if (sp && sp.alpha > 0.001) {
@@ -345,6 +369,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.lineWidth = 3 * f.uiScale * (1 - p * 0.6); ctx.stroke();
       ctx.fillStyle = `rgba(255,255,255,${0.25 * (1 - p)})`; ctx.fill();
     }
+    if (f.callouts?.length && cfg.callouts) drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font);
     // Cursor on top, unclipped, so it can sit on the frame edge. Blurred frames drew theirs per sample.
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
     const capTop = drawCaption();

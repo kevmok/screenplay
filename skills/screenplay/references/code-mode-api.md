@@ -83,6 +83,14 @@ interface S {
   spotlight(target: Target, opts?: Which): Promise<string>;
   /** End the spotlight. */
   spotlightOff(): Promise<string>;
+  /** Hide an element in the video from now on, following it as it moves: a name, a number, an amount. "css=.customer" or "text=Acme" hides every match, including ones that appear later. */
+  redact(target: Target, opts?: Which): Promise<string>;
+  /** Show again what redact(target) hid; with no target, everything redact() hid. */
+  unredact(target?: Target, opts?: Which): Promise<string>;
+  /** Point at an element with a label, until calloutOff(). Several can be on at once. */
+  callout(target: Target, text: string, opts?: Which): Promise<string>;
+  /** Take the callout on target away; with no target, every callout. */
+  calloutOff(target?: Target, opts?: Which): Promise<string>;
   /** Put text over the video. null, or no text, clears it. */
   caption(text?: string | null): Promise<string>;
   /** Play a sound file at this point. */

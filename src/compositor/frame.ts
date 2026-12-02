@@ -1,7 +1,8 @@
 /**
  * One moment of a take as the page was captured, uncropped, with a grid in viewport CSS pixels:
- * what a camera edit's `box` is read from. The camera's view, the spotlight and the cursor are
- * drawn over it, and the layout log's elements on screen then are listed, to name one instead.
+ * what a camera edit's `box` and a redaction box are read from. The camera's view, the spotlight
+ * and the cursor are drawn over it, what the take redacts is hidden as in the video, and the
+ * layout log's elements on screen then are listed, to name one instead.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -14,6 +15,7 @@ import { applyEdits, boxOf, sourceAt, videoLength, type CaptionInfo, type Edited
 import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
 import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
 import { readManifest } from "./render.js";
+import { clip, drawPatch, makePatch, planRedactions } from "./redact.js";
 
 export interface FrameResult {
   image: string;
@@ -65,6 +67,13 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
   const canvas = createCanvas(vw, vh);
   const ctx = canvas.getContext("2d");
   ctx.drawImage(img, 0, 0, vw, vh);
+  // The image lands in the take's folder and gets passed on, so it hides what the video hides.
+  const k = img.width / vw;
+  for (const r of planRedactions(manifest, cfg).at(frame.t, tSrc)) {
+    const src = clip({ x: r.x * k, y: r.y * k, w: r.width * k, h: r.height * k }, img.width, img.height);
+    const patch = src && makePatch(img, src, r.style, r.amount * k, (w, h) => createCanvas(w, h));
+    if (src && patch) drawPatch(ctx, patch, { x: src.x / k, y: src.y / k, w: src.w / k, h: src.h / k }, 4);
+  }
 
   // Magenta reads against most interfaces, light or dark.
   for (let x = GRID; x < vw; x += GRID) line(x, 0, x, vh, x % (2 * GRID) ? 0.18 : 0.5);
