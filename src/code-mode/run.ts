@@ -46,8 +46,9 @@ export class Rehearsal extends Context.Service<
           // The body holds what the script passed, whatever its types say, so it is decoded as unknown:
           // each request checks it whole. Record<string, unknown> only looks like a request's encoded
           // form because every key of some requests is optional.
-          // @effect-diagnostics-next-line preferTypedSchemaDecoder:off
-          const body = <S extends Schema.Decoder<unknown>>(schema: S) => Schema.decodeUnknownEffect(schema)(request.body, { errors: "all" });
+          const body = <S extends Schema.Decoder<unknown>>(schema: S) =>
+            // @effect-diagnostics-next-line preferTypedSchemaDecoder:off
+            Schema.decodeUnknownEffect(schema)(request.body, { errors: "all" });
           switch (request.path) {
             case "/look":
               return Effect.flatMap(body(LookRequest), (req) => client.Look(req));
