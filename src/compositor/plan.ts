@@ -1,4 +1,5 @@
-import type { CameraTarget, Easing, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
+import type { CameraTarget, Easing, FrameIndexEntry, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
+import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 
 /**
@@ -679,6 +680,20 @@ export function frameIndexAt(frames: { t: number }[], t: number): number {
     if (frames[mid].t <= t) lo = mid; else hi = mid - 1;
   }
   return lo;
+}
+
+/** How long after its step a step sheet's tile is taken, so the page has repainted. */
+const TILE_AFTER = 150;
+
+/**
+ * The frame a step sheet shows for the step that ended at `t`, and what it hides. A page that has
+ * not repainted since may have sent that frame long before the step, before a redact() even, so
+ * a redaction is on or off by when the tile is shown, as it is in the video.
+ */
+export function stepTile(manifest: Pick<RecordingManifest, "frames">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
+  const shown = t + TILE_AFTER;
+  const frame = manifest.frames[frameIndexAt(manifest.frames, shown)];
+  return { frame, rects: hidden.at(frame.t, shown) };
 }
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
 import { layout, planRender } from "../src/compositor/render.js";
 import { makePatch, planRedactions } from "../src/compositor/redact.js";
+import { stepTile } from "../src/compositor/plan.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "../src/compositor/callouts.js";
 import { resolveConfig } from "../src/config.js";
 import { decodeUserConfigSync } from "../src/schema/config.js";
@@ -71,6 +72,21 @@ test("a look's box hides what screenplay frame showed between its times, whateve
   assert.ok(misses.inside > 0, "the video shows no frame between the box's times");
   assert.deepEqual(misses.showing, [], "frames left showing");
   assert.deepEqual(misses.hidden, [], "frames hidden outside the box's times");
+});
+
+test("a step's tile hides what was redacted by when it is shown, though the page painted that frame before", () => {
+  const cfg = resolveConfig();
+  const m = manifest([
+    { type: "redact", t: 477, id: "r1", target: "#secret" },
+    { type: "track", t: 477, id: "r1", rects: [row(300)] },
+  ], { config: cfg });
+  // A page that held still: Chromium sent its last frame at 80 ms, long before redact().
+  m.frames = [{ t: 0, file: "a.jpg" }, { t: 80, file: "b.jpg" }];
+  const tile = stepTile(m, planRedactions(m, cfg), 480);
+  assert.equal(tile.frame.file, "b.jpg");
+  assert.deepEqual(tile.rects.map((r) => r.y), [297]);
+  // A step before the redaction shows the same frame, with nothing hidden.
+  assert.equal(stepTile(m, planRedactions(m, cfg), 100).rects.length, 0);
 });
 
 test("the frames to draw carry the redaction in composition px", () => {

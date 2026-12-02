@@ -582,15 +582,14 @@ const takeSheet = Effect.fnUntraced(function* (
   prefix = "",
 ): Effect.fn.Return<string | undefined, RenderError> {
   if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
-  const { frameIndexAt } = yield* Effect.promise(() => import("../compositor/plan.js"));
+  const { stepTile } = yield* Effect.promise(() => import("../compositor/plan.js"));
   const { planRedactions } = yield* Effect.promise(() => import("../compositor/redact.js"));
   // The sheet shows the page as the video does, with what the take redacted hidden.
   const hidden = planRedactions(manifest, config);
   const items = steps.map((st, i) => {
-    const f = manifest.frames[frameIndexAt(manifest.frames, st.t + 150)];
-    const rects = hidden.at(f.t, f.t);
+    const { frame, rects } = stepTile(manifest, hidden, st.t);
     return {
-      file: join(outDir, "frames", f.file),
+      file: join(outDir, "frames", frame.file),
       label: `${prefix}${i + 1}${prefix ? "" : "."} ${st.name}${st.detail ? " · " + st.detail : ""}`,
       ...(rects.length ? { redact: { rects, cssWidth: manifest.viewport.width } } : {}),
     };
