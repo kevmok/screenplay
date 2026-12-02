@@ -19,19 +19,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # @napi-rs/canvas loads a different native binary on each OS, and the native and render
-        # tests draw with it. Most people record on a Mac, so both are checked.
-        #
-        # A job that runs out of its budget fails. Each budget is about 3 times what a run from
-        # cold caches should take, estimated from run 46852639517's steps: Linux at most 55 s warm
-        # and 80 s cold, macOS at most 73 s warm and 115 s cold. Measure again and tighten them.
-        include:
-          - os: ubuntu-latest
-            budget: 4
-          - os: macos-latest
-            budget: 6
+        os: [ubuntu-latest, macos-latest]
+        # A pull request is checked on Linux only. macOS runs after a merge into main, or from the
+        # Actions tab: GitHub's free macOS runners are few, and pull request #12's macOS job waited
+        # 10 minutes for one, then ran in 75 s. Without a browser, macOS checks only what a Mac
+        # also checks in `bun run validate`: macOS `say` and the macOS builds of @napi-rs/canvas
+        # and ffmpeg. docs/ci.md has more.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.budget }}
+    # A job that runs out of its budget fails. Each budget is about 3 to 5 times what run
+    # 46909831481 took with no cache at all: Linux 66 s and macOS 75 s, once a runner was free.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 6 || 4 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
