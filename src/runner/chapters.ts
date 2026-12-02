@@ -412,7 +412,11 @@ export class ChapterRecorder {
         const header = JSON.stringify({ layout: LAYOUT_VERSION, viewport: layout.viewport });
         const lines = [header];
         let last = new Map<string, string>();
-        for (const snap of layout.snapshots.filter((x) => x.t >= ch.start && x.t <= ch.end)) {
+        // The log writes a snapshot only when the page changed, so the one in force as the chapter
+        // began opens its log, at its first moment.
+        const opening = layout.snapshots.filter((x) => x.t <= ch.start).at(-1);
+        const within = layout.snapshots.filter((x) => x.t > ch.start && x.t <= ch.end);
+        for (const snap of opening ? [{ ...opening, t: ch.start }, ...within] : within) {
           const next = new Map(snap.elements.map((e) => [entryKey(e.role, e.name, e.nth), JSON.stringify(toEntry(e))]));
           const set = [...next].filter(([k, v]) => last.get(k) !== v).map(([, v]) => JSON.parse(v) as unknown);
           const gone = [...last.keys()].filter((k) => !next.has(k)).map((k) => k.split("\u0000").map((x, i) => (i === 2 ? Number(x) : x)));

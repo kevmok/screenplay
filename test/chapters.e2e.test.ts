@@ -134,7 +134,8 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
     runs.afterRest = takeJson();
 
     runs.rendered = await renderRecording({ recordingDir: out, contactSheet: false });
-    runs.layouts = takeJson().chapters.map((c) => existsSync(join(out, c.dir!, "layout.jsonl")));
+    // Each chapter's log opens with the page as the chapter began, at its first moment.
+    runs.layouts = takeJson().chapters.map((c) => JSON.parse(readFileSync(join(out, c.dir!, "layout.jsonl"), "utf8").split("\n")[1]).t === 0);
     runs.takeLayout = existsSync(join(out, "layout.jsonl"));
     // A zoom onto an element by its name, found in that chapter's own layout log.
     runs.named = await renderRecording({ recordingDir: out, contactSheet: false, config: { camera: [{ chapter: "Two", zoom: { role: "button", name: "Add" }, at: 0.1, until: 0.4 }] } });
