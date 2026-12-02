@@ -246,7 +246,11 @@ function glideCursor(from: FrameInstruction | undefined, frames: FrameInstructio
  * first, so it is the title card a single take has. A `fade` holds both frames and dissolves one
  * into the other, so neither chapter loses time.
  */
-export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m: RecordingManifest, cfg: ScenarioConfig, unedited: Unedited) => RenderPlan): ChapteredPlan {
+export function planChapters(
+  ct: ChapteredTake,
+  cfg: ScenarioConfig,
+  planOne: (m: RecordingManifest, cfg: ScenarioConfig, unedited: Unedited, ch: TakeChapterFootage) => RenderPlan,
+): ChapteredPlan {
   const { fps } = cfg.output;
   const each = editEach(ct, cfg);
   // render checks the edits before it plans, so this is for callers that don't.
@@ -270,7 +274,7 @@ export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m
     } satisfies ScenarioConfig["cards"];
     // Edits are timed in the chapter without cards, so they were made before the cards are added.
     // The look's redaction boxes are timed the same way, so the plan gets that clock too.
-    const plan = planOne(edited.manifest, { ...cfg, edits: [], cards }, unedited);
+    const plan = planOne(edited.manifest, { ...cfg, edits: [], cards }, unedited, ch);
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
     const before = instructions.at(-1);

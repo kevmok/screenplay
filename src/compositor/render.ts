@@ -10,7 +10,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
 import { applyEdits, editManifest, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
-import { readLayoutLog, type LayoutLog } from "../layout-log.js";
+import { readLayoutLog, snapshotAt, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
@@ -27,7 +27,7 @@ import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.
 import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeLook, type NativeReply, type NativeWorkerData } from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { planRedactions, typingHidden } from "./redact.js";
-import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
+import { calloutPlacer, calloutsAt, frameReader, overlayBoxes, pageView, planCallouts, type BusyGrid } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
 import {
@@ -182,9 +182,17 @@ export function displayUrl(url: string): string {
  * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
  * `voice` is the voiceover's clip for each line; without it, a look with `voiceover` on plans as
  * if it were off. `unedited` is the clock the look's redaction boxes are timed on: `recorded`
- * with `cfg`, unless `recorded` is a chapter whose edits are already made.
+ * with `cfg`, unless `recorded` is a chapter whose edits are already made. `readFrame` measures
+ * how busy a source frame is, for a callout's label to keep off what the layout log doesn't name.
  */
-export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null, voice: VoiceClips | null = null, unedited: Unedited = { manifest: recorded, cfg }): RenderPlan {
+export function planRender(
+  recorded: RecordingManifest,
+  cfg: ScenarioConfig,
+  layoutLog: LayoutLog | null = null,
+  voice: VoiceClips | null = null,
+  unedited: Unedited = { manifest: recorded, cfg },
+  readFrame: ((file: string) => BusyGrid | null) | null = null,
+): RenderPlan {
   const edited = editManifest(recorded, cfg, layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new Error(edited.error);
@@ -216,9 +224,14 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const spots = planSpotlights(events);
   const redactions = planRedactions(unedited.manifest, unedited.cfg);
   const callouts = planCallouts(events, cfg);
-  const calloutFont = cfg.callouts.fontSize * (H / 1080);
+  const calloutLook = cfg.callouts;
+  const calloutFont = calloutLook.fontSize * (H / 1080);
   const calloutMaxW = W * 0.32;
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
+  const overlayLook = {
+    captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
+    keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
+  };
 
   const { content, window, bar, device } = layout(cfg, vw, vh);
   const fill = cfg.frame.fit === "fill";
@@ -289,6 +302,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
     const cap = captionAt(captions, tBody);
+    const hud = keyHudAt(keyToasts, tSrc);
     // A redaction hides what the source frame shows, so it follows the frame's own time.
     const frameT = manifest.frames[fi].t;
     const hide = redactions.at(frameT, tSrc).map((r) => ({ ...rectToComp(r, toComp, uiBase), style: r.style, amount: r.amount * uiBase }));
@@ -297,14 +311,20 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
       const a = toOut(box), b = toOut({ x: box.x + box.w, y: box.y + box.h });
       return { ...c, box: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y } };
     });
-    const placed = placeCallouts(shownCallouts);
+    const placed = shownCallouts.length
+      ? placeCallouts(shownCallouts, {
+          overlays: overlayBoxes(cap, hud, overlayLook, W, H),
+          // The page as this frame shows it: the snapshot read by then, and the frame itself.
+          ...(layoutLog ? { page: () => pageView(snapshotAt(layoutLog, frameT), (p) => toOut(toComp(p)), readFrame?.(manifest.frames[fi].file) ?? null) } : {}),
+        })
+      : [];
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
       cursor: !cfg.cursor.enabled ? null : cursorStyle === "touch" ? touchCursor(tSrc, toOut) : { ...toOut(cur), pressed, visible: samples.length > 0 },
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
-      hud: keyHudAt(keyToasts, tSrc),
+      hud,
       url: urlEv ? displayUrl(urlEv.url) : undefined,
       spotlight: spot ? { ...rectToComp(spot.rect, toComp, uiBase), alpha: spot.alpha } : null,
       ...(hide.length ? { redact: hide } : {}),
@@ -332,9 +352,9 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     // A device draws its own shadow, around its body.
     shadow: fill || device ? false : cfg.frame.shadow,
     cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cursorStyle, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
-    keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
-    captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
-    callouts: { fontSize: calloutFont, color: cfg.callouts.color, maxWidth: calloutMaxW },
+    keys: overlayLook.keys,
+    captions: overlayLook.captions,
+    callouts: { fontSize: calloutFont, color: calloutLook.color, maxWidth: calloutMaxW },
     font: OVERLAY_FONT,
   };
   return { setup, instructions, outDuration, sounds, loading };
@@ -576,9 +596,11 @@ export const render = Effect.fn("render.render")(function* (
   }
 
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
-  // drawn. An edit that names an element finds it in the take's layout log.
+  // drawn. An edit that names an element finds it in the take's layout log, and a callout's label
+  // keeps off what it names.
   const all = [...targets, ...subtitleTargets];
-  const layoutLog = !chaptered && all.some((t) => t.cfg.edits?.length) ? yield* readLayoutLog(dir) : null;
+  const hasCallouts = (events: RecordedEvent[]) => events.some((e) => e.type === "callout");
+  const layoutLog = !chaptered && (all.some((t) => t.cfg.edits?.length) || hasCallouts(manifest.events)) ? yield* readLayoutLog(dir) : null;
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
@@ -608,8 +630,13 @@ export const render = Effect.fn("render.render")(function* (
     clips.set(key, yield* speakLines([...lines], resolveVoiceover(t.cfg.voiceover)!, join(dir, "voiceover"), log));
   }
   const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
+  // A label picks its side from the source frame too, so the frames are read where one may be.
+  const canvas = (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
+  const framesOf = (framesDir: string, m: RecordingManifest) => (canvas ? frameReader(canvas, framesDir, m.viewport.width, m.viewport.height) : null);
   const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
-    chaptered ? planChapters(chaptered, cfg, (m, c, unedited) => planRender(m, c, null, clipsFor(c), unedited)) : planRender(manifest, cfg, layoutLog, clipsFor(cfg));
+    chaptered
+      ? planChapters(chaptered, cfg, (m, c, unedited, ch) => planRender(m, c, ch.layout, clipsFor(c), unedited, ch.layout ? framesOf(join(dir, ch.rel, "frames"), m) : null))
+      : planRender(manifest, cfg, layoutLog, clipsFor(cfg), undefined, layoutLog ? framesOf(join(dir, "frames"), manifest) : null);
 
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
