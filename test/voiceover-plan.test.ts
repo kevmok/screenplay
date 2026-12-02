@@ -106,6 +106,22 @@ describe("a voiceover plans", () => {
     assert.equal(plan.outDuration, 5000 - 2400 + 1450);
   });
 
+  test("a hold never freezes the camera mid-move: it comes before the zoom, and the line with it", () => {
+    // The automatic zoom into the click starts at 200 ms, before the cursor sets off at 520.
+    const click: RecordedEvent[] = [{ type: "mousedown", t: 800, x: 400, y: 400, button: "left" }, { type: "mouseup", t: 900, x: 400, y: 400, button: "left" }];
+    const m = manifest([mouse(0, 100), caption(500, "Zoom in"), mouse(520, 300), ...click], { duration: 3000 });
+    const plan = planRender(m, look(), null, clips({ "Zoom in": 1000 }));
+    assert.deepEqual(speechOf(plan), [{ at: 80, ms: 1000 }]);
+    assert.equal(plan.outDuration, 3000 + 1000 + SPEECH_GAP - 440);
+    const held = plan.instructions.slice(1, 9);
+    assert.ok(held.every((f) => f.cam.scale === 1 && f.file === held[0].file));
+    // Runs of one frame are holds; none of them is partway into the zoom.
+    for (let i = 2; i < plan.instructions.length; i++) {
+      const [a, b, c] = plan.instructions.slice(i - 2, i + 1);
+      if (a.file === b.file && b.file === c.file && a.cam.scale === c.cam.scale) assert.ok(a.cam.scale < 1.001 || a.cam.scale > 1.599, `frame ${i} holds at scale ${a.cam.scale}`);
+    }
+  });
+
   test("off, or with no clips, the plan is exactly the plan without a voiceover", () => {
     const events = [mouse(0, 100), caption(500, "Short", 1000), mouse(1500, 300), { type: "say", t: 2000, text: "Aside" } as RecordedEvent, { type: "sound", t: 2500, file: "ding.wav" } as RecordedEvent];
     const m = manifest(events, { duration: 4000 });
