@@ -1,6 +1,6 @@
 # Look config
 
-Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. GIFs, WebPs, gifski, subtitles, presets, `outputs`, `maxBytes`, `camera` and `screenplay frame` need the release after 0.3.0, and a `camera` edit that names an element needs a take recorded with it. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
+Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
 
 ## Contents
 
@@ -64,6 +64,8 @@ A preset sets only these keys, for its own file:
 | `square` | 1080x1080, fill, large cursor | 1:1 |
 | `portrait` | 1080x1350, fill, large cursor | 4:5: Instagram and LinkedIn feeds |
 | `phone` | 1080x1920, `frame.fit: "contain"`, `frame.device: { kind: "phone" }` | 9:16 on a phone's screen, for a take recorded with `--viewport phone`. Keeps a device colour the look set |
+
+Measured on the 10.6 s hero take: a 5.2 MB GIF (SSIM 0.986), a 1.5 MB WebP (SSIM 0.989), a 5.9 MB gifski GIF (SSIM 0.996) and a 2.9 MB 1080p MP4. A GIF costs about 0.5 MB a second at the defaults and a WebP about 0.15 MB, so under 10 MB a GIF fits about 20 s at full size and a WebP about 60 s.
 
 ## outputs
 
@@ -187,6 +189,14 @@ When and how long, for every kind:
 In a take recorded in chapters, every edit names its chapter, by name or number: `{ chapter: "Promote a preview", zoom: 1, remove: true }`. Zooms are numbered within the chapter, and `at` and `until` count seconds into it, without title cards, as the render's `zooms` list gives them with each zoom's `chapter`. An edit without `chapter` there, or with one in a single take, is refused.
 
 A render refuses an edit that names one the take lacks, changes one twice, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom or another spotlight, keeps a zoom past the moment the next one took over from it, keeps a caption past the next one, or names an element the layout log doesn't have at that moment. It names the edit (`camera[1]`) and draws nothing; for an element, it lists the closest names on screen then and when the element is on screen. A take recorded without a layout log (`layout.jsonl`) takes boxes only.
+
+Boxes, times and numbering:
+
+- A box is the element itself, edge to edge, because the camera adds `zoom.margin` around it. For a thin element (a progress bar, one line of text) the width sets the scale, capped at `zoom.maxScale`, and the view never leaves the page, so a small box near an edge sits off-centre.
+- `until` is when the camera starts moving out, and moving in takes `zoom.duration` (0.7 s), so a zoom held N seconds has `until` = `at` + 0.7 + N. Inside a time-lapse listed in `timeline`, use `until` = `at` + N: the render plays the moves in real time on top, so the video grows by about 1.4 s (one added zoom made a 10.5 s take 12.2 s).
+- Two zooms, or two spotlights, can't overlap, because each would end the other early. A zoom may start while the one before it moves out. An automatic zoom gives way to a manual one. A caption replaces the one on screen, so an added caption ends the one before it.
+- Changing `zoom.auto`, `autoHold` or `autoLead` renumbers the automatic zooms: set those first, then the edits.
+- To check a zoom inside a time-lapse with `frame --at`, use `at` + 0.1 s: `frame` follows the take's clock, on which a camera move inside a time-lapse takes a fraction of a second.
 
 `npx screenplay frame <take> --at <seconds> [-o file.png]` (and `--chapter <name|n>` in a take recorded in chapters, where `--at` counts within the chapter) writes the page as captured at that moment, at its CSS size, with a grid every 50 px (labelled every 100), what the video shows dashed in cyan, the spotlight dashed in yellow, and the cursor in a yellow ring. It prints `{ image, at, page, camera, elements, zooms, captions, spotlights, timeline }`, where `camera` is the box and scale on screen then, with the `zoom` or `edit` it belongs to, through the move back out, or null when the camera is all the way out, and `elements` lists the named elements on screen then from the layout log, as `group "Live deployment" 295,223 566x70` (what of it is drawn). The default file is `<take>/frame-<at>s.png`.
 

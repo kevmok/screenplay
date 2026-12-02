@@ -1034,8 +1034,8 @@ THE LOOK (after the export works)
   fps), frame (padding, background, radius), cursor, zoom, keys. \`screenplay render <dir>\` restyles
   an existing capture without recording again, and the capture keeps that look for later renders
   (--reset-look drops it). For a sharp 4K output, capture at dpr 3.
-  Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, github,
-  landscape, vertical, square or portrait for a file shaped for where it goes. output.maxBytes
+  Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, webp, github,
+  landscape, vertical, square, portrait or phone for a file shaped for where it goes. output.maxBytes
   ("10MB") keeps a file under a size limit; a GIF or WebP has 10 MB unless it says otherwise, and
   false lifts it. -o captions.vtt (or .srt) writes the captions as subtitles without drawing.
   A zoom, caption or spotlight in the wrong place needs no new take: render lists them,
