@@ -33,7 +33,7 @@ Done when every section of the brief and every demo question has an answer or "n
 
 ## 3. Sign in
 
-On a machine that hasn't recorded yet, set up the workspace by [setup.md](setup.md) first (`npm install`, or `npm ci` where the workspace has a lockfile, then `npx screenplay setup`).
+On a machine that hasn't recorded yet, set up the workspace by [setup.md](setup.md) first (`npm ci` where the workspace has a lockfile, or `npm install --save-dev screenplay-video@latest` where it has none, then `npx screenplay setup`).
 
 The brief's surfaces name the sign-in site of each screen. A video whose surfaces are all public pages needs no sign-in ([sign-in.md](sign-in.md#public-pages)), and this step is done.
 

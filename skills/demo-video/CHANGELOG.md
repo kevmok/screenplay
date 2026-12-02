@@ -2,6 +2,17 @@
 
 What each version of the demo-video skill changed. `VERSION` holds the current one. Setup stamps it on every toolkit file it copies, so a workspace's `_shared/.toolkit.json` shows the version it came from.
 
+## 0.4.1
+
+The skill describes the newest screenplay, as the three screenplay skills do, and pins no screenplay version.
+
+- **A new workspace installs the newest screenplay.** The template's `package.json` leaves `screenplay-video` out, and the install step is `npm install --save-dev screenplay-video@latest`, which adds a `^` range of the version it installed to the workspace's `package.json`, writes the lockfile, and installs Playwright with it. A second machine runs `npm ci` from that lockfile, as before. Screenplay's releases no longer change the template.
+- **The machine check compares screenplay with npm's latest.** `setup.mjs --machine` asks npm for `screenplay-video`'s latest version, and lists an older install as a fix: `npm i -D screenplay-video@latest, then npx screenplay session stop`. Offline, or when npm doesn't answer in a few seconds, it shows the installed version and passes, so the check never fails for the network. A workspace without screenplay in its `package.json` gets the install command instead of `npm ci`.
+- **The template check ignores the `screenplay-video` line** that the install step adds to `package.json`, so a fresh workspace's `package.json` doesn't show as different from the template.
+- **The notes for screenplay 0.3.0 are gone.** House style and Record no longer say what to do without the look's `edits` or scenario redaction, since every screenplay this skill installs has both.
+
+An existing workspace needs nothing. Its `package.json` and lockfile keep the screenplay it installed, and the machine check says when a newer one is out. No toolkit file changed, so a check lists none to copy, and `--apply` only stamps the manifest with 0.4.1.
+
 ## 0.4.0
 
 The skill lives in the screenplay repository, beside the three screenplay skills, and installs with them: `npx skills add kevmok/screenplay`.

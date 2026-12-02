@@ -61,6 +61,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const SKILL = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 // The screenplay skills, which this skill's references link to as ../<name>/SKILL.md. The skills CLI
@@ -72,12 +73,11 @@ const SOURCES = [
   { from: "templates/edit", to: "edit/starter/" },
 ];
 const TEMPLATE = join(SKILL, "templates/workspace");
-// The workspace template's package.json is the one place the versions live: the screenplay-video range
-// a new workspace installs, which screenplay's `bun run release` sets to the version it releases, and
-// the Node it needs. The machine check holds a workspace to both.
+// The template names the Node a workspace needs, and no screenplay: the install step adds the newest,
+// and the workspace's own package.json and lockfile keep what it installed. The skill describes the
+// newest screenplay, so the machine check compares a workspace's with npm's latest.
 const TEMPLATE_PACKAGE = JSON.parse(readFileSync(join(TEMPLATE, "package.json"), "utf8"));
-const SCREENPLAY_RANGE = TEMPLATE_PACKAGE.devDependencies["screenplay-video"];
-const SCREENPLAY_MIN = SCREENPLAY_RANGE.replace(/^[\^~>=\s]+/, "");
+const INSTALL_SCREENPLAY = "npm install --save-dev screenplay-video@latest";
 const NODE_MIN = TEMPLATE_PACKAGE.engines.node.replace(/^[\^~>=\s]+/, "");
 // Whether version a is b or later, by major, minor and patch. A prerelease counts as its release.
 const atLeast = (a, b) => {
@@ -390,7 +390,7 @@ function firstRun(ws, version, addOns) {
   const refs = shown(join(SKILL, "references"));
   console.log(`
 Next steps, from ${shown(ws)}. The numbers are the steps in ${refs}/setup.md, and this run was step 2:
-  3. npm install, then npx screenplay setup. The first installs screenplay, the npm package screenplay-video ${SCREENPLAY_RANGE}. The second downloads Chromium and checks ffmpeg.
+  3. ${INSTALL_SCREENPLAY}, then npx screenplay setup. The first installs the newest screenplay, the npm package screenplay-video, with Playwright, and writes the lockfile. The second downloads Chromium and checks ffmpeg.
   4. Copy config.example.json to config.local.json, and replace every <placeholder>.
   5. The user creates the secrets files that _shared/auth/secrets.md lists, from their own terminal.
   6. npm run signin, by ${refs}/sign-in.md. A workspace that records only public pages skips it.
@@ -403,6 +403,21 @@ Committing the workspace, lockfile included, is the user's call.`);
       console.log(
         `Right after step 4, before step 5: the add-on ${addOn.name}'s own steps, in ${shown(steps)}`,
       );
+  }
+}
+
+// Whether a workspace's template file still matches the template. The install step adds
+// screenplay-video to package.json, which the template leaves out, so that line alone isn't a
+// difference.
+function sameTemplateFile(rel, to, from) {
+  if (sha(to) === sha(from)) return true;
+  if (rel !== "package.json") return false;
+  try {
+    const [mine, theirs] = [to, from].map((file) => JSON.parse(readFileSync(file, "utf8")));
+    delete mine.devDependencies?.["screenplay-video"];
+    return isDeepStrictEqual(mine, theirs);
+  } catch {
+    return false;
   }
 }
 
@@ -483,7 +498,8 @@ function check(ws, version, options, addOns) {
   for (const [rel, from] of templateFiles(addOns)) {
     const to = join(ws, rel);
     if (!existsSync(to)) missing.push({ path: rel, from, to });
-    else if (!STARTERS.has(rel) && sha(to) !== sha(from)) differs.push({ path: rel, from, to });
+    else if (!STARTERS.has(rel) && !sameTemplateFile(rel, to, from))
+      differs.push({ path: rel, from, to });
   }
   console.log(
     `\nTemplate: ${missing.length} missing, ${differs.length} different from the skill's template`,
@@ -624,6 +640,33 @@ function placeholders(value, path = "") {
   return [];
 }
 
+// screenplay-video's latest version on npm, or null when npm doesn't answer in a few seconds. One
+// try, with no retries, because npm's own back-off would hold the check for a minute offline.
+function latestScreenplay(ws) {
+  const r = spawnSync("npm", ["view", "screenplay-video", "version", "--fetch-retries=0"], {
+    encoding: "utf8",
+    cwd: ws,
+    timeout: 5000,
+  });
+  const version = r.status === 0 ? r.stdout.trim() : "";
+  return /^\d+\.\d+\.\d+/.test(version) ? version : null;
+}
+
+// The command that installs a workspace without screenplay. A workspace whose package.json lists it
+// installs from its lockfile, or its range. One that doesn't, as the template doesn't, adds the newest,
+// and npm installs the template's other packages, such as Playwright, in the same run.
+function installCommand(ws) {
+  let pkg = {};
+  try {
+    pkg = JSON.parse(readFileSync(join(ws, "package.json"), "utf8"));
+  } catch {
+    // A missing or broken package.json lists nothing, so the install adds screenplay.
+  }
+  if (!pkg.devDependencies?.["screenplay-video"] && !pkg.dependencies?.["screenplay-video"])
+    return INSTALL_SCREENPLAY;
+  return existsSync(join(ws, "package-lock.json")) ? "npm ci" : "npm install";
+}
+
 function machineCheck(ws, wsArg) {
   const mac = process.platform === "darwin";
   const refs = shown(join(SKILL, "references"));
@@ -711,24 +754,25 @@ function machineCheck(ws, wsArg) {
     add(section, true, "Toolkit", manifest.version);
     const pkg = join(ws, "node_modules/screenplay-video/package.json");
     const installed = existsSync(pkg) ? JSON.parse(readFileSync(pkg, "utf8")).version : null;
-    // The skill's steps are written for the screenplay its template installs, so an older one in a
-    // workspace set up by an older skill fails them.
-    const current = !!installed && atLeast(installed, SCREENPLAY_MIN);
+    // The skill's steps describe the newest screenplay, so an older install can fail them. The network
+    // only informs: offline, or when npm doesn't answer, the installed version passes.
+    const latest = installed ? latestScreenplay(ws) : null;
+    const current = !!installed && (!latest || atLeast(installed, latest));
     add(
       section,
       current,
       "screenplay",
       !installed
         ? "not installed"
-        : current
-          ? installed
-          : `${installed}, older than the ${SCREENPLAY_MIN} this skill is written for`,
+        : !latest
+          ? `${installed}; npm didn't answer, so it isn't compared with the latest`
+          : current
+            ? installed
+            : `${installed}, older than the latest, ${latest}`,
       inWs(
         !installed
-          ? existsSync(join(ws, "package-lock.json"))
-            ? "npm ci"
-            : "npm install"
-          : `npm i -D screenplay-video@${SCREENPLAY_RANGE}, then npx screenplay session stop`,
+          ? installCommand(ws)
+          : "npm i -D screenplay-video@latest, then npx screenplay session stop",
       ),
     );
     const chromium = existsSync(join(ws, "node_modules/playwright"))

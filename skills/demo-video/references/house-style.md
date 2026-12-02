@@ -25,7 +25,7 @@ The edit starter, [`templates/edit/`](../templates/edit/README.md), is the model
 - Frame each zoom so the section's heading sits at the top of the frame.
 - One zoom per reveal: a join never zooms in, cuts to full screen, and zooms in again.
 - Carry the camera from one target to the next related one (the plan, then its Approve plan button), and zoom out after the action.
-- Fix framing with an edit in the look's `edits` and a render, by screenplay-look's [Fix a zoom, caption, spotlight or callout](../../screenplay-look/SKILL.md#fix-a-zoom-caption-spotlight-or-callout), not by recording again. The take holds the whole page, so a render reframes it in seconds. screenplay 0.3.0 has no `edits`: there, edit the zoom in the take's `manifest.json` and render again.
+- Fix framing with an edit in the look's `edits` and a render, by screenplay-look's [Fix a zoom, caption, spotlight or callout](../../screenplay-look/SKILL.md#fix-a-zoom-caption-spotlight-or-callout), not by recording again. The take holds the whole page, so a render reframes it in seconds.
 
 ## Captions
 
