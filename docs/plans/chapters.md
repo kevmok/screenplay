@@ -57,7 +57,7 @@ Each chapter is planned by `planRender` on its own clock, with the take's look: 
 
 **The cursor.** Recording carries it: a chapter starts with the cursor where the previous chapter's ended, placed again after the setup, and read from that chapter's manifest when recorded alone. A cut whose two sides still differ, because a chapter was re-recorded after the one after it, glides the cursor over the next chapter's first 400 ms, ending before its first click. A card hides it through the switch, and a fade dissolves it.
 
-**Camera edits** name a chapter, `{ chapter: "Promote to production", zoom: 1, remove: true }` or `chapter: 2`, and are timed in seconds into that chapter, without cards. A chaptered render's `zooms` list gives each zoom its chapter and those times. Numbering by chapter keeps an edit on its zoom when another chapter is re-recorded. An edit without `chapter` in a chaptered take, or with one in a single take, fails naming it.
+**Edits** (the look's `edits`) name a chapter, `{ chapter: "Promote to production", zoom: 1, remove: true }` or `chapter: 2`, and are timed in seconds into that chapter, without cards. A chaptered render's `zooms` list gives each zoom its chapter and those times. Numbering by chapter keeps an edit on its zoom when another chapter is re-recorded. An edit without `chapter` in a chaptered take, or with one in a single take, fails naming it.
 
 ## Review
 
