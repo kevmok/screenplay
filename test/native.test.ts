@@ -59,6 +59,35 @@ test("YUV conversion matches BT.709 reference values", () => {
   assert.deepEqual(yuv(255, 0, 0), [63, 102, 240]);
 });
 
+test("YUV conversion gives the same bytes as the reference, from any start in memory", () => {
+  // The conversion as first written, a byte at a time: luma in one pass, chroma in another.
+  const reference = (src: Uint8Array, W: number, H: number) => {
+    const out = new Uint8Array((W * H * 3) / 2);
+    const cw = W >> 1, ch = H >> 1;
+    for (let i = 0, p = 0; i < W * H; i++, p += 4) out[i] = (16 * 1024 + 187 * src[p] + 629 * src[p + 1] + 63 * src[p + 2] + 512) >> 10;
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        const p0 = (2 * y * W + 2 * x) * 4, p1 = p0 + W * 4;
+        const r = src[p0] + src[p0 + 4] + src[p1] + src[p1 + 4];
+        const g = src[p0 + 1] + src[p0 + 5] + src[p1 + 1] + src[p1 + 5];
+        const b = src[p0 + 2] + src[p0 + 6] + src[p1 + 2] + src[p1 + 6];
+        out[W * H + y * cw + x] = (128 * 4096 - 103 * r - 346 * g + 449 * b + 2048) >> 12;
+        out[W * H + cw * ch + y * cw + x] = (128 * 4096 + 449 * r - 408 * g - 41 * b + 2048) >> 12;
+      }
+    }
+    return out;
+  };
+  const W = 64, H = 36;
+  // Every byte value, in no order, in a buffer one byte longer than the frame.
+  const backing = new Uint8Array(W * H * 4 + 1);
+  for (let i = 0, seed = 7; i < backing.length; i++) backing[i] = (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24;
+  for (const src of [backing.subarray(0, W * H * 4), backing.subarray(1)]) {
+    const out = new Uint8Array((W * H * 3) / 2);
+    rgbaToI420(src, W, H, out);
+    assert.deepEqual(out, reference(src, W, H));
+  }
+});
+
 test("a drawn frame has the background, the page, and the cursor where planned", () => {
   const cfg = resolveConfig({ output: { width: 640, height: 360 }, frame: { padding: 32, background: "#203040", shadow: false } });
   const m = manifest([{ type: "mouse", t: 0, x: 960, y: 540 }], { config: cfg });

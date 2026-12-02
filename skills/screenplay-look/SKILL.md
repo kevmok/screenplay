@@ -1,13 +1,13 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, quick drafts (--draft) for trying a look, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
 
 A take keeps its raw frames and an event log (`manifest.json`), and the cursor, camera, frame and overlays are drawn from them at render time. Every look key with its default is in `references/look-config.md`.
 
-GIFs, WebPs, gifski, subtitle files, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay frame` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
+GIFs, WebPs, gifski, subtitle files, presets, a repeated `-o`, `output.maxBytes`, camera edits, `screenplay frame` and `--draft` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
 
 ## Render or record again
 
@@ -33,6 +33,27 @@ What do you want to change?
 ```
 
 Rendering takes seconds. Never record again for something on the first two branches.
+
+## Draft, then render
+
+`--draft` writes `<take>/draft.mp4` and `draft-keyframes.jpg`: half the video's size, at most 30 fps, no motion blur, encoded with x264's fastest preset. The 10.6 s hero example drafts in 0.6 s against 3.7 s for its video, so a draft per change costs under a second.
+
+```
+What is this render for?
+├── Trying a look the user hasn't settled: background, padding, window, cursor, keys,
+│   caption style, cards, a camera edit, a vertical or square crop
+│   → --draft, with the look in --config. One draft per change; read draft-keyframes.jpg
+├── The look is settled, or the file will be watched, attached or shipped
+│   → the full render, with the --config of the draft the user chose
+└── Judging what a draft leaves out: motion blur, how sharp text is, 4K, a GIF's colours,
+    a file's size or size limit, a lossless master
+    → the full render, because a draft has none of these
+```
+
+- **A draft never saves the look**, so ten tries leave the take's look as it was. The full render with the chosen `--config` is what saves it. Never skip that render: without it, the next plain render goes back to the old look.
+- **A draft keeps the video's timing**: every zoom, caption, card and cut starts and ends when it does in the video. So check when a camera edit starts and ends on a draft (Fix a zoom, caption or spotlight, below).
+- **A draft is one MP4.** It takes one `-o` (an `.mp4`) or one `--preset` at most. `--draft --preset vertical` drafts the vertical cut at 540x960, which is the quickest way to see what a crop cuts off. For a GIF, draft its look as an MP4, then render the GIF once, because its colours and size only show in the GIF.
+- **`record --draft`** (`screenplay_record {file, draft: true}`) renders a draft instead of the video. Use it only when the look will change after the take. A take whose look is settled records without it, because the full render it still needs would cost the draft's time on top.
 
 ## Which file
 

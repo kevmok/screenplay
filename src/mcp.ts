@@ -216,12 +216,13 @@ export const TOOLS = [
         },
         from: { anyOf: [{ type: "string" }, { type: "number" }], description: "In a scenario with chapters: record this chapter and every one after it" },
         take: { type: "string", description: "The take folder chapter and from record into. Default the newest take of the scenario in recordings/" },
+        draft: { type: "boolean", description: "Render a quick draft instead of the video, to check a look: <take>/draft.mp4 at half size, at most 30 fps, no motion blur. Takes no presets. Render the take again without draft for the video" },
       },
       required: ["file"],
     },
     input: Schema.Struct({
       file: Text, render: opt(Schema.Boolean), presets: opt(Schema.Array(PresetName)),
-      chapter: opt(Schema.Union([Text, Schema.Array(Text)])), from: opt(Text), take: opt(Text),
+      chapter: opt(Schema.Union([Text, Schema.Array(Text)])), from: opt(Text), take: opt(Text), draft: opt(Schema.Boolean),
     }),
   },
   {
@@ -519,6 +520,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
   screenplay_record: (a) =>
     Effect.gen(function* () {
       const job = jobLog();
+      // Said before the take, not after it.
+      if (a.draft && a.presets?.length) return text("✗ A draft is one file, so it takes no presets. Record with presets and without draft.");
       const took = yield* Effect.gen(function* () {
         const { runner, path, scenario } = yield* scenarioAt(a.file);
         const only = a.chapter === undefined ? [] : typeof a.chapter === "string" ? [a.chapter] : a.chapter;
@@ -539,7 +542,14 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         }
         const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
         const extra = (a.presets ?? []).map((preset) => ({ preset }));
-        const res = yield* render({ recordingDir: rec.outDir, outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined, contactSheet: true, log: job.say, onProgress: job.progress });
+        const res = yield* render({
+          recordingDir: rec.outDir,
+          outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined,
+          draft: a.draft || undefined,
+          contactSheet: true,
+          log: job.say,
+          onProgress: job.progress,
+        });
         const files = res.outputs.length > 1 ? { outputs: res.outputs.map((o) => ({ video: o.file, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) } : {};
         const zooms = {
           ...(res.zooms.length ? { zooms: res.zooms } : {}),

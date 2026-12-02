@@ -135,6 +135,24 @@ export const checkEncoder = (cfg: ScenarioConfig): Effect.Effect<void, RenderErr
   return Effect.void;
 };
 
+/** A draft's frame rate at most: smooth enough to judge a camera move, half the frames of 60. */
+export const DRAFT_FPS = 30;
+
+/**
+ * A draft's config: half the video's size and at most 30 fps, drawn smaller the way a GIF is
+ * (`imageDrawing`), so the padding, corners and shadow shrink with it. No motion blur, which draws
+ * a fast camera move up to 16 times over, and no size limit or lossless encoding, which are for
+ * files to keep. Always an MP4.
+ */
+export const draftDrawing = (cfg: ScenarioConfig): ScenarioConfig => {
+  const { width: W, height: H, fps, motionBlur } = cfg.output;
+  const half = imageDrawing(cfg, { size: Math.max(W, H) / 2, fps: Math.min(DRAFT_FPS, fps) });
+  return { ...half, output: { ...half.output, format: "mp4", motionBlur: { ...motionBlur, enabled: false }, maxBytes: false, lossless: false } };
+};
+
+/** A draft's encoder: x264's fastest preset, which a draft's small frames never wait on. */
+export const draftEncoder = (cfg: ScenarioConfig): string[] => ["-c:v", "libx264", "-preset", "ultrafast", "-crf", String(cfg.output.crf), "-pix_fmt", "yuv420p"];
+
 /** How small a GIF or WebP may get while it is fitted under its size limit. Below these it stops being worth watching. */
 const GIF_MIN_SIDE = 320;
 /** The longest frame, in hundredths of a second: 8.3 fps. */

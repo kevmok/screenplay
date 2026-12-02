@@ -12,7 +12,7 @@ import { presets } from "../presets.js";
 import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
-import { checkEncoder, COLOR, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
+import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveWindow } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
@@ -24,10 +24,11 @@ import { decodeManifest } from "../schema/manifest.js";
 import { OVERLAY_FAMILY } from "./fonts.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
-import type { BackgroundSpec, NativeBatch, NativeReply, NativeWorkerInit } from "./native-worker.js";
+import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeReply, type NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { planRedactions } from "./redact.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
+import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
@@ -55,10 +56,19 @@ export interface RenderOptions {
   config?: UserScenarioConfig;
   /** Drop the look saved by earlier renders and start again from the manifest's config. */
   resetLook?: boolean;
+  /**
+   * A quick look at the video instead of the video: half its size, at most 30 fps, no motion blur,
+   * and x264's fastest preset. One MP4, `<recordingDir>/draft.mp4` unless `outFile` or the one
+   * output names it, so it never writes over the take's video; one output with a preset drafts
+   * that preset's look. A draft never saves the look, `config` included.
+   */
+  draft?: boolean;
   /** Also write a tiled keyframe sheet next to the video. Default true. */
   contactSheet?: boolean;
   log?: (msg: string) => void;
   onProgress?: (done: number, total: number) => void;
+  /** Filled in with where the render workers' time went. scripts/profile-render.mjs reads it. */
+  profile?: DrawStats;
 }
 
 /** One file a render wrote. */
@@ -469,6 +479,8 @@ interface Target {
   readonly spec: OutputSpec;
   readonly cfg: ScenarioConfig;
   readonly file: string;
+  /** Encoded for speed: see `RenderOptions.draft`. */
+  readonly draft: boolean;
 }
 
 /**
@@ -500,7 +512,15 @@ export const render = Effect.fn("render.render")(function* (
   }
 
   const asked = [...(opts.outFile ? [{ file: opts.outFile }] : []), ...(opts.outputs ?? [])];
-  const specs: ReadonlyArray<OutputSpec> = asked.length ? asked : (resolveConfig(manifest.config, saved, opts.config).outputs ?? [{}]);
+  if (opts.draft) {
+    if (asked.length > 1) return yield* new RenderError({ message: "A draft is one file: give it one output file or one preset at most, and render the rest without draft.", recording: dir });
+    const named = asked[0]?.file && (formatOfFile(asked[0].file) ?? subtitleFormatOfFile(asked[0].file));
+    if (named && named !== "mp4") return yield* new RenderError({ message: `A draft is an MP4, so it can't be ${basename(asked[0].file!)}: name it .mp4, or render without draft.`, recording: dir });
+  }
+  // A draft of a preset has the preset's look, at half its size.
+  const specs: ReadonlyArray<OutputSpec> = opts.draft
+    ? [{ ...asked[0], file: asked[0]?.file ?? join(dir, "draft.mp4") }]
+    : asked.length ? asked : (resolveConfig(manifest.config, saved, opts.config).outputs ?? [{}]);
   if (!specs.length) return yield* new RenderError({ message: "The config's outputs list is empty, so there is nothing to write.", recording: dir });
   const targets: Target[] = [];
   // Subtitle files asked for with `-o x.vtt`: no frames are drawn for them.
@@ -509,10 +529,10 @@ export const render = Effect.fn("render.render")(function* (
     const resolved = resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config);
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
     const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
-    const cfg = drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    const cfg = opts.draft ? draftDrawing(resolved) : drawingOf({ ...resolved, output: { ...resolved.output, format } });
     const subtitles = spec.file && subtitleFormatOfFile(spec.file);
     if (subtitles) {
-      subtitleTargets.push({ spec, cfg, file: resolve(spec.file!), format: subtitles });
+      subtitleTargets.push({ spec, cfg, file: resolve(spec.file!), format: subtitles, draft: false });
       continue;
     }
     const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
@@ -523,7 +543,7 @@ export const render = Effect.fn("render.render")(function* (
     }
     const twin = targets.find((t) => t.file === file);
     if (twin) return yield* new RenderError({ message: `Two outputs write ${file}. Give one of them its own file.`, recording: dir });
-    targets.push({ spec, cfg, file });
+    targets.push({ spec, cfg, file, draft: !!opts.draft });
   }
 
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
@@ -572,14 +592,14 @@ export const render = Effect.fn("render.render")(function* (
     const { width: W, height: H, fps } = cfg.output;
     const workers = clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
     const names = group.map((t) => basename(t.file)).join(", ");
-    log(`Rendering ${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
+    log(`Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
     if (plan.loading.length) log(loadingLine(plan.loading));
     const segDir = join(root, `draw-${g}`);
     mkdirSync(segDir, { recursive: true });
     const background = yield* nativeBackground(cfg, segDir);
     const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
     // A chaptered plan names each frame by its chapter's folder.
-    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers).pipe(
+    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers, opts.profile).pipe(
       Stream.tap(() =>
         Effect.sync(() => {
           done++;
@@ -628,11 +648,14 @@ export const render = Effect.fn("render.render")(function* (
   }
 
   // Remember this look, so a later render without overrides still looks like this one. A
-  // preset's settings belong to its file and are never part of it.
+  // preset's settings belong to its file and are never part of it. A draft is for trying a look,
+  // so it keeps none.
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
   // `camera: []` has done its job of replacing the saved edits.
   if (look.camera?.length === 0) delete look.camera;
-  if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
+  if (opts.draft) {
+    if (opts.config && Object.keys(lookOf(opts.config)).length) log("A draft does not save the look: render without --draft to keep it");
+  } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     const lookFile = chaptered?.takePath ?? manifestPath;
     yield* chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
     log(Object.keys(look).length ? `Saved the look in ${lookFile}; later renders start from it` : `Dropped the saved look from ${lookFile}`);
@@ -695,7 +718,8 @@ const encodeTarget = Effect.fnUntraced(function* (
   }
   const seconds = plan.outDuration / 1000;
   const picture = hasAudio ? join(segDir, `picture.${format}`) : file;
-  yield* ffmpeg.run([...raw, ...videoEncoder(cfg, seconds, hasAudio), ...COLOR, "-r", String(fps), ...(format === "webm" ? [] : ["-movflags", "+faststart"]), picture], frames);
+  const encoder = t.draft ? draftEncoder(cfg) : videoEncoder(cfg, seconds, hasAudio);
+  yield* ffmpeg.run([...raw, ...encoder, ...COLOR, "-r", String(fps), ...(format === "webm" ? [] : ["-movflags", "+faststart"]), picture], frames);
   if (hasAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
   const bytes = statSync(file).size;
   const limit = sizeLimit(cfg);
@@ -809,20 +833,21 @@ interface RenderWorker {
 }
 
 /**
- * Every frame of the plan drawn in native workers, as YUV, in order. Workers take small batches
- * as they come free, so a slow stretch (motion blur) holds up only the worker drawing it, while
- * the others draw ahead. How far ahead is bounded, so only so many frames wait to be written.
- * The workers stop with the stream, however it ends.
+ * Every frame of the plan drawn in native workers, as YUV, in order. A run of equal frames is
+ * drawn once and its pixels sent for each frame of it (`collapseRepeats`). Workers take small
+ * batches as they come free, so a slow stretch (motion blur) holds up only the worker drawing it,
+ * while the others draw ahead. How far ahead is bounded, so only so many frames wait to be
+ * written. The workers stop with the stream, however it ends. What the frames cost is added to
+ * `stats`.
  */
 export const nativeFrames = (
   instructions: FrameInstruction[],
   init: NativeWorkerInit,
   workers: number,
+  stats?: DrawStats,
 ): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const batches: FrameInstruction[][] = [];
-      for (let i = 0; i < instructions.length; i += BATCH) batches.push(instructions.slice(i, i + BATCH));
       const platform = yield* Worker.WorkerPlatform;
       const exitCodes = new Map<number, number>();
       const spawn = (id: number) => {
@@ -833,7 +858,7 @@ export const nativeFrames = (
       // The first worker to fail fails every batch, not only the one it was drawing.
       const failed = yield* Deferred.make<never, RenderError>();
       const idle = yield* Queue.unbounded<RenderWorker>();
-      const size = Math.min(workers, batches.length);
+      const size = Math.min(workers, Math.ceil(instructions.length / BATCH));
       for (let id = 0; id < size; id++) {
         const worker = yield* platform.spawn<NativeReply, NativeBatch>(id).pipe(
           Effect.provideService(Worker.Spawner, spawn),
@@ -845,7 +870,9 @@ export const nativeFrames = (
             const reply = slot.reply;
             slot.reply = undefined;
             if (!reply) return Effect.void;
-            return "error" in m ? Deferred.fail(reply, new RenderError({ message: m.error })) : Deferred.succeed(reply, m.frames);
+            if ("error" in m) return Deferred.fail(reply, new RenderError({ message: m.error }));
+            if (stats) addStats(stats, m.stats);
+            return Deferred.succeed(reply, m.frames);
           })
           .pipe(
             Effect.catch((e) => {
@@ -859,6 +886,13 @@ export const nativeFrames = (
           );
         yield* Queue.offer(idle, slot);
       }
+      // Found while the workers start, which takes about as long.
+      const { drawn, repeats } = yield* Effect.try({
+        try: () => collapseRepeats(instructions, init.framesDir),
+        catch: (cause) => new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
+      });
+      const batches: { from: number; instructions: FrameInstruction[] }[] = [];
+      for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
       const draw = (instructions: FrameInstruction[], batch: number) =>
         Effect.acquireUseRelease(
           Queue.take(idle),
@@ -873,12 +907,17 @@ export const nativeFrames = (
             }),
           (slot) => Queue.offer(idle, slot),
         ).pipe(Effect.raceFirst(Deferred.await(failed)));
+      // Each frame drawn, as many times as the frames it stands for. The copies are the same
+      // bytes, which no encoder changes.
+      const repeated = (batch: (typeof batches)[number], i: number) =>
+        Effect.map(draw(batch.instructions, i), (frames) =>
+          frames.flatMap((frame, k) => Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame))),
+        );
       return Stream.fromIterable(batches).pipe(
         // In order, and up to three batches per worker in flight: the ones waiting for a worker
         // keep every worker busy while the next batch to write is still being drawn.
-        Stream.mapEffect(draw, { concurrency: Math.max(2, size * 3) }),
+        Stream.mapEffect(repeated, { concurrency: Math.max(2, size * 3) }),
         Stream.flattenIterable,
-        Stream.map((frame) => new Uint8Array(frame)),
       );
     }),
   );
