@@ -1,6 +1,6 @@
 ---
 name: screenplay-scenarios
-description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, callouts, captions, redacting private data, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight, callout or pause, hiding customer data, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
+description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, callouts, captions, redacting private data, sound cues, time-lapse and trim, marks, chapters (a long video recorded in parts, one part recorded again when it fails), logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight, callout or pause, hiding customer data, splitting a long scenario into chapters or recording a failed chapter again, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
 ---
 
 # screenplay scenarios
@@ -142,6 +142,77 @@ an account number, a balance, a P&L figure? A staging copy of production data co
 - **Check `steps.jpg` after every take** for a name or figure left showing; each tile is redacted as the video is. Add its selector to `redact` and record again.
 - **Never share the take folder**: `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted. Share the video, the GIF or the sheets, which are redacted.
 
+## Chapters
+
+A chapter is a part of the scenario recorded as a take of its own, so a failure records that part again instead of the whole video. One render stitches the chapters.
+
+```
+Does a step fail one run in five or more (a third-party service, a slow build)?
+├── Yes → give it a chapter of its own, at any length, so a failure records that
+│   chapter alone
+└── No → how long is the video?
+    ├── Under 60 s → one take, no chapters. A re-record costs under a minute, and a
+    │   cut inside a short video reads as a glitch.
+    └── 60 s or longer → chapters of 10 to 60 s, one per section of the story. A
+        failure then costs one chapter. 10 s is the shortest chapter YouTube lists,
+        and past 60 s a chapter costs as much to redo as a whole short take.
+```
+
+```ts
+await s.goto(PROJECTS);                     // outside every chapter: runs before every take, off camera
+await s.ready();
+
+await s.chapter("Find the project", async () => { … });       // chapter 1 starts from the code above
+await s.chapter("Promote a preview", {
+  setup: async () => {                      // off camera, before every take of this chapter
+    await s.goto("about:blank");            // leave the page, so the app starts from its first state
+    await s.goto(DASHBOARD);
+    await s.ready();
+  },
+}, async () => { … });
+await s.chapter("Check the deployment", async () => { … });   // no setup: continues from chapter 2
+```
+
+- **A chapter's body is on camera from its first line.** Never call `startRecording()` in a scenario with chapters: inside a body it does nothing, and outside one it fails the take, because only chapters record. `pauseRecording()` and `resumeRecording()` still cut a stretch out.
+- **Give every chapter after the first a setup when navigation alone reaches its start.** A chapter with a setup records alone in seconds. One without replays every chapter before it, back to the last one with a setup, at recording pace, before it records.
+- **Leave the setup out only when the chapter needs what the chapter before made on camera**: the project it created, the deploy it started. That chapter continues from the one before, so a failure in either records both.
+- **A setup reaches the same state whether the chapters before it ran or not.** Go to `about:blank` before the URL, because a goto that only changes the hash keeps the app's state. Reset data an earlier chapter changed on the server through the app's API. The video shows a chapter recorded alone next to chapters from a full run, and two start states show as a jump at the cut.
+- **End a setup with `s.ready()` or a `waitFor` of what the body's first step needs.** A wrong start state then fails as "did not reach its start state", naming the setup, instead of failing the first step on camera.
+- **Outside the chapters, put only what every take needs**: the login and the first goto. It runs before every take and is never filmed.
+- **End every chapter zoomed out, with the spotlight off.** The next chapter starts on the full frame, so a chapter that ends zoomed in jumps at the cut.
+- **Give each chapter a unique name, and keep it.** A chapter is recorded again by its name or number. A renamed chapter is a new one: the take drops the old recording and lists the new one as not recorded.
+
+```
+Which transition (chapters.transition)?
+├── A walkthrough or training video with named sections → "card": a title card with
+│   the next chapter's name, 2400 ms
+├── One continuous flow, split only so a failure costs less → "cut", the default
+└── Chapters that start on another page → "fade": a 500 ms crossfade, softer than a
+    cut between unlike pages
+```
+
+The transition is a look key, so `screenplay render <take>` changes it without recording again.
+
+### When a chapter fails
+
+The record fails, keeps every chapter that was recorded, and goes on with the next chapter that has a setup. Its error ends with the command that records the rest.
+
+```
+What does the error say?
+├── Chapter N "…" failed: <step> → fix that step in the scenario, then run the printed
+│   command. It records chapter N and every chapter that continues from it.
+├── Chapter N "…" did not reach its start state → the setup failed: the app was not where
+│   the chapter starts. Fix the setup, then run the printed command.
+├── Chapter N "…" was not recorded: it continues from chapter M → nothing in N failed.
+│   The printed command records M and N together.
+└── Stopped by SIGINT → run the printed `--from N`.
+```
+
+- **Run the printed command; never record every chapter again.** It records only what failed into the same take. A plain `record` starts a new take and records every chapter.
+- **Never add a setup to a chapter only so it records without the chapter before.** A setup that does not rebuild what that chapter made starts the chapter in another state, and the cut jumps.
+- `npx screenplay record demo.ts --chapter 3` (repeatable, a number or a name) records into the newest take of the scenario under `recordings/`; `-o <take>` names another. `--from 3` records chapter 3 and every chapter after it. Over MCP: `screenplay_record {file, chapter: [3], take}` or `{file, from: 3}`.
+- Review each chapter as a take: its `steps.jpg` is in `<take>/chapters/<nn>-<name>/`, with tiles numbered chapter.step (`2.3`), and its warnings start with the chapter. The record renders once every chapter it was asked for is recorded. `screenplay render <take>` leaves out a chapter that failed or was never recorded, and warns with the command that records it.
+
 ## Logged-in apps
 
 ```
@@ -195,7 +266,7 @@ const rec = await recordScenario(scenario, { outDir: "out/demo" });             
 const out = await renderRecording({ recordingDir: rec.outDir, config: { frame: { background: "#0b0b0f" } } });
 ```
 
-`recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`. `renderRecording` takes `{ recordingDir, outFile, outputs, config, resetLook, contactSheet, log, onProgress }`, where `outputs` is `[{ preset?, file? }]`, one entry per file. It returns `{ outFile, contactSheet, durationMs, frames, outputs, warnings }`, with `outputs` listing each file's `file`, `format`, `width`, `height`, `fps` and `bytes`. A failed step rejects `recordScenario`, but the take up to it is saved. Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself.
+`recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`. `recordScenario` also takes `chapters: { only: [3, "Roll back"], from: 3 }`, which records those chapters into the take in `outDir` and keeps the rest, and returns `chapters`, one entry per chapter recorded with its `stepSheet` and `warnings`. `renderRecording` takes `{ recordingDir, outFile, outputs, config, resetLook, contactSheet, log, onProgress }`, where `outputs` is `[{ preset?, file? }]`, one entry per file. It returns `{ outFile, contactSheet, durationMs, frames, outputs, warnings }`, with `outputs` listing each file's `file`, `format`, `width`, `height`, `fps` and `bytes`. A failed step rejects `recordScenario`, but the take up to it is saved. Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself.
 
 ## Reference
 

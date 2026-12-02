@@ -75,7 +75,7 @@ Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]
 | Tool | What it does |
 |---|---|
 | `screenplay_run {code, timeout, screenshot}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
-| `screenplay_record {file, render, presets}` | Records, renders and reviews a take. `presets` adds one file per preset, such as a README GIF. |
+| `screenplay_record {file, render, presets, chapter, from}` | Records, renders and reviews a take. `presets` adds one file per preset, such as a README GIF. `chapter` and `from` record only some [chapters](#chapters) and keep the others. |
 | `screenplay_dry_run {file, fast, scale}` | Runs a scenario at recording pace without capturing. Only worth it when a take creates data that is slow to reset. |
 | `screenplay_start {scenario, url, headed, viewport}` | Starts the session with a login, a start URL, a visible window or a browser size. Optional. |
 | `screenplay_stop` | Closes the session and clears `state`. |
@@ -257,6 +257,27 @@ Anything before `startRecording()` stays out of the video. Targets name what an 
 Re-exporting into the same file only replaces the steps between the `// screenplay:steps-begin` and `// screenplay:steps-end` markers. Your config, helpers and edits outside those markers are kept.
 
 The full API, with every method, option and config key, is in [`skills/screenplay-scenarios/references/scenario-api.md`](skills/screenplay-scenarios/references/scenario-api.md).
+
+### Chapters
+
+A five minute take that fails at minute four is recorded again from the start. Split it into chapters, and each is a take of its own:
+
+```ts
+await s.goto(DASHBOARD);                    // outside the chapters: runs before every take, off camera
+await s.ready();
+
+await s.chapter("Find the project", async () => {
+  await s.click({ role: "link", name: /^dashboard/ });
+});
+await s.chapter("Promote a preview", { setup: async () => { await s.goto(DASHBOARD); await s.ready(); } }, async () => {
+  await s.click({ role: "button", name: "Promote dark-mode" });
+  // …
+});
+```
+
+A chapter's body is on camera from its first line. Its `setup` runs off camera before it, every time, so a chapter recorded alone is the same take as in a full run. A chapter without a setup starts where the one before it ended.
+
+When a chapter fails, the others are kept and the error prints the command that records it again: `npx screenplay record demo.ts --chapter 3` records only chapter 3 into the newest take, and `--from 3` records it and every chapter after. One render stitches the chapters with a cut, a title card (`chapters: { transition: "card" }`) or a crossfade (`"fade"`), and writes `chapters.txt` next to the video, the chapter list for a YouTube description. [`examples/chapters.ts`](examples/chapters.ts) is a take in four chapters.
 
 ## The look
 
