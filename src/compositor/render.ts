@@ -12,7 +12,8 @@ import { presets } from "../presets.js";
 import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import { COLOR, drawingKey, encodeGif, formatBytes, formatOfFile, gifDrawing, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
-import { deepMerge, resolveConfig, resolveCursorSize, resolveWindow } from "../config.js";
+import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveWindow } from "../config.js";
+import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
 import { Ffmpeg } from "../ffmpeg.js";
@@ -28,7 +29,7 @@ import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
-  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, readingTime, type KeptRange,
+  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, readingTime, touchAt, type KeptRange,
 } from "./plan.js";
 
 export { readingTime };
@@ -108,9 +109,15 @@ export interface RenderPlan {
   sounds: { at: number; file: string; volume: number }[];
 }
 
-/** Where the page and its window sit in the output. */
-export function layout(cfg: ScenarioConfig, vw: number, vh: number): { content: Box; window: Box; bar: CompositorSetup["bar"] } {
+/** Where the page and its window, or its device, sit in the output. */
+export function layout(cfg: ScenarioConfig, vw: number, vh: number): { content: Box; window: Box; bar: CompositorSetup["bar"]; device: CompositorSetup["device"] } {
   const { width: W, height: H } = cfg.output;
+  // A device replaces the window. Its body is the "window"; the page is on its screen.
+  const look = resolveDevice(cfg.frame);
+  if (look) {
+    const device = deviceLayout(look, W, H, cfg.frame.padding, vw, vh, cfg.frame.shadow);
+    return { content: device.page, window: device.body, bar: null, device };
+  }
   const win = cfg.frame.fit === "fill" ? null : resolveWindow(cfg.frame.window);
   const pad = cfg.frame.fit === "fill" ? 0 : cfg.frame.padding;
   const barH = win ? Math.round(H * 0.04) : 0;
@@ -121,7 +128,7 @@ export function layout(cfg: ScenarioConfig, vw: number, vh: number): { content: 
   const wx = (W - cw) / 2, wy = (H - ch - barH) / 2;
   const window = { x: wx, y: wy, w: cw, h: ch + barH };
   const content = { x: wx, y: wy + barH, w: cw, h: ch };
-  return { content, window, bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null };
+  return { content, window, bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null, device: null };
 }
 
 
@@ -168,17 +175,26 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const calloutMaxW = W * 0.32;
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
 
-  const { content, window, bar } = layout(cfg, vw, vh);
+  const { content, window, bar, device } = layout(cfg, vw, vh);
   const fill = cfg.frame.fit === "fill";
+  const cursorStyle = resolveCursorStyle(cfg.cursor.style, manifest.viewport);
   // In fill mode the page is magnified until it covers the output; the camera then pans inside it.
   const baseScale = fill ? Math.max(W / content.w, H / content.h) : 1;
   const uiBase = content.w / vw;
   const toComp = (p: Point) => ({ x: content.x + p.x * uiBase, y: content.y + p.y * uiBase });
   // The camera may show the whole composition (padding and background) or, filling, only the page.
-  const bounds = fill ? content : { x: 0, y: 0, w: W, h: H };
+  // On a device it shows only the page, on the screen, so a zoom never moves the body.
+  const bounds = fill || device ? content : { x: 0, y: 0, w: W, h: H };
+  // Where the camera's view is drawn: the whole output, or the page's box on the device's screen.
+  const view = device ? content : { x: 0, y: 0, w: W, h: H };
 
   const instructions: FrameInstruction[] = [];
   const cuts: boolean[] = [];
+  // A touch shows only around a tap, where the finger came down, and fades between taps.
+  const touchCursor = (t: number, toOut: (p: Point) => Point): CursorDraw => {
+    const touch = touchAt(samples, downs, t);
+    return touch ? { ...toOut(toComp(touch)), pressed: touch.pressed, visible: true, alpha: touch.alpha } : { x: 0, y: 0, pressed: false, visible: false };
+  };
   let prevSrc = -1;
   let followOffset: Point = { x: 0, y: 0 };
   const k = 1 - Math.pow(0.001, 1 / fps / 0.35); // ~350ms time constant for follow easing
@@ -194,7 +210,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     const cut = prevSrc >= 0 && crossesCut(ranges, prevSrc, tSrc);
     if (cut) followOffset = { x: 0, y: 0 };
     cuts.push(cut);
-    const visW = W / s, visH = H / s;
+    const visW = view.w / s, visH = view.h / s;
     // Filling, the crop pans after the cursor, except while a manual zoom frames its target.
     if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || (fill && !cam.framed)) {
       const cx = target.x + followOffset.x, cy = target.y + followOffset.y;
@@ -220,7 +236,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     const px = clampCentre(target.x + followOffset.x, visW, bounds.x, bounds.w);
     const py = clampCentre(target.y + followOffset.y, visH, bounds.y, bounds.h);
     prevSrc = tSrc;
-    const toOut = (p: Point) => ({ x: W / 2 + (p.x - px) * s, y: H / 2 + (p.y - py) * s });
+    const toOut = (p: Point) => ({ x: view.x + view.w / 2 + (p.x - px) * s, y: view.y + view.h / 2 + (p.y - py) * s });
     const pressed = downs.some((d) => tSrc >= d.t && tSrc <= d.up);
     const ripples = cfg.cursor.clickRipple
       ? downs.filter((d) => tSrc >= d.t && tSrc - d.t < 450).map((d) => ({ ...toOut(toComp(d)), p: (tSrc - d.t) / 450 }))
@@ -240,7 +256,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
-      cursor: cfg.cursor.enabled ? { ...toOut(cur), pressed, visible: samples.length > 0 } : null,
+      cursor: !cfg.cursor.enabled ? null : cursorStyle === "touch" ? touchCursor(tSrc, toOut) : { ...toOut(cur), pressed, visible: samples.length > 0 },
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
       hud: keyHudAt(keyToasts, tSrc),
@@ -264,11 +280,12 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     });
 
   const setup: CompositorSetup = {
-    width: W, height: H, content, window, bar,
+    width: W, height: H, content, window, bar, device,
     borderRadius: fill ? 0 : cfg.frame.borderRadius,
     uiBase,
-    shadow: fill ? false : cfg.frame.shadow,
-    cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cfg.cursor.style, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
+    // A device draws its own shadow, around its body.
+    shadow: fill || device ? false : cfg.frame.shadow,
+    cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cursorStyle, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
     keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
     captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
     callouts: { fontSize: calloutFont, color: cfg.callouts.color, maxWidth: calloutMaxW },
@@ -512,7 +529,8 @@ export const render = Effect.fn("render.render")(function* (
   let done = 0;
   const report = () => opts.onProgress?.(done, totalFrames);
   const written = new Map<Target, RenderedOutput>();
-  const warnings: string[] = [...new Set(edits.flatMap((e) => e.notes))];
+  const deviceNotes = targets.flatMap((t) => deviceWarning(t.cfg, manifest.viewport) ?? []);
+  const warnings: string[] = [...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes])];
 
   for (const [g, { group, plan }] of plans.entries()) {
     const cfg = group[0].cfg;

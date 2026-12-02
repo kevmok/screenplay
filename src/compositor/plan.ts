@@ -448,6 +448,32 @@ export function cursorAt(samples: CursorSample[], t: number): Point {
   return { x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) };
 }
 
+/** How long a touch indicator takes to appear before a tap lands, and to fade after it lifts, ms. */
+const TOUCH_IN = 100, TOUCH_OUT = 320;
+
+/**
+ * Where a finger is at `t`, and how far its indicator has faded in, or null between taps. It
+ * appears where the tap lands just before it lands, follows a drag while down, and fades where it
+ * lifted, so the cursor's travel to the next tap never shows.
+ */
+export function touchAt(
+  samples: CursorSample[],
+  downs: { t: number; up: number; x: number; y: number }[],
+  t: number,
+): { x: number; y: number; alpha: number; pressed: boolean } | null {
+  for (let i = downs.length - 1; i >= 0; i--) {
+    const d = downs[i];
+    if (t < d.t - TOUCH_IN || t > d.up + TOUCH_OUT) continue;
+    if (t < d.t) return { x: d.x, y: d.y, alpha: 1 - (d.t - t) / TOUCH_IN, pressed: false };
+    if (t <= d.up) return { ...cursorAt(samples, t), alpha: 1, pressed: true };
+    const lift = cursorAt(samples, d.up);
+    const p = (t - d.up) / TOUCH_OUT;
+    // Eased out, so it lingers a moment before it goes.
+    return { x: lift.x, y: lift.y, alpha: 1 - p * p, pressed: false };
+  }
+  return null;
+}
+
 /** Index of the last frame whose timestamp is <= t. */
 export function frameIndexAt(frames: { t: number }[], t: number): number {
   if (!frames.length) return -1;
