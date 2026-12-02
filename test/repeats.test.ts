@@ -101,4 +101,18 @@ describe("nativeFrames", () => {
     expect([same(2, 3), same(4, 5)]).toEqual([false, false]);
     expect(frames[0].length).toBe(64 * 36 * 1.5);
   });
+
+  it("fails with a RenderError naming a source frame that is not there", async () => {
+    const cfg = resolveConfig({ output: { width: 64, height: 36, fps: 30 }, frame: { padding: 0, background: "#000", shadow: false } });
+    const { setup } = planRender(manifest([], { config: cfg }), cfg);
+    const error = await Effect.runPromise(
+      nativeFrames([still("a.jpg"), still("gone.jpg")], { setup, framesDir: join(dir, "frames"), background: { css: "#000" } }, 1).pipe(
+        Stream.runDrain,
+        Effect.flip,
+        Effect.provide(NodeWorkerPlatform.layerPlatform),
+      ),
+    );
+    expect(error._tag).toBe("RenderError");
+    expect(error.message).toContain("gone.jpg");
+  });
 });

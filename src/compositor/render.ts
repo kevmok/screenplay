@@ -824,9 +824,6 @@ export const nativeFrames = (
 ): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const { drawn, repeats } = collapseRepeats(instructions, init.framesDir);
-      const batches: { from: number; instructions: FrameInstruction[] }[] = [];
-      for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
       const platform = yield* Worker.WorkerPlatform;
       const exitCodes = new Map<number, number>();
       const spawn = (id: number) => {
@@ -837,7 +834,7 @@ export const nativeFrames = (
       // The first worker to fail fails every batch, not only the one it was drawing.
       const failed = yield* Deferred.make<never, RenderError>();
       const idle = yield* Queue.unbounded<RenderWorker>();
-      const size = Math.min(workers, batches.length);
+      const size = Math.min(workers, Math.ceil(instructions.length / BATCH));
       for (let id = 0; id < size; id++) {
         const worker = yield* platform.spawn<NativeReply, NativeBatch>(id).pipe(
           Effect.provideService(Worker.Spawner, spawn),
@@ -865,6 +862,13 @@ export const nativeFrames = (
           );
         yield* Queue.offer(idle, slot);
       }
+      // Found while the workers start, which takes about as long.
+      const { drawn, repeats } = yield* Effect.try({
+        try: () => collapseRepeats(instructions, init.framesDir),
+        catch: (cause) => new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
+      });
+      const batches: { from: number; instructions: FrameInstruction[] }[] = [];
+      for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
       const draw = (instructions: FrameInstruction[], batch: number) =>
         Effect.acquireUseRelease(
           Queue.take(idle),
