@@ -231,14 +231,21 @@ describe("render", () => {
 /** No padding, so the page fills the small test output: the default 96 px leaves it a speck. */
 const fillWindow = (m: Record<string, unknown>) => void ((m.config as { frame: { padding: number } }).frame.padding = 0);
 
-/** Overwrite a recording's frames with noise, which no encoder can squeeze, so a size limit has to cut in. */
+/**
+ * Overwrite a recording's frames with noise, which no encoder can squeeze, so a size limit has to
+ * cut in. Grey noise: a GIF's palette is then picked from a few thousand colours. Colour noise has
+ * millions, which ffmpeg's palettegen and paletteuse took seconds over on every GIF.
+ */
 function noisy(dir: string) {
   const canvas = createCanvas(192, 108);
   const ctx = canvas.getContext("2d");
   const img = ctx.createImageData(192, 108);
   const files = readdirSync(join(dir, "frames"));
   for (const file of files) {
-    for (let i = 0; i < img.data.length; i++) img.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256);
+    for (let i = 0; i < img.data.length; i += 4) {
+      img.data.fill(Math.floor(Math.random() * 256), i, i + 3);
+      img.data[i + 3] = 255;
+    }
     ctx.putImageData(img, 0, 0);
     writeFileSync(join(dir, "frames", file), canvas.toBuffer("image/jpeg"));
   }
