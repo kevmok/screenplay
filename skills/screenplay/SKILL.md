@@ -257,12 +257,12 @@ What needs to change?
 │     A rehearsed target is proven by the export's replay; a typed one is a guess.
 ├── What happens on the page while it records: timing, typing speed, a pause, a wait's
 │   time-lapse or trim, a sound, what is redacted, a callout, the viewport or device
-│   scale, and the zooms, captions and spotlights of takes still to record
+│   scale, and the zooms, captions, spotlights and callouts of takes still to record
 │   → edit the scenario (screenplay-scenarios), then record again
 └── How the recorded take looks or which file it becomes: background, window, device
     frame, cursor, title cards, music, voiceover, size, aspect ratio, GIF or WebP,
-    subtitles, a size limit, how fast spinners play, a redaction box, or a zoom, caption
-    or spotlight of this take in the wrong place, with the wrong words, missing or extra
+    subtitles, a size limit, how fast spinners play, a redaction box, or a zoom, caption,
+    spotlight or callout of this take in the wrong place, with the wrong words, missing or extra
     → `npx screenplay render <take>` (screenplay-look). Never record again for these: the
       take keeps its raw frames and where each named element was, and a render takes
       seconds. Try each change as a `--draft` first (screenplay-look, "Draft, then render").

@@ -447,6 +447,32 @@ describe("edits", () => {
     }).pipe(Effect.provide(RenderLayer)));
 });
 
+describe("callouts", () => {
+  /** A 1 s take with a callout on a named card, and the layout log that names it. */
+  const called = (name: string) => {
+    const dir = recording(name, 1, (m) => {
+      (m.events as unknown[]).splice(1, 0,
+        { type: "callout", t: 100, id: "c1", target: 'role=region name="Balance"', text: "Your balance" },
+        { type: "track", t: 100, id: "c1", rects: [{ x: 40, y: 116, width: 384, height: 120 }] },
+      );
+    });
+    writeFileSync(join(dir, "layout.jsonl"), [{ layout: 1, viewport: { width: 1920, height: 1080 } }, { t: 0, why: "start", set: [["region", "Balance", 1, 40, 116, 384, 120]], gone: [] }].map((l) => JSON.stringify(l)).join("\n") + "\n");
+    return dir;
+  };
+  const savedLook = (dir: string) => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
+
+  it.live("callouts: false is kept with the look, and callouts: {} brings them back", () =>
+    Effect.gen(function* () {
+      const dir = called("callouts-off");
+      const off = yield* render({ recordingDir: dir, config: { callouts: false }, contactSheet: false, log: () => {} });
+      // Still listed, so an edit can name them.
+      assert.deepStrictEqual(off.callouts.map((c) => c.text), ["Your balance"]);
+      assert.deepStrictEqual(savedLook(dir), { callouts: false });
+      yield* render({ recordingDir: dir, config: { callouts: {} }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(savedLook(dir), { callouts: {} });
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
 describe("redaction", () => {
   /** A take of fine black and white stripes, with a box of it redacted for the whole take. */
   const striped = (name: string) => {

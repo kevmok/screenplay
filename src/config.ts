@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from "node:path";
-import type { DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
+import type { CalloutsConfig, DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
@@ -153,8 +153,9 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
   }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.
   if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
-  // Likewise a loading setting given in part over `loading: false`.
+  // Likewise a loading setting given in part over `loading: false`, and callouts over `callouts: false`.
   if (cfg.loading) cfg.loading = { ...(defaultConfig.loading as LoadingConfig), ...cfg.loading };
+  if (cfg.callouts) cfg.callouts = { ...(defaultConfig.callouts as CalloutsConfig), ...cfg.callouts };
   return cfg;
 }
 

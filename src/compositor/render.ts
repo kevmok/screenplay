@@ -7,14 +7,14 @@ import { chromium } from "playwright";
 import { Deferred, Effect, Layer, ManagedRuntime, Predicate, Queue, Stream } from "effect";
 import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
-import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
+import type { CalloutsConfig, RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
-import { applyEdits, editManifest, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
-import { readLayoutLog, type LayoutLog } from "../layout-log.js";
+import { applyEdits, editManifest, introLength, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
+import { readLayoutLog, snapshotAt, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
-import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow, withThemeFontFrom } from "../config.js";
+import { deepMerge, defaultConfig, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow, withThemeFontFrom } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -28,7 +28,7 @@ import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.
 import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeLook, type NativeReply, type NativeWorkerData } from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { planRedactions, typingHidden } from "./redact.js";
-import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
+import { calloutPlacer, calloutsAt, frameReader, overlayBoxes, pageView, planCallouts, type BusyGrid } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
 import {
@@ -107,9 +107,10 @@ export interface RenderResult {
   warnings: string[];
   /** The take's zooms, numbered as `edits` name them, with the edits made. */
   zooms: ZoomInfo[];
-  /** The take's captions and spotlights, numbered and timed like its zooms. */
+  /** The take's captions, spotlights and callouts, numbered and timed like its zooms. */
   captions: CaptionInfo[];
   spotlights: SpotlightInfo[];
+  callouts: CalloutInfo[];
   /** The take's steps, numbered and timed like its zooms. */
   timeline: StepInfo[];
   /** A take recorded in chapters: each chapter in the video, and where it starts. */
@@ -180,9 +181,17 @@ export function displayUrl(url: string): string {
  * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
  * `voice` is the voiceover's clip for each line; without it, a look with `voiceover` on plans as
  * if it were off. `unedited` is the clock the look's redaction boxes are timed on: `recorded`
- * with `cfg`, unless `recorded` is a chapter whose edits are already made.
+ * with `cfg`, unless `recorded` is a chapter whose edits are already made. `readFrame` measures
+ * how busy a source frame is, for a callout's label to keep off what the layout log doesn't name.
  */
-export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null, voice: VoiceClips | null = null, unedited: Unedited = { manifest: recorded, cfg }): RenderPlan {
+export function planRender(
+  recorded: RecordingManifest,
+  cfg: ScenarioConfig,
+  layoutLog: LayoutLog | null = null,
+  voice: VoiceClips | null = null,
+  unedited: Unedited = { manifest: recorded, cfg },
+  readFrame: ((file: string) => BusyGrid | null) | null = null,
+): RenderPlan {
   const edited = editManifest(recorded, cfg, layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new Error(edited.error);
@@ -214,9 +223,15 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const spots = planSpotlights(events);
   const redactions = planRedactions(unedited.manifest, unedited.cfg);
   const callouts = planCallouts(events, cfg);
-  const calloutFont = cfg.callouts.fontSize * (H / 1080);
+  // Off, the callouts are planned away; the look still sizes them, for a chaptered plan's setup.
+  const calloutLook = cfg.callouts || (defaultConfig.callouts as CalloutsConfig);
+  const calloutFont = calloutLook.fontSize * (H / 1080);
   const calloutMaxW = W * 0.32;
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
+  const overlayLook = {
+    captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
+    keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
+  };
 
   const { content, window, bar, device } = layout(cfg, vw, vh);
   const fill = cfg.frame.fit === "fill";
@@ -287,6 +302,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
     const cap = captionAt(captions, tBody);
+    const hud = keyHudAt(keyToasts, tSrc);
     // A redaction hides what the source frame shows, so it follows the frame's own time.
     const frameT = manifest.frames[fi].t;
     const hide = redactions.at(frameT, tSrc).map((r) => ({ ...rectToComp(r, toComp, uiBase), style: r.style, amount: r.amount * uiBase }));
@@ -295,14 +311,20 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
       const a = toOut(box), b = toOut({ x: box.x + box.w, y: box.y + box.h });
       return { ...c, box: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y } };
     });
-    const placed = placeCallouts(shownCallouts);
+    const placed = shownCallouts.length
+      ? placeCallouts(shownCallouts, {
+          overlays: overlayBoxes(cap, hud, overlayLook, W, H),
+          // The page as this frame shows it: the snapshot read by then, and the frame itself.
+          ...(layoutLog ? { page: () => pageView(snapshotAt(layoutLog, frameT), (p) => toOut(toComp(p)), readFrame?.(manifest.frames[fi].file) ?? null) } : {}),
+        })
+      : [];
     instructions.push({
       file: manifest.frames[fi].file,
       cam: { px, py, scale: s },
       cursor: !cfg.cursor.enabled ? null : cursorStyle === "touch" ? touchCursor(tSrc, toOut) : { ...toOut(cur), pressed, visible: samples.length > 0 },
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
-      hud: keyHudAt(keyToasts, tSrc),
+      hud,
       url: urlEv ? displayUrl(urlEv.url) : undefined,
       spotlight: spot ? { ...rectToComp(spot.rect, toComp, uiBase), alpha: spot.alpha } : null,
       ...(hide.length ? { redact: hide } : {}),
@@ -330,9 +352,9 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     // A device draws its own shadow, around its body.
     shadow: fill || device ? false : cfg.frame.shadow,
     cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cursorStyle, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
-    keys: { fontSize: cfg.keys.fontSize * (H / 1080), position: cfg.keys.position, offset: cfg.keys.offset },
-    captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
-    callouts: { fontSize: calloutFont, color: cfg.callouts.color ?? cfg.theme.accent ?? CALLOUT_COLOR, maxWidth: calloutMaxW },
+    keys: overlayLook.keys,
+    captions: overlayLook.captions,
+    callouts: { fontSize: calloutFont, color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR, maxWidth: calloutMaxW },
     font: overlayFont(cfg.theme.font),
     ...labelLook(cfg.theme, H),
   };
@@ -576,9 +598,10 @@ export const render = Effect.fn("render.render")(function* (
   }
 
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
-  // drawn. An edit that names an element finds it in the take's layout log.
+  // drawn. An edit that names an element finds it in the take's layout log, and a callout's label
+  // keeps off what it names.
   const all = [...targets, ...subtitleTargets];
-  const layoutLog = !chaptered && all.some((t) => t.cfg.edits?.length) ? yield* readLayoutLog(dir) : null;
+  const layoutLog = !chaptered && (all.some((t) => t.cfg.edits?.length) || manifest.events.some((e) => e.type === "callout")) ? yield* readLayoutLog(dir) : null;
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
@@ -608,8 +631,14 @@ export const render = Effect.fn("render.render")(function* (
     clips.set(key, yield* speakLines([...lines], resolveVoiceover(t.cfg.voiceover)!, join(dir, "voiceover"), log));
   }
   const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
+  // A label picks its side from the source frame too, so the frames are read where one may be
+  // drawn. Subtitles alone draw nothing, and their timing doesn't depend on where a label goes.
+  const canvas = targets.some((t) => t.cfg.callouts !== false) && (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
+  const framesOf = (framesDir: string, m: RecordingManifest) => (canvas ? frameReader(canvas, framesDir, m.viewport.width, m.viewport.height) : null);
   const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
-    chaptered ? planChapters(chaptered, cfg, (m, c, unedited) => planRender(m, c, null, clipsFor(c), unedited)) : planRender(manifest, cfg, layoutLog, clipsFor(cfg));
+    chaptered
+      ? planChapters(chaptered, cfg, (m, c, unedited, ch) => planRender(m, c, ch.layout, clipsFor(c), unedited, ch.layout ? framesOf(join(dir, ch.rel, "frames"), m) : null))
+      : planRender(manifest, cfg, layoutLog, clipsFor(cfg), undefined, layoutLog ? framesOf(join(dir, "frames"), manifest) : null);
 
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
@@ -625,6 +654,8 @@ export const render = Effect.fn("render.render")(function* (
   const recorded = chaptered ? chaptered.chapters.flatMap((c) => c.manifest.events) : manifest.events;
   if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
     log("! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again");
+  if (targets.some((t) => t.cfg.callouts === false) && recorded.some((e) => e.type === "callout"))
+    log(`callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`);
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   // A theme's colours and font are checked against the text each look draws, before any frame is.
   const themeNotes: string[] = [];
@@ -745,7 +776,7 @@ export const render = Effect.fn("render.render")(function* (
     }
   }
   for (const w of warnings) log(`! ${w}`);
-  const { zooms, captions, spotlights, timeline } = edits[0];
+  const { zooms, captions, spotlights, callouts, timeline } = edits[0];
   // A render of subtitles alone plans nothing to draw, and reports its first subtitle file as its file.
   // Cast, because `??` folds ChapteredPlan into the RenderPlan it extends.
   const first = (plans.find((p) => p.group.includes(targets[0]))?.plan ?? planOf(subtitleTargets[0].cfg)) as RenderPlan | ChapteredPlan;
@@ -754,7 +785,7 @@ export const render = Effect.fn("render.render")(function* (
   return {
     outFile: outputs[0]?.file ?? subtitles[0].file, contactSheet: outputs[0]?.contactSheet, durationMs: plans[0]?.plan.outDuration ?? first.outDuration,
     frames: totalFrames, renderer: "native", outputs, subtitles,
-    warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, timeline,
+    warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, callouts, timeline,
     ...(starts ? { chapters: starts, youtube } : {}),
   };
 });
@@ -1095,8 +1126,10 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
     // `edits: []` is kept, so it replaces the saved edits with none.
     if (section && (Array.isArray(section) || Object.keys(section).length)) picked[key] = section;
   }
-  // Loading spans in real time is a look like any other, so later renders keep it.
+  // Loading spans in real time, and a video without callouts, are looks like any other, so later renders keep them.
   if (config?.loading === false) picked.loading = false;
+  // `callouts: {}` is kept too, so it turns saved `callouts: false` back on.
+  if (config?.callouts !== undefined) picked.callouts = config.callouts;
   const look = picked as UserScenarioConfig;
   // A voiceover turned on or off is the look either way. `true` is kept as `{}`, so it merges
   // with the voice saved before rather than replacing it.
