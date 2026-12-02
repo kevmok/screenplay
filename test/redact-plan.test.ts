@@ -33,6 +33,21 @@ test("a redaction hides where its element was over the last 50 ms, so a scroll c
   assert.equal(at(1040, 1040)[0].amount, 12);
 });
 
+test("a deterministic frame hides where its own report put the element, though the report is stamped a fraction of a ms after it", () => {
+  // At 30 fps the frame drawn at 133.33 ms of page time is named 133, and the page's report of
+  // that frame came back as 133.667: the element had jumped from x=20 to x=200.
+  const cfg = resolveConfig();
+  const box = (x: number) => ({ x, y: 20, width: 40, height: 25 });
+  const m = manifest([
+    { type: "redact", t: 0, id: "r1", target: "#secret" },
+    { type: "track", t: 100, id: "r1", rects: [box(20)] },
+    { type: "track", t: 133.667, id: "r1", rects: [box(200)] },
+    { type: "track", t: 166.667, id: "r1", rects: [box(110)] },
+  ], { config: cfg });
+  // Padded by 3 px. The next frame's report is left to the next frame.
+  assert.deepEqual(planRedactions(m, cfg).at(133, 133).map((r) => r.x), [17, 197]);
+});
+
 test("a redaction starts and ends by when the frame is shown, not when it was captured", () => {
   const cfg = resolveConfig();
   const m = manifest([

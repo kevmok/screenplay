@@ -24,7 +24,10 @@ export interface PageRule {
   id: string;
   /** Every element matching this CSS selector. */
   css?: string;
-  /** Every element whose own text matches: a string, any case, or the whole text with `exact`; or a RegExp as source and flags. */
+  /**
+   * The smallest elements whose text, their children's included, holds a string in any case, is
+   * the whole string with `exact`, or matches a RegExp given as source and flags: see `findText`.
+   */
   text?: { value: string; exact?: boolean } | { source: string; flags: string };
 }
 
@@ -52,6 +55,8 @@ export const installTracker = (rules: PageRule[]) => {
     given: Map<string, { els: Element[]; inset: Map<Element, Inset> }>;
     sent: Map<string, string>;
     dirty: boolean;
+    /** Whether a text may have changed since the text rules were matched. An attribute changes none, but a button input's value. */
+    textDirty: boolean;
     running: boolean;
     measure: () => Record<string, { x: number; y: number; width: number; height: number }[]>;
     give: (id: string, els: Element[], insets?: (Inset | null)[]) => void;
@@ -63,37 +68,156 @@ export const installTracker = (rules: PageRule[]) => {
   let T = w.__screenplayTrack;
   if (!T) {
     const round = (n: number) => Math.round(n * 2) / 2;
-    const textOf = (s: string) => s.replace(/\s+/g, " ").trim();
-    const scan = (rule: PageRule): Element[] => {
-      if (rule.css) {
-        try {
-          return Array.from(document.querySelectorAll(rule.css));
-        } catch {
-          // The redaction checked that the page parses it (cssProblem), so this is a page that
-          // broke querySelectorAll. The other rules still run, and Node hands in what it finds.
-          return [];
+    // Any change to the DOM may add or remove a match, so the rules are matched again on the next
+    // frame. An attribute changes no element's text, so it runs only the CSS rules again.
+    const OBSERVED: MutationObserverInit = { subtree: true, childList: true, characterData: true, attributes: true };
+    const observer = new MutationObserver((changes) => {
+      state.dirty = true;
+      state.textDirty ||= changes.some((c) => c.type !== "attributes" || c.target.nodeName === "INPUT");
+    });
+    // Text is read as Playwright's text engine reads it, so the page finds what getByText finds
+    // after each step: without zero-width spaces and soft hyphens, whitespace run together.
+    const norm = (s: string) => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ");
+    const skipped = (el: Element) => el.nodeName === "SCRIPT" || el.nodeName === "STYLE" || el.nodeName === "NOSCRIPT";
+    /** Shadow roots the observer watches too: a change inside one is no change to the document. */
+    const watched = new WeakSet<ShadowRoot>();
+    /**
+     * An element's text with its children's and its open shadow root's, hidden or not, as
+     * getByText reads it. A button input's is its value. Kept for one pass over the rules.
+     */
+    const fullText = (node: Element | ShadowRoot, texts: Map<Node, string>): string => {
+      let s = texts.get(node);
+      if (s !== undefined) return s;
+      s = "";
+      if (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "button" || node.type === "reset")) s = node.value;
+      else if (node.nodeType !== Node.ELEMENT_NODE || !skipped(node as Element)) {
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === Node.TEXT_NODE) s += (c as Text).data;
+          else if (c.nodeType === Node.ELEMENT_NODE) s += fullText(c as Element, texts);
+        }
+        // A shadow root has none of its own.
+        const root = (node as Element).shadowRoot;
+        if (root) {
+          if (!watched.has(root)) {
+            watched.add(root);
+            observer.observe(root, OBSERVED);
+          }
+          s += fullText(root, texts);
         }
       }
-      const t = rule.text;
-      if (!t || !document.body) return [];
-      let test: (s: string) => boolean;
+      texts.set(node, s);
+      return s;
+    };
+    /**
+     * A RegExp source that finds a string in a text as getByText reads the text: zero-width
+     * spaces and soft hyphens may come between its letters, and a space stands for a run of
+     * whitespace. Matched on each element's text as it is: normalising a copy of the text instead
+     * costs a pass over the page's text for each element above a match. Without `exact`, an i also
+     * matches İ, which lower-cases to an i and a dot.
+     */
+    const textPattern = (value: string, exact: boolean) => {
+      const zw = "[\u200b\u00ad]*", space = "[\\s\u200b\u00ad]*\\s[\\s\u200b\u00ad]*";
+      let p = "", letter = false;
+      for (const c of norm(value)) {
+        if (c === " ") {
+          p += space;
+          letter = false;
+          continue;
+        }
+        if (letter) p += zw;
+        const plain = c.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+        p += exact ? plain : c === "i" || c === "I" ? "[iI\u0130]" : c === "\u0130" ? "(?:\u0130|i\u0307)" : plain;
+        letter = true;
+      }
+      return p;
+    };
+    /**
+     * The elements that show a text: each whose text holds it (a string, in any case), is it (a
+     * string with `exact`), or matches it (a RegExp), and none of whose children's does, as
+     * getByText finds them. A text split across children, `<span>Jane</span> Smith`, is in their
+     * parent. A parent with a match outside its matching children (split, or in its own text) is
+     * kept too: getByText leaves it out, and its match would show.
+     */
+    const findText = (t: NonNullable<PageRule["text"]>, texts: Map<Node, string>): Element[] => {
+      const body = document.body;
+      if (!body) return [];
+      /** Whether a text matches, how many times, and whether anything inside it could. */
+      let is: (s: string) => boolean, count: (s: string) => number, could: (s: string) => boolean;
       if ("source" in t) {
-        const re = new RegExp(t.source, t.flags.replace("g", ""));
-        test = (s) => re.test(s);
+        // Tested on the text as it is, as getByText tests a RegExp.
+        const one = new RegExp(t.source, t.flags.replace("g", ""));
+        const all = new RegExp(t.source, one.flags + "g");
+        is = (s) => {
+          // A sticky RegExp tests from where its last match ended.
+          one.lastIndex = 0;
+          return one.test(s);
+        };
+        count = (s) => {
+          let n = 0;
+          for (const m of s.matchAll(all)) if (m[0]) n++;
+          return n;
+        };
+        // A child's text is part of its parent's, so a match in a child is a match in its parent,
+        // and an element without one is not looked into. Unless the RegExp looks round its match
+        // (an anchor, a word boundary, a lookaround, sticky): /^Jane$/ matches a child's "Jane"
+        // and not its parent's "Jane Smith", so every element is tested.
+        could = /[\^$]|\\[bB]|\(\?<?[=!]/.test(t.source) || t.flags.includes("y") ? () => true : is;
       } else {
-        const want = textOf(t.value);
-        const lower = want.toLowerCase();
-        test = t.exact ? (s) => s === want : (s) => s.toLowerCase().includes(lower);
+        const p = textPattern(t.value, !!t.exact);
+        // A child's text is part of its parent's, so a child can hold the text only where its
+        // parent does: an element without it is not looked into.
+        const inside = new RegExp(p, t.exact ? "u" : "iu");
+        could = (s) => inside.test(s);
+        if (t.exact) {
+          const whole = new RegExp(`^[\\s\u200b\u00ad]*${p}[\\s\u200b\u00ad]*$`, "u");
+          is = (s) => whole.test(s);
+          count = (s) => (whole.test(s) ? 1 : 0);
+        } else {
+          const every = new RegExp(p, "giu");
+          is = could;
+          count = (s) => {
+            // Every place it starts, overlapping or not.
+            let n = 0;
+            every.lastIndex = 0;
+            for (let m = every.exec(s); m; m = every.exec(s)) {
+              n++;
+              every.lastIndex = m.index + (s.codePointAt(m.index)! > 0xffff ? 2 : 1);
+            }
+            return n;
+          };
+        }
       }
       const out = new Set<Element>();
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const parent = node.parentElement;
-        if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
-        const s = textOf(node.textContent ?? "");
-        if (s && test(s)) out.add(parent);
-      }
+      const visit = (node: Element | ShadowRoot, s: string, matched: boolean) => {
+        let inChildren = 0, childMatched = false;
+        const kids: (Element | ShadowRoot)[] = [...node.children];
+        const root = (node as Element).shadowRoot;
+        if (root) kids.push(root);
+        for (const kid of kids) {
+          if (kid !== root && skipped(kid as Element)) continue;
+          const ks = fullText(kid, texts);
+          if (!could(ks)) continue;
+          const m = is(ks);
+          if (m) {
+            childMatched = true;
+            inChildren += count(ks);
+          }
+          visit(kid, ks, m);
+        }
+        if (matched && (!childMatched || count(s) > inChildren)) out.add(node instanceof ShadowRoot ? node.host : node);
+      };
+      const s = fullText(body, texts);
+      if (could(s)) visit(body, s, is(s));
       return [...out];
+    };
+    const findCss = (css: string): Element[] => {
+      try {
+        return Array.from(document.querySelectorAll(css));
+      } catch {
+        // The redaction checked that the page parses it (cssProblem), so this is a page that
+        // broke querySelectorAll. The other rules still run, and Node hands in what it finds.
+        return [];
+      }
     };
     /** The ancestors that hide an element's overflow, found once per element until the DOM changes. */
     let clips = new WeakMap<Element, { el: Element; x: boolean; y: boolean }[]>();
@@ -127,12 +251,19 @@ export const installTracker = (rules: PageRule[]) => {
       given: new Map(),
       sent: new Map(),
       dirty: true,
+      textDirty: true,
       running: false,
       measure() {
         if (state.dirty) {
           state.dirty = false;
           clips = new WeakMap();
-          for (const rule of state.rules) state.found.set(rule.id, scan(rule));
+          // Each element's text is read once for all the text rules.
+          const texts = state.textDirty ? new Map<Node, string>() : null;
+          state.textDirty = false;
+          for (const rule of state.rules) {
+            if (rule.css) state.found.set(rule.id, findCss(rule.css));
+            else if (rule.text && texts) state.found.set(rule.id, findText(rule.text, texts));
+          }
         }
         const out: Record<string, { x: number; y: number; width: number; height: number }[]> = {};
         const ids = new Set([...state.rules.map((r) => r.id), ...state.given.keys()]);
@@ -173,6 +304,7 @@ export const installTracker = (rules: PageRule[]) => {
       setRules(next) {
         state.rules = next;
         state.dirty = true;
+        state.textDirty = true;
         start();
       },
     };
@@ -200,8 +332,7 @@ export const installTracker = (rules: PageRule[]) => {
       state.running = true;
       requestAnimationFrame(tick);
     };
-    // Any change to the DOM may add or remove a match, so the rules are matched again on the next frame.
-    new MutationObserver(() => (state.dirty = true)).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+    observer.observe(document, OBSERVED);
     T = w.__screenplayTrack = state;
   }
   T.setRules(rules);
