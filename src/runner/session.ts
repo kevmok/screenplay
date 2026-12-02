@@ -1085,7 +1085,7 @@ export class Session {
 
   /**
    * Show a caption over the video. It stays until the next caption, or until it has been up long
-   * enough to read (about 300 ms a word), or for `hold` ms. `null` clears it. The page is not
+   * enough to read (900 ms plus 320 ms a word, 1.8 to 8 s), or for `hold` ms. `null` clears it. The page is not
    * touched and the scenario does not wait: the following steps play under the caption.
    */
   async caption(text: string | null, opts: { hold?: number } = {}) {

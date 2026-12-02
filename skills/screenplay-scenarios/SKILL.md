@@ -5,7 +5,7 @@ description: Write and edit screenplay scenario files, the defineScenario TypeSc
 
 # screenplay scenarios
 
-A scenario is a TypeScript module that screenplay replays to record a take. Most start as an export from a live rehearsal, then get edited by hand for timing, camera and overlays. Every method, option and config key is in `references/scenario-api.md`.
+A scenario is a TypeScript module that screenplay replays to record a take. Every method, option and config key is in `references/scenario-api.md`.
 
 ## Edit, re-rehearse, or re-render
 
@@ -15,8 +15,9 @@ What has to change?
 │   A rehearsed target is proven by the export's replay, and a typed one is a guess.
 ├── Timing, typing speed, zoom, spotlight, caption, sound, a pause, a time-lapse
 │   → edit the file (this skill), then record again
-└── Only background, window, cursor, size, cards, music or a vertical cut
-    → render the existing take again; never edit and re-record for the look
+└── Only background, window, cursor, size, aspect ratio, a GIF, cards or music
+    → `npx screenplay render <take>` with other config (the screenplay-look skill).
+      Never edit and re-record for these: the take keeps its raw frames.
 ```
 
 Write a scenario from scratch only when you already know every target as a role and name, as in a scenario for CI or a page you control. Otherwise rehearse it, because the export checks each step against the real page.
@@ -80,10 +81,10 @@ A role target always needs `name`, because a role alone doesn't say which elemen
 
 ## Pacing
 
-- **Between steps:** the export puts `s.wait(800)` between steps and `s.wait(600)` after typing. Leave those. Raise one to 1200 to 1500 ms where the viewer has to read a result. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
+- **Between steps:** the export puts `s.wait(800)` between steps and `s.wait(600)` after typing. Leave those. Raise one to 1500 ms after a step whose result the viewer must read (a status, a new row, a value), because at 800 ms the result is on screen for under a second before the cursor moves on. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
 - **After navigation:** `s.ready()`, never a fixed wait. It waits for the network to go quiet and the element count to settle, which a single-page app needs after `load`.
 - **Typing:** `motion.wpm` is 220 by default. Slow text the viewer must read with `{ wpm: 120 }`. Type long filler text with `{ instant: true }`. `{ mistakes: 0.03 }` adds typos that are corrected at once.
-- **Waiting for the app:** `waitFor` the text that appears when it is done, with a `timeout` above the slowest real run. Then choose how the wait plays:
+- **Waiting for the app:** `waitFor` the text that appears when it is done, and always pass a `timeout` above the slowest real run. Without one a scenario waits `browser.timeout` (15000 ms), half a rehearsal's 30000, so a wait that passed in the rehearsal can fail the take. Then choose how the wait plays:
 
 ```
 Is the wait part of the story?
@@ -110,9 +111,9 @@ What should the viewer notice?
 └── A moment to hear → s.sound("chime.wav")
 ```
 
-- **Zoom two to four times a minute.** Constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. A zoom fits what is drawn, so zoom onto the text itself, not its full-width row. The take warns when the target is too big to fit. `s.autoZoom(false)` turns off the automatic zoom for a section with many clicks close together, and `s.autoZoom(true)` turns it back on.
+- **Zoom two to four times a minute.** Constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. A zoom fits what is drawn, so zoom onto the text itself, not its full-width row. The take warns when the target is too big to fit. `s.autoZoom(false)` before three or more clicks less than 2 s apart, and `s.autoZoom(true)` after, because the automatic zoom holds each click for 1.5 s and closer clicks keep the camera moving.
 - **A spotlight** dims everything else and stays on through the following steps, following its element when the page scrolls, until `spotlightOff()`. A second `spotlight()` glides to the new target. Spotlight what stays on the page: if the page removes the element, the spotlight ends and the take warns.
-- **A caption** is one line of eight words or fewer. It stays until the next caption, or for its reading time (about 300 ms a word), or for `{ hold: ms }`, and `s.caption(null)` clears it. Those times count in the video, so a caption over `s.lapse()` or `s.trim()` stays up as long as it says. It doesn't wait: the next steps play under it. On a page where nothing else happens, follow it with `s.wait` for its reading time.
+- **A caption** is one line of eight words or fewer. It stays until the next caption, for `{ hold: ms }`, or for its reading time: 900 ms plus 320 ms a word, at least 1800 ms and at most 8000 (eight words is 3460 ms). `s.caption(null)` clears it. Those times count in the video, so a caption over `s.lapse()` or `s.trim()` stays up as long as it says. It doesn't wait: the next steps play under it. On a page where nothing else happens, follow it with `s.wait(900 + 320 * words)`, and at least `s.wait(1800)`, so the video doesn't move on under it.
 - **A sound** plays from that moment. A relative path is read from the folder screenplay runs in, not the scenario's folder. `{ volume: 0.5 }` mixes it lower. A music bed for the whole video is a look setting: see the screenplay-look skill.
 - **`s.mark("name")`** labels a beat in the dry-run sheet and in `manifest.json`. It changes nothing in the video and is left off a take's `steps.jpg`.
 
@@ -169,7 +170,7 @@ const rec = await recordScenario(scenario, { outDir: "out/demo" });             
 const out = await renderRecording({ recordingDir: rec.outDir, config: { frame: { background: "#0b0b0f" } } });
 ```
 
-`recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`. `renderRecording` takes `{ recordingDir, outFile, config, resetLook, contactSheet, log, onProgress }` and returns `{ outFile, contactSheet, durationMs, frames }`. A failed step rejects `recordScenario`, but the take up to it is saved. Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself. The scenario API is Promise-based.
+`recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`. `renderRecording` takes `{ recordingDir, outFile, outputs, config, resetLook, contactSheet, log, onProgress }`, where `outputs` is `[{ preset?, file? }]`, one entry per file. It returns `{ outFile, contactSheet, durationMs, frames, outputs, warnings }`, with `outputs` listing each file's `file`, `format`, `width`, `height`, `fps` and `bytes`. A failed step rejects `recordScenario`, but the take up to it is saved. Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself.
 
 ## Reference
 

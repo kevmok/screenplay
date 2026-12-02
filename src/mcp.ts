@@ -33,6 +33,8 @@ import {
   type CommandReply,
 } from "./runner/session-store.js";
 import type { UserScenarioConfig } from "./types.js";
+import { PresetName } from "./schema/config.js";
+import { presetNames, presets } from "./presets.js";
 import type { Ffmpeg } from "./ffmpeg.js";
 import { failureText } from "./errors.js";
 import { packageRoot } from "./paths.js";
@@ -199,10 +201,15 @@ export const TOOLS = [
       properties: {
         file: { type: "string" },
         render: { type: "boolean", description: "Render after capture (default true). false: capture only, render later with `screenplay render`" },
+        presets: {
+          type: "array",
+          items: { type: "string", enum: presetNames },
+          description: `Also write one file per preset, named <take>/<preset>.<format>: ${presetNames.map((n) => `${n}, ${presets[n].description}`).join("; ")}`,
+        },
       },
       required: ["file"],
     },
-    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean) }),
+    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean), presets: opt(Schema.Array(PresetName)) }),
   },
   {
     name: "screenplay_start",
@@ -501,8 +508,10 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         const rec = yield* runner.record(scenario, { outDir: runner.defaultOutDir(path, scenario.config.name), log: job.say });
         if (a.render === false) return { outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) };
         const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
-        const res = yield* render({ recordingDir: rec.outDir, contactSheet: true, log: job.say, onProgress: job.progress });
-        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) };
+        const extra = (a.presets ?? []).map((preset) => ({ preset }));
+        const res = yield* render({ recordingDir: rec.outDir, outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined, contactSheet: true, log: job.say, onProgress: job.progress });
+        const files = res.outputs.length > 1 ? { outputs: res.outputs.map((o) => ({ video: o.file, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) } : {};
+        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...warn([...rec.warnings, ...res.warnings]) };
       }).pipe(job.capture, Effect.result);
       // A take that failed is still saved; its error says so, under what it logged.
       if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);
