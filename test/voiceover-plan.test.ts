@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { planChapters, type ChapteredTake } from "../src/compositor/chapters.js";
 import { holdStill, outToSource, sourceToOut, type KeptRange } from "../src/compositor/plan.js";
 import { planRender } from "../src/compositor/render.js";
+import { captionCues } from "../src/compositor/subtitles.js";
 import {
   clipKey, duckedVolume, SPEECH_GAP, speechCommand, speechEngine, splitWords, wavLength, type Engine, type VoiceClips, type Voiceover,
 } from "../src/compositor/voiceover.js";
@@ -36,6 +37,15 @@ describe("a voiceover plans", () => {
     const held = plan.instructions.slice(15, 38);
     assert.ok(held.every((f) => f.file === held[0].file && f.cursor?.x === held[0].cursor?.x));
     assert.notEqual(frameAt(plan, 3800).file, held[0].file);
+  });
+
+  test("subtitles follow the voiced video: a held caption's cue lasts as long as its line", () => {
+    const m = manifest([mouse(0, 100), caption(500, "Short", 1000), mouse(1500, 300)], { duration: 6000 });
+    const cues = captionCues(planRender(m, look(), null, clips({ Short: 3000 })).instructions, 10);
+    assert.equal(cues.length, 1);
+    // Its first frame fades in from nothing, so the cue starts a frame later.
+    assert.equal(cues[0].start, 600);
+    assert.ok(cues[0].end >= 3500, `the cue ends at ${cues[0].end}`);
   });
 
   test("a line that fits before the next action holds nothing", () => {
