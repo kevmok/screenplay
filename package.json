@@ -48,6 +48,7 @@
     "typecheck": "effect-tsgo tsrs --noEmit -p tsconfig.json",
     "test": "vitest run",
     "validate": "bun run lint && bun run typecheck && bun run test && bun run build",
+    "examples:record": "bun run build && node scripts/record-examples.mjs",
     "prepublishOnly": "bun run build",
     "prepare": "bun run build"
   },
