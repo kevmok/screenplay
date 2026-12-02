@@ -51,6 +51,7 @@ export const defaultConfig: ScenarioConfig = {
   keys: { mode: "shortcuts", hold: 1200, gap: 900, platform: "mac", position: "bottom", offset: 0.1, fontSize: 34 },
   captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
   cards: {},
+  chapters: { transition: "cut" },
   audio: { musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },

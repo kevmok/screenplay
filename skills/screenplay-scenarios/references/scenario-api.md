@@ -93,7 +93,8 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `caption(text, { hold })` | Text over the video until the next caption, `hold` ms, or its reading time: 900 ms plus 320 ms a word, from 1800 to 8000 ms. Both count time in the video, so a lapse or trim under the caption doesn't cut it short. `caption(null)` clears it. Does not wait |
 | `sound(file, { volume })` | Plays an audio file from this moment. A relative path is read from the folder screenplay runs in |
 | `keep(fn)`, `lapse(n, fn)`, `trim(fn)`, `hold(edit, fn)` | How the waits inside `fn` play in the video. `hold` takes `"keep"`, `"trim"` or a speed-up number |
-| `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()` | The video's boundaries. Without `startRecording()`, the whole run is recorded |
+| `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()` | The video's boundaries. Without `startRecording()`, the whole run is recorded. In a scenario with chapters, `startRecording()` does nothing inside a chapter and fails outside one |
+| `chapter(name, { setup }, body)`, `chapter(name, body)` | A part recorded as a take of its own, into `<take>/chapters/<nn>-<name>/`. `body` is on camera from its first line. `setup` runs off camera before it, every time it is recorded; without one, the chapter starts where the one before it ended. Names are unique. A failure in the setup or the body fails the chapter, and the run goes on with the next chapter that has a setup. Chapters don't nest. A dry run plays each in line and puts a `chapter` tile on its sheet |
 | `mark(name)` | A labelled beat in the dry-run sheet and `manifest.json` |
 | `run(page => …, label)` | Raw Playwright. Its time counts as idle setup time |
 | `find(roleTarget)`, `findAll(role, name, { within })` | Every match, as `{ nth, role, name, x, y, width, height }`, for surveying a group |
@@ -118,7 +119,7 @@ A wait that times out or throws is edited the same way as one that passes. When 
 
 ## Config
 
-Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`) can also change at render time without recording again: the screenplay-look skill covers them.
+Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`, `chapters`) can also change at render time without recording again: the screenplay-look skill covers them.
 
 ```ts
 {
@@ -156,6 +157,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
   callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
+  chapters: { transition: "cut" /* or "card", "fade" */, duration /* ms: a card 2400, a fade 500 */ },
 }
 ```
 
@@ -185,6 +187,8 @@ Both take:
 - `--no-session`: a fresh browser instead of a tab of the running session
 
 `record` also takes `--no-render` (capture only; `screenplay render <dir>` renders it later), `--no-contact-sheet` (no keyframe sheet), and `--preset name[=file]`, repeatable, which writes the take's own files and then one per preset. Its JSON result has `outDir`, `video`, `steps`, `keyframes`, `durationMs`, `outputs` when it wrote more than one file, and `warnings` when there are any.
+
+In a scenario with chapters, `record --chapter <name|n>`, repeatable, records only those chapters and keeps the take's others, and `--from <name|n>` records that chapter and every one after it. Both record into the newest take of the scenario under `recordings/` that has a `take.json`, or the take `-o` names, and refuse a folder without one. A chapter without a setup gets the chapters before it replayed off camera, back to the last one with a setup. The JSON result then has `chapters` instead of `steps`: each chapter's `chapter`, `name` and `at` (seconds into the video), with `steps` and `frames` for the ones recorded this time, and `youtube`, the chapter list written to `chapters.txt` or why none was.
 
 `dry-run` also takes `--scale 0.35` (a cheaper contact sheet), `--columns n`, `--no-contact-sheet`, and `--fast`, which skips pacing: quicker, but not the run the recording will be.
 

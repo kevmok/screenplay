@@ -89,6 +89,9 @@ Write the beats down: three to six, each something the viewer sees change ("open
   │   A GIF costs about 0.5 MB a second, and GitHub refuses images over 10 MB.
   ├── A phone feed (Shorts, Reels, TikTok) and the app has a mobile layout → plan a
   │   separate portrait take (screenplay-look, "Which vertical?"): it needs its own viewport.
+  ├── A training video or walkthrough that must be longer than 60 s → chapters of 10
+  │   to 60 s (screenplay-scenarios, "Chapters"). A failure then records one chapter
+  │   again, not the whole video, and the render writes a YouTube chapter list.
   └── Anywhere else → 20 to 60 s. Make two videos rather than one longer one:
       each is easier to get right and to watch.
   ```
@@ -243,6 +246,10 @@ Review every take in this order:
 3. **`steps.jpg`**, the page after each step, with redactions drawn. Check that each step landed, that nothing on the page is loading or broken, and that no customer name or figure shows.
 
 Fix everything the three show in one pass, then record again, because each take costs a full run. A take is done when its warnings are gone or intended, every beat shows on the keyframe sheet, and nothing is cut off.
+
+**A take recorded in chapters** (the scenario calls `s.chapter()`) reviews each chapter as a take: its warnings start with the chapter, and its `steps.jpg` is in `<take>/chapters/<nn>-<name>/`, tiles numbered chapter.step. The JSON's `chapters` lists each chapter's start in the video. Fix a chapter by recording only it: `--chapter N` (`screenplay_record {file, chapter: [N]}`) records it into the newest take and keeps the others, so never record every chapter again to fix one.
+
+**When a chapter fails,** the record keeps every chapter recorded and ends with the command that records the rest. Fix what the error names, then run that command. "did not reach its start state" means the chapter's setup failed, not a step on camera. The screenplay-scenarios skill ("When a chapter fails") and `references/troubleshooting.md` cover each message.
 
 ## After the review
 

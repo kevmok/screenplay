@@ -7,6 +7,7 @@ Read the section that matches what you see. Each fix says why, so you can apply 
 - [Take warnings](#take-warnings)
 - [A step failed](#a-step-failed)
 - [Interrupted takes](#interrupted-takes)
+- [A chapter failed](#a-chapter-failed)
 - [Setup and doctor](#setup-and-doctor)
 - [Sessions](#sessions)
 - [MCP hosts](#mcp-hosts)
@@ -65,6 +66,22 @@ Does the error say "This looks like a login page"?
 - **A second Ctrl-C** exits at once. The take is then saved from the frames already on disk, and any still being written are left out.
 - **An interrupted dry run** writes `steps.json` and the contact sheet for the steps that ran.
 - **A step that fails mid-take** keeps the frames captured before it, and the error ends with the same `render` line.
+- **A take recorded in chapters, stopped** keeps every chapter recorded to its end. The one it stopped in is listed as failed, and the log ends with the `record … --from N -o <take>` that records it and the rest.
+
+## A chapter failed
+
+The record fails, keeps the chapters recorded, and ends with the command that records the rest into the same take. Run that command; a plain `record` starts a new take and records every chapter again.
+
+| The error says | What happened | Fix |
+|---|---|---|
+| `Chapter N "…" failed: <step>` | A step in the chapter's body failed, as a step in a single take does | Fix the step (see "A step failed"), then run the printed `--chapter N` command |
+| `Chapter N "…" did not reach its start state: its setup failed` | The chapter's `setup` threw: the app was not where the chapter starts | Fix the setup. Leave the page first (`goto("about:blank")`), because a goto that changes only the hash keeps the app's state |
+| `Chapter N "…" was not recorded: it has no setup, so it starts where chapter M "…" ends, which failed` | Chapter N continues from M, so it can't run until M does | Nothing in N to fix. The printed command records M and N together |
+| `… which this run did not play. Record it with --chapter M too, or give it a setup` | `--chapter N` asked for a chapter that has no setup since the take was recorded | Add `--chapter M`, or give N a setup that reaches its start on its own |
+| `--chapter "…": <take> has no such chapter` | The name or number is not in the take's `take.json` | Use a number or name from the list the error gives |
+| `<take> has no chapters recorded yet` | `--chapter` or `--from` needs a take recorded in chapters | Record every chapter first, without `--chapter` |
+| `chapter N "…" is left out of the video` (a render warning) | That chapter failed or was never recorded | Run the command in the warning, then render |
+| `No chapters.txt: …` | YouTube shows a chapter list only with 3 chapters or more, each 10 s or longer | Merge a short chapter into its neighbour, or lengthen it. The video is fine either way |
 - Ctrl-C on a take that ran in a session tab closes only that tab. The session keeps running.
 
 ## Setup and doctor

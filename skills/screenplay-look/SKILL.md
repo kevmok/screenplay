@@ -177,6 +177,7 @@ Boxes, times and the list:
 - **A zoom the user wants for N seconds** gets `until` = `at` + 0.7 + N: `until` is when the camera starts moving out, and it takes 0.7 s (`zoom.duration`) to move in. Never set `until` less than 1.5 s after `at`, or the camera never holds still. Inside a time-lapse in `timeline`, use `until` = `at` + N: the render adds the moves in real time on top, so the video grows by about 1.4 s.
 - **Times are on the take's own clock**, without edits: the clock the lists and `frame --at` use, which stays the same however many edits are on. An edited video can run longer than that clock, because a zoom added inside a time-lapse plays its moves in real time (one added zoom made a 10.5 s take 12.2 s). So read times from the JSON, never from an edited video's keyframe sheet.
 - **`camera` replaces the whole saved list**, because a render merges objects but replaces lists. Pass every edit the take should keep in each render, and `"camera": []` to drop them all.
+- **In a take recorded in chapters, name the chapter in every edit**: `{ "chapter": 2, "zoom": 1, "remove": true }`. Zooms are numbered and timed within their chapter, as `zooms` lists them with `chapter`, so an edit stays on its zoom when another chapter is recorded again. `screenplay frame <take> --chapter 2 --at 4.5` reads a box in that chapter.
 - Two zooms, or two spotlights, can't overlap, because each would end the other early. A zoom may start while the one before it moves out (after its `until`). The render names any two that overlap; remove or move one in the same render. An automatic zoom gives way to a manual one. A caption replaces the one on screen, so an added caption ends the caption before it; one given an `until` the next caption would cut short fails.
 - An edited `auto` zoom holds still on its box, like an `s.zoom()`: it no longer pans with the cursor.
 - Changing `zoom.auto`, `autoHold` or `autoLead` renumbers the automatic zooms. Set those first, then the edits.
@@ -224,6 +225,7 @@ What is showing that must not?
 
 - A title has five words or fewer and a subtitle one line, because a card is on screen for 2.4 s (`intro.duration`). `"intro": false` removes a card an earlier look added.
 - Keep `musicVolume` at 0.35 or lower when a voiceover goes on later in an editor, so the voice stays on top. A relative music path is read from the folder `render` runs in, then from the take folder.
+- A take recorded in chapters takes `"chapters": { "transition": "card" }` for a card naming each chapter, `"fade"` for a 500 ms crossfade, or `"cut"`, the default. Keep a chapter name to five words, for the same 2.4 s on screen. The intro card opens the first chapter, so a card before chapter 1 is the intro's job. The render writes `chapters.txt`, the YouTube chapter list, next to the video; the screenplay-scenarios skill covers chapters.
 
 ## Sharpness and 4K
 

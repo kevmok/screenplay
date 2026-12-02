@@ -25,6 +25,7 @@ export type {
   CaptionsConfig,
   TitleCard,
   CardsConfig,
+  ChaptersConfig,
   AudioConfig,
   CursorSizePreset,
   CursorSpeedPreset,

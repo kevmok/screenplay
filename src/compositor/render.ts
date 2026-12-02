@@ -11,6 +11,7 @@ import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, Reco
 import { presets } from "../presets.js";
 import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
+import { chapterEdits, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { COLOR, drawingKey, encodeGif, formatBytes, formatOfFile, gifDrawing, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveWindow } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
@@ -92,6 +93,10 @@ export interface RenderResult {
   spotlights: SpotlightInfo[];
   /** The take's steps, numbered and timed like its zooms. */
   timeline: StepInfo[];
+  /** A take recorded in chapters: each chapter in the video, and where it starts. */
+  chapters?: ChapterStart[];
+  /** A take recorded in chapters: the YouTube chapter list written next to the first file, or why none was. */
+  youtube?: YoutubeChapters;
 }
 
 /** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
@@ -470,10 +475,13 @@ export const render = Effect.fn("render.render")(function* (
   const log = opts.log ?? (() => {});
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
-  if (!existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
-  const { manifest, dropped } = yield* readManifest(manifestPath, opts.resetLook);
+  // A take recorded in chapters is planned chapter by chapter (./chapters.ts); a folder without take.json is one take.
+  const chaptered = yield* openChapters(dir, opts.resetLook);
+  if (!chaptered && !existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
+  const { manifest, dropped } = chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
+  for (const w of chaptered?.left ?? []) log(`! ${w}`);
   const saved = opts.resetLook ? undefined : manifest.renderConfig;
-  if (saved) log("Using the look saved by earlier renders (renderConfig in manifest.json; --reset-look drops it)");
+  if (saved) log(`Using the look saved by earlier renders (renderConfig in ${chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`);
   if (!manifest.frames.length) {
     return yield* new RenderError({ message: "Recording has no frames. Did the scenario call startRecording() and do something visible?", recording: dir });
   }
@@ -501,10 +509,11 @@ export const render = Effect.fn("render.render")(function* (
 
   // Edits that can't be made fail here, naming the edit, before any frame is drawn. One that
   // names an element finds it in the take's layout log.
-  const layoutLog = targets.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
+  const layoutLog = !chaptered && targets.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
   const edits: Edited[] = [];
   for (const t of targets) {
-    const check = applyEdits(manifest, t.cfg, layoutLog);
+    const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
+    const check = chaptered ? chapterEdits(chaptered, t.cfg) : stray ? { error: stray } : applyEdits(manifest, t.cfg, layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
     edits.push(check);
   }
@@ -516,8 +525,12 @@ export const render = Effect.fn("render.render")(function* (
     const key = `${t.cfg.output.format === "gif" ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  const plans = [...groups.values()].map((group) => ({ group, plan: planRender(manifest, group[0].cfg, layoutLog) }));
-  if (targets.some((t) => t.cfg.redact === false) && manifest.events.some((e) => e.type === "redact"))
+  const plans = [...groups.values()].map((group): { group: Target[]; plan: RenderPlan | ChapteredPlan } => ({
+    group,
+    plan: chaptered ? planChapters(chaptered, group[0].cfg, planRender) : planRender(manifest, group[0].cfg, layoutLog),
+  }));
+  const recorded = chaptered ? chaptered.chapters.flatMap((c) => c.manifest.events) : manifest.events;
+  if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
     log("! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again");
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   yield* nativeCanvas;
@@ -542,7 +555,8 @@ export const render = Effect.fn("render.render")(function* (
     mkdirSync(segDir, { recursive: true });
     const background = yield* nativeBackground(cfg, segDir);
     const pixels = cfg.output.format === "gif" ? "rgba" : "yuv420p";
-    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: join(dir, "frames"), background, pixels }, workers).pipe(
+    // A chaptered plan names each frame by its chapter's folder.
+    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers).pipe(
       Stream.tap(() =>
         Effect.sync(() => {
           done++;
@@ -571,8 +585,9 @@ export const render = Effect.fn("render.render")(function* (
   // `camera: []` has done its job of replacing the saved edits.
   if (look.camera?.length === 0) delete look.camera;
   if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
-    yield* saveLook(manifestPath, look);
-    log(Object.keys(look).length ? `Saved the look in ${manifestPath}; later renders start from it` : `Dropped the saved look from ${manifestPath}`);
+    const lookFile = chaptered?.takePath ?? manifestPath;
+    yield* chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
+    log(Object.keys(look).length ? `Saved the look in ${lookFile}; later renders start from it` : `Dropped the saved look from ${lookFile}`);
   }
 
   // One keyframe sheet for each set of frames drawn: an MP4 and a WebM of one look show the same
@@ -592,7 +607,14 @@ export const render = Effect.fn("render.render")(function* (
   }
   for (const w of warnings) log(`! ${w}`);
   const { zooms, captions, spotlights, timeline } = edits[0];
-  return { outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs, warnings, zooms, captions, spotlights, timeline };
+  const first = plans.find((p) => p.group.includes(targets[0]))!.plan;
+  const starts = "chapterStarts" in first ? first.chapterStarts.map((c) => ({ ...c, at: seconds(c.at) })) : undefined;
+  const youtube = starts && writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log);
+  return {
+    outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs,
+    warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, timeline,
+    ...(starts ? { chapters: starts, youtube } : {}),
+  };
 });
 
 /**
@@ -853,7 +875,7 @@ const mixAudio = Effect.fnUntraced(function* (
 });
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio", "camera", "redact", "callouts"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio", "camera", "redact", "callouts", "chapters"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
