@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Sets up a videos workspace from the demo-video skill, or checks and updates one.
 //
-// Usage, from anywhere. It runs from the skill folder and needs only Node 22.13 or later, no packages:
+// Usage, from anywhere. It runs from the skill folder and needs only Node, no packages:
 //   node <skill>/scripts/setup.mjs <workspace> [--add-on <folder>]... [--apply] [--force] [--only <path>]...
 //   node <skill>/scripts/setup.mjs [<workspace>] --machine
 //
@@ -11,8 +11,8 @@
 //
 // --machine checks whether this machine can make a video in <workspace>, videos by default, and
 // changes nothing: the screenplay skills, the tools (Xcode's command line tools, Python 3, swiftc, Homebrew when a tool is
-// missing, Node 22.13 or later, npm, ffmpeg and ffprobe, uv), then the workspace's machine state
-// (the toolkit, screenplay, Chromium, config.local.json, Chrome and the saved sign-in when the config
+// missing, Node, npm, ffmpeg and ffprobe, uv), then the workspace's machine state (the toolkit,
+// screenplay, Chromium, config.local.json, Chrome and the saved sign-in when the config
 // has sites, the taste file, and the voice guide). It ends with the fixes, in order, and exits 1 when
 // there is one.
 //
@@ -72,6 +72,19 @@ const SOURCES = [
   { from: "templates/edit", to: "edit/starter/" },
 ];
 const TEMPLATE = join(SKILL, "templates/workspace");
+// The workspace template's package.json is the one place the versions live: the screenplay-video range
+// a new workspace installs, which screenplay's `bun run release` sets to the version it releases, and
+// the Node it needs. The machine check holds a workspace to both.
+const TEMPLATE_PACKAGE = JSON.parse(readFileSync(join(TEMPLATE, "package.json"), "utf8"));
+const SCREENPLAY_RANGE = TEMPLATE_PACKAGE.devDependencies["screenplay-video"];
+const SCREENPLAY_MIN = SCREENPLAY_RANGE.replace(/^[\^~>=\s]+/, "");
+const NODE_MIN = TEMPLATE_PACKAGE.engines.node.replace(/^[\^~>=\s]+/, "");
+// Whether version a is b or later, by major, minor and patch. A prerelease counts as its release.
+const atLeast = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split(/[.-]/).slice(0, 3).map(Number));
+  const i = x.findIndex((n, k) => n !== y[k]);
+  return i === -1 || x[i] > y[i];
+};
 const RENAMES = { gitignore: ".gitignore" };
 // Template files the user makes their own at once. Later runs only create them when missing.
 const STARTERS = new Set(["AGENTS.md", "README.md", "ideas.md"]);
@@ -377,7 +390,7 @@ function firstRun(ws, version, addOns) {
   const refs = shown(join(SKILL, "references"));
   console.log(`
 Next steps, from ${shown(ws)}. The numbers are the steps in ${refs}/setup.md, and this run was step 2:
-  3. npm install, then npx screenplay setup. The first installs screenplay, the npm package screenplay-video. The second downloads Chromium and checks ffmpeg.
+  3. npm install, then npx screenplay setup. The first installs screenplay, the npm package screenplay-video ${SCREENPLAY_RANGE}. The second downloads Chromium and checks ffmpeg.
   4. Copy config.example.json to config.local.json, and replace every <placeholder>.
   5. The user creates the secrets files that _shared/auth/secrets.md lists, from their own terminal.
   6. npm run signin, by ${refs}/sign-in.md. A workspace that records only public pages skips it.
@@ -649,9 +662,8 @@ function machineCheck(ws, wsArg) {
   }
   const brewAt = rows.length;
   const brew = [];
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  const nodeOk = major > 22 || (major === 22 && minor >= 13);
-  add("Tools", nodeOk, "Node 22.13 or later", process.versions.node);
+  const nodeOk = atLeast(process.versions.node, NODE_MIN);
+  add("Tools", nodeOk, `Node ${NODE_MIN} or later`, process.versions.node);
   if (!nodeOk) brew.push("node");
   const npm = tryRun("npm", ["--version"]);
   add("Tools", !!npm, "npm", npm ?? "missing", "reinstall Node, which brings npm");
@@ -699,12 +711,25 @@ function machineCheck(ws, wsArg) {
     add(section, true, "Toolkit", manifest.version);
     const pkg = join(ws, "node_modules/screenplay-video/package.json");
     const installed = existsSync(pkg) ? JSON.parse(readFileSync(pkg, "utf8")).version : null;
+    // The skill's steps are written for the screenplay its template installs, so an older one in a
+    // workspace set up by an older skill fails them.
+    const current = !!installed && atLeast(installed, SCREENPLAY_MIN);
     add(
       section,
-      !!installed,
+      current,
       "screenplay",
-      installed ?? "not installed",
-      inWs(existsSync(join(ws, "package-lock.json")) ? "npm ci" : "npm install"),
+      !installed
+        ? "not installed"
+        : current
+          ? installed
+          : `${installed}, older than the ${SCREENPLAY_MIN} this skill is written for`,
+      inWs(
+        !installed
+          ? existsSync(join(ws, "package-lock.json"))
+            ? "npm ci"
+            : "npm install"
+          : `npm i -D screenplay-video@${SCREENPLAY_RANGE}, then npx screenplay session stop`,
+      ),
     );
     const chromium = existsSync(join(ws, "node_modules/playwright"))
       ? tryRun(
