@@ -77,6 +77,8 @@ export interface SavedTake {
 
 const label = (index: number, name: string) => `chapter ${index} ${JSON.stringify(name)}`;
 const Label = (index: number, name: string) => `Chapter ${index} ${JSON.stringify(name)}`;
+/** A chapter's failure as a sentence about the chapter. A failed setup already names it. */
+const failedLine = (index: number, name: string, e: StepError) => (e.message.startsWith(Label(index, name)) ? e.message : `${Label(index, name)} failed: ${e.message}`);
 
 /** `Promote to production` -> `promote-to-production`, for the chapter's folder. */
 const slug = (name: string) =>
@@ -255,7 +257,7 @@ export class ChapterRecorder {
       } catch (cause) {
         // The run goes on: a later chapter with a setup of its own can still be recorded.
         run.failure = cause instanceof StepError ? cause : new StepError({ step: label(index, spec.name), message: messageOf(cause), cause });
-        if (!this.closed) log(`${title} failed: ${run.failure.message.split("\n")[0]}`);
+        if (!this.closed) log(failedLine(index, spec.name, run.failure).split("\n")[0]);
       } finally {
         await session.endChapter();
         run.end = now();
@@ -359,7 +361,8 @@ export class ChapterRecorder {
       const why = run.failure?.message ?? run.skipped;
       // Asked for and not recorded, the take keeps the recording it had, and says why.
       if (old) return { ...old, setup: run.setup };
-      return { name: run.name, setup: run.setup, status: "pending" as const, ...(why ? { error: why } : {}) };
+      // One whose setup failed has nothing on camera; it failed all the same.
+      return { name: run.name, setup: run.setup, status: run.failure ? ("failed" as const) : ("pending" as const), ...(why ? { error: why } : {}) };
     });
     const seen = new Set(this.runs.map((r) => r.name));
     for (const c of this.previous?.chapters ?? []) {
@@ -441,7 +444,7 @@ export class ChapterRecorder {
       if (mine && mine.status === "recorded") continue;
       redo.push(run.index);
       cause ??= run.failure;
-      if (run.failure) lines.push(`${Label(run.index, run.name)} failed: ${run.failure.message}`);
+      if (run.failure) lines.push(failedLine(run.index, run.name, run.failure));
       else if (run.skipped) lines.push(`${Label(run.index, run.name)} was not recorded: ${run.skipped}.`);
       else lines.push(`${Label(run.index, run.name)} was stopped before it ended.`);
     }
