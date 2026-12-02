@@ -28,6 +28,7 @@ import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type N
 import { paintBackground } from "./background.js";
 import { planRedactions } from "./redact.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
+import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
@@ -808,10 +809,12 @@ interface RenderWorker {
 }
 
 /**
- * Every frame of the plan drawn in native workers, as YUV, in order. Workers take small batches
- * as they come free, so a slow stretch (motion blur) holds up only the worker drawing it, while
- * the others draw ahead. How far ahead is bounded, so only so many frames wait to be written.
- * The workers stop with the stream, however it ends. What the frames cost is added to `stats`.
+ * Every frame of the plan drawn in native workers, as YUV, in order. A run of equal frames is
+ * drawn once and its pixels sent for each frame of it (`collapseRepeats`). Workers take small
+ * batches as they come free, so a slow stretch (motion blur) holds up only the worker drawing it,
+ * while the others draw ahead. How far ahead is bounded, so only so many frames wait to be
+ * written. The workers stop with the stream, however it ends. What the frames cost is added to
+ * `stats`.
  */
 export const nativeFrames = (
   instructions: FrameInstruction[],
@@ -821,8 +824,9 @@ export const nativeFrames = (
 ): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const batches: FrameInstruction[][] = [];
-      for (let i = 0; i < instructions.length; i += BATCH) batches.push(instructions.slice(i, i + BATCH));
+      const { drawn, repeats } = collapseRepeats(instructions, init.framesDir);
+      const batches: { from: number; instructions: FrameInstruction[] }[] = [];
+      for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
       const platform = yield* Worker.WorkerPlatform;
       const exitCodes = new Map<number, number>();
       const spawn = (id: number) => {
@@ -875,12 +879,17 @@ export const nativeFrames = (
             }),
           (slot) => Queue.offer(idle, slot),
         ).pipe(Effect.raceFirst(Deferred.await(failed)));
+      // Each frame drawn, as many times as the frames it stands for. The copies are the same
+      // bytes, which no encoder changes.
+      const repeated = (batch: (typeof batches)[number], i: number) =>
+        Effect.map(draw(batch.instructions, i), (frames) =>
+          frames.flatMap((frame, k) => Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame))),
+        );
       return Stream.fromIterable(batches).pipe(
         // In order, and up to three batches per worker in flight: the ones waiting for a worker
         // keep every worker busy while the next batch to write is still being drawn.
-        Stream.mapEffect(draw, { concurrency: Math.max(2, size * 3) }),
+        Stream.mapEffect(repeated, { concurrency: Math.max(2, size * 3) }),
         Stream.flattenIterable,
-        Stream.map((frame) => new Uint8Array(frame)),
       );
     }),
   );
