@@ -45,6 +45,7 @@
 - A rehearsal script takes a scenario's own targets (`{ role, name }`, `{ text }`), and `s.caption(null)` clears the caption.
 - A role target with no name fails the step with a message saying to add one. It used to crash.
 - The `screenplay_start` description no longer says `screenplay_do` starts a session.
+- `record` in a session tab waits for the session browser to list the tab before it starts the capture. On a busy machine it used to fail at once with "No tab … in the session browser".
 - A look's redaction box hides what `screenplay frame` showed between its `from` and `until`, with the look's `edits` made, and in a chapter counted from the chapter's start. A zoom added before a time-lapse, or a card before a chapter, used to move it onto other frames.
 - A tile in `steps.jpg` hides what was redacted by when it is shown, as the video does. On a page that had not repainted since before `s.redact()`, the redaction's own step used to show the element.
 - A rectangle redaction, `s.redact({ x, y, width, height })`, is hidden in dry-run screenshots and session views. They used to show it, because only the page's tracker was asked, and it follows elements.
