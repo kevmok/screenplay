@@ -90,10 +90,11 @@ describe("the demo-video workspace template", () => {
     readFileSync(join(demoVideo, "templates/workspace/package.json"), "utf8"),
   );
 
-  // `bun run release` sets it, and setup.mjs holds a workspace to it, so a release can't leave the
-  // skill installing an older screenplay than the one its steps describe.
-  it("installs the screenplay this repo is at", () => {
-    assert.strictEqual(template.devDependencies["screenplay-video"], `^${pkg.version}`);
+  // The skill describes the newest screenplay, so a pin here would go stale at the next release. The
+  // install step adds the newest, and each workspace's lockfile keeps it.
+  it("leaves screenplay to the install step", () => {
+    assert.notProperty(template.devDependencies, "screenplay-video");
+    assert.notProperty(template.dependencies ?? {}, "screenplay-video");
   });
 
   it("needs the Node screenplay needs, and its setup reference says the same", () => {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **The demo-video skill pins no screenplay version.** Its workspace template leaves `screenplay-video` out, and its install step adds the newest with `npm install --save-dev screenplay-video@latest`, so the workspace's own `package.json` and lockfile keep what it installed. `setup.mjs --machine` compares the installed screenplay with npm's latest, and passes offline. `bun run release` no longer edits the template. The skill is 0.4.1.
+
 ## 0.4.0
 
 ### Added
