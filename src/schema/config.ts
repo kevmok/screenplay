@@ -54,7 +54,7 @@ export const ByteSize = Schema.Union([
 ]);
 export type ByteSize = typeof ByteSize.Type;
 
-export const PresetName = Schema.Literals(["readme", "github", "landscape", "vertical", "square", "portrait", "phone"]);
+export const PresetName = Schema.Literals(["readme", "webp", "github", "landscape", "vertical", "square", "portrait", "phone"]);
 export type PresetName = typeof PresetName.Type;
 
 /** One file a render writes. */
@@ -81,8 +81,32 @@ export const GifConfig = Schema.Struct({
   colors: Schema.Finite.check(Schema.isInt(), Schema.isBetween({ minimum: 2, maximum: 256 })),
   /** Play over and over. `false` plays once and stops on the last frame. Default true. */
   loop: Schema.Boolean,
+  /**
+   * What makes the GIF. `ffmpeg` uses one palette for the whole take with ordered dithering.
+   * `gifski` makes a palette per frame with temporal dithering, for smoother gradients and
+   * photos at a similar size; it needs a `gifski` binary on PATH or at GIFSKI_PATH
+   * (`brew install gifski`). Default "ffmpeg".
+   */
+  encoder: Schema.Literals(["ffmpeg", "gifski"]),
 });
 export interface GifConfig extends Types.DeepMutable<typeof GifConfig.Type> {}
+
+export const WebpConfig = Schema.Struct({
+  /** The WebP's longer side in pixels; the other side follows the video's shape. Never larger than the video. Default 960. */
+  size: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(16)),
+  /** Frames per second, at most 50, which browsers play at the speed they were made. Default 20. */
+  fps: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 50 })),
+  /** libwebp's quality, 0 to 100. Higher is sharper and larger. Ignored when lossless. Default 85. */
+  quality: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  /** Encode every frame without loss. Many times larger. Default false. */
+  lossless: Schema.Boolean,
+  /** Play over and over. `false` plays once and stops on the last frame. Default true. */
+  loop: Schema.Boolean,
+});
+export interface WebpConfig extends Types.DeepMutable<typeof WebpConfig.Type> {}
+
+/** A subtitle file's format: WebVTT for the web, SRT for editors and upload forms that want it. */
+export const SubtitleFormat = Schema.Literals(["vtt", "srt"]);
 
 /** A box on the page, in viewport CSS pixels, as `screenplay frame` draws them. */
 export const PageBox = Schema.Struct({
@@ -152,13 +176,14 @@ export const OutputConfig = Schema.Struct({
   width: Schema.Finite,
   /** Output video height in pixels. Default 1080. */
   height: Schema.Finite,
-  /** Output frames per second. Default 60. A GIF uses `gif.fps` instead. */
+  /** Output frames per second. Default 60. A GIF uses `gif.fps` instead, and a WebP `webp.fps`. */
   fps: Schema.Finite,
   /**
-   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`.
-   * An output file ending in `.mp4`, `.webm` or `.gif` picks the format itself.
+   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`,
+   * and `webp` a silent animated WebP, shaped by `webp`. An output file ending in `.mp4`,
+   * `.webm`, `.gif` or `.webp` picks the format itself.
    */
-  format: Schema.Literals(["mp4", "webm", "gif"]),
+  format: Schema.Literals(["mp4", "webm", "gif", "webp"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
   crf: Schema.Finite,
   /**
@@ -170,10 +195,18 @@ export const OutputConfig = Schema.Struct({
   lossless: Schema.Boolean,
   /** The GIF a `gif` render writes: its size, frame rate, palette and looping. */
   gif: GifConfig,
+  /** The animated WebP a `webp` render writes: its size, frame rate, quality and looping. */
+  webp: WebpConfig,
   /**
-   * The most the file may weigh. A video's bitrate is capped to fit; a GIF that comes out larger
-   * is made again at a lower frame rate and size until it fits. Not with `lossless`. A GIF is held
-   * to 10 MB, GitHub's image limit, unless this says otherwise; `false` lifts every limit.
+   * Also write the take's captions as subtitles next to the file: `"vtt"`, `"srt"` or both,
+   * `demo.mp4` -> `demo.vtt`. Each cue starts and ends where the caption fades in and out in the
+   * file. A take with no captions writes none. Default none.
+   */
+  subtitles: Schema.optional(Schema.Union([SubtitleFormat, Schema.mutable(Schema.Array(SubtitleFormat))])),
+  /**
+   * The most the file may weigh. A video's bitrate is capped to fit; a GIF or WebP that comes out
+   * larger is made again at a lower frame rate and size until it fits. Not with `lossless`. A GIF
+   * or WebP is held to 10 MB, GitHub's image limit, unless this says otherwise; `false` lifts every limit.
    */
   maxBytes: Schema.optional(Schema.Union([ByteSize, Schema.Literal(false)])),
   /** Parallel render workers. Default: CPU count minus 2, capped at 6. */

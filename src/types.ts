@@ -9,6 +9,7 @@ export type {
   ViewportConfig,
   OutputConfig,
   GifConfig,
+  WebpConfig,
   ByteSize,
   PresetName,
   OutputSpec,

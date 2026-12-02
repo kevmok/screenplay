@@ -550,7 +550,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         // A take in chapters: where each starts in the video, its step sheet if recorded this time, and the YouTube list.
         const listed = res.chapters && { chapters: res.chapters.map((c) => ({ ...c, ...sheets?.find((r) => r.chapter === c.chapter) })), youtube: res.youtube };
         const shown = sheets ? { sheets: sheets.flatMap((c) => (c.steps ? [c.steps] : [])) } : { steps: rec.stepSheet };
-        return { outDir: rec.outDir, video: res.outFile, ...shown, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...listed, ...zooms, ...warn([...rec.warnings, ...res.warnings]) };
+        const subtitles = res.subtitles.length ? { subtitles: res.subtitles } : {};
+        return { outDir: rec.outDir, video: res.outFile, ...shown, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...subtitles, ...listed, ...zooms, ...warn([...rec.warnings, ...res.warnings]) };
       }).pipe(job.capture, Effect.result);
       // A take that failed is still saved; its error says so, under what it logged.
       if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);

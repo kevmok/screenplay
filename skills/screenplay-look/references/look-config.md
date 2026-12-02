@@ -1,6 +1,6 @@
 # Look config
 
-Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. GIFs, presets, `outputs`, `maxBytes`, `camera` and `screenplay frame` need the release after 0.3.0, and a `camera` edit that names an element needs a take recorded with it. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
+Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. GIFs, WebPs, gifski, subtitles, presets, `outputs`, `maxBytes`, `camera` and `screenplay frame` need the release after 0.3.0, and a `camera` edit that names an element needs a take recorded with it. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
 
 ## Contents
 
@@ -30,7 +30,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 |---|---|
 | `--config '{…}'`, `-c` | Any look keys, as JSON |
 | `--width px`, `--height px`, `--fps n` | `output.width`, `output.height`, `output.fps`. `--fps` never changes a GIF: set `output.gif.fps` |
-| `-o, --out file` | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm` or `.gif` extension picks the format, and is not saved in the look |
+| `-o, --out file` | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm`, `.gif` or `.webp` extension picks the format, and is not saved in the look. A `.vtt` or `.srt` file gets the captions as subtitles, with no frames drawn |
 | `--preset name[=file]` | A file with a preset's settings, at `<take>/<name>.<format>` unless `=file` names it. Repeatable |
 | `--reset-look` | Drop the look saved by earlier renders and start from the recorded config |
 | `--no-contact-sheet` | Skip `<video>-keyframes.jpg` |
@@ -39,7 +39,7 @@ With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<tak
 
 `render` also lists `--viewport`, `--dpr`, `--state`, `--profile`, `--chromium` and `--headed`, which it shares with `record`. They are capture settings and change nothing in a render.
 
-It prints `{ video, keyframes, durationMs, bytes }` for one file. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `camera` edits name them, and likewise `captions: [{ caption, at, until, text }]` and `spotlights: [{ spotlight, at, until, box }]`; with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
+It prints `{ video, keyframes, durationMs, bytes }` for one file, and `subtitles: [{ file, format, cues }]` for each subtitle file written. A render of subtitles alone names the first in `video`, with no `bytes`. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `camera` edits name them, and likewise `captions: [{ caption, at, until, text }]` and `spotlights: [{ spotlight, at, until, box }]`; with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
 
 `record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file.
 
@@ -52,6 +52,7 @@ A preset sets only these keys, for its own file:
 | Preset | Sets | For |
 |---|---|---|
 | `readme` | `format: "gif"`, `maxBytes: "10MB"` | A GIF inline in a README, issue or pull request. GitHub refuses images over 10 MB |
+| `webp` | `format: "webp"`, `maxBytes: "10MB"` | An animated WebP for the same places, about a third of the GIF's bytes. Safari before 16 shows only its first frame |
 | `github` | `format: "mp4"`, 1920x1080, `fps: 30`, `maxBytes: "10MB"` | An MP4 attached to a GitHub issue or pull request; a free plan takes 10 MB |
 | `landscape` | 1920x1080, `frame.fit: "contain"` | 16:9 with the whole page in the frame: YouTube, X, a website, a slide |
 | `vertical` | 1080x1920, `frame.fit: "fill"`, `cursor.size: "large"` | 9:16, cropped to follow the action: Shorts, Reels, TikTok, Stories |
@@ -74,15 +75,22 @@ Each entry takes `preset` and `file`, both optional. `{}` is the default `<take>
 | Key | Default | Notes |
 |---|---|---|
 | `width`, `height` | 1920, 1080 | Both even. Independent of the capture size |
-| `fps` | 60 | A GIF uses `gif.fps` |
-| `format` | `"mp4"` | H.264. `"webm"` is VP9. Both are tagged BT.709. `"gif"` is a silent GIF shaped by `gif` |
-| `crf` | 18 | Lower is better quality and larger. Ignored when lossless, and for a GIF |
+| `fps` | 60 | A GIF uses `gif.fps`, a WebP `webp.fps` |
+| `format` | `"mp4"` | H.264. `"webm"` is VP9. Both are tagged BT.709. `"gif"` is a silent GIF shaped by `gif`, `"webp"` a silent animated WebP shaped by `webp` |
+| `crf` | 18 | Lower is better quality and larger. Ignored when lossless, and for a GIF or WebP |
 | `lossless` | false | x264 `-qp 0` (High 4:4:4 Predictive) or lossless VP9. A master for an editor: Safari and QuickTime can't open the H.264 one. Takes no `maxBytes` |
-| `maxBytes` | none; `"10MB"` for a GIF | The most a file may weigh: `"10MB"`, `"800KB"` or bytes, in decimal units. `false` lifts every limit, a GIF's too. A video's bitrate is capped to fit. A GIF over it is made again at a lower frame rate and size, down to 320 px and 8.3 fps, and a GIF still over adds a warning. Saved with the look when set in `--config` |
+| `maxBytes` | none; `"10MB"` for a GIF or WebP | The most a file may weigh: `"10MB"`, `"800KB"` or bytes, in decimal units. `false` lifts every limit, a GIF's too. A video's bitrate is capped to fit. A GIF or WebP over it is made again at a lower frame rate and size, down to 320 px and 8.3 fps, and one still over adds a warning. Saved with the look when set in `--config` |
 | `gif.size` | 960 | The GIF's longer side in pixels. Never larger than the video |
 | `gif.fps` | 20 | 1 to 50. Browsers play a frame shorter than 2/100 s for 1/10 s, so a faster GIF plays slowly |
 | `gif.colors` | 256 | 2 to 256, in one palette for the whole GIF. Fewer is smaller |
 | `gif.loop` | true | `false` plays once and stops on the last frame |
+| `gif.encoder` | `"ffmpeg"` | `"gifski"` makes a palette per frame with [gifski](https://gif.ski): on the hero take 5.9 MB at SSIM 0.996, against 5.2 MB at 0.986. Needs `gifski` on PATH or at `GIFSKI_PATH` (`brew install gifski`); without it the render fails before drawing. Ignores `gif.colors` |
+| `webp.size` | 960 | The WebP's longer side in pixels. Never larger than the video |
+| `webp.fps` | 20 | 1 to 50 |
+| `webp.quality` | 85 | libwebp's quality, 0 to 100. On the hero take 75 made 1.2 MB at SSIM 0.980 with a blocky gradient, 85 1.5 MB at 0.989, 90 1.8 MB at 0.992 |
+| `webp.lossless` | false | Every frame without loss: the hero take was 6.5 MB, more than its GIF |
+| `webp.loop` | true | `false` plays once |
+| `subtitles` | none | `"vtt"`, `"srt"` or `["vtt", "srt"]`: the captions as subtitles next to each video, `demo.mp4` -> `demo.vtt`. Cues start where a caption fades in and end where it has faded out. A take with no captions writes none and warns |
 | `workers` | CPU count minus 2, at most 6 | Parallel Skia render workers |
 | `motionBlur.enabled` | true | Blurs fast camera and cursor moves |
 | `motionBlur.samples` | 16 | Most sub-frames averaged per frame. Slow moves use fewer |

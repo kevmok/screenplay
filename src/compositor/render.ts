@@ -12,7 +12,8 @@ import { presets } from "../presets.js";
 import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
-import { COLOR, drawingKey, encodeGif, formatBytes, formatOfFile, gifDrawing, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
+import { checkEncoder, COLOR, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
+import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveWindow } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
@@ -84,6 +85,8 @@ export interface RenderResult {
   renderer: "native";
   /** Every file written, in the order asked for. */
   outputs: RenderedOutput[];
+  /** Subtitle files written: each `-o x.vtt`, and those `output.subtitles` puts next to a video. */
+  subtitles: SubtitleFile[];
   /** What a file could not keep to, such as a GIF still over its size limit. */
   warnings: string[];
   /** The take's zooms, numbered as `camera` edits name them, with the edits made. */
@@ -97,6 +100,14 @@ export interface RenderResult {
   chapters?: ChapterStart[];
   /** A take recorded in chapters: the YouTube chapter list written next to the first file, or why none was. */
   youtube?: YoutubeChapters;
+}
+
+/** A subtitle file a render wrote. */
+export interface SubtitleFile {
+  file: string;
+  format: SubtitleFormat;
+  /** Captions in it. */
+  cues: number;
 }
 
 /** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
@@ -490,16 +501,22 @@ export const render = Effect.fn("render.render")(function* (
   const specs: ReadonlyArray<OutputSpec> = asked.length ? asked : (resolveConfig(manifest.config, saved, opts.config).outputs ?? [{}]);
   if (!specs.length) return yield* new RenderError({ message: "The config's outputs list is empty, so there is nothing to write.", recording: dir });
   const targets: Target[] = [];
+  // Subtitle files asked for with `-o x.vtt`: no frames are drawn for them.
+  const subtitleTargets: (Target & { format: SubtitleFormat })[] = [];
   for (const spec of specs) {
     const resolved = resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config);
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
     const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
-    const chosen: ScenarioConfig = { ...resolved, output: { ...resolved.output, format } };
-    const cfg = format === "gif" ? gifDrawing(chosen) : chosen;
+    const cfg = drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    const subtitles = spec.file && subtitleFormatOfFile(spec.file);
+    if (subtitles) {
+      subtitleTargets.push({ spec, cfg, file: resolve(spec.file!), format: subtitles });
+      continue;
+    }
     const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
     const { width: W, height: H } = cfg.output;
     if (W % 2 || H % 2) return yield* new RenderError({ message: `Output size ${W}x${H} must be even in both directions (${file}).`, recording: dir });
-    if (format !== "gif" && cfg.output.lossless && sizeLimit(cfg) !== undefined) {
+    if (!isImage(format) && cfg.output.lossless && sizeLimit(cfg) !== undefined) {
       return yield* new RenderError({ message: `${file} is lossless, which no size limit can hold: drop output.maxBytes or lossless.`, recording: dir });
     }
     const twin = targets.find((t) => t.file === file);
@@ -507,33 +524,36 @@ export const render = Effect.fn("render.render")(function* (
     targets.push({ spec, cfg, file });
   }
 
-  // Edits that can't be made fail here, naming the edit, before any frame is drawn. One that
-  // names an element finds it in the take's layout log.
-  const layoutLog = !chaptered && targets.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
+  // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
+  // drawn. An edit that names an element finds it in the take's layout log.
+  const all = [...targets, ...subtitleTargets];
+  const layoutLog = !chaptered && all.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
+  const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan => (chaptered ? planChapters(chaptered, cfg, planRender) : planRender(manifest, cfg, layoutLog));
   const edits: Edited[] = [];
-  for (const t of targets) {
+  for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
     const check = chaptered ? chapterEdits(chaptered, t.cfg) : stray ? { error: stray } : applyEdits(manifest, t.cfg, layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
     edits.push(check);
   }
+  for (const t of targets) yield* checkEncoder(t.cfg);
 
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
   for (const t of targets) {
-    // A GIF's frames are drawn as RGBA, a video's as YUV, so the two never share a drawing.
-    const key = `${t.cfg.output.format === "gif" ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
+    // A GIF's or WebP's frames are drawn as RGBA, a video's as YUV, so the two never share a drawing.
+    const key = `${isImage(t.cfg.output.format) ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
   const plans = [...groups.values()].map((group): { group: Target[]; plan: RenderPlan | ChapteredPlan } => ({
     group,
-    plan: chaptered ? planChapters(chaptered, group[0].cfg, planRender) : planRender(manifest, group[0].cfg, layoutLog),
+    plan: planOf(group[0].cfg),
   }));
   const recorded = chaptered ? chaptered.chapters.flatMap((c) => c.manifest.events) : manifest.events;
   if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
     log("! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again");
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
-  yield* nativeCanvas;
+  if (plans.length) yield* nativeCanvas;
 
   const root = join(dir, ".segments");
   rmSync(root, { recursive: true, force: true });
@@ -554,7 +574,7 @@ export const render = Effect.fn("render.render")(function* (
     const segDir = join(root, `draw-${g}`);
     mkdirSync(segDir, { recursive: true });
     const background = yield* nativeBackground(cfg, segDir);
-    const pixels = cfg.output.format === "gif" ? "rgba" : "yuv420p";
+    const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
     // A chaptered plan names each frame by its chapter's folder.
     const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers).pipe(
       Stream.tap(() =>
@@ -577,7 +597,32 @@ export const render = Effect.fn("render.render")(function* (
   report();
   rmSync(root, { recursive: true, force: true });
   const took = Date.now() - start;
-  log(`Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${targets.map((t) => t.file).join(", ")}`);
+  if (targets.length) log(`Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${targets.map((t) => t.file).join(", ")}`);
+
+  // Subtitles on the clock of the video they go with: a sidecar reads the plan its video was
+  // drawn from, and a `-o x.vtt` plans its own, which draws nothing.
+  const asks = [
+    ...plans.flatMap(({ group, plan }) => group.flatMap((t) => subtitleFormats(t.cfg.output.subtitles).map((format) => ({ file: sidecarFile(t.file, format), format, plan, cfg: t.cfg })))),
+    ...subtitleTargets.map((t) => ({ file: t.file, format: t.format, plan: undefined, cfg: t.cfg })),
+  ];
+  const subtitles: SubtitleFile[] = [];
+  for (const ask of asks) {
+    // Two outputs of one take can name the same sidecar (an MP4 and a WebM, both output.*): the first writes it.
+    if (subtitles.some((s) => s.file === ask.file)) continue;
+    const plan = ask.plan ?? planOf(ask.cfg);
+    const cues = captionCues(plan.instructions, ask.cfg.output.fps);
+    if (!cues.length) {
+      warnings.push(`The take has no captions, so ${ask.file} was not written. Add s.caption() steps to the scenario for subtitles.`);
+      continue;
+    }
+    mkdirSync(dirname(ask.file), { recursive: true });
+    writeFileSync(ask.file, formatSubtitles(cues, ask.format));
+    subtitles.push({ file: ask.file, format: ask.format, cues: cues.length });
+    log(`Wrote ${cues.length} caption${cues.length > 1 ? "s" : ""} to ${ask.file}`);
+  }
+  if (!targets.length && !subtitles.length) {
+    return yield* new RenderError({ message: `The take has no captions, so there are no subtitles to write to ${subtitleTargets.map((t) => t.file).join(", ")}.`, recording: dir });
+  }
 
   // Remember this look, so a later render without overrides still looks like this one. A
   // preset's settings belong to its file and are never part of it.
@@ -607,11 +652,14 @@ export const render = Effect.fn("render.render")(function* (
   }
   for (const w of warnings) log(`! ${w}`);
   const { zooms, captions, spotlights, timeline } = edits[0];
-  const first = plans.find((p) => p.group.includes(targets[0]))!.plan;
+  // A render of subtitles alone plans nothing to draw, and reports its first subtitle file as its file.
+  // Cast, because `??` folds ChapteredPlan into the RenderPlan it extends.
+  const first = (plans.find((p) => p.group.includes(targets[0]))?.plan ?? planOf(subtitleTargets[0].cfg)) as RenderPlan | ChapteredPlan;
   const starts = "chapterStarts" in first ? first.chapterStarts.map((c) => ({ ...c, at: seconds(c.at) })) : undefined;
-  const youtube = starts && writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log);
+  const youtube = starts && outputs.length ? writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log) : undefined;
   return {
-    outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs,
+    outFile: outputs[0]?.file ?? subtitles[0].file, contactSheet: outputs[0]?.contactSheet, durationMs: plans[0]?.plan.outDuration ?? first.outDuration,
+    frames: totalFrames, renderer: "native", outputs, subtitles,
     warnings: [...(chaptered?.left ?? []), ...warnings], zooms, captions, spotlights, timeline,
     ...(starts ? { chapters: starts, youtube } : {}),
   };
@@ -634,13 +682,13 @@ const encodeTarget = Effect.fnUntraced(function* (
   const { width: W, height: H, fps, format } = cfg.output;
   mkdirSync(segDir, { recursive: true });
   mkdirSync(dirname(file), { recursive: true });
-  const raw = ["-f", "rawvideo", "-pix_fmt", format === "gif" ? "rgba" : "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-"];
+  const raw = ["-f", "rawvideo", "-pix_fmt", isImage(format) ? "rgba" : "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-"];
   const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
   const base = { file, preset: t.spec.preset, format };
-  if (format === "gif") {
-    const gif = yield* encodeGif(raw, frames, file, cfg, segDir, log);
-    if (hasAudio) log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
-    return { output: { ...base, width: gif.width, height: gif.height, fps: gif.fps, bytes: gif.bytes }, warning: gif.warning };
+  if (isImage(format)) {
+    const image = format === "gif" ? yield* encodeGif(raw, frames, file, cfg, segDir, log) : yield* encodeWebp(raw, frames, file, cfg, segDir, log);
+    if (hasAudio) log(`A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`);
+    return { output: { ...base, width: image.width, height: image.height, fps: image.fps, bytes: image.bytes }, warning: image.warning };
   }
   const seconds = plan.outDuration / 1000;
   const picture = hasAudio ? join(segDir, `picture.${format}`) : file;

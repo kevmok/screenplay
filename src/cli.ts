@@ -159,7 +159,8 @@ const renderedJson = (res: RenderResult) => ({
   durationMs: res.durationMs,
   ...(res.outputs.length > 1
     ? { outputs: res.outputs.map((o) => ({ video: o.file, keyframes: o.contactSheet, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) }
-    : { bytes: res.outputs[0].bytes }),
+    : res.outputs.length ? { bytes: res.outputs[0].bytes } : {}),
+  ...(res.subtitles.length ? { subtitles: res.subtitles } : {}),
   // Numbered and timed as camera edits name them, so a wrong zoom, caption or spotlight is fixed at render time.
   ...(res.zooms.length ? { zooms: res.zooms } : {}),
   ...(res.captions.length ? { captions: res.captions } : {}),
@@ -621,7 +622,7 @@ const render = command(
     ...shared,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
-      Flag.withDescription("output file; .mp4, .webm or .gif picks the format. Repeatable: each -o is one more file from the same render"),
+      Flag.withDescription("output file; .mp4, .webm, .gif or .webp picks the format, and .vtt or .srt writes the captions as subtitles. Repeatable: each -o is one more file from the same render"),
       Flag.withAlias("o"),
       Flag.atLeast(0),
     ),
@@ -1008,8 +1009,8 @@ THE LOOK (after the export works)
   (--reset-look drops it). For a sharp 4K output, capture at dpr 3.
   Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, github,
   landscape, vertical, square or portrait for a file shaped for where it goes. output.maxBytes
-  ("10MB") keeps a file under a size limit; a GIF has 10 MB unless it says otherwise, and false
-  lifts it.
+  ("10MB") keeps a file under a size limit; a GIF or WebP has 10 MB unless it says otherwise, and
+  false lifts it. -o captions.vtt (or .srt) writes the captions as subtitles without drawing.
   A zoom, caption or spotlight in the wrong place needs no new take: render lists them,
   \`screenplay frame <dir> --at <s>\` draws the page and lists its named elements, and --config
   '{"camera":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},
