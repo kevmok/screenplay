@@ -47,6 +47,8 @@ interface Span {
 
 /** The take's callouts, in the order they came on. */
 export function planCallouts(events: RecordedEvent[], cfg: ScenarioConfig): Span[] {
+  // `callouts: false`: the video goes without them, for labels added in an editor later.
+  if (cfg.callouts === false) return [];
   const spans = new Map<string, Span>();
   for (const e of [...events].sort((a, b) => a.t - b.t)) {
     if (e.type === "callout") spans.set(e.id, { id: e.id, start: e.t, end: Infinity, text: e.text, style: e.style ?? cfg.callouts.style, side: e.side, samples: [] });

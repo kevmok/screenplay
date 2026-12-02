@@ -6,6 +6,7 @@ import { applyEdits, type Edited } from "../src/compositor/edits.js";
 import { chapterEdits, type ChapterCallout, type ChapteredTake } from "../src/compositor/chapters.js";
 import { resolveConfig } from "../src/config.js";
 import { replay, type LayoutLog } from "../src/layout-log.js";
+import { decodeUserConfigSync } from "../src/schema/config.js";
 import type { Edit, Point, RecordedEvent, UserScenarioConfig } from "../src/types.js";
 import { manifest } from "./helpers.js";
 
@@ -310,5 +311,25 @@ describe("callout edits in a take recorded in chapters", () => {
     assert.deepEqual(bad, { error: `In chapter 1 "Intro", edits[0] names callout 1, but the take has no callouts.` });
     const none = chapterEdits(ct, resolveConfig({ edits: [{ callout: 1, remove: true }] }));
     assert.match((none as { error: string }).error, /^edits\[0\] doesn't say which chapter/);
+  });
+});
+
+describe("callouts: false", () => {
+  test("renders without any callouts", () => {
+    const events: RecordedEvent[] = [
+      { type: "callout", t: 500, id: "c1", target: "#b", text: "Here" },
+      { type: "track", t: 500, id: "c1", rects: [card] },
+    ];
+    const on = planRender(manifest(events, { duration: 1500 }), resolveConfig());
+    assert.ok(on.instructions.some((f) => f.callouts?.length));
+    const cfg = resolveConfig({ callouts: false });
+    assert.equal(cfg.callouts, false);
+    assert.ok(!planRender(manifest(events, { duration: 1500 }), cfg).instructions.some((f) => f.callouts?.length));
+  });
+
+  test("is undone by a later callouts setting, which keeps the defaults it doesn't set", () => {
+    assert.deepEqual(resolveConfig({ callouts: false }, { callouts: { color: "#123456" } }).callouts, { style: "arrow", color: "#123456", fontSize: 28 });
+    assert.equal(decodeUserConfigSync({ callouts: false }).callouts, false);
+    assert.deepEqual(decodeUserConfigSync({ callouts: { style: "box" } }).callouts, { style: "box" });
   });
 });

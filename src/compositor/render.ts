@@ -7,14 +7,14 @@ import { chromium } from "playwright";
 import { Deferred, Effect, Layer, ManagedRuntime, Predicate, Queue, Stream } from "effect";
 import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
-import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
+import type { CalloutsConfig, RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
 import { applyEdits, editManifest, introLength, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
 import { readLayoutLog, snapshotAt, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
-import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow } from "../config.js";
+import { deepMerge, defaultConfig, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -225,7 +225,8 @@ export function planRender(
   const spots = planSpotlights(events);
   const redactions = planRedactions(unedited.manifest, unedited.cfg);
   const callouts = planCallouts(events, cfg);
-  const calloutLook = cfg.callouts;
+  // Off, the callouts are planned away; the look still sizes them, for a chaptered plan's setup.
+  const calloutLook = cfg.callouts || (defaultConfig.callouts as CalloutsConfig);
   const calloutFont = calloutLook.fontSize * (H / 1080);
   const calloutMaxW = W * 0.32;
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
@@ -632,7 +633,7 @@ export const render = Effect.fn("render.render")(function* (
   }
   const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
   // A label picks its side from the source frame too, so the frames are read where one may be.
-  const canvas = (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
+  const canvas = all.some((t) => t.cfg.callouts !== false) && (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
   const framesOf = (framesDir: string, m: RecordingManifest) => (canvas ? frameReader(canvas, framesDir, m.viewport.width, m.viewport.height) : null);
   const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
     chaptered
@@ -653,6 +654,8 @@ export const render = Effect.fn("render.render")(function* (
   const recorded = chaptered ? chaptered.chapters.flatMap((c) => c.manifest.events) : manifest.events;
   if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
     log("! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again");
+  if (targets.some((t) => t.cfg.callouts === false) && recorded.some((e) => e.type === "callout"))
+    log(`callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`);
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   if (plans.length) yield* nativeCanvas;
 
@@ -1111,8 +1114,10 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
     // `edits: []` is kept, so it replaces the saved edits with none.
     if (section && (Array.isArray(section) || Object.keys(section).length)) picked[key] = section;
   }
-  // Loading spans in real time is a look like any other, so later renders keep it.
+  // Loading spans in real time, and a video without callouts, are looks like any other, so later renders keep them.
   if (config?.loading === false) picked.loading = false;
+  // `callouts: {}` is kept too, so it turns saved `callouts: false` back on.
+  if (config?.callouts !== undefined) picked.callouts = config.callouts;
   const look = picked as UserScenarioConfig;
   // A voiceover turned on or off is the look either way. `true` is kept as `{}`, so it merges
   // with the voice saved before rather than replacing it.
