@@ -5,7 +5,9 @@
  * the encoder's pixels (I420 for a video, an RGBA copy for a GIF). Encode wait is the wall time
  * the encoder adds: the full render less a render that draws every frame and throws it away.
  *
- *   node scripts/profile-render.mjs <take>... [--formats mp4,gif] [--runs 3] [--out dir]
+ *   node scripts/profile-render.mjs <take>... [--formats mp4,gif] [--runs 3] [--draft] [--out dir]
+ *
+ * --draft renders drafts (draft.mp4) instead, so the formats are ignored.
  *
  * The takes are only read: the files go to --out (default a folder in the system's temp
  * directory), and no look is saved.
@@ -18,7 +20,7 @@ import { Effect, Stream } from "effect";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { renderRecording, planRender, nativeFrames } from "../dist/compositor/render.js";
 import { emptyStats } from "../dist/compositor/native-worker.js";
-import { gifDrawing } from "../dist/compositor/outputs.js";
+import { draftDrawing, gifDrawing } from "../dist/compositor/outputs.js";
 import { resolveConfig } from "../dist/config.js";
 
 const { values, positionals } = parseArgs({
@@ -26,15 +28,16 @@ const { values, positionals } = parseArgs({
   options: {
     formats: { type: "string", default: "mp4,gif" },
     runs: { type: "string", default: "3" },
+    draft: { type: "boolean", default: false },
     out: { type: "string", default: join(tmpdir(), "screenplay-profile") },
   },
 });
 if (!positionals.length) {
-  console.error("Usage: node scripts/profile-render.mjs <take>... [--formats mp4,gif] [--runs 3] [--out dir]");
+  console.error("Usage: node scripts/profile-render.mjs <take>... [--formats mp4,gif] [--runs 3] [--draft] [--out dir]");
   process.exit(2);
 }
 const runs = Number(values.runs);
-const formats = values.formats.split(",");
+const formats = values.draft ? ["mp4"] : values.formats.split(",");
 mkdirSync(values.out, { recursive: true });
 
 const median = (xs) => {
@@ -46,7 +49,7 @@ const median = (xs) => {
 async function drawOnly(take, format, stats) {
   const manifest = JSON.parse(readFileSync(join(take, "manifest.json"), "utf8"));
   const chosen = resolveConfig(manifest.config, manifest.renderConfig, { output: { format } });
-  const cfg = format === "gif" ? gifDrawing(chosen) : chosen;
+  const cfg = values.draft ? draftDrawing(chosen) : format === "gif" ? gifDrawing(chosen) : chosen;
   const bg = cfg.frame.background;
   const background = typeof bg === "object" ? { image: resolve(bg.image), fit: bg.fit } : { css: bg };
   const plan = planRender(manifest, cfg);
@@ -68,8 +71,9 @@ for (const takeArg of positionals) {
       const t = performance.now();
       const res = await renderRecording({
         recordingDir: take,
-        outFile: join(values.out, `${basename(take)}.${format}`),
+        outFile: join(values.out, `${basename(take)}${values.draft ? "-draft" : ""}.${format}`),
         contactSheet: false,
+        draft: values.draft,
         profile,
       });
       full.push(performance.now() - t);
@@ -84,7 +88,7 @@ for (const takeArg of positionals) {
     const per = (key) => median(split.map((s) => s[key])) / frames;
     rows.push({
       take: basename(take),
-      format,
+      format: values.draft ? "draft" : format,
       frames,
       drawn,
       decoded,
