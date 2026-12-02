@@ -158,6 +158,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
   callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
   chapters: { transition: "cut" /* or "card", "fade" */, duration /* ms: a card 2400, a fade 500 */ },
+  clean:    false /* or true, or { devTools, cookieBanners, caret, clock: true | "2026-03-14T09:30:00" | false } */,
 }
 ```
 
@@ -173,6 +174,7 @@ Notes on the keys a scenario author changes most:
 - `outputs` lists the files `record` and a plain `render` write, one entry each: `[{}, { preset: "readme", file: "docs/media/demo.gif" }]`, where `{}` is the default `output.<format>`. It is not a look key, so a render never saves it. The presets are in the screenplay-look skill.
 - `redact` hides its targets for the whole take, as `s.redact()` would from the first step. Its targets add up across layers: a `--config` with `redact: { style: "solid" }` keeps the scenario's targets. `amount` is the blur radius or block size in CSS px, never less than a third of the hidden box's height.
 - `viewport.isMobile` honours the page's `<meta name="viewport">`, as a phone browser does; `viewport.hasTouch` gives the page a touch screen and a coarse pointer, and makes the drawn cursor a touch. `import { viewports } from "screenplay-video"` has `phone` (390x844 at 3x) and `tablet` (820x1180 at 2x), both mobile and touch.
+- `clean: true` hides framework dev badges and overlays and consent banners, keeps the caret on without blinking, and starts the page's clock at 2026-06-09 09:30, from which it runs on. An object turns on every part it doesn't set to `false`; `clock` takes a date and time on the page's clock (`browser.timezoneId`, or the machine's). A dev error overlay is hidden and also warned about. The session started with the scenario gets the same `clean`.
 - Unknown keys are dropped, and a wrong type fails with the key's path.
 
 ## record and dry-run flags

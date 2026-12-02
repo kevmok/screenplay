@@ -564,6 +564,34 @@ export const CalloutsConfig = Schema.Struct({
 });
 export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.Type> {}
 
+/**
+ * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
+ * or this machine's zone), such as `"2026-03-14T09:30:00"`, or an instant with `Z` or an offset.
+ */
+export const ClockTime = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})?)?$/, {
+    expected: 'a date and time such as "2026-03-14T09:30:00"',
+  }),
+);
+
+export const CleanConfig = Schema.Struct({
+  /**
+   * Hide framework dev badges and overlays (Next.js, Vite, Astro, Nuxt, Vue, Svelte, TanStack). A dev
+   * error overlay is hidden too, and the take warns about it: the page behind it has an error.
+   */
+  devTools: Schema.Boolean,
+  /** Reject or hide the consent banners of the common consent platforms, before the first frame. */
+  cookieBanners: Schema.Boolean,
+  /** Keep the text caret on without blinking, so frames of a focused field match from take to take. */
+  caret: Schema.Boolean,
+  /**
+   * Start the page's clock at a fixed moment, from which it runs on as usual: `true` for
+   * 2026-06-09 09:30, or a date and time. Relative dates and clocks then read the same in every take.
+   */
+  clock: Schema.Union([Schema.Boolean, ClockTime]),
+});
+export interface CleanConfig extends Types.DeepMutable<typeof CleanConfig.Type> {}
+
 export const ScenarioConfig = Schema.Struct({
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
@@ -604,6 +632,12 @@ export const ScenarioConfig = Schema.Struct({
   callouts: CalloutsConfig,
   /** How a take recorded in chapters joins them. Saved with the look like any other. */
   chapters: ChaptersConfig,
+  /**
+   * Show the page without what a viewer should not see and what differs from take to take: dev
+   * badges and overlays, cookie banners, a blinking caret, a clock that moves on. `true` turns on
+   * all four; an object turns on the ones it does not set to false. Default off.
+   */
+  clean: Schema.optional(Schema.Union([Schema.Boolean, CleanConfig.mapFields(Struct.map(Schema.optional))])),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 

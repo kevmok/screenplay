@@ -26,6 +26,7 @@ Read the section that matches what you see. Each fix says why, so you can apply 
 | `M:SS page error: …` | The page threw while recording | The same: fix it if it shows on screen |
 | `M:SS: N.Ns with nothing moving` | Four seconds or more of a frozen frame | Shorten the `wait`, wrap a slow wait in `s.trim(() => …)` or `s.lapse(8, () => …)`, or give the viewer something to read: a zoom, a caption |
 | `the spotlit element went away, so the spotlight ended with it` | The page removed the spotlit element | End the spotlight before the step that removes it, or spotlight its container |
+| `clean hid a … error overlay after …` (or `… issue badge`) | `clean` is on and the framework's dev server put up its error overlay, or counted an error on its badge. The overlay is hidden, but the page behind it is the half-rendered state the error left | Never keep the take. Read the error in the dev server's terminal or the browser console, fix it in the app, then record again. Never turn `devTools` off to show the overlay instead: a video of an error is not a demo |
 | `easing … is not linear, smooth, …; used smooth` | A misspelt easing name | Use `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or four bezier numbers |
 
 A record log line `Not using the session browser: <why>. Launching a fresh one.` is not a warning but explains a logged-out take: see [Sessions](#sessions).
