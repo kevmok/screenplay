@@ -22,9 +22,9 @@ jobs:
         # @napi-rs/canvas loads a different native binary on each OS, and the native and render
         # tests draw with it. Most people record on a Mac, so both are checked.
         #
-        # A job that runs out of its budget fails. Each budget is over 2.5 times what a run from
-        # cold caches should take, estimated from run 46852639517's steps: Linux about 67 s warm
-        # and 92 s cold, macOS about 88 s warm and 134 s cold. Measure again and tighten them.
+        # A job that runs out of its budget fails. Each budget is about 3 times what a run from
+        # cold caches should take, estimated from run 46852639517's steps: Linux at most 55 s warm
+        # and 80 s cold, macOS at most 73 s warm and 115 s cold. Measure again and tighten them.
         include:
           - os: ubuntu-latest
             budget: 4
@@ -45,10 +45,7 @@ jobs:
           chromium: "false"
           build: "false"
 
+      # The test files run side by side, but for code-mode.test.ts, which runs alone after them
+      # (vitest.config.ts and docs/ci.md say why).
       - name: Lint, typecheck, test and build
-        env:
-          # Test files run one at a time. Side by side on the runners' 3 or 4 cores, code-mode's
-          # tests miss the wall-clock budgets they give a script, and on a slowed machine render's
-          # run past the 5 s timeout. docs/ci.md has the measurements and what would change it.
-          VITEST_MAX_WORKERS: 1
         run: bun run validate:ci

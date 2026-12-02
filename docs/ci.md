@@ -18,27 +18,28 @@ So CI never starts a browser or the CLI: **run `bun run validate` and see it pas
 
 The e2e files are the slow ones: one takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others, and side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
-## One test file at a time
+## Side by side, but code-mode alone
 
-CI runs its 28 test files one at a time (`VITEST_MAX_WORKERS: 1`): about 52 s on the Linux runner and 66 s on macOS, going by the files' times in run 46852639517. Side by side they take about half that, but they do not pass every time yet. In a CI-like container (Node 22.19 on 4 CPUs, where vitest's default is 3 workers), alternating the two so that the busy host slowed both alike:
+CI's test files run side by side with vitest's default workers (3 on the Linux runner, 2 on macOS), except `code-mode.test.ts`, which runs alone after all the others. vitest.config.ts gives it a project of its own, `unit-alone`, with `fileParallelism: false`, and vitest runs such a project in a group by itself, last. `bun run test:ci` runs the `unit` and `unit-alone` projects; `bun run test` runs those and `e2e`.
 
-| | passed | median |
-|---|--:|--:|
-| one at a time | 6 of 6 | 44.4 s |
-| side by side, 3 workers | 4 of 6 | 23.9 s |
+code-mode's tests give a script a budget of 0.3 s to 2.5 s of wall-clock time and check where the script was when it ran out. Side by side with the other files on a runner's few cores, the script's thread missed those budgets. Measured in a CI-like container (Node 22.19), each setup alternated run by run with all files one at a time, so the busy host slowed both alike:
 
-On 3 CPUs with 2 workers, as on the macOS runner, 6 of 9 runs passed. What failed side by side:
+| | passed | median | one at a time, same window |
+|---|--:|--:|--:|
+| 4 CPUs, all side by side (3 workers) | 4 of 6 | 23.9 s | 6 of 6, 44.4 s |
+| 4 CPUs, side by side, code-mode alone after | 6 of 6 | 26.8 s | 6 of 6, 35.4 s |
+| 3 CPUs, all side by side (2 workers) | 6 of 9 | 19.5 s | not run alongside |
+| 3 CPUs, side by side, code-mode alone after | 6 of 6 | 47.1 s | 5 of 6, 61.0 s |
 
-- `code-mode.test.ts` gives a script a budget of 0.3 s to 2.5 s of wall-clock time and checks where the script was when it ran out. Short of CPU beside other files, the script's thread had not reached the line the test expects ("out of budget in a sleep, or waiting on a promise, says so"; "a step that answers after the run reported is left out of the reply").
-- When the host slowed down, render, code-mode and structured-look tests ran past the 5 s test timeout. The run one at a time just before slowed as much and passed.
+All side by side, code-mode failed "out of budget in a sleep, or waiting on a promise, says so" and "a step that answers after the run reported is left out of the reply", and when the host stalled, render, code-mode and structured-look tests ran past the 5 s test timeout while the run one at a time just before slowed as much and passed. With code-mode alone, the slowest of the other files' tests was 3.5 s (render, during a stall on 3 CPUs).
 
-When those tests pass side by side, delete `VITEST_MAX_WORKERS` from `ci.yml`: Linux would then take about 20 s for its tests.
+code-mode's budget tests are not safe alone either: during one stall, "out of budget in a sleep" failed in a run one file at a time. Running it alone keeps other files from starving it; it does not fix the race, which is in the test. Once the test holds up on a busy machine, code-mode can join the others: delete the `unit-alone` project and drop it from `unit`'s `exclude` and from `test:ci`.
 
 ## Setup and caches
 
 `.github/actions/setup` restores Node 22.19 into the runner's tool cache before `actions/setup-node` looks there: the images carry only the newest Node 22, so it would download 22.19, the lowest version `engines` allows, on every run. Then it restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
 
-Each job has a budget (`timeout-minutes`): 4 minutes on Linux and 6 on macOS, over 2.5 times what a run from cold caches should take, so a job that hangs, such as an install stalled on the registry, fails within minutes instead of holding a runner for half an hour.
+Each job has a budget (`timeout-minutes`): 4 minutes on Linux and 6 on macOS, about 3 times what a run from cold caches should take, so a job that hangs, such as an install stalled on the registry, fails within minutes instead of holding a runner for half an hour.
 
 A cache entry belongs to the branch whose run saved it. A pull request reads its own entries and `main`'s, never another pull request's, so the runs on `main` are the ones that seed every new pull request. A pull request that changes `bun.lock` saves its own entry on its first green run.
 
@@ -72,16 +73,15 @@ Before 9da7b04, Linux ran test files side by side (and so did macOS before b7831
 
 ## What a run should take now
 
-Estimated from run 46852639517's steps, until runs of this pipeline replace it (`node scripts/ci-audit.mjs`):
+Estimated from run 46852639517's steps and the container's measurements, until runs of this pipeline replace it (`node scripts/ci-audit.mjs`):
 
 | | Linux | macOS |
 |---|--:|--:|
 | waiting for a runner | 2 to 4 s | 3 s, or 5 minutes when GitHub's macOS queue is long |
 | setup, caches warm | about 9 s | about 15 s |
 | lint, typecheck, build | 5.2 s | 6.3 s |
-| tests, one file at a time | about 52 s | about 66 s |
-| job | about 67 s | about 88 s |
+| tests | 30 to 40 s | 40 to 51 s |
+| job | 45 to 55 s | 62 to 73 s |
 | before (9da7b04, 70fbb07) | 7m04s, 8m12s | 9m27s, 9m49s |
 
-The tests are most of what is left. Run side by side they would take about 20 s on Linux (see above); until then, Linux stays just over a minute.
-
+The tests are a range because they are estimates two ways. One at a time they took 52.5 s on Linux and 66.5 s on macOS in run 46852639517; side by side with code-mode alone took 0.76 and 0.77 of that in the container, which gives the upper ends. The container is arm64, where render runs slower than on the x64 runner, so the lower ends come from the slowest files instead: render (16 s) beside the rest, then code-mode (12 s) alone.
