@@ -108,7 +108,7 @@ const RUN_DESCRIPTION = `Drive the live browser with a script, for every page in
 - A failed step throws; try/catch works. An uncaught failure stops the script: the reply names its line, and the steps before it stay journaled.
 - What the script returns comes back as JSON, with what it printed, each step and what it changed, then the view and its screenshot (screenshot:false leaves it out).
 - The reply is cut past ${REPLY_CAP / 1000}k characters: filter in the script.
-- The run gives up after timeout ms (default ${DEFAULT_TIMEOUT_MS}). It runs in a thread of its own, not a sandbox.
+- The run gives up once the script has run for timeout ms (default ${DEFAULT_TIMEOUT_MS}). It runs in a thread of its own, not a sandbox.
 
 ${apiInterface()}
 
@@ -177,7 +177,7 @@ export const TOOLS = [
       type: "object",
       properties: {
         code: { type: "string", description: "The script. Omit it to only look." },
-        timeout: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, description: "Milliseconds the run may take" },
+        timeout: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, description: "Milliseconds the script may run, counted from when it starts" },
         screenshot: { type: "boolean", description: "Include the screenshot (default true)" },
       },
     },

@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { CLI } from "./e2e.js";
 
 /**
- * The CLI from source, as an agent calls it. No session is found in the empty session file, and
+ * The CLI as an agent calls it. No session is found in the empty session file, and
  * `--scenario` names one that does not exist, so a `do` that parses fails there instead of
  * starting a browser.
  */
@@ -16,7 +17,7 @@ const env = { ...process.env, SCREENPLAY_SESSION_PORT: "9399", SCREENPLAY_SESSIO
 type Run = { code: number; stdout: string; stderr: string };
 const cli = (...args: string[]) =>
   new Promise<Run>((done) =>
-    execFile(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { env }, (error, stdout, stderr) =>
+    execFile(process.execPath, [...CLI, ...args], { env }, (error, stdout, stderr) =>
       done({ code: typeof error?.code === "number" ? error.code : error ? 1 : 0, stdout, stderr }),
     ),
   );
