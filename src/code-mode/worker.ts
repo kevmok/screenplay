@@ -59,7 +59,15 @@ export interface Failure {
 export type FromScript =
   | { readonly _tag: "Print"; readonly text: string }
   /** A call of a method. `closes`: the steps of a lapse or trim are done, and its group ends. */
-  | { readonly _tag: "Call"; readonly id: number; readonly of: Owner; readonly verb: string; readonly args: ReadonlyArray<unknown>; readonly site?: Site; readonly closes?: true }
+  | {
+      readonly _tag: "Call";
+      readonly id: number;
+      readonly of: Owner;
+      readonly verb: string;
+      readonly args: ReadonlyArray<unknown>;
+      readonly site?: Site;
+      readonly closes?: true;
+    }
   /** The answer to a Ping, and the sleep the script is in, if any. */
   | { readonly _tag: "Pong"; readonly sleeping?: Site }
   /**
@@ -78,16 +86,31 @@ export type FromScript =
     };
 
 export type ToScript =
-  | { readonly _tag: "Answer"; readonly id: number; readonly value: unknown; readonly printsAs?: string }
+  | {
+      readonly _tag: "Answer";
+      readonly id: number;
+      readonly value: unknown;
+      readonly printsAs?: string;
+    }
   /** A call that failed: a step that did not work, a call made wrong, or a session that did not answer. */
-  | { readonly _tag: "Refusal"; readonly id: number; readonly message: string; readonly detail: ReadonlyArray<string>; readonly wrongCall: boolean }
+  | {
+      readonly _tag: "Refusal";
+      readonly id: number;
+      readonly message: string;
+      readonly detail: ReadonlyArray<string>;
+      readonly wrongCall: boolean;
+    }
   | { readonly _tag: "Ping" };
 
 /** The longest a timer takes; a longer one would fire at once. No run's budget is longer. */
 const MAX_DELAY = 2 ** 31 - 1;
 
 /** Find the script's own frame in a stack and map it back to the line the agent wrote. */
-function sites(file: string, code: string, map: string): (stack: string | undefined) => Site | undefined {
+function sites(
+  file: string,
+  code: string,
+  map: string,
+): (stack: string | undefined) => Site | undefined {
   const source = new SourceMap(JSON.parse(map));
   const lines = code.split("\n");
   const frame = new RegExp(`${file.replace(/\./g, "\\.")}:(\\d+):(\\d+)`);
@@ -101,12 +124,17 @@ function sites(file: string, code: string, map: string): (stack: string | undefi
   };
 }
 
-const isObject = (u: unknown): u is object => (typeof u === "object" && u !== null) || typeof u === "function";
+const isObject = (u: unknown): u is object =>
+  (typeof u === "object" && u !== null) || typeof u === "function";
 
 /** What the script threw, in words. Reading it runs the script's own getters, so it may throw too. */
 function describe(error: unknown): string {
   try {
-    return error instanceof Error ? error.message : isObject(error) && "message" in error ? String(error.message) : format(error);
+    return error instanceof Error
+      ? error.message
+      : isObject(error) && "message" in error
+        ? String(error.message)
+        : format(error);
   } catch {
     return "the script threw a value that cannot be read";
   }
@@ -129,7 +157,10 @@ function printable(value: unknown): { readonly returned: string; readonly json?:
   try {
     const json = printsAs ? undefined : JSON.stringify(value);
     if (json !== undefined) return { returned: json, json: JSON.parse(json) };
-    return { returned: format(value), json: printsAs ? JSON.parse(JSON.stringify(value)) : undefined };
+    return {
+      returned: format(value),
+      json: printsAs ? JSON.parse(JSON.stringify(value)) : undefined,
+    };
   } catch (e) {
     // A cycle, a BigInt, or a getter of the script's that throws.
     try {
@@ -154,7 +185,14 @@ if (parentPort && workerData) {
    */
   const failures = new WeakMap<object, Failure>();
   /** The calls the script made that have no answer yet, and the sleeps it is in, with their lines. The run waits for both. */
-  const calls = new Map<number, { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void; readonly site?: Site }>();
+  const calls = new Map<
+    number,
+    {
+      readonly resolve: (value: unknown) => void;
+      readonly reject: (error: Error) => void;
+      readonly site?: Site;
+    }
+  >();
   const sleeps = new Map<object, Site | undefined>();
   let lastId = 0;
   /** Rejections nobody has handled yet. One the script handles later is taken off again. */
@@ -162,7 +200,11 @@ if (parentPort && workerData) {
   let result: { readonly value: unknown } | { readonly error: unknown } | undefined;
   let ended = false;
 
-  const failureOf = (error: unknown): Failure => (isObject(error) && failures.get(error)) || { site: siteOf(stackOf(error)), detail: [describe(error)] };
+  const failureOf = (error: unknown): Failure =>
+    (isObject(error) && failures.get(error)) || {
+      site: siteOf(stackOf(error)),
+      detail: [describe(error)],
+    };
 
   const end = () => {
     if (ended || !result) return;
@@ -170,7 +212,12 @@ if (parentPort && workerData) {
     // The same rejection reaches every promise chained to it; it failed once.
     const reasons = [...new Set(unhandled.values())];
     const returned = "value" in result && result.value !== undefined ? printable(result.value) : {};
-    const end = { _tag: "End", ...returned, failure: "error" in result ? failureOf(result.error) : undefined, unawaited: reasons.map(failureOf) } as const;
+    const end = {
+      _tag: "End",
+      ...returned,
+      failure: "error" in result ? failureOf(result.error) : undefined,
+      unawaited: reasons.map(failureOf),
+    } as const;
     // A copy of state goes back; one that holds a function cannot travel, and the last run's stays.
     try {
       tell({ ...end, state: structuredClone(context.state) });
@@ -200,16 +247,31 @@ if (parentPort && workerData) {
     end();
   });
 
-  const call = (of: Owner, verb: string, args: unknown[], at?: { readonly site?: Site; readonly closes?: true }): Promise<unknown> => {
+  const call = (
+    of: Owner,
+    verb: string,
+    args: unknown[],
+    at?: { readonly site?: Site; readonly closes?: true },
+  ): Promise<unknown> => {
     // After the end the thread is about to stop; nothing more goes to the session.
     if (ended) return new Promise(() => {});
     const site = at ? at.site : siteOf(new Error().stack);
     const id = ++lastId;
     try {
-      tell({ _tag: "Call", id, of, verb, args, site, ...(at?.closes ? { closes: true as const } : {}) });
+      tell({
+        _tag: "Call",
+        id,
+        of,
+        verb,
+        args,
+        site,
+        ...(at?.closes ? { closes: true as const } : {}),
+      });
     } catch (e) {
       // A function or a class instance cannot travel to the main thread.
-      const error = new TypeError(`${of}.${verb} was called wrong: ${describe(e)} Pass strings, numbers, RegExps, elements from s.find and s.look, and plain objects of those.`);
+      const error = new TypeError(
+        `${of}.${verb} was called wrong: ${describe(e)} Pass strings, numbers, RegExps, elements from s.find and s.look, and plain objects of those.`,
+      );
       failures.set(error, { site, detail: [error.message] });
       return Promise.reject(error);
     }
@@ -217,7 +279,10 @@ if (parentPort && workerData) {
   };
 
   const sleep = (ms: unknown) => {
-    if (typeof ms !== "number" || !Number.isFinite(ms)) return Promise.reject(new TypeError(`sleep takes milliseconds as a number, not ${format(ms)}.`));
+    if (typeof ms !== "number" || !Number.isFinite(ms))
+      return Promise.reject(
+        new TypeError(`sleep takes milliseconds as a number, not ${format(ms)}.`),
+      );
     const site = siteOf(new Error().stack);
     return new Promise<void>((done) => {
       const timer = setTimeout(
@@ -245,24 +310,37 @@ if (parentPort && workerData) {
    * `s.lapse(8, async () => { … })`: the group opens, the steps run here, and the group closes
    * however they end. The function cannot travel to the main thread, so it never leaves this one.
    */
-  const group = (verb: string) => async (...args: unknown[]): Promise<unknown> => {
-    const site = siteOf(new Error().stack);
-    const steps = args.at(-1);
-    if (typeof steps !== "function") {
-      const error = new TypeError(`s.${verb} takes its steps last, as a function: s.${verb}(${verb === "lapse" ? "8, " : ""}async () => { await s.click(…); await s.waitFor(…); })`);
-      failures.set(error, { site, detail: [error.message] });
-      throw error;
-    }
-    await call("s", verb, args.slice(0, -1), { site });
-    try {
-      return await (steps as () => unknown)();
-    } finally {
-      await call("s", verb, [], { site, closes: true });
-    }
-  };
+  const group =
+    (verb: string) =>
+    async (...args: unknown[]): Promise<unknown> => {
+      const site = siteOf(new Error().stack);
+      const steps = args.at(-1);
+      if (typeof steps !== "function") {
+        const error = new TypeError(
+          `s.${verb} takes its steps last, as a function: s.${verb}(${verb === "lapse" ? "8, " : ""}async () => { await s.click(…); await s.waitFor(…); })`,
+        );
+        failures.set(error, { site, detail: [error.message] });
+        throw error;
+      }
+      await call("s", verb, args.slice(0, -1), { site });
+      try {
+        return await (steps as () => unknown)();
+      } finally {
+        await call("s", verb, [], { site, closes: true });
+      }
+    };
 
   const methods = (of: Owner) =>
-    Object.freeze(Object.fromEntries(init.methods[of].map((verb) => [verb, of === "s" && init.wraps.includes(verb) ? group(verb) : (...args: unknown[]) => call(of, verb, args)])));
+    Object.freeze(
+      Object.fromEntries(
+        init.methods[of].map((verb) => [
+          verb,
+          of === "s" && init.wraps.includes(verb)
+            ? group(verb)
+            : (...args: unknown[]) => call(of, verb, args),
+        ]),
+      ),
+    );
   const context = vm.createContext({
     s: methods("s"),
     journal: methods("journal"),
@@ -270,7 +348,8 @@ if (parentPort && workerData) {
     console: new Console({ stdout: printed, stderr: printed, colorMode: false }),
     sleep,
     // A timer still pending when the run ends never fires: the thread stops with the run.
-    setTimeout: (fn: () => void, ms?: number, ...args: unknown[]) => setTimeout(fn, Math.min(Number(ms) || 0, MAX_DELAY), ...args),
+    setTimeout: (fn: () => void, ms?: number, ...args: unknown[]) =>
+      setTimeout(fn, Math.min(Number(ms) || 0, MAX_DELAY), ...args),
     clearTimeout,
     URL,
     URLSearchParams,
@@ -310,7 +389,9 @@ if (parentPort && workerData) {
 
   send([0]);
   try {
-    const main = new vm.Script(init.code, { filename: init.file }).runInContext(context) as Promise<unknown>;
+    const main = new vm.Script(init.code, { filename: init.file }).runInContext(
+      context,
+    ) as Promise<unknown>;
     main.then(
       (value) => {
         result = { value };

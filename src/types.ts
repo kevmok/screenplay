@@ -55,4 +55,11 @@ export type {
   VoiceoverConfig,
 } from "./schema/config.js";
 
-export type { Point, Rect, CameraTarget, RecordedEvent, FrameIndexEntry, RecordingManifest } from "./schema/manifest.js";
+export type {
+  Point,
+  Rect,
+  CameraTarget,
+  RecordedEvent,
+  FrameIndexEntry,
+  RecordingManifest,
+} from "./schema/manifest.js";

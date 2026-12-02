@@ -10,7 +10,11 @@ import { defineScenario } from "../../src/scenario.js";
 
 export const endlessTake = (url: string, marker: string) =>
   defineScenario(
-    { name: "interrupt", viewport: { width: 640, height: 360, deviceScaleFactor: 1 }, browser: { args: [`--screenplay-test-marker=${marker}`, "--remote-debugging-port=0"] } },
+    {
+      name: "interrupt",
+      viewport: { width: 640, height: 360, deviceScaleFactor: 1 },
+      browser: { args: [`--screenplay-test-marker=${marker}`, "--remote-debugging-port=0"] },
+    },
     async (s) => {
       await s.goto(url);
       await s.startRecording();
@@ -22,4 +26,7 @@ export const endlessTake = (url: string, marker: string) =>
     },
   );
 
-export default endlessTake(process.env.SCREENPLAY_TEST_URL ?? "", process.env.SCREENPLAY_TEST_MARKER ?? "");
+export default endlessTake(
+  process.env.SCREENPLAY_TEST_URL ?? "",
+  process.env.SCREENPLAY_TEST_MARKER ?? "",
+);

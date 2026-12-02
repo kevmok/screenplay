@@ -1,6 +1,13 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { buildTimeline, outToSource, sourceToOut, crossesCut, planCamera, cameraBusyWindows } from "../src/compositor/plan.js";
+import {
+  buildTimeline,
+  outToSource,
+  sourceToOut,
+  crossesCut,
+  planCamera,
+  cameraBusyWindows,
+} from "../src/compositor/plan.js";
 import { resolveConfig } from "../src/config.js";
 import { manifest } from "./helpers.js";
 
@@ -33,13 +40,21 @@ test("a time-lapse plays faster without cutting", () => {
 test("outToSource and sourceToOut invert each other on kept time", () => {
   const m = manifest([{ type: "idle", t: 1000, end: 3000, reason: "wait", edit: "trim" }]);
   const { ranges } = buildTimeline(m, cfg);
-  for (const tOut of [0, 500, 1200, 1500, 2000]) assert.equal(sourceToOut(ranges, outToSource(ranges, tOut)), tOut);
+  for (const tOut of [0, 500, 1200, 1500, 2000])
+    assert.equal(sourceToOut(ranges, outToSource(ranges, tOut)), tOut);
 });
 
 test("a cut never lands inside a zoom", () => {
   const m = manifest([
     { type: "idle", t: 1000, end: 3500, reason: "wait", edit: "trim" },
-    { type: "zoom", t: 2000, target: { cx: 500, cy: 500, scale: 2 }, duration: 700, easing: "smooth", source: "manual" },
+    {
+      type: "zoom",
+      t: 2000,
+      target: { cx: 500, cy: 500, scale: 2 },
+      duration: 700,
+      easing: "smooth",
+      source: "manual",
+    },
   ]);
   const keys = planCamera(m, cfg);
   const { ranges } = buildTimeline(m, cfg, cameraBusyWindows(keys));
@@ -47,7 +62,10 @@ test("a cut never lands inside a zoom", () => {
 });
 
 test("auto zoom starts ahead of a click", () => {
-  const m = manifest([{ type: "mousedown", t: 2000, x: 300, y: 300, button: "left" }, { type: "mouseup", t: 2090, x: 300, y: 300, button: "left" }]);
+  const m = manifest([
+    { type: "mousedown", t: 2000, x: 300, y: 300, button: "left" },
+    { type: "mouseup", t: 2090, x: 300, y: 300, button: "left" },
+  ]);
   const keys = planCamera(m, cfg);
   assert.equal(keys[0].t, 2000 - cfg.zoom.autoLead);
   assert.equal(keys[0].target.scale, cfg.zoom.autoScale);

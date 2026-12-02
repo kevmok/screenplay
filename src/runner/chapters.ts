@@ -5,13 +5,35 @@
  * order by `take.json`. A run can record every chapter, or only some of an existing take's, and
  * keep the rest. See docs/plans/chapters.md.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { Effect } from "effect";
-import type { FrameIndexEntry, Point, RecordedEvent, RecordingManifest, ScenarioConfig } from "../types.js";
+import type {
+  FrameIndexEntry,
+  Point,
+  RecordedEvent,
+  RecordingManifest,
+  ScenarioConfig,
+} from "../types.js";
 import { ConfigError, StepError, messageOf, type RenderError } from "../errors.js";
 import { recordingSegments } from "../compositor/plan.js";
-import { chapterList, findChapter, readTake, TAKE_FILE, type TakeChapter, type TakeManifest } from "../schema/take.js";
+import {
+  chapterList,
+  findChapter,
+  readTake,
+  TAKE_FILE,
+  type TakeChapter,
+  type TakeManifest,
+} from "../schema/take.js";
 import { entryKey, LAYOUT_FILE, LAYOUT_VERSION, readLayoutLog, toEntry } from "../layout-log.js";
 import type { ChapterSpec, Session } from "./session.js";
 
@@ -78,11 +100,20 @@ export interface SavedTake {
 const label = (index: number, name: string) => `chapter ${index} ${JSON.stringify(name)}`;
 const Label = (index: number, name: string) => `Chapter ${index} ${JSON.stringify(name)}`;
 /** A chapter's failure as a sentence about the chapter. A failed setup already names it. */
-const failedLine = (index: number, name: string, e: StepError) => (e.message.startsWith(Label(index, name)) ? e.message : `${Label(index, name)} failed: ${e.message}`);
+const failedLine = (index: number, name: string, e: StepError) =>
+  e.message.startsWith(Label(index, name))
+    ? e.message
+    : `${Label(index, name)} failed: ${e.message}`;
 
 /** `Promote to production` -> `promote-to-production`, for the chapter's folder. */
 const slug = (name: string) =>
-  name.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "chapter";
+  name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "") || "chapter";
 
 /**
  * The newest take of a scenario under `recordings/` that was recorded in chapters: where
@@ -101,7 +132,9 @@ export function latestTake(name: string, root = "recordings"): string | undefine
 function endCursor(manifestPath: string): Point | undefined {
   try {
     const m = JSON.parse(readFileSync(manifestPath, "utf8")) as { events?: RecordedEvent[] };
-    const last = (m.events ?? []).filter((e) => e.type === "mouse" || e.type === "mousedown" || e.type === "mouseup").at(-1);
+    const last = (m.events ?? [])
+      .filter((e) => e.type === "mouse" || e.type === "mousedown" || e.type === "mouseup")
+      .at(-1);
     return last && "x" in last ? { x: last.x, y: last.y } : undefined;
   } catch {
     // Unreadable, the chapter starts where the cursor is: a jump the render glides over.
@@ -111,15 +144,25 @@ function endCursor(manifestPath: string): Point | undefined {
 
 /** An event moved to a chapter's clock. */
 const shifted = (e: RecordedEvent, by: number): RecordedEvent =>
-  e.type === "idle" || e.type === "loading" ? { ...e, t: e.t - by, end: e.end - by } : { ...e, t: e.t - by };
+  e.type === "idle" || e.type === "loading"
+    ? { ...e, t: e.t - by, end: e.end - by }
+    : { ...e, t: e.t - by };
 
 /**
  * The loading spans on screen during a chapter, cut to it. The take logs them by the time the page
  * showed them, after the session's events, so they are not in any chapter's run of events, and one
  * may run across two chapters.
  */
-export const loadingIn = (events: readonly RecordedEvent[], start: number, end: number): RecordedEvent[] =>
-  events.flatMap((e) => (e.type === "loading" && e.end > start && e.t < end ? [{ ...e, t: Math.max(e.t, start), end: Math.min(e.end, end) }] : []));
+export const loadingIn = (
+  events: readonly RecordedEvent[],
+  start: number,
+  end: number,
+): RecordedEvent[] =>
+  events.flatMap((e) =>
+    e.type === "loading" && e.end > start && e.t < end
+      ? [{ ...e, t: Math.max(e.t, start), end: Math.min(e.end, end) }]
+      : [],
+  );
 
 /**
  * The redactions still on as the event at `from` is logged, with where their elements last were.
@@ -196,8 +239,12 @@ export class ChapterRecorder {
     scenarioFile: string | undefined,
     rerecord: Rerecord = (which) => rerecordCommand(scenarioFile, outDir, which),
   ): Effect.fn.Return<ChapterRecorder, ConfigError | RenderError> {
-    const wanted = [...(selection?.only ?? []), ...(selection?.from !== undefined ? [selection.from] : [])];
-    if (!wanted.length) return new ChapterRecorder(outDir, undefined, undefined, new Set(), scenarioFile, rerecord);
+    const wanted = [
+      ...(selection?.only ?? []),
+      ...(selection?.from !== undefined ? [selection.from] : []),
+    ];
+    if (!wanted.length)
+      return new ChapterRecorder(outDir, undefined, undefined, new Set(), scenarioFile, rerecord);
     const take = yield* readTake(outDir);
     if (!take) {
       return yield* new ConfigError({
@@ -205,21 +252,35 @@ export class ChapterRecorder {
       });
     }
     if (scenarioName && take.name && take.name !== scenarioName) {
-      return yield* new ConfigError({ message: `${outDir} is a take of "${take.name}", not of "${scenarioName}". Pass the take of this scenario with -o.` });
+      return yield* new ConfigError({
+        message: `${outDir} is a take of "${take.name}", not of "${scenarioName}". Pass the take of this scenario with -o.`,
+      });
     }
     const pick = (want: string | number, flag: string) => {
       const i = findChapter(take.chapters, want);
       return i === undefined
-        ? Effect.fail(new ConfigError({ message: `${flag} ${JSON.stringify(want)}: ${outDir} has no such chapter. Its chapters: ${chapterList(take.chapters)}.` }))
+        ? Effect.fail(
+            new ConfigError({
+              message: `${flag} ${JSON.stringify(want)}: ${outDir} has no such chapter. Its chapters: ${chapterList(take.chapters)}.`,
+            }),
+          )
         : Effect.succeed(i);
     };
     const record = new Set<string>();
-    for (const want of selection?.only ?? []) record.add(take.chapters[yield* pick(want, "--chapter")].name);
-    if (selection?.from !== undefined) for (const c of take.chapters.slice(yield* pick(selection.from, "--from"))) record.add(c.name);
+    for (const want of selection?.only ?? [])
+      record.add(take.chapters[yield* pick(want, "--chapter")].name);
+    if (selection?.from !== undefined)
+      for (const c of take.chapters.slice(yield* pick(selection.from, "--from")))
+        record.add(c.name);
     const needed = new Set(record);
-    for (let i = take.chapters.length - 1; i > 0; i--) if (needed.has(take.chapters[i].name) && !take.chapters[i].setup) needed.add(take.chapters[i - 1].name);
+    for (let i = take.chapters.length - 1; i > 0; i--)
+      if (needed.has(take.chapters[i].name) && !take.chapters[i].setup)
+        needed.add(take.chapters[i - 1].name);
     const replay = new Set([...needed].filter((n) => !record.has(n)));
-    const from = selection?.from !== undefined ? take.chapters[yield* pick(selection.from, "--from")].name : undefined;
+    const from =
+      selection?.from !== undefined
+        ? take.chapters[yield* pick(selection.from, "--from")].name
+        : undefined;
     return new ChapterRecorder(outDir, take, record, replay, scenarioFile, rerecord, from);
   });
 
@@ -242,9 +303,18 @@ export class ChapterRecorder {
       if (this.closed) return;
       const index = this.runs.length + 1;
       if (this.runs.some((r) => r.name === spec.name)) {
-        throw new StepError({ step: `chapter ${spec.name}`, message: `Two chapters are named ${JSON.stringify(spec.name)}. Give each its own name: a chapter is re-recorded by its name.` });
+        throw new StepError({
+          step: `chapter ${spec.name}`,
+          message: `Two chapters are named ${JSON.stringify(spec.name)}. Give each its own name: a chapter is re-recorded by its name.`,
+        });
       }
-      const run: ChapterRun = { index, name: spec.name, setup: !!spec.setup, mode: this.modeOf(spec.name), notes: [] };
+      const run: ChapterRun = {
+        index,
+        name: spec.name,
+        setup: !!spec.setup,
+        mode: this.modeOf(spec.name),
+        notes: [],
+      };
       this.runs.push(run);
       const title = Label(index, spec.name);
       if (run.mode === "skip") {
@@ -254,9 +324,14 @@ export class ChapterRecorder {
       }
       const before = this.runs[index - 2];
       if (!spec.setup && before && !ChapterRecorder.ranThrough(before)) {
-        const why = before.failure ? "which failed" : before.skipped ? "which was not recorded" : "which this run did not play";
+        const why = before.failure
+          ? "which failed"
+          : before.skipped
+            ? "which was not recorded"
+            : "which this run did not play";
         run.skipped = `it has no setup, so it starts where ${label(before.index, before.name)} ends, ${why}`;
-        if (before.mode === "skip" && !before.skipped) run.skipped += `. Record it with --chapter ${before.index} too, or give it a setup`;
+        if (before.mode === "skip" && !before.skipped)
+          run.skipped += `. Record it with --chapter ${before.index} too, or give it a setup`;
         this.carried = undefined;
         log(`${title} was not ${run.mode === "replay" ? "played" : "recorded"}: ${run.skipped}.`);
         return;
@@ -265,13 +340,21 @@ export class ChapterRecorder {
       session.beginChapter(spec.name, index);
       run.start = now();
       run.eventsFrom = session.events.length;
-      log(run.mode === "replay" ? `${title}, off camera: the chapter after it starts where it ends` : title);
+      log(
+        run.mode === "replay"
+          ? `${title}, off camera: the chapter after it starts where it ends`
+          : title,
+      );
       try {
         if (spec.setup) {
           try {
             await spec.setup();
           } catch (cause) {
-            throw new StepError({ step: `${label(index, spec.name)} setup`, message: `${title} did not reach its start state: its setup failed: ${messageOf(cause)}`, cause });
+            throw new StepError({
+              step: `${label(index, spec.name)} setup`,
+              message: `${title} did not reach its start state: its setup failed: ${messageOf(cause)}`,
+              cause,
+            });
           }
         }
         if (run.mode === "record") {
@@ -284,7 +367,10 @@ export class ChapterRecorder {
         await spec.body();
       } catch (cause) {
         // The run goes on: a later chapter with a setup of its own can still be recorded.
-        run.failure = cause instanceof StepError ? cause : new StepError({ step: label(index, spec.name), message: messageOf(cause), cause });
+        run.failure =
+          cause instanceof StepError
+            ? cause
+            : new StepError({ step: label(index, spec.name), message: messageOf(cause), cause });
         if (!this.closed) log(failedLine(index, spec.name, run.failure).split("\n")[0]);
       } finally {
         await session.endChapter();
@@ -300,7 +386,9 @@ export class ChapterRecorder {
   private endOfChapterBefore(index: number): Point | undefined {
     const before = this.runs[index - 2];
     const entry = before && this.previous?.chapters.find((c) => c.name === before.name);
-    return entry?.dir && entry.status === "recorded" ? endCursor(join(this.outDir, entry.dir, "manifest.json")) : undefined;
+    return entry?.dir && entry.status === "recorded"
+      ? endCursor(join(this.outDir, entry.dir, "manifest.json"))
+      : undefined;
   }
 
   /**
@@ -332,18 +420,33 @@ export class ChapterRecorder {
       rmSync(join(outDir, "manifest.json"), { force: true });
     }
     // A chapter whose recording never started (its setup failed) has nothing on camera to keep.
-    const recorded = this.runs.filter((r) => r.mode === "record" && r.start !== undefined && events.slice(r.eventsFrom, r.eventsTo).some((e) => e.type === "recording" && e.state === "start"));
+    const recorded = this.runs.filter(
+      (r) =>
+        r.mode === "record" &&
+        r.start !== undefined &&
+        events
+          .slice(r.eventsFrom, r.eventsTo)
+          .some((e) => e.type === "recording" && e.state === "start"),
+    );
     const plans = recorded.map((run) => {
       const start = run.start!;
       const end = run.end ?? duration;
-      const own = events.slice(run.eventsFrom, run.eventsTo ?? events.length).filter((e) => e.type !== "loading");
-      const evs = [...redactionsOn(events, run.eventsFrom ?? 0), ...own, ...loadingIn(events, start, end)].map((e) => shifted(e, start));
+      const own = events
+        .slice(run.eventsFrom, run.eventsTo ?? events.length)
+        .filter((e) => e.type !== "loading");
+      const evs = [
+        ...redactionsOn(events, run.eventsFrom ?? 0),
+        ...own,
+        ...loadingIn(events, start, end),
+      ].map((e) => shifted(e, start));
       const length = end - start;
       // As for a single take: the frames inside the recording, and the one on screen as each part starts.
       const segments = recordingSegments(evs, length);
       const mine = frames.map((f) => ({ t: f.t - start, file: f.file }));
       const opening = segments.map(([a]) => mine.filter((f) => f.t <= a).pop());
-      const kept = mine.filter((f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100));
+      const kept = mine.filter(
+        (f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100),
+      );
       const dir = join(chaptersDir, `${String(run.index).padStart(2, "0")}-${slug(run.name)}`);
       return { run, start, end, evs, length, kept, dir };
     });
@@ -358,7 +461,8 @@ export class ChapterRecorder {
       rmSync(p.dir, { recursive: true, force: true });
       mkdirSync(join(p.dir, "frames"), { recursive: true });
       for (const f of p.kept) {
-        const from = join(framesDir, f.file), to = join(p.dir, "frames", f.file);
+        const from = join(framesDir, f.file),
+          to = join(p.dir, "frames", f.file);
         const left = users.get(f.file)! - 1;
         users.set(f.file, left);
         if (left > 0) copyFileSync(from, to);
@@ -369,7 +473,10 @@ export class ChapterRecorder {
         createdAt: at,
         config,
         viewport: config.viewport,
-        frameSize: frameSize ?? { width: config.viewport.width * config.viewport.deviceScaleFactor, height: config.viewport.height * config.viewport.deviceScaleFactor },
+        frameSize: frameSize ?? {
+          width: config.viewport.width * config.viewport.deviceScaleFactor,
+          height: config.viewport.height * config.viewport.deviceScaleFactor,
+        },
         frames: p.kept,
         events: p.evs,
         duration: p.length,
@@ -378,20 +485,48 @@ export class ChapterRecorder {
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
       const interrupted = p.run.end === undefined;
       const error = p.run.failure?.message ?? (interrupted ? STOPPED : undefined);
-      saved.push({ index: p.run.index, name: p.run.name, dir: p.dir, manifest, manifestPath, start: p.start, end: p.end, status: error ? "failed" : "recorded", error, notes: p.run.notes });
-      log(`${Label(p.run.index, p.run.name)}: ${p.kept.length} frames over ${(p.length / 1000).toFixed(1)}s -> ${manifestPath}`);
+      saved.push({
+        index: p.run.index,
+        name: p.run.name,
+        dir: p.dir,
+        manifest,
+        manifestPath,
+        start: p.start,
+        end: p.end,
+        status: error ? "failed" : "recorded",
+        error,
+        notes: p.run.notes,
+      });
+      log(
+        `${Label(p.run.index, p.run.name)}: ${p.kept.length} frames over ${(p.length / 1000).toFixed(1)}s -> ${manifestPath}`,
+      );
     }
     rmSync(framesDir, { recursive: true, force: true });
 
     const entries: TakeChapter[] = this.runs.map((run) => {
       const mine = saved.find((c) => c.index === run.index);
-      if (mine) return { name: run.name, dir: relative(outDir, mine.dir), setup: run.setup, status: mine.status, ...(mine.error ? { error: mine.error } : {}), recordedAt: at };
-      const old = this.selective ? this.previous?.chapters.find((c) => c.name === run.name) : undefined;
+      if (mine)
+        return {
+          name: run.name,
+          dir: relative(outDir, mine.dir),
+          setup: run.setup,
+          status: mine.status,
+          ...(mine.error ? { error: mine.error } : {}),
+          recordedAt: at,
+        };
+      const old = this.selective
+        ? this.previous?.chapters.find((c) => c.name === run.name)
+        : undefined;
       const why = run.failure?.message ?? run.skipped;
       // Asked for and not recorded, the take keeps the recording it had, and says why.
       if (old) return { ...old, setup: run.setup };
       // One whose setup failed has nothing on camera; it failed all the same.
-      return { name: run.name, setup: run.setup, status: run.failure ? ("failed" as const) : ("pending" as const), ...(why ? { error: why } : {}) };
+      return {
+        name: run.name,
+        setup: run.setup,
+        status: run.failure ? ("failed" as const) : ("pending" as const),
+        ...(why ? { error: why } : {}),
+      };
     });
     const seen = new Set(this.runs.map((r) => r.name));
     for (const c of this.previous?.chapters ?? []) {
@@ -411,7 +546,9 @@ export class ChapterRecorder {
       createdAt: (this.selective && this.previous?.createdAt) || at,
       updatedAt: at,
       config,
-      ...(this.selective && this.previous?.renderConfig ? { renderConfig: this.previous.renderConfig } : {}),
+      ...(this.selective && this.previous?.renderConfig
+        ? { renderConfig: this.previous.renderConfig }
+        : {}),
       chapters: entries,
     };
     writeFileSync(`${takePath}.tmp`, JSON.stringify(take, null, 2));
@@ -419,9 +556,16 @@ export class ChapterRecorder {
     // Counted in the run's own log: a chapter's manifest repeats the redactions still on as it starts.
     const redactions = events.filter((e) => e.type === "redact").length;
     if (redactions) {
-      log(`Redacted ${redactions} target${redactions > 1 ? "s" : ""} in every video, GIF and sheet made from this take; its raw frames and layout logs in ${outDir} are not, so share what you render, never the take folder`);
+      log(
+        `Redacted ${redactions} target${redactions > 1 ? "s" : ""} in every video, GIF and sheet made from this take; its raw frames and layout logs in ${outDir} are not, so share what you render, never the take folder`,
+      );
     }
-    this.saved = { takePath, take, chapters: saved, kept: saved.reduce((n, c) => n + c.manifest.frames.length, 0) };
+    this.saved = {
+      takePath,
+      take,
+      chapters: saved,
+      kept: saved.reduce((n, c) => n + c.manifest.frames.length, 0),
+    };
     return this.saved;
   }
 
@@ -448,9 +592,15 @@ export class ChapterRecorder {
         const within = layout.snapshots.filter((x) => x.t > ch.start && x.t <= ch.end);
         const opening = layout.snapshots.filter((x) => x.t <= ch.start).at(-1) ?? within.shift();
         for (const snap of opening ? [{ ...opening, t: ch.start }, ...within] : within) {
-          const next = new Map(snap.elements.map((e) => [entryKey(e.role, e.name, e.nth), JSON.stringify(toEntry(e))]));
-          const set = [...next].filter(([k, v]) => last.get(k) !== v).map(([, v]) => JSON.parse(v) as unknown);
-          const gone = [...last.keys()].filter((k) => !next.has(k)).map((k) => k.split("\u0000").map((x, i) => (i === 2 ? Number(x) : x)));
+          const next = new Map(
+            snap.elements.map((e) => [entryKey(e.role, e.name, e.nth), JSON.stringify(toEntry(e))]),
+          );
+          const set = [...next]
+            .filter(([k, v]) => last.get(k) !== v)
+            .map(([, v]) => JSON.parse(v) as unknown);
+          const gone = [...last.keys()]
+            .filter((k) => !next.has(k))
+            .map((k) => k.split("\u0000").map((x, i) => (i === 2 ? Number(x) : x)));
           last = next;
           if (lines.length > 1 && !set.length && !gone.length) continue;
           lines.push(JSON.stringify({ t: snap.t - ch.start, why: snap.why, set, gone }));
@@ -460,7 +610,9 @@ export class ChapterRecorder {
       rmSync(file, { force: true });
     }).pipe(
       // The chapters are saved; a log that cannot be split costs only edits that name an element.
-      Effect.catchTag("RenderError", (e) => Effect.sync(() => log(`The layout log was not split into the chapters: ${e.message}`))),
+      Effect.catchTag("RenderError", (e) =>
+        Effect.sync(() => log(`The layout log was not split into the chapters: ${e.message}`)),
+      ),
     );
   }
 
@@ -480,20 +632,43 @@ export class ChapterRecorder {
       redo.push(run.index);
       cause ??= run.failure;
       if (run.failure) lines.push(failedLine(run.index, run.name, run.failure));
-      else if (run.skipped) lines.push(`${Label(run.index, run.name)} was not recorded: ${run.skipped}.`);
+      else if (run.skipped)
+        lines.push(`${Label(run.index, run.name)} was not recorded: ${run.skipped}.`);
       else lines.push(`${Label(run.index, run.name)} was stopped before it ended.`);
     }
-    const missing = this.record ? [...this.record].filter((n) => !this.runs.some((r) => r.name === n)) : [];
-    if (this.finished && missing.length) lines.push(`The scenario no longer has ${missing.map((n) => JSON.stringify(n)).join(", ")}.`);
-    if (this.selective && this.finished && !this.runs.length) lines.push("The scenario has no s.chapter() calls, so there is no chapter to record.");
+    const missing = this.record
+      ? [...this.record].filter((n) => !this.runs.some((r) => r.name === n))
+      : [];
+    if (this.finished && missing.length)
+      lines.push(`The scenario no longer has ${missing.map((n) => JSON.stringify(n)).join(", ")}.`);
+    if (this.selective && this.finished && !this.runs.length)
+      lines.push("The scenario has no s.chapter() calls, so there is no chapter to record.");
     if (!lines.length) return undefined;
-    const kept = (saved?.take.chapters ?? []).flatMap((c, i) => (c.status === "recorded" && !redo.includes(i + 1) ? [`${i + 1} ${JSON.stringify(c.name)}`] : []));
-    if (kept.length) lines.push(`Kept in ${this.outDir}: chapter${kept.length > 1 ? "s" : ""} ${kept.join(", ")}.`);
-    const partial = saved?.chapters.filter((c) => c.status === "failed" && c.manifest.frames.length) ?? [];
-    for (const c of partial) lines.push(`The frames of ${label(c.index, c.name)} up to the failure are in ${relative(process.cwd(), c.dir) || c.dir}; \`screenplay render\` on that folder renders them alone.`);
-    if (redo.length) lines.push(`Record ${redo.length > 1 ? "them" : "it"} again: ${this.rerecord({ chapters: redo })}`);
+    const kept = (saved?.take.chapters ?? []).flatMap((c, i) =>
+      c.status === "recorded" && !redo.includes(i + 1)
+        ? [`${i + 1} ${JSON.stringify(c.name)}`]
+        : [],
+    );
+    if (kept.length)
+      lines.push(
+        `Kept in ${this.outDir}: chapter${kept.length > 1 ? "s" : ""} ${kept.join(", ")}.`,
+      );
+    const partial =
+      saved?.chapters.filter((c) => c.status === "failed" && c.manifest.frames.length) ?? [];
+    for (const c of partial)
+      lines.push(
+        `The frames of ${label(c.index, c.name)} up to the failure are in ${relative(process.cwd(), c.dir) || c.dir}; \`screenplay render\` on that folder renders them alone.`,
+      );
+    if (redo.length)
+      lines.push(
+        `Record ${redo.length > 1 ? "them" : "it"} again: ${this.rerecord({ chapters: redo })}`,
+      );
     const first = this.runs.find((r) => r.index === redo[0]);
-    return new StepError({ step: first ? label(first.index, first.name) : "chapters", message: lines.join("\n"), cause });
+    return new StepError({
+      step: first ? label(first.index, first.name) : "chapters",
+      message: lines.join("\n"),
+      cause,
+    });
   }
 
   /**
@@ -501,9 +676,16 @@ export class ChapterRecorder {
    * command that records the one stopped and every one after it.
    */
   stoppedNote(saved: SavedTake): string {
-    const kept = saved.take.chapters.flatMap((c, i) => (c.status === "recorded" ? [`${i + 1} ${JSON.stringify(c.name)}`] : []));
+    const kept = saved.take.chapters.flatMap((c, i) =>
+      c.status === "recorded" ? [`${i + 1} ${JSON.stringify(c.name)}`] : [],
+    );
     // The first chapter this run was to record and did not finish: the one stopped, even in its setup.
-    const from = this.runs.find((r) => r.mode === "record" && saved.chapters.find((c) => c.index === r.index)?.status !== "recorded")?.index ?? this.runs.length + 1;
+    const from =
+      this.runs.find(
+        (r) =>
+          r.mode === "record" &&
+          saved.chapters.find((c) => c.index === r.index)?.status !== "recorded",
+      )?.index ?? this.runs.length + 1;
     return `${kept.length ? `Kept chapter${kept.length > 1 ? "s" : ""} ${kept.join(", ")}.` : "No chapter was recorded to its end."} Record the rest: ${this.rerecord({ from })}`;
   }
 }
@@ -512,7 +694,11 @@ export class ChapterRecorder {
 const STOPPED = "Stopped before it ended.";
 
 /** The command that records these chapters of the take again. */
-export const rerecordCommand = (scenarioFile: string | undefined, outDir: string, which: { chapters: number[] } | { from: number }) =>
+export const rerecordCommand = (
+  scenarioFile: string | undefined,
+  outDir: string,
+  which: { chapters: number[] } | { from: number },
+) =>
   `screenplay record ${scenarioFile ?? "<scenario>"} ${"from" in which ? `--from ${which.from}` : which.chapters.map((n) => `--chapter ${n}`).join(" ")} -o ${outDir}`;
 
 /** Take.json and the chapter folders, removed when a single take is recorded into the folder. */

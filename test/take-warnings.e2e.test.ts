@@ -49,33 +49,52 @@ describe.skipIf(!hasChromium)("a take's warnings", () => {
     writeFileSync(join(dir, "uploads.html"), PAGE);
     const url = pathToFileURL(join(dir, "uploads.html")).href;
     // With loading spans in real time, the review keeps its advice to wait for what comes after one.
-    const scenario = defineScenario({ name: "warnings", viewport: { width: 640, height: 400, deviceScaleFactor: 1 }, zoom: { auto: false }, loading: false }, async (s) => {
-      // Off camera: the spinner is on screen after the goto, and the page throws.
-      await s.goto(url);
-      await s.click(button("Hide spinner"));
-      await s.startRecording();
-      await s.wait(300);
-      // Off camera again while paused.
-      await s.pauseRecording();
-      await s.click(button("Show spinner"));
-      await s.click(button("Hide spinner"));
-      await s.resumeRecording();
-      await s.click(button("Start upload"));
-      await s.click(button("Finish upload"));
-      await s.click(button("Start sync"));
-      await s.wait(300);
-      await s.stopRecording();
-    });
-    ({ warnings } = await Effect.runPromise(record(scenario, { outDir: join(dir, "take"), session: false })));
+    const scenario = defineScenario(
+      {
+        name: "warnings",
+        viewport: { width: 640, height: 400, deviceScaleFactor: 1 },
+        zoom: { auto: false },
+        loading: false,
+      },
+      async (s) => {
+        // Off camera: the spinner is on screen after the goto, and the page throws.
+        await s.goto(url);
+        await s.click(button("Hide spinner"));
+        await s.startRecording();
+        await s.wait(300);
+        // Off camera again while paused.
+        await s.pauseRecording();
+        await s.click(button("Show spinner"));
+        await s.click(button("Hide spinner"));
+        await s.resumeRecording();
+        await s.click(button("Start upload"));
+        await s.click(button("Finish upload"));
+        await s.click(button("Start sync"));
+        await s.wait(300);
+        await s.stopRecording();
+      },
+    );
+    ({ warnings } = await Effect.runPromise(
+      record(scenario, { outDir: join(dir, "take"), session: false }),
+    ));
   }, 60_000);
 
   test("a take warns about what loads on camera only, and a finished progress bar is not loading", () => {
     // Numbered as the step sheet numbers them: the steps on camera.
     const loading = warnings.filter((w) => w.includes("loading indicator"));
     assert.equal(loading.length, 2, loading.join("\n"));
-    assert.match(loading[0], /^step 1 \(click [^)]*Start upload[^)]*\): a loading indicator \(role=progressbar\) was on screen\. If the video should not show it, wait-for what appears after it\./);
-    assert.match(loading[1], /^step 3 \(click [^)]*Start sync[^)]*\): a loading indicator \(<progress>\) was on screen\./);
+    assert.match(
+      loading[0],
+      /^step 1 \(click [^)]*Start upload[^)]*\): a loading indicator \(role=progressbar\) was on screen\. If the video should not show it, wait-for what appears after it\./,
+    );
+    assert.match(
+      loading[1],
+      /^step 3 \(click [^)]*Start sync[^)]*\): a loading indicator \(<progress>\) was on screen\./,
+    );
     const pageErrors = warnings.filter((w) => w.includes("page error"));
-    assert.deepEqual(pageErrors.map((w) => w.replace(/^\d+:\d\d /, "")), ["page error: sync failed"]);
+    assert.deepEqual(
+      pageErrors.map((w) => w.replace(/^\d+:\d\d /, "")),
+      ["page error: sync failed"],
+    );
   });
 });

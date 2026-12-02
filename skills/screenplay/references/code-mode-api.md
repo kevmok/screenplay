@@ -46,7 +46,13 @@ interface PageElement {
   upload?: boolean;
 }
 /** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */
-interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }
+interface Look {
+  url: string;
+  title: string;
+  dialog?: string;
+  elements: PageElement[];
+  text: string;
+}
 /** role and nth pick among plain-word matches. */
 type Which = { role?: string; nth?: number };
 /** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */
@@ -70,7 +76,10 @@ interface S {
   /** Scroll an element into view. */
   scrollTo(target: Target, opts?: Which): Promise<string>;
   /** Wait until text (or a target) shows, or is gone. Default timeout 30000ms. */
-  waitFor(target: string | RoleTarget | TextTarget, opts?: { gone?: boolean; timeout?: number }): Promise<string>;
+  waitFor(
+    target: string | RoleTarget | TextTarget,
+    opts?: { gone?: boolean; timeout?: number },
+  ): Promise<string>;
   /** Wait until the URL matches this regular expression. Default timeout 30000ms. */
   waitUrl(pattern: string, opts?: { timeout?: number }): Promise<string>;
   /** Hold for this many milliseconds. It plays in the video. */
@@ -119,9 +128,20 @@ interface S {
   findAll(role: string, name?: string | RegExp, opts?: Within): Promise<PageElement[]>;
 }
 /** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. group: for a step inside s.lapse or s.trim, the id of the step that opened it. */
-interface JournalEntry { id: number; code: string; lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark"; group?: number }
+interface JournalEntry {
+  id: number;
+  code: string;
+  lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark";
+  group?: number;
+}
 /** The file written, its setup and recorded step counts, whether the replay proved it, and what the export said. */
-interface Exported { file: string; setup: number; steps: number; verified: boolean; notes: string[] }
+interface Exported {
+  file: string;
+  setup: number;
+  steps: number;
+  verified: boolean;
+  notes: string[];
+}
 /** The journal and its export. These calls are not steps and are not journaled. */
 interface Journal {
   /** Every step taken, oldest first, and where each lands in the export. */
@@ -135,7 +155,10 @@ interface Journal {
   /** Empty the journal. */
   clear(): Promise<JournalEntry[]>;
   /** Replay the kept steps in a fresh tab to prove them (a failed replay throws), then write the scenario. In an existing file only the steps block is replaced, unless force. from: a scenario whose config and login to inherit. */
-  export(file?: string, opts?: { name?: string; verify?: boolean; from?: string; force?: boolean }): Promise<Exported>;
+  export(
+    file?: string,
+    opts?: { name?: string; verify?: boolean; from?: string; force?: boolean },
+  ): Promise<Exported>;
 }
 declare const s: S;
 declare const journal: Journal;
@@ -148,29 +171,29 @@ declare function sleep(ms: number): Promise<void>;
 
 `JournalEntry.lands`:
 
-| Value | In the export |
-|---|---|
+| Value     | In the export                                                                                                                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `explore` | Left out: looking around before the first mark. The export opens the page `start` was marked on. A `redact` or `unredact` before the first mark lands in `setup` instead, so the take still hides the data |
-| `setup` | Replayed before the recording starts, unrecorded |
-| `record` | A recorded step |
-| `detour` | Left out: it brought the page back to an earlier state. `journal.keep(id)` puts it back |
-| `drop` | Left out by `journal.drop` |
-| `failed` | Left out: the step failed |
-| `mark` | The `start` or `setup` mark, or a named beat |
+| `setup`   | Replayed before the recording starts, unrecorded                                                                                                                                                           |
+| `record`  | A recorded step                                                                                                                                                                                            |
+| `detour`  | Left out: it brought the page back to an earlier state. `journal.keep(id)` puts it back                                                                                                                    |
+| `drop`    | Left out by `journal.drop`                                                                                                                                                                                 |
+| `failed`  | Left out: the step failed                                                                                                                                                                                  |
+| `mark`    | The `start` or `setup` mark, or a named beat                                                                                                                                                               |
 
 ## MCP and CLI
 
-| Step | MCP | CLI |
-|---|---|---|
-| Show the page | `screenplay_run {}` (no code) | `npx screenplay look` (`--filter <text>`, `--all`) |
-| Act, one step or many | `screenplay_run {code}` | `npx screenplay run script.ts`, or `run -` with the script on stdin |
-| One step | in a script | `npx screenplay do <verb> <target> [text]` |
-| Mark | `await s.mark("start")` in a script | `npx screenplay mark start` |
-| Journal | `journal.entries()`, `drop`, `keep`, `setup`, `clear` in a script | `npx screenplay journal [drop\|keep\|setup\|clear] 3-5` |
-| Export | `return journal.export("demo.ts")` in a script | `npx screenplay session export demo.ts` |
-| Record | `screenplay_record {file, presets, chapter, from, take, draft}` | `npx screenplay record demo.ts` (`--preset`, `--chapter`, `--from`, `-o`, `--draft`) |
-| Dry run | `screenplay_dry_run {file, fast, scale}` | `npx screenplay dry-run demo.ts` |
-| Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}` | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts` |
-| Stop | `screenplay_stop` | `npx screenplay session stop` |
+| Step                                   | MCP                                                               | CLI                                                                                               |
+| -------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Show the page                          | `screenplay_run {}` (no code)                                     | `npx screenplay look` (`--filter <text>`, `--all`)                                                |
+| Act, one step or many                  | `screenplay_run {code}`                                           | `npx screenplay run script.ts`, or `run -` with the script on stdin                               |
+| One step                               | in a script                                                       | `npx screenplay do <verb> <target> [text]`                                                        |
+| Mark                                   | `await s.mark("start")` in a script                               | `npx screenplay mark start`                                                                       |
+| Journal                                | `journal.entries()`, `drop`, `keep`, `setup`, `clear` in a script | `npx screenplay journal [drop\|keep\|setup\|clear] 3-5`                                           |
+| Export                                 | `return journal.export("demo.ts")` in a script                    | `npx screenplay session export demo.ts`                                                           |
+| Record                                 | `screenplay_record {file, presets, chapter, from, take, draft}`   | `npx screenplay record demo.ts` (`--preset`, `--chapter`, `--from`, `-o`, `--draft`)              |
+| Dry run                                | `screenplay_dry_run {file, fast, scale}`                          | `npx screenplay dry-run demo.ts`                                                                  |
+| Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}`              | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts` |
+| Stop                                   | `screenplay_stop`                                                 | `npx screenplay session stop`                                                                     |
 
 CLI scripts have `journal` too, so either path can tidy and export from a script.

@@ -14,7 +14,16 @@ import { checkWebpEncoder, webpEncoder } from "./webp.js";
 export type OutputFormat = ScenarioConfig["output"]["format"];
 
 /** The tags every video carries: the frames are BT.709 video range. */
-export const COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+export const COLOR = [
+  "-colorspace",
+  "bt709",
+  "-color_primaries",
+  "bt709",
+  "-color_trc",
+  "bt709",
+  "-color_range",
+  "tv",
+];
 
 /** The format an output file's extension names, if it names one. */
 export const formatOfFile = (file: string): OutputFormat | undefined => {
@@ -43,7 +52,8 @@ export const sizeLimit = (cfg: ScenarioConfig): number | undefined => {
 };
 
 /** A format drawn as RGBA at its own size and frame rate: a GIF or an animated WebP. */
-export const isImage = (format: OutputFormat): format is "gif" | "webp" => format === "gif" || format === "webp";
+export const isImage = (format: OutputFormat): format is "gif" | "webp" =>
+  format === "gif" || format === "webp";
 
 /** Bytes as people read them: "9.4 MB", "820 KB". */
 export const formatBytes = (bytes: number): string =>
@@ -55,7 +65,17 @@ export const formatBytes = (bytes: number): string =>
  * subtitles) only change how the same frames are encoded, or are not frames at all.
  */
 export const drawingKey = (cfg: ScenarioConfig): string => {
-  const { format: _f, crf: _c, lossless: _l, gif: _g, webp: _p, maxBytes: _m, workers: _w, subtitles: _s, ...output } = cfg.output;
+  const {
+    format: _f,
+    crf: _c,
+    lossless: _l,
+    gif: _g,
+    webp: _p,
+    maxBytes: _m,
+    workers: _w,
+    subtitles: _s,
+    ...output
+  } = cfg.output;
   const { outputs: _o, name: _n, ...rest } = cfg;
   return JSON.stringify({ ...rest, output });
 };
@@ -69,13 +89,43 @@ const AUDIO_BPS = 192_000;
  * where the CRF would spend more. The encoder's buffer can run a second ahead of the cap, so the
  * budget is spread over the length plus that second, and a short take still fits.
  */
-export const videoEncoder = (cfg: ScenarioConfig, seconds: number, withAudio: boolean): string[] => {
+export const videoEncoder = (
+  cfg: ScenarioConfig,
+  seconds: number,
+  withAudio: boolean,
+): string[] => {
   const webm = cfg.output.format === "webm";
-  const quality = cfg.output.lossless ? (webm ? ["-lossless", "1"] : ["-qp", "0"]) : ["-crf", String(cfg.output.crf)];
+  const quality = cfg.output.lossless
+    ? webm
+      ? ["-lossless", "1"]
+      : ["-qp", "0"]
+    : ["-crf", String(cfg.output.crf)];
   const limit = sizeLimit(cfg);
   const cap = limit === undefined ? undefined : capBps(limit, seconds, withAudio);
-  if (webm) return ["-c:v", "libvpx-vp9", "-b:v", cap ? String(cap) : "0", ...quality, "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"];
-  return ["-c:v", "libx264", "-preset", "medium", ...quality, ...(cap ? ["-maxrate", String(cap), "-bufsize", String(cap)] : []), "-pix_fmt", "yuv420p"];
+  if (webm)
+    return [
+      "-c:v",
+      "libvpx-vp9",
+      "-b:v",
+      cap ? String(cap) : "0",
+      ...quality,
+      "-row-mt",
+      "1",
+      "-deadline",
+      "good",
+      "-cpu-used",
+      "2",
+    ];
+  return [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "medium",
+    ...quality,
+    ...(cap ? ["-maxrate", String(cap), "-bufsize", String(cap)] : []),
+    "-pix_fmt",
+    "yuv420p",
+  ];
 };
 
 /** The video bitrate that keeps a file of `seconds` under `bytes`, with 4% kept for the container. */
@@ -99,7 +149,10 @@ export const gifSize = (width: number, height: number, size: number) => {
  * pixels, so they shrink with it and the image looks like the video made smaller. Cursor,
  * captions, keys and cards already go with the output's height.
  */
-export const imageDrawing = (cfg: ScenarioConfig, { size: side, fps }: { size: number; fps: number }): ScenarioConfig => {
+export const imageDrawing = (
+  cfg: ScenarioConfig,
+  { size: side, fps }: { size: number; fps: number },
+): ScenarioConfig => {
   const { width: W, height: H } = cfg.output;
   const size = gifSize(W, H, side);
   const k = size.height / H;
@@ -111,24 +164,35 @@ export const imageDrawing = (cfg: ScenarioConfig, { size: side, fps }: { size: n
       ...frame,
       padding: frame.padding * k,
       borderRadius: frame.borderRadius * k,
-      shadow: frame.shadow && { ...frame.shadow, blur: frame.shadow.blur * k, offsetY: frame.shadow.offsetY * k },
+      shadow: frame.shadow && {
+        ...frame.shadow,
+        blur: frame.shadow.blur * k,
+        offsetY: frame.shadow.offsetY * k,
+      },
     },
   };
 };
 
-export const gifDrawing = (cfg: ScenarioConfig): ScenarioConfig => imageDrawing(cfg, cfg.output.gif);
+export const gifDrawing = (cfg: ScenarioConfig): ScenarioConfig =>
+  imageDrawing(cfg, cfg.output.gif);
 
 /** An output's config as its frames are drawn: a GIF's or WebP's at its own size and rate, a video's as it is. */
 export const drawingOf = (cfg: ScenarioConfig): ScenarioConfig => {
   const { format } = cfg.output;
-  return format === "gif" ? imageDrawing(cfg, cfg.output.gif) : format === "webp" ? imageDrawing(cfg, cfg.output.webp) : cfg;
+  return format === "gif"
+    ? imageDrawing(cfg, cfg.output.gif)
+    : format === "webp"
+      ? imageDrawing(cfg, cfg.output.webp)
+      : cfg;
 };
 
 /**
  * Fails before a frame is drawn when an output's encoder is missing: gifski for a gifski GIF, or
  * libwebp in ffmpeg for a WebP.
  */
-export const checkEncoder = (cfg: ScenarioConfig): Effect.Effect<void, RenderError | FfmpegError> => {
+export const checkEncoder = (
+  cfg: ScenarioConfig,
+): Effect.Effect<void, RenderError | FfmpegError> => {
   const { format, gif } = cfg.output;
   if (format === "gif" && gif.encoder === "gifski") return Effect.asVoid(findGifski);
   if (format === "webp") return checkWebpEncoder;
@@ -147,11 +211,29 @@ export const DRAFT_FPS = 30;
 export const draftDrawing = (cfg: ScenarioConfig): ScenarioConfig => {
   const { width: W, height: H, fps, motionBlur } = cfg.output;
   const half = imageDrawing(cfg, { size: Math.max(W, H) / 2, fps: Math.min(DRAFT_FPS, fps) });
-  return { ...half, output: { ...half.output, format: "mp4", motionBlur: { ...motionBlur, enabled: false }, maxBytes: false, lossless: false } };
+  return {
+    ...half,
+    output: {
+      ...half.output,
+      format: "mp4",
+      motionBlur: { ...motionBlur, enabled: false },
+      maxBytes: false,
+      lossless: false,
+    },
+  };
 };
 
 /** A draft's encoder: x264's fastest preset, which a draft's small frames never wait on. */
-export const draftEncoder = (cfg: ScenarioConfig): string[] => ["-c:v", "libx264", "-preset", "ultrafast", "-crf", String(cfg.output.crf), "-pix_fmt", "yuv420p"];
+export const draftEncoder = (cfg: ScenarioConfig): string[] => [
+  "-c:v",
+  "libx264",
+  "-preset",
+  "ultrafast",
+  "-crf",
+  String(cfg.output.crf),
+  "-pix_fmt",
+  "yuv420p",
+];
 
 /** How small a GIF or WebP may get while it is fitted under its size limit. Below these it stops being worth watching. */
 const GIF_MIN_SIDE = 320;
@@ -196,7 +278,10 @@ const encodeFitted = Effect.fnUntraced(function* <E, R, E2, R2>(
   const ffmpeg = yield* Ffmpeg;
   const { width: W, height: H } = cfg.output;
   const limit = sizeLimit(cfg);
-  yield* ffmpeg.run([...raw, "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "bgr0", source], frames);
+  yield* ffmpeg.run(
+    [...raw, "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "bgr0", source],
+    frames,
+  );
 
   let size = { width: W, height: H };
   let fps = fps0;
@@ -217,10 +302,15 @@ const encodeFitted = Effect.fnUntraced(function* <E, R, E2, R2>(
     }
     // Aim 8% under, so the next try lands under the limit rather than just over it.
     const cut = (limit / bytes) * 0.92;
-    const nextDelay = Math.min(GIF_MAX_DELAY, Math.max(delay + 1, Math.ceil(delay / Math.sqrt(cut))));
+    const nextDelay = Math.min(
+      GIF_MAX_DELAY,
+      Math.max(delay + 1, Math.ceil(delay / Math.sqrt(cut))),
+    );
     size = gifSize(W, H, Math.max(GIF_MIN_SIDE, Math.floor(side * Math.sqrt(Math.sqrt(cut)))));
     fps = 100 / nextDelay;
-    log(`${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit: trying ${size.width}x${size.height} at ${fps.toFixed(1)} fps`);
+    log(
+      `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit: trying ${size.width}x${size.height} at ${fps.toFixed(1)} fps`,
+    );
   }
 });
 
@@ -247,24 +337,60 @@ export const encodeGif = Effect.fnUntraced(function* <E, R>(
   const { gif } = cfg.output;
   const source = join(segDir, "gif-source.mkv");
   if (gif.encoder === "gifski") {
-    return yield* encodeFitted(raw, frames, file, cfg, gif.fps, source, (at) =>
-      runGifski(["-i", source, "-vf", `${at.filters}${Y4M_FILTER}`, ...Y4M_OUTPUT], gifskiArgs(file, at.width, at.fps, gif.loop, GIFSKI_QUALITY)),
-    log);
+    return yield* encodeFitted(
+      raw,
+      frames,
+      file,
+      cfg,
+      gif.fps,
+      source,
+      (at) =>
+        runGifski(
+          ["-i", source, "-vf", `${at.filters}${Y4M_FILTER}`, ...Y4M_OUTPUT],
+          gifskiArgs(file, at.width, at.fps, gif.loop, GIFSKI_QUALITY),
+        ),
+      log,
+    );
   }
   const palette = join(segDir, "gif-palette.png");
   let paletted = false;
-  return yield* encodeFitted(raw, frames, file, cfg, gif.fps, source, (at) =>
-    Effect.gen(function* () {
-      if (!paletted) yield* ffmpeg.run(["-i", source, "-vf", `palettegen=max_colors=${gif.colors}`, "-frames:v", "1", "-update", "1", palette]);
-      paletted = true;
-      yield* ffmpeg.run([
-        "-i", source, "-i", palette,
-        // diff_mode: each frame redraws only the box that changed, so a still screen costs almost nothing.
-        "-lavfi", `[0:v]${at.filters}format=bgra[v];[v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
-        "-loop", gif.loop ? "0" : "-1", file,
-      ]);
-    }),
-  log);
+  return yield* encodeFitted(
+    raw,
+    frames,
+    file,
+    cfg,
+    gif.fps,
+    source,
+    (at) =>
+      Effect.gen(function* () {
+        if (!paletted)
+          yield* ffmpeg.run([
+            "-i",
+            source,
+            "-vf",
+            `palettegen=max_colors=${gif.colors}`,
+            "-frames:v",
+            "1",
+            "-update",
+            "1",
+            palette,
+          ]);
+        paletted = true;
+        yield* ffmpeg.run([
+          "-i",
+          source,
+          "-i",
+          palette,
+          // diff_mode: each frame redraws only the box that changed, so a still screen costs almost nothing.
+          "-lavfi",
+          `[0:v]${at.filters}format=bgra[v];[v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
+          "-loop",
+          gif.loop ? "0" : "-1",
+          file,
+        ]);
+      }),
+    log,
+  );
 });
 
 /**
@@ -285,6 +411,13 @@ export const encodeWebp = Effect.fnUntraced(function* <E, R>(
 ): Effect.fn.Return<EncodedGif, FfmpegError | E, Ffmpeg | R> {
   const ffmpeg = yield* Ffmpeg;
   const source = join(segDir, "webp-source.mkv");
-  const encode = (at: Attempt) => ffmpeg.run(["-i", source, ...(at.filters ? ["-vf", at.filters.slice(0, -1)] : []), ...webpEncoder(cfg), file]);
+  const encode = (at: Attempt) =>
+    ffmpeg.run([
+      "-i",
+      source,
+      ...(at.filters ? ["-vf", at.filters.slice(0, -1)] : []),
+      ...webpEncoder(cfg),
+      file,
+    ]);
   return yield* encodeFitted(raw, frames, file, cfg, cfg.output.webp.fps, source, encode, log);
 });

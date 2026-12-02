@@ -13,7 +13,11 @@ import { CLI } from "./e2e.js";
  * `--scenario` names one that does not exist, so a `do` that parses fails there instead of
  * starting a browser.
  */
-const env = { ...process.env, SCREENPLAY_SESSION_PORT: "9399", SCREENPLAY_SESSION_FILE: join(mkdtempSync(join(tmpdir(), "screenplay-cli-")), "session.json") };
+const env = {
+  ...process.env,
+  SCREENPLAY_SESSION_PORT: "9399",
+  SCREENPLAY_SESSION_FILE: join(mkdtempSync(join(tmpdir(), "screenplay-cli-")), "session.json"),
+};
 type Run = { code: number; stdout: string; stderr: string };
 const cli = (...args: string[]) =>
   new Promise<Run>((done) =>
@@ -25,10 +29,19 @@ const missing = ["--scenario", "test/fixtures/does-not-exist.ts"];
 
 /** Every run at once: each starts a Node process and loads the CLI, which is the slow part. */
 const runAll = async <K extends string>(runs: Record<K, string[]>): Promise<Record<K, Run>> =>
-  Object.fromEntries(await Promise.all(Object.entries<string[]>(runs).map(async ([name, args]) => [name, await cli(...args)]))) as Record<K, Run>;
+  Object.fromEntries(
+    await Promise.all(
+      Object.entries<string[]>(runs).map(async ([name, args]) => [name, await cli(...args)]),
+    ),
+  ) as Record<K, Run>;
 
 /** A usage mistake: what was wrong and where the usage is, on stderr. stdout, which callers parse, stays empty. */
-const usage = (r: Run, error: string, command: string) => assert.deepEqual(r, { code: 1, stdout: "", stderr: `${error}\nRun \`${command} --help\` for usage.\n` });
+const usage = (r: Run, error: string, command: string) =>
+  assert.deepEqual(r, {
+    code: 1,
+    stdout: "",
+    stderr: `${error}\nRun \`${command} --help\` for usage.\n`,
+  });
 
 describe("the CLI's arguments", () => {
   let r: Record<string, Run>;
@@ -54,7 +67,14 @@ describe("the CLI's arguments", () => {
       viaHelp: ["help", "do"],
       bare: [],
       bareSession: ["session"],
-      draftWithPreset: ["record", "test/fixtures/endless-take.ts", "--draft", "--preset", "readme", "--no-session"],
+      draftWithPreset: [
+        "record",
+        "test/fixtures/endless-take.ts",
+        "--draft",
+        "--preset",
+        "readme",
+        "--no-session",
+      ],
     });
   }, 60_000);
 
@@ -66,22 +86,62 @@ describe("the CLI's arguments", () => {
   });
 
   test("an unknown flag is one line on stderr, then where to read the usage", () =>
-    usage(r.unknownFlag, "Unrecognized flag: --frobnicate in command screenplay do", "screenplay do"));
+    usage(
+      r.unknownFlag,
+      "Unrecognized flag: --frobnicate in command screenplay do",
+      "screenplay do",
+    ));
 
   test("a misspelt flag or command says what was meant on the same line", () => {
-    usage(r.misspeltFlag, "Unrecognized flag: --rol in command screenplay do. Did you mean --role?", "screenplay do");
-    usage(r.misspeltCommand, 'Unknown subcommand "recrod" for "screenplay". Did you mean record?', "screenplay");
+    usage(
+      r.misspeltFlag,
+      "Unrecognized flag: --rol in command screenplay do. Did you mean --role?",
+      "screenplay do",
+    );
+    usage(
+      r.misspeltCommand,
+      'Unknown subcommand "recrod" for "screenplay". Did you mean record?',
+      "screenplay",
+    );
     usage(r.noScenario, "Missing required argument: scenario", "screenplay record");
   });
 
   test("a numeric flag refuses a value that is not a number it takes, naming the flag and the value", () => {
-    usage(r.timeoutWord, 'Invalid value for flag --timeout: "abc". Expected: a number of milliseconds, 0 or more', "screenplay do");
-    usage(r.nthZero, 'Invalid value for flag --nth: "0". Expected: a whole number, 1 or more', "screenplay do");
-    usage(r.nthFraction, 'Invalid value for flag --nth: "2.5". Expected: a whole number, 1 or more', "screenplay do");
-    usage(r.portTooHigh, 'Invalid value for flag --port: "99999". Expected: a port number from 1 to 65535', "screenplay session start");
-    usage(r.viewportWidthOnly, 'Invalid value for flag --viewport: "1920". Expected: a width and a height in pixels, e.g. 1920x1080, or phone or tablet', "screenplay record");
-    usage(r.scaleNegative, 'Invalid value for flag --scale: "-1". Expected: a number above 0', "screenplay dry-run");
-    usage(r.loginTimeoutZero, 'Invalid value for flag --timeout: "0". Expected: a number of seconds above 0', "screenplay login");
+    usage(
+      r.timeoutWord,
+      'Invalid value for flag --timeout: "abc". Expected: a number of milliseconds, 0 or more',
+      "screenplay do",
+    );
+    usage(
+      r.nthZero,
+      'Invalid value for flag --nth: "0". Expected: a whole number, 1 or more',
+      "screenplay do",
+    );
+    usage(
+      r.nthFraction,
+      'Invalid value for flag --nth: "2.5". Expected: a whole number, 1 or more',
+      "screenplay do",
+    );
+    usage(
+      r.portTooHigh,
+      'Invalid value for flag --port: "99999". Expected: a port number from 1 to 65535',
+      "screenplay session start",
+    );
+    usage(
+      r.viewportWidthOnly,
+      'Invalid value for flag --viewport: "1920". Expected: a width and a height in pixels, e.g. 1920x1080, or phone or tablet',
+      "screenplay record",
+    );
+    usage(
+      r.scaleNegative,
+      'Invalid value for flag --scale: "-1". Expected: a number above 0',
+      "screenplay dry-run",
+    );
+    usage(
+      r.loginTimeoutZero,
+      'Invalid value for flag --timeout: "0". Expected: a number of seconds above 0',
+      "screenplay login",
+    );
   });
 
   test("a number that is fine gets past the parser", () => {
@@ -92,9 +152,17 @@ describe("the CLI's arguments", () => {
 
   test("a switch never takes the next word as its value", () => {
     // The 1 and the no are the target, so explore gets that far and asks for a base URL.
-    const noBase = { code: 1, stdout: "", stderr: "Pass --base <url> when inventorying a URL directly, or use a scenario file.\n" };
+    const noBase = {
+      code: 1,
+      stdout: "",
+      stderr: "Pass --base <url> when inventorying a URL directly, or use a scenario file.\n",
+    };
     for (const run of [r.listOne, r.listNo, r.listFalse]) assert.deepEqual(run, noBase);
-    usage(r.listMaybe, 'Invalid value for flag --list: "maybe". Expected "true" | "yes" | "on" | "1" | "y" | "false" | "no" | "off" | "0" | "n"', "screenplay explore");
+    usage(
+      r.listMaybe,
+      'Invalid value for flag --list: "maybe". Expected "true" | "yes" | "on" | "1" | "y" | "false" | "no" | "off" | "0" | "n"',
+      "screenplay explore",
+    );
   });
 
   test("help asked for goes to stdout; a command that needs a subcommand prints its help on stderr and exits 1", () => {
@@ -116,7 +184,17 @@ describe("the CLI's arguments", () => {
 describe("the CLI's explore", () => {
   const chromiumInstalled = existsSync(chromium.executablePath());
   const base = pathToFileURL(resolve("test/fixtures")).href;
-  const explore = (...paths: string[]) => ["explore", "/builds.html", "--base", base, ...paths, "--no-session", "--no-html", "-o", mkdtempSync(join(tmpdir(), "screenplay-explore-"))];
+  const explore = (...paths: string[]) => [
+    "explore",
+    "/builds.html",
+    "--base",
+    base,
+    ...paths,
+    "--no-session",
+    "--no-html",
+    "-o",
+    mkdtempSync(join(tmpdir(), "screenplay-explore-")),
+  ];
   let r: Record<"spaced" | "repeated", Run>;
   beforeAll(async () => {
     if (!chromiumInstalled) return;
@@ -130,7 +208,9 @@ describe("the CLI's explore", () => {
     if (!chromiumInstalled) return t.skip("Chromium is not installed");
     const pages = (run: Run) => {
       assert.equal(run.code, 0, run.stderr);
-      return (JSON.parse(run.stdout) as { pages: { url: string }[] }).pages.map((p) => p.url.slice(base.length));
+      return (JSON.parse(run.stdout) as { pages: { url: string }[] }).pages.map((p) =>
+        p.url.slice(base.length),
+      );
     };
     const visited = ["/builds.html", "/app.html", "/builds.html#settings"];
     assert.deepEqual(pages(r.spaced), visited);

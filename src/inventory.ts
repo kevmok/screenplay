@@ -110,7 +110,8 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     if (!s) styles.set(el, (s = getComputedStyle(el)));
     return s;
   };
-  const parentOf = (el: Element): Element | null => el.parentElement ?? (el.parentNode as ShadowRoot | null)?.host ?? null;
+  const parentOf = (el: Element): Element | null =>
+    el.parentElement ?? (el.parentNode as ShadowRoot | null)?.host ?? null;
 
   const underHidden = new Map<Element, boolean>();
   /** display:none or aria-hidden on the element or any ancestor, or light DOM a shadow root leaves unslotted. */
@@ -148,42 +149,105 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
       return true;
     }
     const optionInSelect = el.nodeName === "OPTION" && !!el.closest("select");
-    if (!optionInSelect && el.nodeName !== "SLOT" && (el.checkVisibility?.() === false || cs.visibility !== "visible")) return true;
+    if (
+      !optionInSelect &&
+      el.nodeName !== "SLOT" &&
+      (el.checkVisibility?.() === false || cs.visibility !== "visible")
+    )
+      return true;
     return inHiddenTree(el);
   };
 
   const LANDMARK_BLOCKERS =
     "article:not([role]), aside:not([role]), main:not([role]), nav:not([role]), section:not([role]), [role=article], [role=complementary], [role=main], [role=navigation], [role=region]";
-  const named = (el: Element) => el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby");
+  const named = (el: Element) =>
+    el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby");
   const INPUT_ROLES: Record<string, string> = {
-    button: "button", checkbox: "checkbox", file: "button", image: "button", number: "spinbutton", radio: "radio", range: "slider", reset: "button", submit: "button",
+    button: "button",
+    checkbox: "checkbox",
+    file: "button",
+    image: "button",
+    number: "spinbutton",
+    radio: "radio",
+    range: "slider",
+    reset: "button",
+    submit: "button",
   };
   const ROLE_BY_TAG: Record<string, string | ((el: Element) => string | null)> = {
     A: (el) => (el.hasAttribute("href") ? "link" : null),
     AREA: (el) => (el.hasAttribute("href") ? "link" : null),
-    ARTICLE: "article", ASIDE: "complementary", BLOCKQUOTE: "blockquote", BUTTON: "button", CAPTION: "caption", CODE: "code",
-    DATALIST: "listbox", DD: "definition", DEL: "deletion", DETAILS: "group", DFN: "term", DIALOG: "dialog", DT: "term", EM: "emphasis",
-    FIELDSET: "group", FIGURE: "figure",
+    ARTICLE: "article",
+    ASIDE: "complementary",
+    BLOCKQUOTE: "blockquote",
+    BUTTON: "button",
+    CAPTION: "caption",
+    CODE: "code",
+    DATALIST: "listbox",
+    DD: "definition",
+    DEL: "deletion",
+    DETAILS: "group",
+    DFN: "term",
+    DIALOG: "dialog",
+    DT: "term",
+    EM: "emphasis",
+    FIELDSET: "group",
+    FIGURE: "figure",
     FOOTER: (el) => (el.closest(LANDMARK_BLOCKERS) ? null : "contentinfo"),
     FORM: (el) => (named(el) ? "form" : null),
-    H1: "heading", H2: "heading", H3: "heading", H4: "heading", H5: "heading", H6: "heading",
+    H1: "heading",
+    H2: "heading",
+    H3: "heading",
+    H4: "heading",
+    H5: "heading",
+    H6: "heading",
     HEADER: (el) => (el.closest(LANDMARK_BLOCKERS) ? null : "banner"),
-    HR: "separator", HTML: "document",
-    IMG: (el) => (el.getAttribute("alt") === "" && !el.getAttribute("title") ? "presentation" : "img"),
+    HR: "separator",
+    HTML: "document",
+    IMG: (el) =>
+      el.getAttribute("alt") === "" && !el.getAttribute("title") ? "presentation" : "img",
     INPUT: (el) => {
       const input = el as HTMLInputElement;
       const type = input.type.toLowerCase();
       // A search field is a searchbox, not a textbox: getByRole("textbox") does not find one.
-      if (["email", "search", "tel", "text", "url", ""].includes(type)) return input.list ? "combobox" : type === "search" ? "searchbox" : "textbox";
+      if (["email", "search", "tel", "text", "url", ""].includes(type))
+        return input.list ? "combobox" : type === "search" ? "searchbox" : "textbox";
       if (type === "hidden") return null;
       return INPUT_ROLES[type] ?? "textbox";
     },
-    INS: "insertion", LI: "listitem", MAIN: "main", MARK: "mark", MATH: "math", MENU: "list", METER: "meter", NAV: "navigation", OL: "list",
-    OPTGROUP: "group", OPTION: "option", OUTPUT: "status", P: "paragraph", PROGRESS: "progressbar", SEARCH: "search",
+    INS: "insertion",
+    LI: "listitem",
+    MAIN: "main",
+    MARK: "mark",
+    MATH: "math",
+    MENU: "list",
+    METER: "meter",
+    NAV: "navigation",
+    OL: "list",
+    OPTGROUP: "group",
+    OPTION: "option",
+    OUTPUT: "status",
+    P: "paragraph",
+    PROGRESS: "progressbar",
+    SEARCH: "search",
     SECTION: (el) => (named(el) ? "region" : null),
-    SELECT: (el) => ((el as HTMLSelectElement).multiple || (el as HTMLSelectElement).size > 1 ? "listbox" : "combobox"),
-    STRONG: "strong", SUB: "subscript", SUP: "superscript", SVG: "img", TABLE: "table", TBODY: "rowgroup", TD: "cell", TEXTAREA: "textbox",
-    TFOOT: "rowgroup", TH: "columnheader", THEAD: "rowgroup", TIME: "time", TR: "row", UL: "list",
+    SELECT: (el) =>
+      (el as HTMLSelectElement).multiple || (el as HTMLSelectElement).size > 1
+        ? "listbox"
+        : "combobox",
+    STRONG: "strong",
+    SUB: "subscript",
+    SUP: "superscript",
+    SVG: "img",
+    TABLE: "table",
+    TBODY: "rowgroup",
+    TD: "cell",
+    TEXTAREA: "textbox",
+    TFOOT: "rowgroup",
+    TH: "columnheader",
+    THEAD: "rowgroup",
+    TIME: "time",
+    TR: "row",
+    UL: "list",
   };
   /** The element's role as Playwright reads it: its role attribute, or the one its tag implies. */
   const roleOf = (el: Element): string | null => {
@@ -193,7 +257,8 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     return typeof byTag === "function" ? byTag(el) : (byTag ?? null);
   };
   // A <summary> has no role for Playwright, but a person reads it as a button. It is addressed by its text.
-  const listedRole = (el: Element): string | null => roleOf(el) ?? (tagOf(el) === "SUMMARY" ? "button" : null);
+  const listedRole = (el: Element): string | null =>
+    roleOf(el) ?? (tagOf(el) === "SUMMARY" ? "button" : null);
 
   const idRefs = (el: Element, attr: string): Element[] => {
     const root = el.getRootNode() as Document | ShadowRoot;
@@ -205,21 +270,76 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     return out;
   };
   const NAME_FROM_CONTENT = new Set([
-    "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option",
-    "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem",
+    "button",
+    "cell",
+    "checkbox",
+    "columnheader",
+    "gridcell",
+    "heading",
+    "link",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "option",
+    "radio",
+    "row",
+    "rowheader",
+    "switch",
+    "tab",
+    "tooltip",
+    "treeitem",
   ]);
   // Inside an element named by its content, these also lend it their text. A nav, a dialog or an
   // svg inside a link does not.
   const CONTENT_INSIDE = new Set([
-    "", "caption", "code", "contentinfo", "definition", "deletion", "emphasis", "insertion", "list", "listitem", "mark", "none", "paragraph",
-    "presentation", "region", "row", "rowgroup", "section", "strong", "subscript", "superscript", "table", "term", "time",
+    "",
+    "caption",
+    "code",
+    "contentinfo",
+    "definition",
+    "deletion",
+    "emphasis",
+    "insertion",
+    "list",
+    "listitem",
+    "mark",
+    "none",
+    "paragraph",
+    "presentation",
+    "region",
+    "row",
+    "rowgroup",
+    "section",
+    "strong",
+    "subscript",
+    "superscript",
+    "table",
+    "term",
+    "time",
   ]);
   const NEVER_NAMED = new Set([
-    "caption", "code", "definition", "deletion", "emphasis", "generic", "insertion", "mark", "paragraph", "presentation", "strong", "subscript",
-    "suggestion", "superscript", "term", "time",
+    "caption",
+    "code",
+    "definition",
+    "deletion",
+    "emphasis",
+    "generic",
+    "insertion",
+    "mark",
+    "paragraph",
+    "presentation",
+    "strong",
+    "subscript",
+    "suggestion",
+    "superscript",
+    "term",
+    "time",
   ]);
 
-  const pseudoContent = new Map<string, Map<Element, string | undefined>>([["::before", new Map()], ["::after", new Map()]]);
+  const pseudoContent = new Map<string, Map<Element, string | undefined>>([
+    ["::before", new Map()],
+    ["::after", new Map()],
+  ]);
   /** The text of a CSS `content` value, which is part of a name when it is plain strings. */
   const cssContent = (el: Element, pseudo: "::before" | "::after" | null): string | undefined => {
     // Nested names (a row, then the button in it) read the same elements again.
@@ -232,8 +352,18 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
   const readContent = (el: Element, pseudo: "::before" | "::after" | null): string | undefined => {
     const cs = pseudo ? getComputedStyle(el, pseudo) : styleOf(el);
     const value = cs.content;
-    if (!value || value === "none" || value === "normal" || cs.display === "none" || cs.visibility === "hidden") return undefined;
-    let tokens: string[] = value.match(/"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|attr\(\s*[\w-]+\s*\)|\/|[^\s"'/]+/g) ?? [];
+    if (
+      !value ||
+      value === "none" ||
+      value === "normal" ||
+      cs.display === "none" ||
+      cs.visibility === "hidden"
+    )
+      return undefined;
+    let tokens: string[] =
+      value.match(
+        /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|attr\(\s*[\w-]+\s*\)|\/|[^\s"'/]+/g,
+      ) ?? [];
     // Text after a slash is the alternative text of an image or icon. Without one, only a
     // pseudo-element's content is read.
     const slash = tokens.indexOf("/");
@@ -243,7 +373,14 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     for (const t of tokens) {
       const attr = /^attr\(\s*([\w-]+)\s*\)$/.exec(t);
       if (attr) parts.push(el.getAttribute(attr[1]) || "");
-      else if (/^["']/.test(t)) parts.push(t.slice(1, -1).replace(/\\([0-9a-fA-F]{1,6})\s?|\\([\s\S])/g, (_, hex: string, ch: string) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : ch === "\n" ? "" : ch)));
+      else if (/^["']/.test(t))
+        parts.push(
+          t
+            .slice(1, -1)
+            .replace(/\\([0-9a-fA-F]{1,6})\s?|\\([\s\S])/g, (_, hex: string, ch: string) =>
+              hex ? String.fromCodePoint(parseInt(hex, 16)) : ch === "\n" ? "" : ch,
+            ),
+        );
       else return undefined;
     }
     const text = parts.join("");
@@ -285,50 +422,83 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
         if (n.nodeType === 1) {
           const child = n as Element;
           const text = textAlt(child, w);
-          parts.push((styleOf(child).display || "inline") !== "inline" || child.nodeName === "BR" ? ` ${text} ` : text);
+          parts.push(
+            (styleOf(child).display || "inline") !== "inline" || child.nodeName === "BR"
+              ? ` ${text} `
+              : text,
+          );
         } else if (n.nodeType === 3) parts.push(n.textContent || "");
       };
       const slotted = el.nodeName === "SLOT" ? (el as HTMLSlotElement).assignedNodes() : [];
       if (slotted.length) for (const n of slotted) visit(n, false);
       else {
         for (let c = el.firstChild; c; c = c.nextSibling) visit(c, true);
-        if (el.shadowRoot) for (let c = el.shadowRoot.firstChild; c; c = c.nextSibling) visit(c, true);
+        if (el.shadowRoot)
+          for (let c = el.shadowRoot.firstChild; c; c = c.nextSibling) visit(c, true);
       }
     }
     parts.push(cssContent(el, "::after") ?? "");
     return parts.join("");
   };
   /** What a label, an alt or a caption says for this element, or undefined to read on. */
-  const nativeText = (el: Element, tag: string, labelled: boolean, w: Walk, inner: Walk): string | undefined => {
+  const nativeText = (
+    el: Element,
+    tag: string,
+    labelled: boolean,
+    w: Walk,
+    inner: Walk,
+  ): string | undefined => {
     const input = el as HTMLInputElement;
     const title = el.getAttribute("title") || "";
     if (tag === "INPUT" && ["button", "submit", "reset"].includes(input.type)) {
       w.visited.add(el);
       if (input.value.trim()) return said(w, "value", input.value);
-      return input.type === "submit" ? said(w, "value", "Submit") : input.type === "reset" ? said(w, "value", "Reset") : said(w, "title", title);
+      return input.type === "submit"
+        ? said(w, "value", "Submit")
+        : input.type === "reset"
+          ? said(w, "value", "Reset")
+          : said(w, "title", title);
     }
     if (tag === "INPUT" && (input.type === "file" || input.type === "image")) {
       w.visited.add(el);
-      if (input.labels?.length && !w.viaLabelledBy) return said(w, "label", fromLabels(input.labels, w));
+      if (input.labels?.length && !w.viaLabelledBy)
+        return said(w, "label", fromLabels(input.labels, w));
       if (input.type === "file") return said(w, "value", "Choose File");
       const alt = el.getAttribute("alt") || "";
-      return alt.trim() ? said(w, "img-alt", alt) : title.trim() ? said(w, "title", title) : said(w, "value", "Submit");
+      return alt.trim()
+        ? said(w, "img-alt", alt)
+        : title.trim()
+          ? said(w, "title", title)
+          : said(w, "value", "Submit");
     }
-    if (!labelled && ["BUTTON", "OUTPUT", "TEXTAREA", "SELECT", "INPUT", "METER", "PROGRESS"].includes(tag)) {
+    if (
+      !labelled &&
+      ["BUTTON", "OUTPUT", "TEXTAREA", "SELECT", "INPUT", "METER", "PROGRESS"].includes(tag)
+    ) {
       w.visited.add(el);
       const labels = (el as HTMLInputElement).labels;
       if (labels?.length) return said(w, "label", fromLabels(labels, w));
       if (tag === "BUTTON") return undefined;
       if (tag === "OUTPUT") return said(w, "title", title);
       const placeholder = el.getAttribute("placeholder") || "";
-      const takesPlaceholder = (tag === "INPUT" && ["text", "password", "number", "search", "tel", "email", "url"].includes(input.type)) || tag === "TEXTAREA";
-      return !takesPlaceholder || title ? said(w, "title", title) : said(w, "placeholder", placeholder);
+      const takesPlaceholder =
+        (tag === "INPUT" &&
+          ["text", "password", "number", "search", "tel", "email", "url"].includes(input.type)) ||
+        tag === "TEXTAREA";
+      return !takesPlaceholder || title
+        ? said(w, "title", title)
+        : said(w, "placeholder", placeholder);
     }
     const caption = { FIELDSET: "LEGEND", FIGURE: "FIGCAPTION", TABLE: "CAPTION" }[tag];
     if (caption && (tag === "TABLE" || !labelled)) {
       w.visited.add(el);
       const cap = Array.from(el.children).find((c) => tagOf(c) === caption);
-      if (cap) return said(w, "label", textAlt(cap, { ...inner, viaNative: true, hiddenRef: w.hiddenRef || hiddenForAria(cap) }));
+      if (cap)
+        return said(
+          w,
+          "label",
+          textAlt(cap, { ...inner, viaNative: true, hiddenRef: w.hiddenRef || hiddenForAria(cap) }),
+        );
       if (tag !== "TABLE") return said(w, "title", title);
       const summary = el.getAttribute("summary") || "";
       if (summary) return said(w, "title", summary);
@@ -342,29 +512,47 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     if (tag === "SVG" || (el as SVGElement).ownerSVGElement) {
       w.visited.add(el);
       const svgTitle = Array.from(el.children).find((c) => tagOf(c) === "TITLE");
-      if (svgTitle) return said(w, "title", textAlt(svgTitle, { ...inner, viaLabelledBy: true, hiddenRef: hiddenForAria(svgTitle) }));
+      if (svgTitle)
+        return said(
+          w,
+          "title",
+          textAlt(svgTitle, { ...inner, viaLabelledBy: true, hiddenRef: hiddenForAria(svgTitle) }),
+        );
     }
     return undefined;
   };
   const textAlt = (el: Element, w: Walk): string => {
     if (w.visited.has(el)) return "";
-    const inner: Walk = { ...w, inTarget: w.inTarget === "self" ? "descendant" : w.inTarget, from: undefined };
+    const inner: Walk = {
+      ...w,
+      inTarget: w.inTarget === "self" ? "descendant" : w.inTarget,
+      from: undefined,
+    };
     if (IGNORED.has(tagOf(el)) || (!w.hiddenRef && hiddenForAria(el))) {
       w.visited.add(el);
       return "";
     }
     const labelledBy = idRefs(el, "aria-labelledby");
     if (!w.viaLabelledBy) {
-      const text = labelledBy.map((ref) => textAlt(ref, { visited: w.visited, viaLabelledBy: true, hiddenRef: hiddenForAria(ref) })).join(" ");
+      const text = labelledBy
+        .map((ref) =>
+          textAlt(ref, { visited: w.visited, viaLabelledBy: true, hiddenRef: hiddenForAria(ref) }),
+        )
+        .join(" ");
       if (text) return said(w, "aria-labelledby", text);
     }
     const role = roleOf(el) ?? "";
     const tag = tagOf(el);
     // A control inside a label or a name lends it its value, not its own name.
-    if ((w.viaLabel || w.viaLabelledBy || w.inTarget === "descendant") && !labelledBy.includes(el)) {
+    if (
+      (w.viaLabel || w.viaLabelledBy || w.inTarget === "descendant") &&
+      !labelledBy.includes(el)
+    ) {
       if (role === "textbox" || role === "searchbox") {
         w.visited.add(el);
-        return tag === "INPUT" || tag === "TEXTAREA" ? (el as HTMLInputElement).value : el.textContent || "";
+        return tag === "INPUT" || tag === "TEXTAREA"
+          ? (el as HTMLInputElement).value
+          : el.textContent || "";
       }
       if (role === "combobox" || role === "listbox") {
         w.visited.add(el);
@@ -374,15 +562,27 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
           options = Array.from(select.selectedOptions);
           if (!options.length && select.options.length) options.push(select.options[0]);
         } else {
-          const listbox = role === "combobox" ? Array.from(el.querySelectorAll("*")).find((e) => roleOf(e) === "listbox") : el;
-          options = listbox ? Array.from(listbox.querySelectorAll('[aria-selected="true"]')).filter((e) => roleOf(e) === "option") : [];
+          const listbox =
+            role === "combobox"
+              ? Array.from(el.querySelectorAll("*")).find((e) => roleOf(e) === "listbox")
+              : el;
+          options = listbox
+            ? Array.from(listbox.querySelectorAll('[aria-selected="true"]')).filter(
+                (e) => roleOf(e) === "option",
+              )
+            : [];
         }
         if (!options.length && tag === "INPUT") return (el as HTMLInputElement).value;
         return options.map((o) => textAlt(o, inner)).join(" ");
       }
       if (["progressbar", "scrollbar", "slider", "spinbutton", "meter"].includes(role)) {
         w.visited.add(el);
-        return el.getAttribute("aria-valuetext") ?? el.getAttribute("aria-valuenow") ?? el.getAttribute("value") ?? "";
+        return (
+          el.getAttribute("aria-valuetext") ??
+          el.getAttribute("aria-valuenow") ??
+          el.getAttribute("value") ??
+          ""
+        );
       }
       if (role === "menu") {
         w.visited.add(el);
@@ -400,7 +600,12 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
       if (native !== undefined) return native;
     }
     const fromContent =
-      NAME_FROM_CONTENT.has(role) || (w.inTarget === "descendant" && CONTENT_INSIDE.has(role)) || (tag === "SUMMARY" && !presentational) || w.viaLabel || w.viaLabelledBy || w.viaNative;
+      NAME_FROM_CONTENT.has(role) ||
+      (w.inTarget === "descendant" && CONTENT_INSIDE.has(role)) ||
+      (tag === "SUMMARY" && !presentational) ||
+      w.viaLabel ||
+      w.viaLabelledBy ||
+      w.viaNative;
     if (fromContent) {
       w.visited.add(el);
       const text = contentText(el, inner);
@@ -422,7 +627,8 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
 
   const nameOf = (el: Element): { name: string; from: string } => {
     const acc = accessibleName(el);
-    if (acc.name) return { name: acc.from === "text" ? acc.name.slice(0, 80) : acc.name, from: acc.from };
+    if (acc.name)
+      return { name: acc.from === "text" ? acc.name.slice(0, 80) : acc.name, from: acc.from };
     // A role that takes no name from its content (a status or alert region) is read, and
     // addressed, by its text, which getByText matches whole, hidden parts and all.
     const txt = ((el as HTMLElement).innerText || el.textContent || "").replace(/\s+/g, " ").trim();
@@ -441,7 +647,15 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
 
   const stableOf = (el: Element): { kind: string; value: string } | undefined => {
     if (el.id && !/^radix-|^headlessui-|^:r/.test(el.id)) return { kind: "id", value: el.id };
-    for (const a of ["data-testid", "data-test-id", "data-test", "data-cy", "name", "aria-label", "placeholder"]) {
+    for (const a of [
+      "data-testid",
+      "data-test-id",
+      "data-test",
+      "data-cy",
+      "name",
+      "aria-label",
+      "placeholder",
+    ]) {
       const v = el.getAttribute(a);
       if (v && v.trim()) return { kind: a, value: v.trim() };
     }
@@ -452,7 +666,8 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
     const cs = getComputedStyle(el);
-    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) return null;
+    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0)
+      return null;
     return r;
   };
 
@@ -463,7 +678,11 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
    * for code outside this function.
    */
   const drawingLabel = (el: Element): Element | null => {
-    if (tagOf(el) !== "INPUT" || !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)) return null;
+    if (
+      tagOf(el) !== "INPUT" ||
+      !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)
+    )
+      return null;
     const r = el.getBoundingClientRect();
     if (Number(styleOf(el).opacity) !== 0 && r.width >= 4 && r.height >= 4) return null;
     return (
@@ -475,7 +694,8 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
   };
 
   // Everything below reads markup only. Nothing is clicked, hovered or focused to learn it.
-  const clean = (s: string | null | undefined, n = 40) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
+  const clean = (s: string | null | undefined, n = 40) =>
+    (s || "").replace(/\s+/g, " ").trim().slice(0, n);
   const headingName = (el: Element) => {
     const h = el.querySelector("h1, h2, h3, [role=heading]");
     return h ? accessibleName(h).name : "";
@@ -489,17 +709,31 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
       const tag = p.tagName.toLowerCase();
       const role = p.getAttribute("role");
       // A header or footer inside an article or card is part of that content, not the page chrome.
-      if ((tag === "header" || tag === "footer") && !role && p.parentElement?.closest("main, article, section, aside, nav, dialog, [role=dialog]")) continue;
+      if (
+        (tag === "header" || tag === "footer") &&
+        !role &&
+        p.parentElement?.closest("main, article, section, aside, nav, dialog, [role=dialog]")
+      )
+        continue;
       const kind =
-        tag === "nav" || role === "navigation" ? "nav"
-        : tag === "aside" || role === "complementary" || p.hasAttribute("data-sidebar") ? "sidebar"
-        : tag === "main" || role === "main" ? "main"
-        : tag === "header" || role === "banner" ? "header"
-        : tag === "footer" || role === "contentinfo" ? "footer"
-        : role === "menu" ? "menu"
-        : role === "listbox" ? "listbox"
-        : "dialog";
-      const label = clean(accessibleName(p).name) || (kind === "dialog" || kind === "sidebar" ? clean(headingName(p)) : "");
+        tag === "nav" || role === "navigation"
+          ? "nav"
+          : tag === "aside" || role === "complementary" || p.hasAttribute("data-sidebar")
+            ? "sidebar"
+            : tag === "main" || role === "main"
+              ? "main"
+              : tag === "header" || role === "banner"
+                ? "header"
+                : tag === "footer" || role === "contentinfo"
+                  ? "footer"
+                  : role === "menu"
+                    ? "menu"
+                    : role === "listbox"
+                      ? "listbox"
+                      : "dialog";
+      const label =
+        clean(accessibleName(p).name) ||
+        (kind === "dialog" || kind === "sidebar" ? clean(headingName(p)) : "");
       return label ? `${kind} "${label}"` : kind;
     }
     return "page";
@@ -524,9 +758,17 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
 
   const stateOf = (el: Element, role: string): string | undefined => {
     const parts: string[] = [];
-    const checked = el.getAttribute("aria-checked") ?? ((el as HTMLInputElement).type === "checkbox" || (el as HTMLInputElement).type === "radio" ? String((el as HTMLInputElement).checked) : null);
+    const checked =
+      el.getAttribute("aria-checked") ??
+      ((el as HTMLInputElement).type === "checkbox" || (el as HTMLInputElement).type === "radio"
+        ? String((el as HTMLInputElement).checked)
+        : null);
     if (checked === "true") parts.push("on");
-    else if (checked === "false" && ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(role)) parts.push("off");
+    else if (
+      checked === "false" &&
+      ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(role)
+    )
+      parts.push("off");
     else if (checked === "mixed") parts.push("mixed");
     if (el.getAttribute("aria-selected") === "true") parts.push("selected");
     const cur = el.getAttribute("aria-current");
@@ -536,9 +778,17 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     if (exp === "true") parts.push("expanded");
     else if (exp === "false") parts.push("collapsed");
     const tag = el.tagName.toLowerCase();
-    if ((tag === "input" || tag === "textarea") && !["checkbox", "radio", "button", "submit", "file"].includes((el as HTMLInputElement).type)) {
+    if (
+      (tag === "input" || tag === "textarea") &&
+      !["checkbox", "radio", "button", "submit", "file"].includes((el as HTMLInputElement).type)
+    ) {
       const v = (el as HTMLInputElement).value;
-      if (v) parts.push((el as HTMLInputElement).type === "password" ? "= ••••" : `= ${JSON.stringify(clean(v, 30))}`);
+      if (v)
+        parts.push(
+          (el as HTMLInputElement).type === "password"
+            ? "= ••••"
+            : `= ${JSON.stringify(clean(v, 30))}`,
+        );
     } else if (tag === "select") {
       const o = (el as HTMLSelectElement).selectedOptions?.[0];
       if (o) parts.push(`= ${JSON.stringify(clean(o.textContent, 30))}`);
@@ -548,18 +798,36 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
 
   /** Does the element set files: a file input, its label, a dropzone with one inside, or a control whose aria-controls names one? The same rule as `fileInputOf` in runner/forms.ts. */
   const uploadOf = (el: Element): true | undefined => {
-    const isFile = (e: Element | null | undefined) => !!e && tagOf(e) === "INPUT" && (e as HTMLInputElement).type === "file";
-    if (isFile(el) || isFile(el.querySelector("input[type=file]")) || isFile(el.closest("label")?.control)) return true;
-    return (el.getAttribute("aria-controls") ?? "").split(/\s+/).some((id) => id && isFile(document.getElementById(id))) || undefined;
+    const isFile = (e: Element | null | undefined) =>
+      !!e && tagOf(e) === "INPUT" && (e as HTMLInputElement).type === "file";
+    if (
+      isFile(el) ||
+      isFile(el.querySelector("input[type=file]")) ||
+      isFile(el.closest("label")?.control)
+    )
+      return true;
+    return (
+      (el.getAttribute("aria-controls") ?? "")
+        .split(/\s+/)
+        .some((id) => id && isFile(document.getElementById(id))) || undefined
+    );
   };
 
-  const ICON = /(?:^|\s)(?:lucide-|icon-|octicon-|tabler-icon-|heroicon-[a-z]+-|mdi-|ph-|bi-|ri-|fa-)([a-z0-9-]+)/;
-  const FA_STYLE = /^(solid|regular|light|thin|duotone|brands|sharp|lg|xs|sm|xl|[0-9]x|fw|spin|pulse)$/;
+  const ICON =
+    /(?:^|\s)(?:lucide-|icon-|octicon-|tabler-icon-|heroicon-[a-z]+-|mdi-|ph-|bi-|ri-|fa-)([a-z0-9-]+)/;
+  const FA_STYLE =
+    /^(solid|regular|light|thin|duotone|brands|sharp|lg|xs|sm|xl|[0-9]x|fw|spin|pulse)$/;
   const iconOf = (el: Element): string | undefined => {
-    for (const c of [el, ...Array.from(el.querySelectorAll("svg, i, span[class*=icon], [data-icon], img")).slice(0, 6)]) {
+    for (const c of [
+      el,
+      ...Array.from(el.querySelectorAll("svg, i, span[class*=icon], [data-icon], img")).slice(0, 6),
+    ]) {
       const di = c.getAttribute("data-icon") || c.getAttribute("data-lucide");
       if (di) return di;
-      const cls = typeof (c as HTMLElement).className === "string" ? (c as HTMLElement).className : c.getAttribute("class") || "";
+      const cls =
+        typeof (c as HTMLElement).className === "string"
+          ? (c as HTMLElement).className
+          : c.getAttribute("class") || "";
       for (const tok of cls.split(/\s+/)) {
         const m = ICON.exec(` ${tok}`);
         if (m && !FA_STYLE.test(m[1]) && m[1] !== "wrapper" && m[1] !== "button") return m[1];
@@ -588,13 +856,20 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
   const describeTop = (t: Element): string => {
     const role = listedRole(t) || t.tagName.toLowerCase();
     const name = clean(nameOf(t).name, 40);
-    return name ? `${role} ${JSON.stringify(name)}` : `<${t.tagName.toLowerCase()}${t.className && typeof t.className === "string" ? ` class="${clean(t.className, 40)}"` : ""}>`;
+    return name
+      ? `${role} ${JSON.stringify(name)}`
+      : `<${t.tagName.toLowerCase()}${t.className && typeof t.className === "string" ? ` class="${clean(t.className, 40)}"` : ""}>`;
   };
-  const vw = window.innerWidth, vh = window.innerHeight;
+  const vw = window.innerWidth,
+    vh = window.innerHeight;
   /** Where `el` is, judged at `box`: the element itself, or the label that draws it. */
-  const placement = (el: Element, box: Element): { offscreen?: "above" | "below" | "left" | "right"; covered?: string } => {
+  const placement = (
+    el: Element,
+    box: Element,
+  ): { offscreen?: "above" | "below" | "left" | "right"; covered?: string } => {
     const r = box.getBoundingClientRect();
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const cx = r.left + r.width / 2,
+      cy = r.top + r.height / 2;
     if (cy < 0) return { offscreen: "above" };
     if (cy > vh) return { offscreen: "below" };
     if (cx < 0) return { offscreen: "left" };
@@ -611,10 +886,20 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
 
   // The layout log also keeps what a zoom or a spotlight frames: landmarks, groups, tables, images.
   const viewSelector = "a[href], button, input, select, textarea, [role], summary, h1, h2, h3";
-  const selector = layout ? `${viewSelector}, h4, h5, h6, section, fieldset, details, dialog, nav, main, aside, header, footer, form, article, figure, table, tr, img, svg, ul, ol` : viewSelector;
-  const onScreen = (r: DOMRect) => r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
+  const selector = layout
+    ? `${viewSelector}, h4, h5, h6, section, fieldset, details, dialog, nav, main, aside, header, footer, form, article, figure, table, tr, img, svg, ul, ol`
+    : viewSelector;
+  const onScreen = (r: DOMRect) =>
+    r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
   const seen = new Set<Element>();
-  const found: { el: Element; box: Element; r: DOMRect; role: string; name: string; nameFrom: string }[] = [];
+  const found: {
+    el: Element;
+    box: Element;
+    r: DOMRect;
+    role: string;
+    name: string;
+    nameFrom: string;
+  }[] = [];
 
   const scan = () => {
     // A table row off screen holds nothing on screen, so what is inside it is not measured.
@@ -637,7 +922,8 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
       // name alone, not by all of its text. An input hidden outright has no accessible name of
       // its own; the label that draws it says what it is.
       const own = layout && !el.matches(viewSelector) ? accessibleName(el) : nameOf(el);
-      const { name, from } = !own.name && box !== el ? { name: clean(box.textContent, 80), from: "label" } : own;
+      const { name, from } =
+        !own.name && box !== el ? { name: clean(box.textContent, 80), from: "label" } : own;
       if (layout && !name) continue;
       const live = isLiveRegion(el);
       found.push({
@@ -666,14 +952,25 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
 
   const pageRect = { top: window.scrollY, left: window.scrollX };
   found.sort((a, b) => {
-    const ay = a.r.top + pageRect.top, by = b.r.top + pageRect.top;
+    const ay = a.r.top + pageRect.top,
+      by = b.r.top + pageRect.top;
     if (Math.abs(ay - by) > 8) return ay - by;
     return a.r.left - b.r.left;
   });
 
   if (layout) {
-    const box = (r: { left?: number; top?: number; x?: number; y?: number; width: number; height: number }) => ({
-      x: Math.round(r.left ?? r.x ?? 0), y: Math.round(r.top ?? r.y ?? 0), width: Math.round(r.width), height: Math.round(r.height),
+    const box = (r: {
+      left?: number;
+      top?: number;
+      x?: number;
+      y?: number;
+      width: number;
+      height: number;
+    }) => ({
+      x: Math.round(r.left ?? r.x ?? 0),
+      y: Math.round(r.top ?? r.y ?? 0),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
     });
     return {
       url: location.href,
@@ -684,10 +981,26 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
         const b = box(f.r);
         // One bigger than the screen is never framed whole, and measuring what of it is drawn
         // walks all of it.
-        const drawn = f.r.width <= window.innerWidth && f.r.height <= window.innerHeight ? ink?.(f.box) : null;
+        const drawn =
+          f.r.width <= window.innerWidth && f.r.height <= window.innerHeight ? ink?.(f.box) : null;
         const d = drawn ? box(drawn) : null;
-        const differs = d && Math.abs(d.x - b.x) + Math.abs(d.y - b.y) + Math.abs(d.width - b.width) + Math.abs(d.height - b.height) > 2;
-        return { handle: `@e${i + 1}`, tag: f.el.tagName.toLowerCase(), role: f.role, name: f.name.slice(0, 80), nameFrom: f.nameFrom, disabled: false, ...b, ...(differs ? { ink: d } : {}) };
+        const differs =
+          d &&
+          Math.abs(d.x - b.x) +
+            Math.abs(d.y - b.y) +
+            Math.abs(d.width - b.width) +
+            Math.abs(d.height - b.height) >
+            2;
+        return {
+          handle: `@e${i + 1}`,
+          tag: f.el.tagName.toLowerCase(),
+          role: f.role,
+          name: f.name.slice(0, 80),
+          nameFrom: f.nameFrom,
+          disabled: false,
+          ...b,
+          ...(differs ? { ink: d } : {}),
+        };
       }),
       ambiguous: [],
       truncated: found.length > max,
@@ -707,12 +1020,17 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
   // scrolled walk of the page.
   let dialog: Element | undefined;
   let dialogBox: DOMRect | undefined;
-  for (const d of Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]'))) {
+  for (const d of Array.from(
+    document.querySelectorAll(
+      'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+    ),
+  )) {
     const r = visible(d);
     if (r) [dialog, dialogBox] = [d, r];
   }
   // A dialog with nothing interactive inside it is more likely a mis-detected wrapper.
-  const hidesBehind = !scroll && !!dialog && found.some((f) => f.el !== dialog && dialog!.contains(f.el));
+  const hidesBehind =
+    !scroll && !!dialog && found.some((f) => f.el !== dialog && dialog!.contains(f.el));
 
   const elements = found.slice(0, max).map((f, i) => {
     const handle = `@e${i + 1}`;
@@ -721,14 +1039,19 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
     const stable = stableOf(f.el);
     const r = scroll ? f.r : f.box.getBoundingClientRect();
     const where = scroll ? {} : placement(f.el, f.box);
-    const behind = hidesBehind && !dialog!.contains(f.el) && (!!where.covered || !!where.offscreen || !!f.el.closest("[inert]"));
+    const behind =
+      hidesBehind &&
+      !dialog!.contains(f.el) &&
+      (!!where.covered || !!where.offscreen || !!f.el.closest("[inert]"));
     return {
       handle,
       tag: f.el.tagName.toLowerCase(),
       role: f.role,
       name: f.name,
       nameFrom: f.nameFrom,
-      disabled: (f.el as HTMLButtonElement).disabled === true || f.el.getAttribute("aria-disabled") === "true",
+      disabled:
+        (f.el as HTMLButtonElement).disabled === true ||
+        f.el.getAttribute("aria-disabled") === "true",
       x: Math.round(r.left),
       y: Math.round(r.top),
       width: Math.round(r.width),
@@ -740,10 +1063,20 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
       opens: opensOf(f.el),
       state: stateOf(f.el, f.role),
       lead:
-        f.nameFrom === "text" || f.nameFrom === "label" ? leadOf(f.el, f.name)
-        : f.nameFrom === "aria-labelledby" ? leadOf(document.getElementById((f.el.getAttribute("aria-labelledby") || "").split(/\s+/)[0]) ?? f.el, f.name)
-        : undefined,
-      icon: f.name.length <= 2 || f.nameFrom === "title" || f.nameFrom === "aria-label" ? iconOf(f.el) : undefined,
+        f.nameFrom === "text" || f.nameFrom === "label"
+          ? leadOf(f.el, f.name)
+          : f.nameFrom === "aria-labelledby"
+            ? leadOf(
+                document.getElementById(
+                  (f.el.getAttribute("aria-labelledby") || "").split(/\s+/)[0],
+                ) ?? f.el,
+                f.name,
+              )
+            : undefined,
+      icon:
+        f.name.length <= 2 || f.nameFrom === "title" || f.nameFrom === "aria-label"
+          ? iconOf(f.el)
+          : undefined,
       options: tagOf(f.el) === "SELECT" ? (f.el as HTMLSelectElement).options.length : undefined,
       upload: uploadOf(f.el),
       ...where,
@@ -793,14 +1126,26 @@ export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions)
  * and where a click sets it. Null for any other element. The same rule as `drawingLabel` in
  * collectInventory, which runs on its own in the page and so cannot share it.
  */
-export const labelBoxOffset = (el: Element): { dx: number; dy: number; width: number; height: number } | null => {
-  if (el.tagName !== "INPUT" || !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)) return null;
+export const labelBoxOffset = (
+  el: Element,
+): { dx: number; dy: number; width: number; height: number } | null => {
+  if (
+    el.tagName !== "INPUT" ||
+    !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)
+  )
+    return null;
   const r = el.getBoundingClientRect();
   if (Number(getComputedStyle(el).opacity) !== 0 && r.width >= 4 && r.height >= 4) return null;
   for (const label of Array.from((el as HTMLInputElement).labels ?? [])) {
     const lr = label.getBoundingClientRect();
     const cs = getComputedStyle(label);
-    if (lr.width >= 4 && lr.height >= 4 && cs.visibility !== "hidden" && cs.display !== "none" && Number(cs.opacity) !== 0)
+    if (
+      lr.width >= 4 &&
+      lr.height >= 4 &&
+      cs.visibility !== "hidden" &&
+      cs.display !== "none" &&
+      Number(cs.opacity) !== 0
+    )
       return { dx: lr.left - r.left, dy: lr.top - r.top, width: lr.width, height: lr.height };
   }
   return null;
@@ -810,7 +1155,11 @@ export const labelBoxOffset = (el: Element): { dx: number; dy: number; width: nu
  * Build the disambiguation advice. Exported so the resolver can reuse the same wording
  * when an agent's target turns out to be ambiguous at run time.
  */
-export function ambiguityHint(role: string, name: string, matches: { handle?: string; x: number; y: number }[]): string {
+export function ambiguityHint(
+  role: string,
+  name: string,
+  matches: { handle?: string; x: number; y: number }[],
+): string {
   if (matches.length <= 1) return "";
   const listed = matches
     .slice(0, 5)

@@ -59,13 +59,19 @@ function run(args: readonly string[]) {
   const out = mkdtempSync(join(tmpdir(), "screenplay-interrupt-"));
   const marker = `screenplay-interrupt-${process.pid}-${Date.now()}`;
   markers.push(marker);
-  const child = spawn(process.execPath, args.map((a) => a.replace("$OUT", out).replace("$MARKER", marker)), {
-    stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, SCREENPLAY_TEST_URL: app, SCREENPLAY_TEST_MARKER: marker },
-  });
+  const child = spawn(
+    process.execPath,
+    args.map((a) => a.replace("$OUT", out).replace("$MARKER", marker)),
+    {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, SCREENPLAY_TEST_URL: app, SCREENPLAY_TEST_MARKER: marker },
+    },
+  );
   let log = "";
   child.stderr.setEncoding("utf8").on("data", (d: string) => (log += d));
-  const exited = new Promise<{ code: number | null; at: number }>((r) => child.on("exit", (code) => r({ code, at: Date.now() })));
+  const exited = new Promise<{ code: number | null; at: number }>((r) =>
+    child.on("exit", (code) => r({ code, at: Date.now() })),
+  );
   return {
     out,
     marker,
@@ -113,22 +119,30 @@ function run(args: readonly string[]) {
     },
     /** Stop the Chromium browser process, the run's child, as a hung browser stops answering, and see that it has. */
     hangBrowser() {
-      const pid = Number(execFileSync("pgrep", ["-P", String(child.pid), "-f", marker], { encoding: "utf8" }).trim().split("\n")[0]);
+      const pid = Number(
+        execFileSync("pgrep", ["-P", String(child.pid), "-f", marker], { encoding: "utf8" })
+          .trim()
+          .split("\n")[0],
+      );
       process.kill(pid, "SIGSTOP");
-      const state = () => execFileSync("ps", ["-o", "state=", "-p", String(pid)], { encoding: "utf8" }).trim();
+      const state = () =>
+        execFileSync("ps", ["-o", "state=", "-p", String(pid)], { encoding: "utf8" }).trim();
       // The stop lands as the browser is next scheduled, which is at once; ps says T once it has.
-      for (let looked = 0; !state().startsWith("T"); looked++) assert.ok(looked < 50, `Chromium ${pid} is ${state()}, not stopped`);
+      for (let looked = 0; !state().startsWith("T"); looked++)
+        assert.ok(looked < 50, `Chromium ${pid} is ${state()}, not stopped`);
     },
   };
 }
 
-const manifestOf = (out: string) => decodeManifestSync(JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")));
+const manifestOf = (out: string) =>
+  decodeManifestSync(JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")));
 
 /** The take was saved as one that renders: its frames are on disk, and it plans like any other. */
 function assertSaved(out: string) {
   const manifest = manifestOf(out);
   assert.ok(manifest.frames.length > 5, `${manifest.frames.length} frames`);
-  for (const f of manifest.frames) assert.ok(existsSync(join(out, "frames", f.file)), `${f.file} is listed but not on disk`);
+  for (const f of manifest.frames)
+    assert.ok(existsSync(join(out, "frames", f.file)), `${f.file} is listed but not on disk`);
   assert.ok(planRender(manifest, resolveConfig(manifest.config)).instructions.length > 0);
   return manifest;
 }
@@ -146,7 +160,11 @@ interface Ended {
 }
 
 /** The run, once it and its browser have exited. A browser left running holds this until the hook's timeout. */
-const end = async (take: ReturnType<typeof run>, browser: { closed: Promise<void> }, signalled: number): Promise<Ended> => {
+const end = async (
+  take: ReturnType<typeof run>,
+  browser: { closed: Promise<void> },
+  signalled: number,
+): Promise<Ended> => {
   const { code, at } = await take.exited;
   await browser.closed;
   return { out: take.out, code, at, signalled, log: take.log(), left: chromiumWith(take.marker) };
@@ -156,7 +174,14 @@ describe("Ctrl-C mid-take", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["--import", "tsx", "test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
+    const running = run([
+      "--import",
+      "tsx",
+      "test/fixtures/interrupt-take.ts",
+      "$OUT",
+      "$MARKER",
+      app,
+    ]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     // A few scrolls' worth of frames on disk.
@@ -166,20 +191,34 @@ describe("Ctrl-C mid-take", () => {
     take = await end(running, browser, signalled);
   }, 60_000);
 
-  test.skipIf(!hasChromium)("saves the manifest, keeps the frames, closes the browser and exits 130", () => {
-    assert.equal(take.code, 130, take.log);
-    assert.match(take.log, /Stopped by SIGINT\. The \d+ frames captured so far were kept\. `screenplay render .+` renders them as a partial video\./);
-    assertSaved(take.out);
-    // Chromium went with the process, whether its finalizer closed it or the exit killed it.
-    assert.deepEqual(take.left, [], "Chromium was left running");
-  });
+  test.skipIf(!hasChromium)(
+    "saves the manifest, keeps the frames, closes the browser and exits 130",
+    () => {
+      assert.equal(take.code, 130, take.log);
+      assert.match(
+        take.log,
+        /Stopped by SIGINT\. The \d+ frames captured so far were kept\. `screenplay render .+` renders them as a partial video\./,
+      );
+      assertSaved(take.out);
+      // Chromium went with the process, whether its finalizer closed it or the exit killed it.
+      assert.deepEqual(take.left, [], "Chromium was left running");
+    },
+  );
 });
 
 describe("Ctrl-C with a browser that stopped answering", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run([...CLI, "record", "test/fixtures/endless-take.ts", "--no-session", "--no-render", "-o", "$OUT"]);
+    const running = run([
+      ...CLI,
+      "record",
+      "test/fixtures/endless-take.ts",
+      "--no-session",
+      "--no-render",
+      "-o",
+      "$OUT",
+    ]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     await running.waitFor("Scrolled down and up 2 times");
@@ -192,12 +231,21 @@ describe("Ctrl-C with a browser that stopped answering", () => {
   test.skipIf(!hasChromium)("still saves the take, as long as it ran, within seconds", () => {
     assert.equal(take.code, 130, take.log);
     // The stop waits 1.5s for Chromium and the close 2s more; 0.2.0 took 3s.
-    assert.ok(take.at - take.signalled < 6000, `exited ${take.at - take.signalled}ms after the signal`);
-    assert.match(take.log, /Stopped by SIGINT\. Chromium did not answer the screencast's stop within 1\.5s\. The take was saved from the frames already on disk\. The \d+ frames captured so far were kept\./);
+    assert.ok(
+      take.at - take.signalled < 6000,
+      `exited ${take.at - take.signalled}ms after the signal`,
+    );
+    assert.match(
+      take.log,
+      /Stopped by SIGINT\. Chromium did not answer the screencast's stop within 1\.5s\. The take was saved from the frames already on disk\. The \d+ frames captured so far were kept\./,
+    );
     const manifest = assertSaved(take.out);
     // The take ends at the signal: frames stopped with the browser just before it, and the wait for the browser is not in the video.
     const last = manifest.frames.at(-1)!.t;
-    assert.ok(manifest.duration - last < 1000, `duration ${manifest.duration}, last frame at ${last}`);
+    assert.ok(
+      manifest.duration - last < 1000,
+      `duration ${manifest.duration}, last frame at ${last}`,
+    );
     assert.deepEqual(take.left, [], "Chromium was left running");
   });
 });
@@ -206,7 +254,14 @@ describe("a second signal", () => {
   let take: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run(["--import", "tsx", "test/fixtures/interrupt-take.ts", "$OUT", "$MARKER", app]);
+    const running = run([
+      "--import",
+      "tsx",
+      "test/fixtures/interrupt-take.ts",
+      "$OUT",
+      "$MARKER",
+      app,
+    ]);
     await running.waitFor("Recording start");
     const browser = await running.browserGone();
     await running.waitFor("Scrolled down and up 2 times");
@@ -219,21 +274,37 @@ describe("a second signal", () => {
     take = await end(running, browser, second);
   }, 60_000);
 
-  test.skipIf(!hasChromium)("ends the process at once, saving what is on disk and saying so", () => {
-    assert.equal(take.code, 143, take.log);
-    assert.ok(take.at - take.signalled < 1000, `exited ${take.at - take.signalled}ms after the second signal`);
-    assert.match(take.log, /Stopped by a second SIGTERM, without waiting for the first to finish\. The take was saved from the \d+ frames already on disk; any still being written were left out\./);
-    assertSaved(take.out);
-    // The browser was stopped, so nothing closed it: the exit killed it.
-    assert.deepEqual(take.left, [], "Chromium was left running");
-  });
+  test.skipIf(!hasChromium)(
+    "ends the process at once, saving what is on disk and saying so",
+    () => {
+      assert.equal(take.code, 143, take.log);
+      assert.ok(
+        take.at - take.signalled < 1000,
+        `exited ${take.at - take.signalled}ms after the second signal`,
+      );
+      assert.match(
+        take.log,
+        /Stopped by a second SIGTERM, without waiting for the first to finish\. The take was saved from the \d+ frames already on disk; any still being written were left out\./,
+      );
+      assertSaved(take.out);
+      // The browser was stopped, so nothing closed it: the exit killed it.
+      assert.deepEqual(take.left, [], "Chromium was left running");
+    },
+  );
 });
 
 describe("an interrupted dry run", () => {
   let dry: Ended;
   beforeAll(async () => {
     if (!hasChromium) return;
-    const running = run([...CLI, "dry-run", "test/fixtures/interrupt-dry-run.ts", "--no-session", "-o", "$OUT"]);
+    const running = run([
+      ...CLI,
+      "dry-run",
+      "test/fixtures/interrupt-dry-run.ts",
+      "--no-session",
+      "-o",
+      "$OUT",
+    ]);
     await running.waitFor("  3. scroll");
     const browser = await running.browserGone();
     const signalled = Date.now();
@@ -241,15 +312,28 @@ describe("an interrupted dry run", () => {
     dry = await end(running, browser, signalled);
   }, 60_000);
 
-  test.skipIf(!hasChromium)("writes steps.json and the contact sheet for the steps that ran", () => {
-    assert.equal(dry.code, 130, dry.log);
-    const stepsFile = join(dry.out, "dry-run", "steps.json");
-    assert.match(dry.log, /Stopped by SIGINT after step 3; the steps after it did not run\. Steps -> .+steps\.json/);
-    const result = JSON.parse(readFileSync(stepsFile, "utf8"));
-    assert.deepEqual(result.steps.map((s: { name: string }) => s.name), ["goto", "click", "scroll"]);
-    assert.match(result.error, /^Stopped by SIGINT after step 3/);
-    for (const s of result.steps) assert.ok(existsSync(join(dry.out, "dry-run", s.file)), `${s.file} is listed but not on disk`);
-    assert.ok(existsSync(join(dry.out, "dry-run", "contact-sheet.jpg")), "no contact sheet");
-    assert.deepEqual(dry.left, [], "Chromium was left running");
-  });
+  test.skipIf(!hasChromium)(
+    "writes steps.json and the contact sheet for the steps that ran",
+    () => {
+      assert.equal(dry.code, 130, dry.log);
+      const stepsFile = join(dry.out, "dry-run", "steps.json");
+      assert.match(
+        dry.log,
+        /Stopped by SIGINT after step 3; the steps after it did not run\. Steps -> .+steps\.json/,
+      );
+      const result = JSON.parse(readFileSync(stepsFile, "utf8"));
+      assert.deepEqual(
+        result.steps.map((s: { name: string }) => s.name),
+        ["goto", "click", "scroll"],
+      );
+      assert.match(result.error, /^Stopped by SIGINT after step 3/);
+      for (const s of result.steps)
+        assert.ok(
+          existsSync(join(dry.out, "dry-run", s.file)),
+          `${s.file} is listed but not on disk`,
+        );
+      assert.ok(existsSync(join(dry.out, "dry-run", "contact-sheet.jpg")), "no contact sheet");
+      assert.deepEqual(dry.left, [], "Chromium was left running");
+    },
+  );
 });

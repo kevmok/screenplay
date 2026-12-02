@@ -12,7 +12,8 @@ const names: string[][] = [];
 for (const scenario of process.argv.slice(2)) {
   const first = await loadScenario(scenario);
   const dir = dirname(scenario);
-  for (const f of readdirSync(dir)) if (f.endsWith(".next")) renameSync(join(dir, f), join(dir, f.slice(0, -".next".length)));
+  for (const f of readdirSync(dir))
+    if (f.endsWith(".next")) renameSync(join(dir, f), join(dir, f.slice(0, -".next".length)));
   const second = await loadScenario(scenario);
   names.push([first.config.name ?? "", second.config.name ?? ""]);
 }

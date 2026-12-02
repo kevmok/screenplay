@@ -1,6 +1,22 @@
-export { defineScenario, withExplore, type Scenario, type ExplorePlan, type ExplorePage } from "./scenario.js";
-export { exploreScenario, type ExploreOptions, type ExploreResult, type ExplorePageSpec } from "./runner/explore.js";
-export { collectInventory, type InventoryElement, type InventoryPage, type InventoryBundle } from "./inventory.js";
+export {
+  defineScenario,
+  withExplore,
+  type Scenario,
+  type ExplorePlan,
+  type ExplorePage,
+} from "./scenario.js";
+export {
+  exploreScenario,
+  type ExploreOptions,
+  type ExploreResult,
+  type ExplorePageSpec,
+} from "./runner/explore.js";
+export {
+  collectInventory,
+  type InventoryElement,
+  type InventoryPage,
+  type InventoryBundle,
+} from "./inventory.js";
 export {
   indexFromPages,
   findEntry,
@@ -18,12 +34,41 @@ export {
   type Match,
   DEFAULT_INDEX_PATH,
 } from "./resolver.js";
-export { recordScenario, dryRunScenario, type RecordOptions, type RecordResult, type RecordedChapter, type DryRunOptions, type DryRunResult } from "./runner/index.js";
-export { Session, type Target, type ClickOptions, type MoveOptions, type TypeOptions, type ScrollOptions, type ZoomOptions, type RedactOptions, type CalloutOptions, type ChapterOptions } from "./runner/session.js";
+export {
+  recordScenario,
+  dryRunScenario,
+  type RecordOptions,
+  type RecordResult,
+  type RecordedChapter,
+  type DryRunOptions,
+  type DryRunResult,
+} from "./runner/index.js";
+export {
+  Session,
+  type Target,
+  type ClickOptions,
+  type MoveOptions,
+  type TypeOptions,
+  type ScrollOptions,
+  type ZoomOptions,
+  type RedactOptions,
+  type CalloutOptions,
+  type ChapterOptions,
+} from "./runner/session.js";
 export type { ChapterSelection } from "./runner/chapters.js";
-export type { ChapterStart, ChapterZoom, ChapterStep, YoutubeChapters } from "./compositor/chapters.js";
+export type {
+  ChapterStart,
+  ChapterZoom,
+  ChapterStep,
+  YoutubeChapters,
+} from "./compositor/chapters.js";
 export type { TakeManifest, TakeChapter, ChapterStatus } from "./schema/take.js";
-export { renderRecording, type RenderOptions, type RenderResult, type RenderedOutput } from "./compositor/render.js";
+export {
+  renderRecording,
+  type RenderOptions,
+  type RenderResult,
+  type RenderedOutput,
+} from "./compositor/render.js";
 export { presets, presetNames, type Preset } from "./presets.js";
 export { defaultConfig, resolveConfig, viewports } from "./config.js";
 export * from "./types.js";

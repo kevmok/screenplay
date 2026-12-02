@@ -48,10 +48,20 @@ describe.skipIf(noChromium)("the layout log", () => {
       // It paints nothing, so a zoom frames its text, inside its padding.
       assert.isDefined(live.ink);
       assert.isBelow(live.ink!.width, 600);
-      assert.deepStrictEqual(els.filter((e) => e.name === "Promote").map((e) => e.nth), [1, 2]);
-      assert.isUndefined(els.find((e) => e.name === "Below the fold"), "off screen");
-      assert.isUndefined(els.find((e) => e.role === "list"), "no name");
-    }));
+      assert.deepStrictEqual(
+        els.filter((e) => e.name === "Promote").map((e) => e.nth),
+        [1, 2],
+      );
+      assert.isUndefined(
+        els.find((e) => e.name === "Below the fold"),
+        "off screen",
+      );
+      assert.isUndefined(
+        els.find((e) => e.role === "list"),
+        "no name",
+      );
+    }),
+  );
 
   it.live("writes only what changed, and nothing for a page as it was", () =>
     Effect.gen(function* () {
@@ -60,7 +70,10 @@ describe.skipIf(noChromium)("the layout log", () => {
       let now = 0;
       yield* Effect.scoped(
         Effect.gen(function* () {
-          const log = yield* layoutWriter(page, join(dir, "layout.jsonl"), () => now, { width: 800, height: 600 });
+          const log = yield* layoutWriter(page, join(dir, "layout.jsonl"), () => now, {
+            width: 800,
+            height: 600,
+          });
           // A read is timed as it starts, once the reads before it are done.
           log.snapshot("start");
           yield* Effect.sleep("200 millis");
@@ -73,7 +86,17 @@ describe.skipIf(noChromium)("the layout log", () => {
         }),
       );
       const layout = (yield* readLayoutLog(dir))!;
-      assert.deepStrictEqual(layout.snapshots.map((s) => [s.t, s.why]), [[0, "start"], [900, "scroll"]]);
-      assert.deepStrictEqual(layout.snapshots[1].elements.map((e) => e.name), ["Below the fold"]);
-    }));
+      assert.deepStrictEqual(
+        layout.snapshots.map((s) => [s.t, s.why]),
+        [
+          [0, "start"],
+          [900, "scroll"],
+        ],
+      );
+      assert.deepStrictEqual(
+        layout.snapshots[1].elements.map((e) => e.name),
+        ["Below the fold"],
+      );
+    }),
+  );
 });

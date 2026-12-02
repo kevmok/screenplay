@@ -25,7 +25,8 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [mode = "screencast", urlArg, secondsArg = "10", size = "1920x1080x2"] = process.argv.slice(2);
+const [mode = "screencast", urlArg, secondsArg = "10", size = "1920x1080x2"] =
+  process.argv.slice(2);
 // An empty argument keeps the default page, so a later argument can be given.
 const url = urlArg || new URL("../test/fixtures/heavy.html", import.meta.url).href;
 const seconds = Number(secondsArg);
@@ -33,15 +34,29 @@ const [width, height, dpr] = size.split("x").map(Number);
 const interval = 1000 / 60;
 const out = mkdtempSync(join(tmpdir(), "capture-bench-"));
 
-const args = [`--force-device-scale-factor=${dpr}`, "--hide-scrollbars", ...(process.platform === "darwin" ? ["--use-angle=metal", "--enable-gpu"] : [])];
-const browser = await chromium.launch({ headless: true, args: mode === "screencast" ? args : [...args, "--deterministic-mode"] });
+const args = [
+  `--force-device-scale-factor=${dpr}`,
+  "--hide-scrollbars",
+  ...(process.platform === "darwin" ? ["--use-angle=metal", "--enable-gpu"] : []),
+];
+const browser = await chromium.launch({
+  headless: true,
+  args: mode === "screencast" ? args : [...args, "--deterministic-mode"],
+});
 const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: dpr });
 let page = await context.newPage();
 if (mode !== "screencast") {
   // Begin-frame control is set as a tab is made: make one over CDP, and Playwright adopts it.
   const cdp = await context.newCDPSession(page);
   const { targetInfo } = await cdp.send("Target.getTargetInfo");
-  const [adopted] = await Promise.all([context.waitForEvent("page"), cdp.send("Target.createTarget", { url: "about:blank", browserContextId: targetInfo.browserContextId, enableBeginFrameControl: true })]);
+  const [adopted] = await Promise.all([
+    context.waitForEvent("page"),
+    cdp.send("Target.createTarget", {
+      url: "about:blank",
+      browserContextId: targetInfo.browserContextId,
+      enableBeginFrameControl: true,
+    }),
+  ]);
   await page.close();
   page = adopted;
 }
@@ -63,7 +78,9 @@ let stop = async () => {};
 
 if (mode === "screencast") {
   cdp.on("Page.screencastFrame", (ev) => {
-    cdp.send("Page.screencastFrameAck", { sessionId: ev.sessionId }).catch((e) => (ackFailed ??= e.message));
+    cdp
+      .send("Page.screencastFrameAck", { sessionId: ev.sessionId })
+      .catch((e) => (ackFailed ??= e.message));
     keep(ev.data, ev.metadata.timestamp * 1000 - wallStart);
   });
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, everyNthFrame: 1 });
@@ -92,7 +109,10 @@ if (mode === "screencast") {
     });
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, everyNthFrame: 1 });
   }
-  const { virtualTimeTicksBase } = mode === "realtime" ? {} : await cdp.send("Emulation.setVirtualTimePolicy", { policy: "pause" });
+  const { virtualTimeTicksBase } =
+    mode === "realtime"
+      ? {}
+      : await cdp.send("Emulation.setVirtualTimePolicy", { policy: "pause" });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const pump = (async () => {
     let pace = { wall: Date.now(), page: 0 };
@@ -100,7 +120,10 @@ if (mode === "screencast") {
       if (mode === "realtime") {
         const due = wallStart + tick * interval - Date.now();
         if (due > 0) await sleep(due);
-        const r = await cdp.send("HeadlessExperimental.beginFrame", { interval, screenshot: { format: "jpeg", quality: 92 } });
+        const r = await cdp.send("HeadlessExperimental.beginFrame", {
+          interval,
+          screenshot: { format: "jpeg", quality: 92 },
+        });
         if (r.screenshotData) keep(r.screenshotData, tick * interval);
         // The next tick that has not passed: a frame that took longer than a tick skips the ones it overran.
         tick = Math.max(tick + 1, Math.ceil((Date.now() - wallStart) / interval));
@@ -108,16 +131,27 @@ if (mode === "screencast") {
       }
       await new Promise((resolve) => {
         budgetSpent = resolve;
-        void cdp.send("Emulation.setVirtualTimePolicy", { policy: "advance", budget: interval, maxVirtualTimeTaskStarvationCount: 100 });
+        void cdp.send("Emulation.setVirtualTimePolicy", {
+          policy: "advance",
+          budget: interval,
+          maxVirtualTimeTaskStarvationCount: 100,
+        });
       });
       const at = ++tick * interval;
       if (mode === "deterministic") {
-        const r = await cdp.send("HeadlessExperimental.beginFrame", { frameTimeTicks: virtualTimeTicksBase + at, interval, screenshot: { format: "jpeg", quality: 92 } });
+        const r = await cdp.send("HeadlessExperimental.beginFrame", {
+          frameTimeTicks: virtualTimeTicksBase + at,
+          interval,
+          screenshot: { format: "jpeg", quality: 92 },
+        });
         if (r.screenshotData) keep(r.screenshotData, at);
         pageTime = at;
       } else {
         drawn.push(at);
-        const r = await cdp.send("HeadlessExperimental.beginFrame", { frameTimeTicks: virtualTimeTicksBase + at, interval });
+        const r = await cdp.send("HeadlessExperimental.beginFrame", {
+          frameTimeTicks: virtualTimeTicksBase + at,
+          interval,
+        });
         if (!r.hasDamage && drawn.includes(at)) drawn.splice(drawn.indexOf(at), 1);
         pageTime = at;
         // At most one frame still to come back, so the screencast, which skips frames past two unanswered, skips none.
@@ -154,8 +188,12 @@ await writes;
 await browser.close();
 
 const inWindow = frames.filter((f) => f.t >= from && f.t <= to);
-const gaps = inWindow.slice(1).map((f, i) => f.t - inWindow[i].t).sort((a, b) => a - b);
-const at = (p) => (gaps.length ? +gaps[Math.min(gaps.length - 1, Math.floor(p * gaps.length))].toFixed(1) : null);
+const gaps = inWindow
+  .slice(1)
+  .map((f, i) => f.t - inWindow[i].t)
+  .sort((a, b) => a - b);
+const at = (p) =>
+  gaps.length ? +gaps[Math.min(gaps.length - 1, Math.floor(p * gaps.length))].toFixed(1) : null;
 const canvas = createCanvas(Math.ceil(420 * dpr), Math.ceil(60 * dpr));
 const ctx = canvas.getContext("2d");
 const numbers = [];
@@ -163,7 +201,12 @@ for (const f of inWindow) {
   ctx.drawImage(await loadImage(readFileSync(join(out, f.file))), 0, 0);
   let n = 0;
   for (let b = 0; b < 16; b++) {
-    const [r, g, bl] = ctx.getImageData(Math.round((30 + 24 * b) * dpr), Math.round(30 * dpr), 1, 1).data;
+    const [r, g, bl] = ctx.getImageData(
+      Math.round((30 + 24 * b) * dpr),
+      Math.round(30 * dpr),
+      1,
+      1,
+    ).data;
     if ((r + g + bl) / 3 > 128) n |= 1 << b;
   }
   numbers.push(n);
@@ -173,9 +216,17 @@ const distinct = [...new Set(numbers)].sort((a, b) => a - b);
 const missed = distinct.slice(1).reduce((sum, n, i) => sum + n - distinct[i] - 1, 0);
 console.log(
   JSON.stringify({
-    mode, url, size, pageSeconds: +((to - from) / 1000).toFixed(2), wallSeconds: +((wallTo - wallFrom) / 1000).toFixed(2),
+    mode,
+    url,
+    size,
+    pageSeconds: +((to - from) / 1000).toFixed(2),
+    wallSeconds: +((wallTo - wallFrom) / 1000).toFixed(2),
     ...(ackFailed ? { ackFailed } : {}),
-    pageFramesDrawn: last - first, framesCaptured: inWindow.length, pageFramesKept: distinct.length, pageFramesMissed: missed,
-    outOfOrder: numbers.filter((n, i) => i > 0 && n < numbers[i - 1]).length, gapMs: { p50: at(0.5), p95: at(0.95), max: at(1) },
+    pageFramesDrawn: last - first,
+    framesCaptured: inWindow.length,
+    pageFramesKept: distinct.length,
+    pageFramesMissed: missed,
+    outOfOrder: numbers.filter((n, i) => i > 0 && n < numbers[i - 1]).length,
+    gapMs: { p50: at(0.5), p95: at(0.95), max: at(1) },
   }),
 );

@@ -20,16 +20,29 @@ for (const name of names) {
   if (actions) console.log("::endgroup::");
   // A script killed by a signal has no exit status; it failed all the same.
   const ok = run.status === 0;
-  results.push({ name, ok, seconds, why: run.error?.message ?? (run.signal ? `killed by ${run.signal}` : `exit ${run.status}`) });
+  results.push({
+    name,
+    ok,
+    seconds,
+    why: run.error?.message ?? (run.signal ? `killed by ${run.signal}` : `exit ${run.status}`),
+  });
 }
 
 console.log();
-for (const r of results) console.log(`${r.ok ? "ok  " : "FAIL"}  ${r.name.padEnd(12)} ${r.seconds.toFixed(1).padStart(6)} s${r.ok ? "" : `  (${r.why})`}`);
+for (const r of results)
+  console.log(
+    `${r.ok ? "ok  " : "FAIL"}  ${r.name.padEnd(12)} ${r.seconds.toFixed(1).padStart(6)} s${r.ok ? "" : `  (${r.why})`}`,
+  );
 const failed = results.filter((r) => !r.ok);
 for (const r of failed) {
-  if (actions) console.log(`::error title=${r.name} failed::bun run ${r.name} failed (${r.why}). Its output is in the group above.`);
+  if (actions)
+    console.log(
+      `::error title=${r.name} failed::bun run ${r.name} failed (${r.why}). Its output is in the group above.`,
+    );
 }
 if (failed.length > 0) {
-  console.error(`\n${failed.length} of ${results.length} checks failed: ${failed.map((r) => r.name).join(", ")}.`);
+  console.error(
+    `\n${failed.length} of ${results.length} checks failed: ${failed.map((r) => r.name).join(", ")}.`,
+  );
   process.exit(1);
 }

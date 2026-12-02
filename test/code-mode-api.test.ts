@@ -8,27 +8,64 @@ import { apiInterface, JOURNAL, nearest, requestFor, VERBS } from "../src/code-m
 import { DO_VERBS } from "../src/protocol.js";
 
 /** Elements the daemon really sent, which the interface's PageElement must describe field for field. */
-const REAL_ELEMENTS = (JSON.parse(readFileSync("test/fixtures/look-reply.json", "utf8")) as { page: { elements: unknown[] } }).page.elements;
+const REAL_ELEMENTS = (
+  JSON.parse(readFileSync("test/fixtures/look-reply.json", "utf8")) as {
+    page: { elements: unknown[] };
+  }
+).page.elements;
 
 /**
  * For every verb, calls the interface allows and calls it does not. The same calls go through
  * TypeScript against the generated interface and through the runtime check, and both must agree.
  */
-const EL = '{ number: 4, role: "row", name: "Build 102 Failed", region: "main", box: { x: 40, y: 200, width: 600, height: 48 }, disabled: false }';
+const EL =
+  '{ number: 4, role: "row", name: "Build 102 Failed", region: "main", box: { x: 40, y: 200, width: 600, height: 48 }, disabled: false }';
 
 const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   goto: { good: ['"https://acme.dev"'], bad: ["", "1"] },
   click: {
-    good: ['"new project"', "12", '"Delete", { nth: 2, role: "button" }', EL, '{ role: "row", name: "x" }', '{ role: "button", name: "Delete", nth: 2, near: "acme", exact: true }', '{ text: "Deployed" }'],
-    bad: ["", "true", '"x", { nth: "2" }', '{ role: "row" }', '{ role: "row", name: /x/ }', '{ text: /Deployed/i }', '{ role: "button", name: "Save", within: "#settings" }', '{ role: "button", name: "Delete" }, { nth: 2 }', '{ role: "button", name: "Delete", nth: 0 }'],
+    good: [
+      '"new project"',
+      "12",
+      '"Delete", { nth: 2, role: "button" }',
+      EL,
+      '{ role: "row", name: "x" }',
+      '{ role: "button", name: "Delete", nth: 2, near: "acme", exact: true }',
+      '{ text: "Deployed" }',
+    ],
+    bad: [
+      "",
+      "true",
+      '"x", { nth: "2" }',
+      '{ role: "row" }',
+      '{ role: "row", name: /x/ }',
+      "{ text: /Deployed/i }",
+      '{ role: "button", name: "Save", within: "#settings" }',
+      '{ role: "button", name: "Delete" }, { nth: 2 }',
+      '{ role: "button", name: "Delete", nth: 0 }',
+    ],
   },
-  type: { good: ['"name", "acme"', '5, "acme"', 'null, "acme"', `${EL}, "acme"`, '{ role: "textbox", name: "Project name" }, "acme"'], bad: ['"name"', '"name", 5'] },
+  type: {
+    good: [
+      '"name", "acme"',
+      '5, "acme"',
+      'null, "acme"',
+      `${EL}, "acme"`,
+      '{ role: "textbox", name: "Project name" }, "acme"',
+    ],
+    bad: ['"name"', '"name", 5'],
+  },
   press: { good: ['"Enter"'], bad: ["13"] },
   hover: { good: ['"Projects"', '{ text: "Projects", exact: true }'], bad: [""] },
   scroll: { good: ["600", "-300"], bad: ['"600"'] },
   scrollTo: { good: ["14", '"Pricing"', EL, '{ role: "heading", name: "Pricing" }'], bad: ["{}"] },
   waitFor: {
-    good: ['"Deployed"', '"Saving", { gone: true, timeout: 5000 }', '{ text: "Deployed in", exact: false }, { timeout: 60000 }', '{ role: "status", name: "Ready" }, { gone: true }'],
+    good: [
+      '"Deployed"',
+      '"Saving", { gone: true, timeout: 5000 }',
+      '{ text: "Deployed in", exact: false }, { timeout: 60000 }',
+      '{ role: "status", name: "Ready" }, { gone: true }',
+    ],
     bad: ["3", '"x", { gone: "yes" }', '{ role: "status", name: /ready/i }'],
   },
   waitUrl: { good: ['"/dashboard"', '"/done", { timeout: 1000 }'], bad: ["/x/"] },
@@ -37,27 +74,58 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   zoomOut: { good: [""], bad: ["1"] },
   spotlight: { good: ["7", '{ role: "region", name: "Preview deployments" }'], bad: ["null"] },
   spotlightOff: { good: [""], bad: ['"x"'] },
-  redact: { good: ['"css=.customer"', "7", '{ text: "Acme Corp" }', '{ role: "cell", name: "Acme Corp" }'], bad: ["", "null"] },
+  redact: {
+    good: ['"css=.customer"', "7", '{ text: "Acme Corp" }', '{ role: "cell", name: "Acme Corp" }'],
+    bad: ["", "null"],
+  },
   unredact: { good: ["", '"css=.customer"', "7"], bad: ["true"] },
-  callout: { good: ['7, "Your balance"', '{ role: "button", name: "Deploy" }, "Ships it"'], bad: ["7", '"x", 3'] },
+  callout: {
+    good: ['7, "Your balance"', '{ role: "button", name: "Deploy" }, "Ships it"'],
+    bad: ["7", '"x", 3'],
+  },
   calloutOff: { good: ["", "7"], bad: ["true"] },
   caption: { good: ['"Deploys in seconds"', "", "null"], bad: ["1"] },
   say: { good: ['"Deploys take seconds"'], bad: ["", "1"] },
   sound: { good: ['"click.wav"'], bad: [""] },
   dblclick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
-  drag: { good: ['"card a", "done"', `${EL}, { role: "region", name: "Done" }`, "3, 7"], bad: ['"card a"', '"a", null'] },
+  drag: {
+    good: ['"card a", "done"', `${EL}, { role: "region", name: "Done" }`, "3, 7"],
+    bad: ['"card a"', '"a", null'],
+  },
   select: {
-    good: ['"region", "Frankfurt"', '{ role: "combobox", name: "Region" }, { label: "Frankfurt" }', "9, { index: 2 }", `${EL}, { value: "fra" }`],
+    good: [
+      '"region", "Frankfurt"',
+      '{ role: "combobox", name: "Region" }, { label: "Frankfurt" }',
+      "9, { index: 2 }",
+      `${EL}, { value: "fra" }`,
+    ],
     bad: ['"region"', '"region", 2', '"region", { nth: 1 }'],
   },
-  upload: { good: ['"upload logo", "./logo.png"', '7, ["a.png", "b.png"]'], bad: ['"upload logo"', '"x", 3'] },
+  upload: {
+    good: ['"upload logo", "./logo.png"', '7, ["a.png", "b.png"]'],
+    bad: ['"upload logo"', '"x", 3'],
+  },
   // The steps are a function, which the script's thread keeps: the check sees the arguments before it.
-  lapse: { good: ["8, async () => {}", '8, () => s.waitFor("Deployed")'], bad: ["8", "async () => {}", '"8", async () => {}'] },
+  lapse: {
+    good: ["8, async () => {}", '8, () => s.waitFor("Deployed")'],
+    bad: ["8", "async () => {}", '"8", async () => {}'],
+  },
   trim: { good: ["async () => {}"], bad: ["", "8, async () => {}"] },
   mark: { good: ['"start"'], bad: [""] },
   look: { good: ["", '{ filter: "save", all: true }'], bad: ['"save"'] },
-  find: { good: ['"button", "retry"', '"row", /failed/i', `"button", "Retry", { within: ${EL} }`, '"link", "docs", { region: /nav/ }'], bad: ['"button"', '"button", 3', '"row", "x", { within: 3 }'] },
-  findAll: { good: ['"tab"', '"row", /failed/i', '"button", undefined, { region: "main" }'], bad: ["", '"row", "x", { region: 1 }'] },
+  find: {
+    good: [
+      '"button", "retry"',
+      '"row", /failed/i',
+      `"button", "Retry", { within: ${EL} }`,
+      '"link", "docs", { region: /nav/ }',
+    ],
+    bad: ['"button"', '"button", 3', '"row", "x", { within: 3 }'],
+  },
+  findAll: {
+    good: ['"tab"', '"row", /failed/i', '"button", undefined, { region: "main" }'],
+    bad: ["", '"row", "x", { region: 1 }'],
+  },
 };
 
 /** The same, for journal. */
@@ -67,12 +135,22 @@ const JOURNAL_CALLS: Record<string, { good: string[]; bad: string[] }> = {
   keep: { good: ["[1]"], bad: ['["1"]'] },
   setup: { good: ["2"], bad: ["null"] },
   clear: { good: [""], bad: ["[1]"] },
-  export: { good: ["", '"demo.ts"', '"demo.ts", { name: "demo", verify: false, from: "login.ts", force: true }'], bad: ["3", '"demo.ts", { verify: "no" }'] },
+  export: {
+    good: [
+      "",
+      '"demo.ts"',
+      '"demo.ts", { name: "demo", verify: false, from: "login.ts", force: true }',
+    ],
+    bad: ["3", '"demo.ts", { verify: "no" }'],
+  },
 };
 
 test("the journal interface lists exactly the methods journal has, and a misspelt name finds the one it meant", () => {
   const j = /^interface Journal \{\n([\s\S]*?)^\}/m.exec(apiInterface())![1];
-  assert.deepEqual([...j.matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]), JOURNAL.map((v) => v.name));
+  assert.deepEqual(
+    [...j.matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]),
+    JOURNAL.map((v) => v.name),
+  );
   assert.deepEqual(Object.keys(JOURNAL_CALLS).sort(), JOURNAL.map((v) => v.name).sort());
   assert.equal(nearest("s", "clik"), "click");
   assert.equal(nearest("s", "wait_for"), "waitFor");
@@ -89,7 +167,26 @@ test("the s interface lists exactly the methods s has", () => {
   assert.deepEqual(declared, implemented);
   assert.deepEqual(Object.keys(CALLS).sort(), [...implemented].sort());
   // The plan's verbs, and nothing an agent would look for is missing.
-  for (const verb of ["goto", "click", "type", "press", "hover", "scroll", "scrollTo", "waitFor", "waitUrl", "wait", "zoom", "zoomOut", "spotlight", "spotlightOff", "caption", "sound", "mark", "look"])
+  for (const verb of [
+    "goto",
+    "click",
+    "type",
+    "press",
+    "hover",
+    "scroll",
+    "scrollTo",
+    "waitFor",
+    "waitUrl",
+    "wait",
+    "zoom",
+    "zoomOut",
+    "spotlight",
+    "spotlightOff",
+    "caption",
+    "sound",
+    "mark",
+    "look",
+  ])
     assert.ok(implemented.includes(verb), verb);
 });
 
@@ -97,9 +194,13 @@ test("the s interface lists exactly the methods s has", () => {
  * A call as the main thread gets it. For a method that wraps steps, the script's thread keeps the
  * function and sends the arguments before it; a call without one it refuses itself.
  */
-const checkCall = (verb: (typeof VERBS)[number], args: unknown[]): ReturnType<typeof requestFor> => {
+const checkCall = (
+  verb: (typeof VERBS)[number],
+  args: unknown[],
+): ReturnType<typeof requestFor> => {
   if (!verb.wraps) return requestFor(verb, args);
-  if (typeof args.at(-1) !== "function") return { error: `s.${verb.name} takes its steps last, as a function` };
+  if (typeof args.at(-1) !== "function")
+    return { error: `s.${verb.name} takes its steps last, as a function` };
   return requestFor(verb, args.slice(0, -1));
 };
 
@@ -111,7 +212,11 @@ test("each step is a verb the daemon knows", () => {
     const args = sample ? (Function(`return [${sample}]`)() as unknown[]) : [];
     const checked = checkCall(verb, args);
     assert.ok("request" in checked, `${verb.name}: ${"error" in checked ? checked.error : ""}`);
-    if (checked.request.path === "/do") assert.ok(known.has(String(checked.request.body.verb)), `daemon has no ${checked.request.body.verb}`);
+    if (checked.request.path === "/do")
+      assert.ok(
+        known.has(String(checked.request.body.verb)),
+        `daemon has no ${checked.request.body.verb}`,
+      );
   }
 });
 
@@ -123,11 +228,33 @@ test("a scenario's { role, name } or { text } target goes to the session as itse
     return checked.request.body;
   };
   // The args only name the target for a reader of the request, as an element's do.
-  assert.deepEqual(sent("zoom", { role: "group", name: "Live deployment" }), { verb: "zoom", args: ["group:Live deployment"], target: { role: "group", name: "Live deployment" } });
-  assert.deepEqual(sent("click", { role: "button", name: "Retry", near: "Build 102" }), { verb: "click", args: ["button:Retry"], target: { role: "button", name: "Retry", near: "Build 102" } });
-  assert.deepEqual(sent("type", { role: "textbox", name: "Project name" }, "acme"), { verb: "type", args: ["textbox:Project name", "acme"], target: { role: "textbox", name: "Project name" } });
-  assert.deepEqual(sent("spotlight", { text: "Deployed", exact: true }), { verb: "spotlight", args: ["text=Deployed"], target: { text: "Deployed", exact: true } });
-  assert.deepEqual(sent("waitFor", { text: "Deployed in", exact: false }, { timeout: 60000 }), { verb: "wait-for", args: ["text=Deployed in"], target: { text: "Deployed in", exact: false }, gone: undefined, timeout: 60000 });
+  assert.deepEqual(sent("zoom", { role: "group", name: "Live deployment" }), {
+    verb: "zoom",
+    args: ["group:Live deployment"],
+    target: { role: "group", name: "Live deployment" },
+  });
+  assert.deepEqual(sent("click", { role: "button", name: "Retry", near: "Build 102" }), {
+    verb: "click",
+    args: ["button:Retry"],
+    target: { role: "button", name: "Retry", near: "Build 102" },
+  });
+  assert.deepEqual(sent("type", { role: "textbox", name: "Project name" }, "acme"), {
+    verb: "type",
+    args: ["textbox:Project name", "acme"],
+    target: { role: "textbox", name: "Project name" },
+  });
+  assert.deepEqual(sent("spotlight", { text: "Deployed", exact: true }), {
+    verb: "spotlight",
+    args: ["text=Deployed"],
+    target: { text: "Deployed", exact: true },
+  });
+  assert.deepEqual(sent("waitFor", { text: "Deployed in", exact: false }, { timeout: 60000 }), {
+    verb: "wait-for",
+    args: ["text=Deployed in"],
+    target: { text: "Deployed in", exact: false },
+    gone: undefined,
+    timeout: 60000,
+  });
   // caption(null) clears the caption, as in a scenario.
   assert.deepEqual(sent("caption", null), { verb: "caption", args: [] });
 
@@ -148,7 +275,10 @@ test("a scenario's { role, name } or { text } target goes to the session as itse
     refused("click", { role: "button", name: "Save", within: "#settings" }),
     's.click was called wrong: within cannot be sent to the session. Find the container with s.find, then the element inside it, and pass that: s.click(await s.find("button", "Save", { within: container })). It takes s.click(target: Target, opts?: Which)',
   );
-  assert.match(refused("click", { role: "button", name: "Delete" }, { nth: 2 }), /^s\.click was called wrong: role and nth pick among plain-word matches; a \{ role, name \} or \{ text \} target takes its own nth\./);
+  assert.match(
+    refused("click", { role: "button", name: "Delete" }, { nth: 2 }),
+    /^s\.click was called wrong: role and nth pick among plain-word matches; a \{ role, name \} or \{ text \} target takes its own nth\./,
+  );
 });
 
 /**
@@ -162,12 +292,16 @@ const typedCalls = () => {
     for (const args of CALLS[verb.name].good) good.push(`void s.${verb.name}(${args});`);
     // The runtime check is stricter in two places TypeScript has no word for: an nth of 0 is a
     // number all the same, and Which is typed for every target, though it only picks among words.
-    for (const args of CALLS[verb.name].bad) if (!/nth: 0\b|\}, \{ nth/.test(args)) bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
+    for (const args of CALLS[verb.name].bad)
+      if (!/nth: 0\b|\}, \{ nth/.test(args))
+        bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
   }
   for (const verb of JOURNAL) {
-    for (const args of JOURNAL_CALLS[verb.name].good) good.push(`void journal.${verb.name}(${args});`);
+    for (const args of JOURNAL_CALLS[verb.name].good)
+      good.push(`void journal.${verb.name}(${args});`);
     // A whole number is a type TypeScript has no word for; the runtime check is stricter there.
-    for (const args of JOURNAL_CALLS[verb.name].bad) if (args !== "[1.5]") bad.push(`// @ts-expect-error\nvoid journal.${verb.name}(${args});`);
+    for (const args of JOURNAL_CALLS[verb.name].bad)
+      if (args !== "[1.5]") bad.push(`// @ts-expect-error\nvoid journal.${verb.name}(${args});`);
   }
   good.push("state.anything = 1;", "state = {};");
   // An object literal with a field the interface lacks does not compile, so neither can drift.
@@ -183,9 +317,25 @@ describe("the generated interface", () => {
     try {
       writeFileSync(join(dir, "s.d.ts"), apiInterface());
       writeFileSync(join(dir, "calls.ts"), typedCalls());
-      writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "ES2022", lib: ["ES2022"], types: [] }, files: ["s.d.ts", "calls.ts"] }));
+      writeFileSync(
+        join(dir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            noEmit: true,
+            target: "ES2022",
+            lib: ["ES2022"],
+            types: [],
+          },
+          files: ["s.d.ts", "calls.ts"],
+        }),
+      );
       try {
-        execFileSync(process.execPath, [join("node_modules", "typescript", "bin", "tsc"), "-p", dir], { encoding: "utf8" });
+        execFileSync(
+          process.execPath,
+          [join("node_modules", "typescript", "bin", "tsc"), "-p", dir],
+          { encoding: "utf8" },
+        );
       } catch (e) {
         tscOutput = String((e as { stdout?: string }).stdout);
       }
@@ -199,17 +349,32 @@ describe("the generated interface", () => {
     for (const verb of VERBS) {
       for (const args of CALLS[verb.name].good) {
         const checked = checkCall(verb, parse(args));
-        assert.ok("request" in checked, `s.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
+        assert.ok(
+          "request" in checked,
+          `s.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`,
+        );
       }
-      for (const args of CALLS[verb.name].bad) assert.ok("error" in checkCall(verb, parse(args)), `s.${verb.name}(${args}) should be refused`);
+      for (const args of CALLS[verb.name].bad)
+        assert.ok(
+          "error" in checkCall(verb, parse(args)),
+          `s.${verb.name}(${args}) should be refused`,
+        );
     }
     for (const verb of JOURNAL) {
       for (const args of JOURNAL_CALLS[verb.name].good) {
         const checked = requestFor(verb, parse(args));
-        assert.ok("request" in checked, `journal.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
+        assert.ok(
+          "request" in checked,
+          `journal.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`,
+        );
       }
-      for (const args of JOURNAL_CALLS[verb.name].bad) assert.ok("error" in requestFor(verb, parse(args)), `journal.${verb.name}(${args}) should be refused`);
+      for (const args of JOURNAL_CALLS[verb.name].bad)
+        assert.ok(
+          "error" in requestFor(verb, parse(args)),
+          `journal.${verb.name}(${args}) should be refused`,
+        );
     }
-    if (tscOutput !== undefined) assert.fail(`The generated interface does not match the calls: ${tscOutput}`);
+    if (tscOutput !== undefined)
+      assert.fail(`The generated interface does not match the calls: ${tscOutput}`);
   });
 });

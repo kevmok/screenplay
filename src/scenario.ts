@@ -46,9 +46,15 @@ export interface Scenario {
  * });
  * ```
  */
-export function defineScenario(config: UserScenarioConfig, run: (s: Session) => Promise<void>): Scenario;
+export function defineScenario(
+  config: UserScenarioConfig,
+  run: (s: Session) => Promise<void>,
+): Scenario;
 export function defineScenario(run: (s: Session) => Promise<void>): Scenario;
-export function defineScenario(a: UserScenarioConfig | ((s: Session) => Promise<void>), b?: (s: Session) => Promise<void>): Scenario {
+export function defineScenario(
+  a: UserScenarioConfig | ((s: Session) => Promise<void>),
+  b?: (s: Session) => Promise<void>,
+): Scenario {
   if (typeof a === "function") return { config: {}, run: a };
   if (!b) throw new Error("defineScenario(config, run) requires a run function");
   return { config: a, run: b };

@@ -2,37 +2,28 @@
   "name": "screenplay-video",
   "version": "0.3.0",
   "description": "Scripted, agent-friendly screen recordings of web apps with Screen Studio style cursor, zoom and framing. Runs headless.",
-  "type": "module",
+  "keywords": [
+    "agent",
+    "demo",
+    "mcp",
+    "playwright",
+    "screen-recording",
+    "screen-studio",
+    "screencast",
+    "video"
+  ],
+  "homepage": "https://github.com/kevmok/screenplay#readme",
+  "bugs": {
+    "url": "https://github.com/kevmok/screenplay/issues"
+  },
   "license": "MIT",
   "author": "Kevin Mok",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kevmok/screenplay.git"
   },
-  "homepage": "https://github.com/kevmok/screenplay#readme",
-  "bugs": {
-    "url": "https://github.com/kevmok/screenplay/issues"
-  },
-  "keywords": [
-    "screen-recording",
-    "video",
-    "playwright",
-    "demo",
-    "agent",
-    "mcp",
-    "screencast",
-    "screen-studio"
-  ],
   "bin": {
     "screenplay": "dist/cli.js"
-  },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
   },
   "files": [
     "dist",
@@ -41,24 +32,31 @@
     "README.md",
     "LICENSE"
   ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node scripts/bundle.mjs",
     "dev": "tsc -p tsconfig.json --watch",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings",
     "typecheck": "effect-tsgo tsrs --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:ci": "PLAYWRIGHT_BROWSERS_PATH=/dev/null/no-browser SCREENPLAY_CHROMIUM_PATH= vitest run --project unit",
-    "validate": "bun run lint && bun run typecheck && bun run build && bun run test",
-    "validate:ci": "node scripts/ci-checks.mjs lint typecheck test:ci build",
+    "validate": "bun run format:check && bun run lint && bun run typecheck && bun run build && bun run test",
+    "validate:ci": "node scripts/ci-checks.mjs format:check lint typecheck test:ci build",
     "examples:record": "bun run build && node scripts/record-examples.mjs",
     "release": "node scripts/release.mjs",
     "prepublishOnly": "bun run build",
     "prepare": "bun run build"
   },
-  "engines": {
-    "node": ">=22.19"
-  },
-  "packageManager": "bun@1.4.5",
   "dependencies": {
     "@effect/platform-node": "4.1.7",
     "@napi-rs/canvas": "^1.2.1",
@@ -73,8 +71,13 @@
     "@effect/vitest": "4.1.7",
     "@interfere/landmines": "0.4.0",
     "@types/node": "^26.6.0",
+    "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "typescript": "^7.0.2",
     "vitest": "5.1.2"
-  }
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "packageManager": "bun@1.4.5"
 }

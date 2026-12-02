@@ -6,13 +6,28 @@ import { Effect, Schema, SchemaTransformation } from "effect";
 import type { Types } from "effect";
 import { resolveConfig } from "../config.js";
 import { RenderError } from "../errors.js";
-import { CalloutSide, CalloutStyle, Easing, isEasing, RedactStyle, ScenarioConfig, UserScenarioConfig, ViewportConfig, WaitEdit } from "./config.js";
+import {
+  CalloutSide,
+  CalloutStyle,
+  Easing,
+  isEasing,
+  RedactStyle,
+  ScenarioConfig,
+  UserScenarioConfig,
+  ViewportConfig,
+  WaitEdit,
+} from "./config.js";
 import { describeIssue } from "./issue.js";
 
 export const Point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
 export type Point = Types.DeepMutable<typeof Point.Type>;
 
-export const Rect = Schema.Struct({ x: Schema.Finite, y: Schema.Finite, width: Schema.Finite, height: Schema.Finite });
+export const Rect = Schema.Struct({
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite,
+  height: Schema.Finite,
+});
 export type Rect = Types.DeepMutable<typeof Rect.Type>;
 
 export const CameraTarget = Schema.Struct({
@@ -30,11 +45,19 @@ const ZoomSource = Schema.Literals(["manual", "auto"]);
  * `smooth`, so such a take still renders the way it did.
  */
 const RecordedEasing = Schema.Union([Easing, Schema.String]).pipe(
-  Schema.decodeTo(Easing, SchemaTransformation.transform({ decode: (e) => (isEasing(e) ? e : "smooth"), encode: (e) => e })),
+  Schema.decodeTo(
+    Easing,
+    SchemaTransformation.transform({
+      decode: (e) => (isEasing(e) ? e : "smooth"),
+      encode: (e) => e,
+    }),
+  ),
 );
 
-const event = <Type extends string, Fields extends Schema.Struct.Fields>(type: Type, fields: Fields) =>
-  Schema.Struct({ type: Schema.Literal(type), t: Schema.Finite, ...fields });
+const event = <Type extends string, Fields extends Schema.Struct.Fields>(
+  type: Type,
+  fields: Fields,
+) => Schema.Struct({ type: Schema.Literal(type), t: Schema.Finite, ...fields });
 
 export const RecordedEvent = Schema.Union([
   event("mouse", { x: Schema.Finite, y: Schema.Finite }),
@@ -80,11 +103,22 @@ export const RecordedEvent = Schema.Union([
    * Hide the elements of `target` from here on, wherever the `track` events with this id say they
    * are. The style and amount override the look's for this one.
    */
-  event("redact", { id: Schema.String, target: Schema.String, style: Schema.optional(RedactStyle), amount: Schema.optional(Schema.Finite) }),
+  event("redact", {
+    id: Schema.String,
+    target: Schema.String,
+    style: Schema.optional(RedactStyle),
+    amount: Schema.optional(Schema.Finite),
+  }),
   /** Stop hiding what the redaction with this id hid. */
   event("unredact", { id: Schema.String }),
   /** Point at `target` with a label from here on, wherever the `track` events with this id say it is. */
-  event("callout", { id: Schema.String, target: Schema.String, text: Schema.String, style: Schema.optional(CalloutStyle), side: Schema.optional(CalloutSide) }),
+  event("callout", {
+    id: Schema.String,
+    target: Schema.String,
+    text: Schema.String,
+    style: Schema.optional(CalloutStyle),
+    side: Schema.optional(CalloutSide),
+  }),
   /** Take the callout with this id away. */
   event("calloutOff", { id: Schema.String }),
   /**
@@ -113,7 +147,10 @@ export interface FrameIndexEntry extends Types.DeepMutable<typeof FrameIndexEntr
 export const ManifestConfig = UserScenarioConfig.pipe(
   Schema.decodeTo(
     ScenarioConfig,
-    SchemaTransformation.transform({ decode: (config) => resolveConfig(config), encode: (config) => config }),
+    SchemaTransformation.transform({
+      decode: (config) => resolveConfig(config),
+      encode: (config) => config,
+    }),
   ),
 );
 
@@ -146,10 +183,14 @@ export const decodeManifest = Effect.fnUntraced(function* (
 ): Effect.fn.Return<RecordingManifest, RenderError> {
   return yield* decode(input, { errors: "all", reportInput: true }).pipe(
     Effect.mapError(
-      (e) => new RenderError({ message: `${file ?? "The recording manifest"} is not valid: ${describeIssue(e.issue).text}.` }),
+      (e) =>
+        new RenderError({
+          message: `${file ?? "The recording manifest"} is not valid: ${describeIssue(e.issue).text}.`,
+        }),
     ),
   );
 });
 
 /** {@link decodeManifest} for code outside Effect. Throws the `RenderError`. */
-export const decodeManifestSync = (input: unknown, file?: string): RecordingManifest => Effect.runSync(decodeManifest(input, file));
+export const decodeManifestSync = (input: unknown, file?: string): RecordingManifest =>
+  Effect.runSync(decodeManifest(input, file));
