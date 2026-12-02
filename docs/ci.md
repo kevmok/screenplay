@@ -18,11 +18,11 @@ So CI never starts a browser or the CLI: **run `bun run validate` and see it pas
 
 The e2e files are the slow ones: one takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others, and side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
-## Side by side, but code-mode alone
+## Side by side
 
-CI's test files run side by side with vitest's default workers (3 on the Linux runner, 2 on macOS), except `code-mode.test.ts`, which runs alone after all the others. vitest.config.ts gives it a project of its own, `unit-alone`, with `fileParallelism: false`, and vitest runs such a project in a group by itself, last. `bun run test:ci` runs the `unit` and `unit-alone` projects; `bun run test` runs those and `e2e`.
+CI's test files run side by side with vitest's default workers (3 on the Linux runner, 2 on macOS). `bun run test:ci` runs the `unit` project; `bun run test` runs it and `e2e`.
 
-code-mode's tests give a script a budget of 0.3 s to 2.5 s of wall-clock time and check where the script was when it ran out. Side by side with the other files on a runner's few cores, the script's thread missed those budgets. Measured in a CI-like container (Node 22.19), each setup alternated run by run with all files one at a time, so the busy host slowed both alike:
+code-mode's tests give a script a budget of 0.3 s to 2.5 s of wall-clock time and check where the script was when it ran out. The budget used to start as the script's thread was spawned, and from source that thread boots tsx before the script runs, so on a busy machine the start ate a short budget and the run called a sleeping script "a loop that never ends?". code-mode then ran alone, after the other files. Measured in a CI-like container (Node 22.19), each setup alternated run by run with all files one at a time, so the busy host slowed both alike:
 
 | | passed | median | one at a time, same window |
 |---|--:|--:|--:|
@@ -31,9 +31,9 @@ code-mode's tests give a script a budget of 0.3 s to 2.5 s of wall-clock time an
 | 3 CPUs, all side by side (2 workers) | 6 of 9 | 19.5 s | not run alongside |
 | 3 CPUs, side by side, code-mode alone after | 6 of 6 | 47.1 s | 5 of 6, 61.0 s |
 
-All side by side, code-mode failed "out of budget in a sleep, or waiting on a promise, says so" and "a step that answers after the run reported is left out of the reply", and when the host stalled, render, code-mode and structured-look tests ran past the 5 s test timeout while the run one at a time just before slowed as much and passed. With code-mode alone, the slowest of the other files' tests was 3.5 s (render, during a stall on 3 CPUs).
+All side by side, code-mode failed "out of budget in a sleep, or waiting on a promise, says so" and "a step that answers after the run reported is left out of the reply", and when the host stalled, render, code-mode and structured-look tests ran past the 5 s test timeout while the run one at a time just before slowed as much and passed.
 
-code-mode's budget tests are not safe alone either: during one stall, "out of budget in a sleep" failed in a run one file at a time. Running it alone keeps other files from starving it; it does not fix the race, which is in the test. Once the test holds up on a busy machine, code-mode can join the others: delete the `unit-alone` project and drop it from `unit`'s `exclude` and from `test:ci`.
+The budget now starts when the script does, and code-mode runs beside the others. In the 4-CPU container, with 8 busy loops running beside the 28 files, `bun run test:ci` passed 6 of 6 (36 to 45 s). With the old budget it passed 1 of 6, failing "out of budget in a sleep" in the other 5. Without the busy loops both passed 6 of 6, in 12 to 14 s.
 
 ## macOS only after a merge
 
@@ -93,4 +93,4 @@ Estimated from run 46852639517's steps and the container's measurements before t
 | before (9da7b04, 70fbb07) | 7m04s, 8m12s | 9m27s, 9m49s |
 | measured (a9977e5) | 1m06s: setup 16 s, checks 35 s, post 12 s | 1m15s, after 10m05s waiting |
 
-The tests are a range because they are estimates two ways. One at a time they took 52.5 s on Linux and 66.5 s on macOS in run 46852639517; side by side with code-mode alone took 0.76 and 0.77 of that in the container, which gives the upper ends. The container is arm64, where render runs slower than on the x64 runner, so the lower ends come from the slowest files instead: render (16 s) beside the rest, then code-mode (12 s) alone.
+The tests are a range because they are estimates two ways. One at a time they took 52.5 s on Linux and 66.5 s on macOS in run 46852639517; side by side with code-mode alone took 0.76 and 0.77 of that in the container, which gives the upper ends. The container is arm64, where render runs slower than on the x64 runner, so the lower ends come from the slowest files instead: render (16 s) beside the rest, then code-mode (12 s) alone. They were made while code-mode ran alone after the rest; it now runs beside them.

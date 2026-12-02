@@ -367,7 +367,7 @@ const run = command(
   "Run several steps as one script against the live session: the body of an async function, in JavaScript or TypeScript, with `s` (one method per `do` verb, plus look, find and findAll, which return the page as data), `console` and `sleep`. Prints one line per step, what the script printed, and the page at the end",
   {
     file: Argument.String("file").pipe(Argument.withDescription("script file; - or nothing reads it from stdin"), Argument.optional),
-    timeout: valueOr("timeout", "ms", "give up on the whole run after this long", "120000"),
+    timeout: valueOr("timeout", "ms", "give up on the script once it has run this long", "120000"),
     scenario: scenarioLogin,
   },
   (o) =>

@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { Effect, Option, Scope } from "effect";
+import { Effect, Option, Queue, Scope } from "effect";
 import { BrowserError, ConfigError, messageOf } from "./errors.js";
 import { PlaywrightSignals } from "./signals.js";
 import type { BrowserConfig, ViewportConfig } from "./types.js";
@@ -194,6 +194,47 @@ export const acquireSessionBrowser = Effect.fn("Browser.acquireSessionBrowser")(
   context.setDefaultTimeout(cfg.timeout);
   return { browser, context };
 });
+
+/** The id Chromium knows a tab by, or undefined for a tab that closes while it is asked. */
+const targetIdOf = Effect.fnUntraced(function* (context: BrowserContext, page: Page) {
+  // A tab that closes while it is looked at is not the one asked for.
+  const cdp = yield* tryBrowser(() => context.newCDPSession(page)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+  if (!cdp) return undefined;
+  const info = yield* tryBrowser(() => cdp.send("Target.getTargetInfo")).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+  // A session whose tab went away has detached itself.
+  yield* tryBrowser(() => cdp.detach()).pipe(Effect.catchTag("BrowserError", () => Effect.void));
+  return info?.targetInfo.targetId;
+});
+
+/**
+ * How long a tab made over another connection has to be listed in this one. Playwright lists it
+ * once it has set the tab up, which takes a few round trips to Chromium: on a busy machine, the
+ * client that made the tab can ask for it first.
+ */
+const TAB_LISTED_MS = 10_000;
+
+/**
+ * The tab of `context` that Chromium knows as `targetId`, or undefined when no such tab is
+ * listed within `within` ms. The daemon finds a take's tab this way: `screenplay record` makes
+ * it over a connection of its own, then asks the daemon for its screencast.
+ */
+export const tabOfTarget = Effect.fnUntraced(function* (context: BrowserContext, targetId: string, within: number = TAB_LISTED_MS) {
+  // Listening before looking, so a tab listed in between is not missed.
+  const listed = yield* Queue.unbounded<Page>();
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const onPage = (page: Page) => void Queue.offerUnsafe(listed, page);
+      context.on("page", onPage);
+      return onPage;
+    }),
+    (onPage) => Effect.sync(() => void context.off("page", onPage)),
+  );
+  for (const page of context.pages()) if ((yield* targetIdOf(context, page)) === targetId) return page;
+  const next: Effect.Effect<Page> = Effect.flatMap(Queue.take(listed), (page) =>
+    Effect.flatMap(targetIdOf(context, page), (id) => (id === targetId ? Effect.succeed(page) : next)),
+  );
+  return Option.getOrUndefined(yield* Effect.timeoutOption(next, within));
+}, Effect.scoped);
 
 /**
  * A new tab in the session's browser, sized for this scenario: same login, same warm cache as
