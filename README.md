@@ -279,6 +279,8 @@ On top of that:
 - **A browser window.** `frame: { window: "macos" }` draws the page in a window with traffic lights and the page's address in its bar. `"minimal"` drops the traffic lights, and `{ dark: true }` darkens the bar.
 - **Spotlight.** `s.spotlight(target)` dims everything but the target until `s.spotlightOff()`. A second spotlight glides to the new target.
 - **Captions.** `s.caption("Deploys in seconds")` puts a line of text over the video, for as long as it takes to read.
+- **Callouts.** `s.callout(target, "Your balance")` puts a label on the side of an element that has room, with an arrow pointing at it, or `{ style: "box" }` draws round it. It follows the element as the page scrolls, until `s.calloutOff()`. Several can be on at once; their labels move apart so they never overlap. `callouts: { color, fontSize, style }` sets how every one looks.
+- **Redaction.** `s.redact(target)` hides an element in the video, blurred, from then on: every element a selector or `{ text }` matches, including ones that appear later, followed frame by frame as they move. See [Hide private data](#hide-private-data).
 - **Title cards.** `cards: { intro: { title, subtitle }, outro: { title } }` fades in and out of the recording.
 - **Sound.** `audio: { music: "bed.mp3" }` lays a looped, faded music bed under the video. `s.sound("chime.wav")` plays a cue at a step.
 - **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor. During a zoom it holds on the zoom's target instead.
@@ -337,6 +339,24 @@ export default withExplore(defineScenario({ name: "login" }, async () => {}), {
 Start the rehearsal with it: `npx screenplay do goto http://localhost:3000 --scenario login.ts`. The session logs in once. Scenarios exported from that session run the same login before they record.
 
 Stopping the session with `npx screenplay session stop` keeps its cookies, session cookies included, so the next session on the same profile is still logged in.
+
+### Hide private data
+
+A logged-in app shows real customer names and figures. Name what to hide in the scenario's config, and the take hides it for its whole length:
+
+```ts
+defineScenario({ name: "billing", redact: [".customer-name", { text: "Acme Corp" }, { role: "cell", name: /\$[\d,]+/ }] }, async (s) => {
+  await s.goto("https://app.example.com/billing");
+  await s.redact(".pnl");      // from here on
+  await s.unredact(".pnl");    // shown again
+});
+```
+
+A selector or a `{ text }` covers every element it matches, including ones that appear later, from their first frame: the page measures them on every frame it draws, so a scroll never slides one out from under its blur. A `{ role, name }` is found again after each step and each page load. Elements inside an iframe aren't followed: redact the iframe itself, `s.redact("iframe#billing")`. The page itself is never changed.
+
+The blur is worked out from the captured pixels and drawn with the page under the camera, so it moves and zooms with it, and a zoom magnifies the smear, never the text. It is in the video, the GIF, the keyframe sheet, `steps.jpg`, `screenplay frame` images, dry-run screenshots and the session's views. The raw frames in the take's `frames/` folder are not redacted, so share the video, never the take folder; `record` says so when it saves a take with redactions.
+
+The look sets the style: `redact: { style: "blur" }` (the default), `"pixelate"` or `"solid"`, with `amount` the blur radius or block size in CSS pixels (default 12, and never under a third of the box's height). `--config '{"redact":false}'` renders without it, to check what it covers; that render's look is not saved, so the next render hides it again. A take recorded without the redaction it needed gets boxes at render time, read off `npx screenplay frame <take> --at 3` in CSS pixels: `"redact": { "boxes": [{ "box": { "x": 40, "y": 210, "width": 180, "height": 24 }, "from": 2, "until": 9 }] }`.
 
 <details>
 <summary>Saving a real login with <code>screenplay login</code></summary>
