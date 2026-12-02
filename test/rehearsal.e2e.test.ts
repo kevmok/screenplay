@@ -11,18 +11,21 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { createCanvas, Image } from "@napi-rs/canvas";
+import { dropProfile, sessionPort } from "./e2e.js";
 
 const cli = resolve("dist/cli.js");
 const built = existsSync(cli) && existsSync(resolve("dist/runner/session-daemon.js")) && existsSync(resolve("dist/code-mode/worker.js"));
 const hasChromium = existsSync(chromium.executablePath());
 const dir = mkdtempSync(join(tmpdir(), "screenplay-rehearsal-"));
 // A session of its own, so the test never drives another one, and its files in a folder of its own.
-const env = { ...process.env, SCREENPLAY_SESSION_PORT: String(9500 + (process.pid % 90)) };
+// The port is picked before the tests run.
+const env: NodeJS.ProcessEnv = { ...process.env };
 
 /** The fixtures over HTTP, as an app would be: a session only opens a full URL. */
 let fixtures: Server;
 let app = "";
 beforeAll(async () => {
+  env.SCREENPLAY_SESSION_PORT = String(await sessionPort());
   fixtures = createServer((req, res) => {
     const file = resolve("test/fixtures", `.${new URL(req.url ?? "/", "http://x").pathname}`);
     if (!existsSync(file)) return void res.writeHead(404).end();
@@ -38,6 +41,7 @@ afterAll(async () => {
   if (built) execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
   await new Promise<void>((done) => fixtures.close(() => done()));
   rmSync(dir, { recursive: true, force: true });
+  dropProfile(env.SCREENPLAY_SESSION_PORT!);
 });
 
 /** `screenplay run -` with the script on stdin, from an empty journal. */
