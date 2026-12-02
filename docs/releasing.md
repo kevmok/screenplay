@@ -2,9 +2,10 @@
 
 ## Cut a release
 
-On a clean, up to date `main`:
+On a clean, up to date `main`, run `bun run validate` first. CI and the release workflow skip the test files that launch Chromium or start the CLI (see [ci.md](ci.md)), so this is where they run before a release:
 
 ```bash
+bun run validate
 bun run release 0.3.1
 git push --atomic origin main v0.3.1
 ```
@@ -13,7 +14,7 @@ git push --atomic origin main v0.3.1
 
 Pushing the tag runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
-1. **validate** checks that the tag is `v` plus package.json's version and that CHANGELOG.md has a `## <version>` section, then runs `bun run validate`.
+1. **validate** checks that the tag is `v` plus package.json's version and that CHANGELOG.md has a `## <version>` section, then runs `bun run validate:ci`, the checks CI runs.
 2. **publish** runs `npm publish` with npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm takes the run's OIDC token in place of an npm token, so no token is stored in the repository and no passkey prompt comes up, and the package gets a provenance statement. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. A version already on npm is skipped, so the run can be retried.
 3. **github-release** makes the GitHub release, named after the version, with the CHANGELOG section as its notes.
 4. **readme-media** records the README's media again (see below).
