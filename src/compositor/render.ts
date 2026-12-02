@@ -182,13 +182,13 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const vw = manifest.viewport.width, vh = manifest.viewport.height;
   const cameraKeys = planCamera(manifest, cfg);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
-  const busy = cameraBusyWindows(cameraKeys);
-  const timeline = buildTimeline(manifest, cfg, busy);
+  const timeline = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
   const { loading } = timeline;
   const events = [...manifest.events].sort((a, b) => a.t - b.t);
   // The voiceover holds the video still where a line needs longer than the take gave it.
   const vo = voice && resolveVoiceover(cfg.voiceover);
-  const speech = vo ? planSpeech(events, timeline.ranges, timeline.outDuration, vo, voice, busy) : null;
+  // A hold only has to miss the camera's moves themselves, not the margin a cut keeps round them.
+  const speech = vo ? planSpeech(events, timeline.ranges, timeline.outDuration, vo, voice, cameraBusyWindows(cameraKeys, 0)) : null;
   const held = speech ? holdStill(timeline.ranges, speech.holds) : { ranges: timeline.ranges, added: 0 };
   const ranges = held.ranges;
   const bodyDuration = timeline.outDuration + held.added;

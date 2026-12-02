@@ -85,7 +85,7 @@ export interface SpeechPlan {
  * the end of the take. It holds only as long as it needs to finish with {@link SPEECH_GAP} to spare.
  *
  * A held frame never catches the camera mid-move. `busy` is when the camera moves, in source ms
- * (`cameraBusyWindows`), and a hold that would fall inside a move is made before the move
+ * (`cameraBusyWindows` with no margin), and a hold that would fall inside a move is made before the move
  * instead, the line starting with it if the move began first. Only when that would put it before
  * the line ahead does the hold wait for the move to end.
  */

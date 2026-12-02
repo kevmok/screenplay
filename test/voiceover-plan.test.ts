@@ -117,19 +117,32 @@ describe("a voiceover plans", () => {
   });
 
   test("a hold never freezes the camera mid-move: it comes before the zoom, and the line with it", () => {
-    // The automatic zoom into the click starts at 200 ms, before the cursor sets off at 520.
+    // The automatic zoom into the click moves from 200 ms to 900, and the cursor sets off at 520.
     const click: RecordedEvent[] = [{ type: "mousedown", t: 800, x: 400, y: 400, button: "left" }, { type: "mouseup", t: 900, x: 400, y: 400, button: "left" }];
     const m = manifest([mouse(0, 100), caption(500, "Zoom in"), mouse(520, 300), ...click], { duration: 3000 });
     const plan = planRender(m, look(), null, clips({ "Zoom in": 1000 }));
-    assert.deepEqual(speechOf(plan), [{ at: 80, ms: 1000 }]);
-    assert.equal(plan.outDuration, 3000 + 1000 + SPEECH_GAP - 440);
-    const held = plan.instructions.slice(1, 9);
+    assert.deepEqual(speechOf(plan), [{ at: 200, ms: 1000 }]);
+    assert.equal(plan.outDuration, 3000 + 1000 + SPEECH_GAP - 320);
+    const held = plan.instructions.slice(2, 11);
     assert.ok(held.every((f) => f.cam.scale === 1 && f.file === held[0].file));
     // Runs of one frame are holds; none of them is partway into the zoom.
     for (let i = 2; i < plan.instructions.length; i++) {
       const [a, b, c] = plan.instructions.slice(i - 2, i + 1);
       if (a.file === b.file && b.file === c.file && a.cam.scale === c.cam.scale) assert.ok(a.cam.scale < 1.001 || a.cam.scale > 1.599, `frame ${i} holds at scale ${a.cam.scale}`);
     }
+  });
+
+  test("a line after a zoom out keeps its place: only the move itself is kept from a hold", () => {
+    const m = manifest([
+      mouse(0, 100),
+      { type: "zoom", t: 200, target: { cx: 960, cy: 540, scale: 2 }, duration: 700, easing: "smooth", source: "manual" },
+      { type: "zoomOut", t: 1000, duration: 700, easing: "smooth", source: "manual" },
+      caption(1700, "After"),
+      mouse(1750, 300),
+    ], { duration: 3000 });
+    const plan = planRender(m, look(), null, clips({ After: 1000 }));
+    assert.deepEqual(speechOf(plan), [{ at: 1700, ms: 1000 }]);
+    assert.equal(plan.outDuration, 3000 + 1700 + 1000 + SPEECH_GAP - 1750);
   });
 
   test("off, or with no clips, the plan is exactly the plan without a voiceover", () => {
