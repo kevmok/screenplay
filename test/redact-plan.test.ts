@@ -2,12 +2,14 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
 import { layout, planRender } from "../src/compositor/render.js";
-import { makePatch, planRedactions } from "../src/compositor/redact.js";
+import { makePatch, planRedactions, typingHidden } from "../src/compositor/redact.js";
+import { keyLabels, planKeyToasts, stepTile } from "../src/compositor/plan.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "../src/compositor/callouts.js";
 import { resolveConfig } from "../src/config.js";
 import { decodeUserConfigSync } from "../src/schema/config.js";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import type { RecordedEvent } from "../src/types.js";
+import { pageSelector } from "../src/runner/track.js";
 import { boxMisses, manifest } from "./helpers.js";
 
 const row = (y: number) => ({ x: 100, y, width: 200, height: 20 });
@@ -73,6 +75,43 @@ test("a look's box hides what screenplay frame showed between its times, whateve
   assert.deepEqual(misses.hidden, [], "frames hidden outside the box's times");
 });
 
+test("a step's tile hides what was redacted by when it is shown, though the page painted that frame before", () => {
+  const cfg = resolveConfig();
+  const m = manifest([
+    { type: "redact", t: 477, id: "r1", target: "#secret" },
+    { type: "track", t: 477, id: "r1", rects: [row(300)] },
+  ], { config: cfg });
+  // A page that held still: Chromium sent its last frame at 80 ms, long before redact().
+  m.frames = [{ t: 0, file: "a.jpg" }, { t: 80, file: "b.jpg" }];
+  const tile = stepTile(m, planRedactions(m, cfg), 480);
+  assert.equal(tile.frame.file, "b.jpg");
+  assert.deepEqual(tile.rects.map((r) => r.y), [297]);
+  // A step before the redaction shows the same frame, with nothing hidden.
+  assert.equal(stepTile(m, planRedactions(m, cfg), 100).rects.length, 0);
+});
+
+test("the key overlay leaves out what a take typed while anything was redacted, though the take logged the keys", () => {
+  const cfg = resolveConfig({ keys: { mode: "all" }, redact: { boxes: [{ box: row(10), from: 5, until: 6 }] } });
+  const key = (t: number, k: string, source: "type" | "press" = "type"): RecordedEvent => ({ type: "key", t, key: k, x: 0, y: 0, source });
+  const m = manifest([
+    key(100, "o"), key(150, "k"),
+    { type: "redact", t: 1000, id: "r1", target: "#secret" },
+    key(1100, "S"), key(1150, "E"), key(1200, "Backspace"), key(1250, "x", "press"), key(1300, "Enter", "press"),
+    { type: "unredact", t: 2000, id: "r1" },
+    key(3000, "h"), key(3050, "i"),
+    // Under one of the look's boxes.
+    key(5500, "p"), key(5550, "w"),
+  ], { config: cfg, duration: 8000 });
+  const toasts = planKeyToasts(m.events, cfg, typingHidden(m, cfg));
+  const typed = toasts.flatMap((t) => (t.kind === "text" ? [t.chars.map((c) => c.ch).join("")] : []));
+  assert.deepEqual(typed, ["ok", "hi"]);
+  // A key pressed is no secret typed: it still shows.
+  const keys = toasts.flatMap((t) => (t.kind === "shortcut" ? t.groups : []));
+  assert.deepEqual(keys, [keyLabels("Enter", cfg.keys.platform)]);
+  // So does everything with nothing redacted.
+  assert.equal(planKeyToasts(m.events, cfg).flatMap((t) => (t.kind === "text" ? t.chars : [])).length, 10);
+});
+
 test("the frames to draw carry the redaction in composition px", () => {
   const cfg = resolveConfig({ redact: { style: "pixelate", amount: 20 } });
   const m = manifest([{ type: "redact", t: 0, id: "r1", target: "h1" }, { type: "track", t: 0, id: "r1", rects: [row(50)] }], { config: cfg });
@@ -92,6 +131,18 @@ test("layers' redaction targets add up, and false turns it off", () => {
   assert.throws(() => decodeUserConfigSync({ redact: { style: "smudge" } }), /redact/);
   assert.throws(() => decodeUserConfigSync({ redact: { boxes: [{ box: { x: 0, y: 0, width: 0, height: 4 } }] } }), /redact/);
   decodeUserConfigSync({ redact: [".a", { role: "cell", name: "Acme" }, { text: /acme/i }] });
+});
+
+test("a redaction's selector is read as the page can follow it, and a Playwright-only one as nothing", () => {
+  assert.equal(pageSelector("css=.customer-name"), ".customer-name");
+  assert.equal(pageSelector(" .list li "), ".list li");
+  assert.equal(pageSelector('a[href="x=y"]'), 'a[href="x=y"]');
+  assert.equal(pageSelector('[title=">>"]'), '[title=">>"]');
+  assert.deepEqual(pageSelector("text=Acme Corp"), { text: "Acme Corp", exact: false });
+  assert.deepEqual(pageSelector('text="Acme Corp"'), { text: "Acme Corp", exact: true });
+  assert.deepEqual(pageSelector("'Acme'"), { text: "Acme", exact: true });
+  assert.deepEqual(pageSelector("text=/acme/i"), { text: /acme/i });
+  for (const s of [".list >> li", "css=.a >> text=b", "xpath=//h1", "//h1", "role=button[name=Pay]", "data-testid=total", "nth=0"]) assert.equal(pageSelector(s), null, s);
 });
 
 test("the manifest takes the new events", () => {

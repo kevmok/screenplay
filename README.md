@@ -323,7 +323,7 @@ defineScenario({ name: "billing", redact: [".customer-name", ".amount"] }, async
 });
 ```
 
-A CSS selector covers every element it matches, including ones that appear later, from their first frame: the page measures them on every frame, so a scroll never slides one out from under its blur. A `{ text }` or `{ role, name }` target works too, but it writes what it hides into the scenario file. Inside an iframe, redact the iframe itself.
+A CSS selector, with or without `css=`, covers every element it matches, including ones that appear later, from their first frame: the page measures them on every frame, so a scroll never slides one out from under its blur. A Playwright selector the page can't match on its own, such as `xpath=` or a `>>` chain, fails the step. A `{ text }` or `{ role, name }` target works too, but it writes what it hides into the scenario file. Inside an iframe, redact the iframe itself.
 
 The blur is drawn with the page under the camera, so a zoom magnifies the smear, never the text. It is in the video, the GIF, the keyframe sheet, `steps.jpg`, `screenplay frame` images, dry-run screenshots and the session's views. The take folder is not redacted: its raw `frames/` and its `layout.jsonl`, which names the elements on screen, still show what was hidden. Share the video, never the take folder; `record` says so when it saves a take with redactions.
 

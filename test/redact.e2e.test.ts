@@ -4,11 +4,12 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { Effect } from "effect";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvas, Image } from "@napi-rs/canvas";
 import { Session } from "../src/runner/session.js";
+import { measureNow } from "../src/runner/track.js";
 import { dryRunScenario } from "../src/runner/index.js";
 import { defineScenario } from "../src/scenario.js";
 import { resolveConfig } from "../src/config.js";
@@ -115,6 +116,15 @@ test("the config's redactions cover the page from its first load, and a new docu
   await page.close();
 });
 
+test("a screenshot's redaction fails when the page cannot be measured, rather than hiding nothing", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact("h1");
+  assert.equal((await Effect.runPromise(s.redactedRectsEffect())).length, 1);
+  await page.close();
+  await assert.rejects(Effect.runPromise(s.redactedRectsEffect()), (e: Error) => (e as { _tag?: string })._tag === "BrowserError");
+});
+
 test("a callout follows its element and goes with calloutOff", async (t) => {
   if (skip) return t.skip(skip);
   const { s, page } = await session({ fast: false });
@@ -141,7 +151,116 @@ test("a point cannot be redacted, and a rect is hidden where it is", async (t) =
   await assert.rejects(s.redact({ x: 10, y: 10 }), /is a point, which has nothing to hide/);
   await s.redact({ x: 10, y: 20, width: 300, height: 40 });
   assert.deepEqual(tracks(s, idOf(s, "redact")).at(-1)!.rects, [{ x: 10, y: 20, width: 300, height: 40 }]);
+  // A screenshot hides it too, until unredact().
+  assert.deepEqual(await Effect.runPromise(s.redactedRectsEffect()), [{ x: 10, y: 20, width: 300, height: 40 }]);
+  await s.unredact();
+  assert.deepEqual(await Effect.runPromise(s.redactedRectsEffect()), []);
   await page.close();
+});
+
+test("a css= redaction is matched by the page itself, so an element that appears later is hidden from its first frame", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact("css=.secret");
+  const prefixed = idOf(s, "redact");
+  await s.redact(".secret");
+  const bare = idOf(s, "redact");
+  await page.evaluate(() => {
+    const el = document.createElement("div");
+    el.className = "secret";
+    el.textContent = "4242 4242 4242 4242";
+    document.body.prepend(el);
+  });
+  // What the page finds on its own, with nothing handed in from Node since the element appeared.
+  const found = await Effect.runPromise(measureNow(page));
+  assert.equal(found[prefixed]?.length, 1, `css=.secret found ${JSON.stringify(found[prefixed])}`);
+  assert.deepEqual(found[prefixed], found[bare]);
+  await page.close();
+});
+
+test("a selector the page cannot follow on its own fails the redaction, rather than leaving an element showing", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await assert.rejects(s.redact(".list >> li"), /the page cannot follow on its own/);
+  await assert.rejects(s.redact("xpath=//h1"), /the page cannot follow on its own/);
+  await assert.rejects(s.redact("h1["), /not a CSS selector the page can match/);
+  assert.equal(s.redacting, false);
+  // text= is matched by the page as { text } is, and its words stay out of the log.
+  await s.redact("text=Project 7");
+  assert.equal(tracks(s, idOf(s, "redact")).at(-1)!.rects.length, 1);
+  assert.equal((s.events.filter((e) => e.type === "redact").at(-1) as { target: string }).target, "text=•••");
+  await s.unredact("text=Project 7");
+  assert.ok(s.events.some((e) => e.type === "unredact" && e.id === idOf(s, "redact")));
+  await page.close();
+});
+
+test("the config's redaction of a selector the page cannot follow fails the first step", async (t) => {
+  if (skip) return t.skip(skip);
+  const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 }, redact: [".list >> li"] });
+  const page = await browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
+  await page.addInitScript("globalThis.__name = (f) => f");
+  const s = new Session(page, cfg, () => 0, { dry: true, fast: true });
+  await assert.rejects(s.goto(app), /the page cannot follow on its own/);
+  // Again on the next step: a take never runs without the redactions its config asked for.
+  await assert.rejects(s.startRecording(), /the page cannot follow on its own/);
+  await page.close();
+});
+
+test("typing while anything is redacted reaches the page, but not the key overlay or the step's text", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session({ fast: false, config: { keys: { mode: "all" } } });
+  await s.redact("h1");
+  await s.type("#name", "SECRET", { wpm: 1200, settle: 0 });
+  await s.press("x", { settle: 0 });
+  assert.equal(await page.inputValue("#name"), "SECRETx");
+  const keys = s.events.filter((e): e is Extract<RecordedEvent, { type: "key" }> => e.type === "key");
+  assert.deepEqual(keys.map((e) => [e.key, e.show]), [...Array(7)].map(() => ["•", false]));
+  const steps = s.events.filter((e): e is Extract<RecordedEvent, { type: "step" }> => e.type === "step");
+  assert.deepEqual(steps.slice(-2).map((e) => e.detail), ["•••", "•"]);
+  // A shortcut is no secret typed: it still shows.
+  await s.press("Enter", { settle: 0 });
+  const last = <T extends RecordedEvent["type"]>(type: T) => s.events.filter((e): e is Extract<RecordedEvent, { type: T }> => e.type === type).at(-1)!;
+  assert.equal(last("key").key, "Enter");
+  // Once nothing is redacted, typing shows again.
+  await s.unredact();
+  await s.type(null, "ok", { wpm: 1200, settle: 0 });
+  assert.equal(last("step").detail, "ok");
+  assert.equal(last("key").key, "k");
+  await page.close();
+});
+
+test("a dry run's screenshot of the failure hides what the scenario redacts, as its other screenshots do", async (t) => {
+  if (skip) return t.skip(skip);
+  const out = mkdtempSync(join(tmpdir(), "screenplay-redact-"));
+  try {
+    // Black and white stripes: anything left of them spans the whole range.
+    const html = join(out, "secret.html");
+    writeFileSync(html, `<body style="margin:0;background:#fff"><div class="secret" style="position:absolute;left:100px;top:100px;width:400px;height:120px;background:repeating-linear-gradient(90deg,#000 0 8px,#fff 8px 16px)"></div></body>`);
+    const scenario = defineScenario({ redact: { style: "solid", targets: [".secret"] }, viewport: { width: 1280, height: 720 } }, async (s) => {
+      await s.goto(pathToFileURL(html).href);
+      await s.mark("shown");
+      throw new Error("a deliberate failure");
+    });
+    const res = await dryRunScenario(scenario, { outDir: out, fast: true });
+    assert.match(res.error ?? "", /a deliberate failure/);
+    const spread = (file: string) => {
+      const img = new Image();
+      img.src = readFileSync(join(out, "dry-run", file));
+      const k = img.width / 1280;
+      const g = createCanvas(img.width, img.height).getContext("2d");
+      g.drawImage(img, 0, 0);
+      const px = g.getImageData(Math.round(120 * k), Math.round(120 * k), Math.round(360 * k), Math.round(80 * k)).data;
+      let lo = 255, hi = 0;
+      for (let i = 0; i < px.length; i += 4) { lo = Math.min(lo, px[i]); hi = Math.max(hi, px[i]); }
+      return hi - lo;
+    };
+    const shown = res.steps.find((st) => st.name === "mark")!;
+    const failed = res.steps.find((st) => st.name === "error")!;
+    assert.ok(spread(shown.file) < 30, `the step's screenshot spans ${spread(shown.file)}`);
+    assert.ok(spread(failed.file) < 30, `the failure's screenshot spans ${spread(failed.file)}`);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });
 
 test("a dry run's screenshots hide what the scenario redacts", async (t) => {
