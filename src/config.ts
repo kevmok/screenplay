@@ -49,7 +49,7 @@ export const defaultConfig: ScenarioConfig = {
   idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
   loading: { speed: 4, minDuration: 1000, ramp: 250 },
   browser: { headless: true, timeout: 15000, sameTabLinks: true },
-  capture: { format: "jpeg", quality: 92 },
+  capture: { format: "jpeg", quality: 92, mode: "screencast", fps: 60 },
   keys: { mode: "shortcuts", hold: 1200, gap: 900, platform: "mac", position: "bottom", offset: 0.1, fontSize: 34 },
   captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
   cards: {},

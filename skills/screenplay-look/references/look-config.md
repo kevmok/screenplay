@@ -303,4 +303,4 @@ Clips are cached in `<take>/voiceover/<hash>.wav` (48 kHz mono), by engine, voic
 
 ## Capture keys
 
-These are read while recording, so changing them means recording again: `viewport` (`width` 1920, `height` 1080, `deviceScaleFactor` 2, `isMobile` false, `hasTouch` false; `--viewport phone` is 390x844 at 3x with both on, `--viewport tablet` 820x1180 at 2x), `capture` (`format` `"jpeg"`, `quality` 92), `motion` (cursor speed, typing pace, click hold) and `browser`. For 4K output, record with `output` 3840x2160 and `deviceScaleFactor: 3`.
+These are read while recording, so changing them means recording again: `viewport` (`width` 1920, `height` 1080, `deviceScaleFactor` 2, `isMobile` false, `hasTouch` false; `--viewport phone` is 390x844 at 3x with both on, `--viewport tablet` 820x1180 at 2x), `capture` (`format` `"jpeg"`, `quality` 92, `mode` `"screencast"` or `"deterministic"`, `fps` 60, the frames a second of page time a deterministic take draws), `motion` (cursor speed, typing pace, click hold) and `browser`. For 4K output, record with `output` 3840x2160 and `deviceScaleFactor: 3`.

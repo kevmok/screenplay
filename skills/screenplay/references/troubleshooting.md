@@ -97,8 +97,9 @@ The record fails, keeps the chapters recorded, and ends with the command that re
 | ffmpeg | ffmpeg ships with the package. If it is still missing, set `FFMPEG_PATH` to an ffmpeg binary |
 | native renderer | The Skia canvas binary didn't load, so nothing can render. Reinstall screenplay so `@napi-rs/canvas` fetches its binary for this platform |
 | headless launch on Linux | System libraries are missing: `npx screenplay setup --with-deps` (needs sudo). Without sudo, give the user that command |
+| `deterministicCapture` (doctor only) | Chromium's reason it can't draw frames on demand here. On macOS that is always so: record with the default screencast, or record the take on Linux. On Linux, unset `--chromium` and `SCREENPLAY_CHROMIUM_PATH`, since only Playwright's headless shell has it |
 
-Off macOS, headless Chromium composites in software, and a 2x capture of a scrolling page drops to about 40 fps. Capture at `--dpr 1.5` to keep 60 fps, or pass the GPU's flags in `browser.args`.
+Off macOS, headless Chromium composites in software, and a 2x capture of a scrolling page drops to about 40 fps. Record with `capture.mode: "deterministic"` to keep every frame (the take records slower), capture at `--dpr 1.5` to keep 60 fps, or pass the GPU's flags in `browser.args`.
 
 ## Sessions
 

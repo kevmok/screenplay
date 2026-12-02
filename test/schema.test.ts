@@ -48,6 +48,17 @@ describe("config", () => {
       );
     }));
 
+  it.effect("capture takes a mode and a frame rate, and names a mode it lacks", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(resolveConfig().capture, { format: "jpeg", quality: 92, mode: "screencast", fps: 60 });
+      const capture = yield* decodeUserConfig({ capture: { mode: "deterministic", fps: 30 } });
+      assert.deepStrictEqual(resolveConfig(capture).capture, { format: "jpeg", quality: 92, mode: "deterministic", fps: 30 });
+      const error = yield* Effect.flip(decodeUserConfig({ capture: { mode: "frames" } }));
+      assert.strictEqual(error.path, "capture.mode");
+      assert.include(error.message, `capture.mode must be "screencast" or "deterministic", not "frames"`);
+      assert.strictEqual((yield* Effect.flip(decodeUserConfig({ capture: { fps: 0 } }))).path, "capture.fps");
+    }));
+
   it.effect("a shadow given in part keeps the rest of the default shadow, even over shadow: false", () =>
     Effect.gen(function* () {
       const look = yield* decodeUserConfig({ frame: { shadow: { blur: 10 } } });

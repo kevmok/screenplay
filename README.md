@@ -449,6 +449,8 @@ The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.loca
 
 Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
+On Linux, `capture: { mode: "deterministic" }` has Chromium draw the take one frame at a time instead. The page's clock (its timers, animations and video) runs only between frames, for exactly 1/60 s each, so a heavy page or a machine without a GPU still makes every frame of a 60 fps video. A frame that is slow to draw makes the take slower to record, never the video choppier: in a Linux container without a GPU, the screencast caught a WebGL page at 5.5 fps, and deterministic capture kept all 600 frames of 10 s of it in 111 s. The scenario's pauses and waits run on the page's clock too, so they last as long in the video as they were written. A deterministic take launches its own headless browser, and `screenplay doctor` says whether this machine can run one.
+
 The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to ffmpeg, one encoder per file when a render writes several. A run of frames where nothing moves is drawn once and sent to the encoder for each frame of it. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
 The output is H.264 MP4 by default, VP9 WebM, a GIF or an animated WebP. The videos are tagged BT.709. A GIF or WebP is drawn in RGB at its own size, so its colours never pass through video's YUV; libwebp makes its own YUV from the RGB frames. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
@@ -456,8 +458,9 @@ The output is H.264 MP4 by default, VP9 WebM, a GIF or an animated WebP. The vid
 ## Limitations
 
 - Web apps only. Native desktop apps aren't supported.
-- Pages that repaint faster than the screencast can encode may drop frames. The cursor and camera are unaffected.
-- Off macOS, headless Chromium composites in software: a 2x capture of a scrolling page drops to about 40 fps. Capture at `--dpr 1.5` to keep 60, or pass your GPU's flags in `browser.args`. Heavy WebGL pages render slowly there too.
+- Pages that repaint faster than the screencast can encode drop frames: on a Mac, a canvas or WebGL page redrawn every frame at 2x lost a quarter to a third of them. The cursor and camera are unaffected. Deterministic capture drops none, but only on Linux: Chromium has no begin-frame control on macOS.
+- Off macOS, headless Chromium composites in software: a 2x capture of a scrolling page drops to about 40 fps, and heavy WebGL pages render slowly. Record with `capture.mode: "deterministic"` to keep every frame (recording takes longer), capture at `--dpr 1.5` to keep 60, or pass your GPU's flags in `browser.args`.
+- In a deterministic take, network requests take their real time, which is less of the page's time while frames are slow to draw: a take recorded at half speed shows a 20 second server wait as 10 seconds.
 - The view doesn't list the hidden text boxes behind code editors and terminals. To type into one, click the editor first, then type with no target.
 
 ## Credits

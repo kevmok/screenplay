@@ -13,7 +13,7 @@
  * that clock then, so the watch measures how far it is from this process's and takes it off.
  */
 import type { Page } from "playwright";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import type { RecordedEvent } from "../types.js";
 import { tryPage } from "../resolver.js";
 
@@ -110,13 +110,14 @@ export interface LoadingLog {
 /**
  * How far the page's clock is ahead of this process's, in ms. Measured across a call to the page,
  * it is known to half the call's round trip, a few ms, so anything under a second is the same
- * clock: the machine's.
+ * clock: the machine's. This process's clock is the Clock's, which a deterministic take sets to
+ * its page time, the time that take's page reads too.
  */
 export const clockSkew = (page: Page): Effect.Effect<number> =>
   Effect.gen(function* () {
-    const sent = Date.now();
+    const sent = yield* Clock.currentTimeMillis;
     const there = yield* tryPage(() => page.evaluate(() => Date.now()));
-    const skew = there - (sent + Date.now()) / 2;
+    const skew = there - (sent + (yield* Clock.currentTimeMillis)) / 2;
     return Math.abs(skew) < 1000 ? 0 : skew;
   }).pipe(
     // A page mid-navigation is measured again once its new document has loaded.

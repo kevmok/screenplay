@@ -827,7 +827,11 @@ const doctor = command(
       const renderer = nativeErr ? { error: `Skia canvas did not load (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}` } : "skia";
       const ffmpeg = yield* ffmpegLine;
       const oldNode = yield* nodeTooOld;
-      console.log(JSON.stringify({ chromium, ffmpeg: ffmpeg ?? "missing", renderer, node: oldNode ? { error: oldNode } : process.version, platform: process.platform }, null, 2));
+      // Asked of Chromium, by drawing a frame, rather than told by platform: it is Chromium that decides.
+      const { deterministicProbe } = yield* Effect.promise(() => import("./runner/capture.js"));
+      const unsupported = yield* deterministicProbe(cfg.browser);
+      const deterministicCapture = unsupported ? { error: unsupported } : "works";
+      console.log(JSON.stringify({ chromium, ffmpeg: ffmpeg ?? "missing", renderer, deterministicCapture, node: oldNode ? { error: oldNode } : process.version, platform: process.platform }, null, 2));
     }),
 );
 
