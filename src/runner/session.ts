@@ -1389,7 +1389,7 @@ export class Session {
       f.locator = scope.getByText(text instanceof RegExp || target.exact ? text : new RegExp(escapeRe(text), "i"), { exact: target.exact });
     }
     this.followed.set(id, f);
-    this.log({ type: "redact", t: this.now(), id, target: label, style: opts.style, amount: opts.amount });
+    this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
     return f;
   }
 
@@ -1405,9 +1405,9 @@ export class Session {
         const rect = target as Rect;
         const id = `r${++this.followSeq.redact}`;
         this.followed.set(id, { id, label: describe(target), kind: "redact" });
-        this.log({ type: "redact", t: this.now(), id, target: describe(target), style: opts.style, amount: opts.amount });
+        this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
         this.log({ type: "track", t: this.now(), id, rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] });
-        return yield* this.step("redact", describe(target));
+        return yield* this.step("redact", unsaid(target));
       }
       if (typeof target === "string" && isHandle(target)) {
         const loc = yield* this.toLocator(target);
@@ -1420,9 +1420,9 @@ export class Session {
       yield* this.measureFollowed([id]);
       const last = [...this.events].reverse().find((e) => e.type === "track" && e.id === id);
       if (!last || (last.type === "track" && !last.rects.length)) {
-        this.note(`nothing matching ${describe(target)} is on screen yet; it is hidden from the frame it appears in.`);
+        this.note(`nothing matching ${unsaid(target)} is on screen yet; it is hidden from the frame it appears in.`);
       }
-      yield* this.step("redact", describe(target));
+      yield* this.step("redact", unsaid(target));
     },
     (effect, ...[target]) => asStep(effect, `redact ${describe(target)}`),
   );
@@ -1440,14 +1440,14 @@ export class Session {
   readonly unredactEffect = Effect.fn("Session.unredact")({ self: this }, function* (target?: Target) {
     const label = target === undefined ? undefined : describe(target);
     const ended = [...this.followed.values()].filter((f) => f.kind === "redact" && (label === undefined ? !f.fromConfig : f.label === label));
-    if (!ended.length) this.note(label ? `${label} was not redacted, so there was nothing to unredact.` : "nothing was redacted by s.redact(), so there was nothing to unredact.");
+    if (!ended.length) this.note(target !== undefined ? `${unsaid(target)} was not redacted, so there was nothing to unredact.` : "nothing was redacted by s.redact(), so there was nothing to unredact.");
     for (const f of ended) {
       this.followed.delete(f.id);
       this.log({ type: "unredact", t: this.now(), id: f.id });
       yield* dropRule(this.page, f.id);
     }
     if (ended.some((f) => f.rule)) yield* this.retrack();
-    yield* this.step("unredact", label);
+    yield* this.step("unredact", target === undefined ? undefined : unsaid(target));
   });
 
   /**
@@ -1725,6 +1725,16 @@ export const inkRect = (el: Element) => {
   if (!Number.isFinite(x0)) return null;
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 };
+
+/**
+ * A redaction's target as the take's log, sheets and timeline name it: a text or name it hides is
+ * not written out, since that is the private data itself. A selector names a kind of element.
+ */
+function unsaid(t: Target): string {
+  if (isTextTarget(t)) return "text=•••";
+  if (isRoleTarget(t)) return `role=${t.role} name=•••`;
+  return describe(t);
+}
 
 export function describe(t: Target | null): string {
   if (t === null) return "focused";
