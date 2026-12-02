@@ -205,6 +205,7 @@ const record = command(
     ...shared,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
+    draft: on("draft", "render a quick draft instead of the video: <take>/draft.mp4, half size, at most 30 fps, no motion blur"),
     noRender: off("no-render", "only capture raw frames + manifest; render later with `screenplay render`"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
@@ -224,6 +225,8 @@ const record = command(
       const scenario = yield* importScenario(file);
       const overrides = yield* parseOverrides(o);
       const outputs = yield* parsePresets(o.preset);
+      // Said before the take, not after it.
+      if (o.draft && outputs.length) return yield* new UsageError({ message: "A draft is one file, so --draft takes no --preset. Render the presets without --draft." });
       const chapters = o.chapter.length || o.from !== undefined ? { only: o.chapter, from: o.from } : undefined;
       let outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
       if (chapters && !o.out) {
@@ -240,7 +243,14 @@ const record = command(
       if (!o.noRender) {
         // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
         // With presets, the take's own files come first, then one file per preset.
-        const res = yield* render({ recordingDir: rec.outDir, outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+        const res = yield* render({
+          recordingDir: rec.outDir,
+          outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined,
+          draft: o.draft || undefined,
+          contactSheet: !o.noContactSheet,
+          log,
+          onProgress: progress,
+        });
         const { video, keyframes, chapters: starts, ...rest } = renderedJson(res);
         const listed = starts?.map((c) => ({ ...c, ...sheets?.find((r) => r.chapter === c.chapter) }));
         console.log(JSON.stringify({ outDir: rec.outDir, video, steps: sheets ? undefined : rec.stepSheet, keyframes, ...(listed ? { chapters: listed } : {}), ...rest, ...warn([...rec.warnings, ...res.warnings]) }, null, 2));
@@ -629,13 +639,23 @@ const render = command(
     preset: presetFlag("write a file"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
+    draft: on("draft", "render a quick draft to check a look: <recordingDir>/draft.mp4 (or one -o or --preset), half size, at most 30 fps, no motion blur. It never saves the look"),
   },
   (o) =>
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
       const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
-      const res = yield* renderTake({ recordingDir: o.recordingDir, outputs: outputs.length ? outputs : undefined, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+      const res = yield* renderTake({
+        recordingDir: o.recordingDir,
+        outputs: outputs.length ? outputs : undefined,
+        config,
+        resetLook: o.resetLook || undefined,
+        draft: o.draft || undefined,
+        contactSheet: !o.noContactSheet,
+        log,
+        onProgress: progress,
+      });
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
     }),
 );
