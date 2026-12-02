@@ -667,6 +667,8 @@ export const CalloutsConfig = Schema.Struct({
 });
 export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.Type> {}
 
+const Callouts = Schema.Union([CalloutsConfig, Schema.Literal(false)]);
+
 /**
  * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
  * or this machine's zone), such as `"2026-03-14T09:30:00"`, or an instant with `Z` or an offset.
@@ -737,8 +739,11 @@ export const ScenarioConfig = Schema.Struct({
    * redaction, to check what it covers; that render's look is not saved.
    */
   redact: Schema.optional(Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig])),
-  /** How every callout looks. */
-  callouts: CalloutsConfig,
+  /**
+   * How every callout looks. `false` renders the video without any, for labels added in an editor
+   * later; it is saved with the look, and a later `callouts: {…}` brings them back.
+   */
+  callouts: Callouts,
   /** How a take recorded in chapters joins them. Saved with the look like any other. */
   chapters: ChaptersConfig,
   /**
@@ -783,6 +788,7 @@ type PartialFields<F extends Schema.Struct.Fields> = {
 const mergedUnions = new Map<Schema.Constraint, Schema.Constraint>([
   [FrameShadow, Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
   [Loading, Schema.Union([LoadingConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+  [Callouts, Schema.Union([CalloutsConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
 ]);
 
 const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields> =>
