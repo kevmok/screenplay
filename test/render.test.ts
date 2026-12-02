@@ -400,7 +400,7 @@ describe("output.maxBytes", () => {
     }).pipe(Effect.provide(RenderLayer)));
 });
 
-describe("camera edits", () => {
+describe("edits", () => {
   /** A 2 s take with one `s.zoom()` from 0.5 s to 1.5 s. */
   const zoomed = (name: string) =>
     recording(name, 2, (m) => {
@@ -412,22 +412,22 @@ describe("camera edits", () => {
     });
   const savedLook = (dir: string) => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
 
-  it.live("are kept with the look until camera: [] drops them, and the render lists the zooms", () =>
+  it.live("are kept with the look until edits: [] drops them, and the render lists the zooms", () =>
     Effect.gen(function* () {
-      const dir = zoomed("camera-saved");
-      const first = yield* render({ recordingDir: dir, config: { camera: [{ zoom: 1, remove: true }] }, contactSheet: false, log: () => {} });
+      const dir = zoomed("edits-saved");
+      const first = yield* render({ recordingDir: dir, config: { edits: [{ zoom: 1, remove: true }] }, contactSheet: false, log: () => {} });
       assert.deepStrictEqual(first.zooms.map((z) => [z.zoom, z.kind, z.at, z.until]), [[1, "manual", 0.5, 1.5]]);
-      assert.deepStrictEqual(savedLook(dir), { camera: [{ zoom: 1, remove: true }] });
-      yield* render({ recordingDir: dir, config: { camera: [] }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(savedLook(dir), { edits: [{ zoom: 1, remove: true }] });
+      yield* render({ recordingDir: dir, config: { edits: [] }, contactSheet: false, log: () => {} });
       assert.isUndefined(savedLook(dir));
     }).pipe(Effect.provide(RenderLayer)));
 
   it.live("that can't be made fail before a frame is drawn, and leave the look as it was", () =>
     Effect.gen(function* () {
-      const dir = zoomed("camera-bad");
-      const error = yield* Effect.flip(render({ recordingDir: dir, config: { camera: [{ zoom: 2, remove: true }] }, log: () => {} }));
+      const dir = zoomed("edits-bad");
+      const error = yield* Effect.flip(render({ recordingDir: dir, config: { edits: [{ zoom: 2, remove: true }] }, log: () => {} }));
       assert.strictEqual(error._tag, "RenderError");
-      assert.include(error.message, "camera[0] names zoom 2, but the take has 1 zoom,");
+      assert.include(error.message, "edits[0] names zoom 2, but the take has 1 zoom,");
       assert.isFalse(existsSync(join(dir, "output.mp4")));
       assert.isUndefined(savedLook(dir));
     }).pipe(Effect.provide(RenderLayer)));

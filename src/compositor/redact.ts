@@ -4,7 +4,7 @@
  * zooming in magnifies the smear, never the text. The pixel work is in redact-pixels.ts.
  */
 import type { RecordedEvent, RecordingManifest, Rect, RedactBox, RedactStyle, ScenarioConfig } from "../types.js";
-import { sourceAt } from "./camera-edits.js";
+import { sourceAt } from "./edits.js";
 
 /** One box to hide, in page CSS px. */
 export interface RedactRect extends Rect {
@@ -59,8 +59,8 @@ export interface RedactPlan {
 }
 
 /**
- * `manifest` is the take before camera edits and `cfg` the look a box's times are read with, as
- * `screenplay frame` reads them. Camera edits change none of the take's redactions, but on the
+ * `manifest` is the take before edits and `cfg` the look a box's times are read with, as
+ * `screenplay frame` reads them. Edits change none of the take's redactions, but on the
  * edited take a box's seconds land elsewhere: a zoom added before a time-lapse moves in real time,
  * so the lapse plays later.
  */

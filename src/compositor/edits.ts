@@ -1,5 +1,5 @@
 /**
- * Camera edits: a take's zooms, captions and spotlights changed at render time. A zoom's target
+ * A look's `edits`: a take's zooms, captions and spotlights changed at render time. A zoom's target
  * was measured while the take was recorded, but the frames hold the whole page, so a zoom can go
  * anywhere on it later; the layout log says where each named element was, so it can go onto an
  * element by name.
@@ -9,7 +9,7 @@
  * treat an edited zoom exactly as a recorded one. This file makes the zoom edits; the captions
  * and spotlights are made in overlay-edits.ts.
  */
-import type { CameraEdit, CameraTarget, PageBox, RecordedEvent, RecordingManifest, ScenarioConfig } from "../types.js";
+import type { Edit, CameraTarget, PageBox, RecordedEvent, RecordingManifest, ScenarioConfig } from "../types.js";
 import type { LayoutLog } from "../layout-log.js";
 import { clamp, fitScale } from "../motion.js";
 import type { ZoomSpan } from "./plan.js";
@@ -20,14 +20,14 @@ export { introLength, type StepInfo } from "./edit-context.js";
 export type { CaptionInfo, SpotlightInfo } from "./overlay-edits.js";
 
 /**
- * One zoom as a render lists it, timed in seconds into the video without camera edits. The
- * take's own zooms are numbered from 1; one a camera edit added has no number.
+ * One zoom as a render lists it, timed in seconds into the video without edits. The
+ * take's own zooms are numbered from 1; one an edit added has no number.
  */
 export interface ZoomInfo {
   zoom?: number;
-  /** `manual` came from `s.zoom()` or a camera edit; `auto` from a click or typing with `zoom.auto` on. */
+  /** `manual` came from `s.zoom()` or an edit; `auto` from a click or typing with `zoom.auto` on. */
   kind: "manual" | "auto";
-  /** The camera edit that changed, removed or added it. */
+  /** The edit that changed, removed or added it. */
   edit?: string;
   /** Taken out by `edit`; the times and box are what it was. */
   removed?: true;
@@ -98,21 +98,21 @@ export interface EventChanges {
 const KINDS = ["zoom", "spotlight", "caption"] as const;
 export type EditKind = (typeof KINDS)[number];
 
-/** Which kind an edit changes. An edit with none and a box adds a zoom, as camera edits first did. */
-export function kindOf(e: CameraEdit, label: string): EditKind {
+/** Which kind an edit changes. An edit with none and a box adds a zoom, as edits first did. */
+export function kindOf(e: Edit, label: string): EditKind {
   const kinds = KINDS.filter((k) => e[k] !== undefined);
   if (kinds.length > 1) throw new EditError(`${label} names a ${kinds.join(" and a ")}. Make one edit for each.`);
   return kinds[0] ?? "zoom";
 }
 
-const ALLOWED: Record<EditKind, (keyof CameraEdit)[]> = {
+const ALLOWED: Record<EditKind, (keyof Edit)[]> = {
   zoom: ["zoom", "remove", "at", "step", "until", "hold", "box", "scale"],
   spotlight: ["spotlight", "remove", "at", "step", "until", "hold", "box"],
   caption: ["caption", "remove", "at", "step", "until", "hold", "text"],
 };
 
 /**
- * The take with `cfg.camera`'s edits made, and its zooms, captions, spotlights and steps as the
+ * The take with `cfg.edits` made, and its zooms, captions, spotlights and steps as the
  * render lists them; or why an edit can't be made. Without edits the manifest is the take's own.
  * `layout` is the take's layout log, which an edit naming an element needs.
  */
@@ -127,10 +127,10 @@ export function applyEdits(manifest: RecordingManifest, cfg: ScenarioConfig, lay
 
 function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null): Edited {
   const ctx = new EditContext(manifest, cfg, layout);
-  const edits = (cfg.camera ?? []).map((e, i) => {
-    const label = `camera[${i}]`;
+  const edits = (cfg.edits ?? []).map((e, i) => {
+    const label = `edits[${i}]`;
     const kind = kindOf(e, label);
-    const extra = (Object.keys(e) as (keyof CameraEdit)[]).filter((k) => e[k] !== undefined && !ALLOWED[kind].includes(k));
+    const extra = (Object.keys(e) as (keyof Edit)[]).filter((k) => e[k] !== undefined && !ALLOWED[kind].includes(k));
     if (extra.length) throw new EditError(`${label} is a ${kind} edit, which takes no ${extra.join(" or ")}.`);
     return { e, label, kind };
   });
@@ -147,30 +147,30 @@ function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLo
   return { manifest: { ...manifest, events }, zooms: zooms.list, captions: captions.list, spotlights: spotlights.list, timeline, notes };
 }
 
-/** The manifest with `cfg.camera`'s edits made, or why an edit can't be made. */
-export function applyCameraEdits(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null = null): { manifest: RecordingManifest } | { error: string } {
-  if (!cfg.camera?.length) return { manifest };
+/** The manifest with `cfg.edits` made, or why an edit can't be made. */
+export function editManifest(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null = null): { manifest: RecordingManifest } | { error: string } {
+  if (!cfg.edits?.length) return { manifest };
   const edited = applyEdits(manifest, cfg, layout);
   return "error" in edited ? edited : { manifest: edited.manifest };
 }
 
 /**
- * The take's zooms, numbered as edits name them, with `cfg.camera`'s edits made: a changed zoom
+ * The take's zooms, numbered as edits name them, with `cfg.edits` made: a changed zoom
  * shows its new times, box and scale, a removed one says so, and an added one comes last. With
  * edits that can't be made, the take's zooms as recorded.
  */
 export function listZooms(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null = null): ZoomInfo[] {
   const edited = applyEdits(manifest, cfg, layout);
-  return "error" in edited ? (applyEdits(manifest, { ...cfg, camera: [] }) as Edited).zooms : edited.zooms;
+  return "error" in edited ? (applyEdits(manifest, { ...cfg, edits: [] }) as Edited).zooms : edited.zooms;
 }
 
 /** The take's steps, numbered and timed like its zooms. */
 export function listSteps(manifest: RecordingManifest, cfg: ScenarioConfig): StepInfo[] {
-  return (applyEdits(manifest, { ...cfg, camera: [] }) as Edited).timeline;
+  return (applyEdits(manifest, { ...cfg, edits: [] }) as Edited).timeline;
 }
 
 /**
- * A take before its camera edits, with the look it plays in: the clock a look's own times are on,
+ * A take before its edits, with the look it plays in: the clock a look's own times are on,
  * as `screenplay frame` and the render's lists count seconds. A chapter's counts from the
  * chapter's start, without cards.
  */
@@ -179,19 +179,19 @@ export interface Unedited {
   cfg: ScenarioConfig;
 }
 
-/** Source time, in ms, that plays at `seconds` into the video without camera edits. */
+/** Source time, in ms, that plays at `seconds` into the video without edits. */
 export function sourceAt(manifest: RecordingManifest, cfg: ScenarioConfig, seconds: number): number {
   const ctx = new EditContext(manifest, cfg, null);
   return ctx.toSource(Math.min(seconds, ctx.end), "");
 }
 
-/** How long the video is without camera edits, in seconds. */
+/** How long the video is without edits, in seconds. */
 export function videoLength(manifest: RecordingManifest, cfg: ScenarioConfig): number {
   const ctx = new EditContext(manifest, cfg, null);
   return round(ctx.end + (cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0) / 1000);
 }
 
-type Labelled = { e: CameraEdit; label: string };
+type Labelled = { e: Edit; label: string };
 
 function zoomEdits(ctx: EditContext, edits: Labelled[], notes: string[]): { list: ZoomInfo[]; changes: EventChanges } {
   const { ref, vw, vh, cfg, manifest } = ctx;
@@ -218,7 +218,7 @@ function zoomEdits(ctx: EditContext, edits: Labelled[], notes: string[]): { list
   const edited = new Map<number, string>();
   const removing = new Set(edits.flatMap(({ e }) => (e.remove && typeof e.zoom === "number" ? [e.zoom] : [])));
   /** When an edit starts. Next to another zoom's end, as that zoom ends: its own times are checked for overlap after. */
-  const begin = (e: CameraEdit, label: string) => {
+  const begin = (e: Edit, label: string) => {
     const start = ctx.start(e, label);
     const others = ref.zooms.filter((span, i) => span.kind === "manual" && e.zoom !== i + 1 && !removing.has(i + 1));
     return start === undefined ? undefined : handOver(start, others);
@@ -226,7 +226,7 @@ function zoomEdits(ctx: EditContext, edits: Labelled[], notes: string[]): { list
 
   for (const { e, label } of edits) {
     if (typeof e.zoom !== "number") {
-      // Added: onto the element or box `zoom` gives, or, as camera edits first had it, `box`.
+      // Added: onto the element or box `zoom` gives, or, as edits first had it, `box`.
       const onto = e.zoom ?? e.box;
       if (e.zoom === undefined) {
         if (e.remove) throw new EditError(`${label} removes a zoom but doesn't say which: add "zoom": n, from the render's zooms list.`);
