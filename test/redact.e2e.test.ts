@@ -116,6 +116,15 @@ test("the config's redactions cover the page from its first load, and a new docu
   await page.close();
 });
 
+test("a screenshot's redaction fails when the page cannot be measured, rather than hiding nothing", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact("h1");
+  assert.equal((await Effect.runPromise(s.redactedRectsEffect())).length, 1);
+  await page.close();
+  await assert.rejects(Effect.runPromise(s.redactedRectsEffect()), (e: Error) => (e as { _tag?: string })._tag === "BrowserError");
+});
+
 test("a callout follows its element and goes with calloutOff", async (t) => {
   if (skip) return t.skip(skip);
   const { s, page } = await session({ fast: false });
