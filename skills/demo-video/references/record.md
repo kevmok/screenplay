@@ -11,8 +11,9 @@ Record each take in the shot plan with screenplay, the scripted recorder. Its ow
 
 - **Rehearse only short, predictable parts.** Start a live session, headless: `npx screenplay session start --scenario ../../../_shared/base.ts --profile .screenplay/profile`. Its setup loads the saved sign-in, and [Session files](#session-files) explains `--profile`. Add `--headed` for a visible browser only when the user asks to watch and is at the screen, never in an autonomous run. Rehearse, then export. Write long AI waits by hand instead: `waitFor` the text or button that marks the end state, with a timeout of many minutes. Text targets match substrings, so use `exact: true` or an anchored regular expression for status text that similar text could match early. Rehearsing a 20-minute build live makes screenplay's CLI time out.
 - **Prepare the screen before `startRecording()`.** Collapse sidebars, close popups, wait for a settled page with `s.ready()`, and park the cursor away from controls with `s.move`, so no tooltip shows. `page.mouse.move` leaves screenplay's drawn cursor where it was.
-- **Speed up long waits with `s.lapse(n, …)`.** Pick `n` so the wait lasts 3 to 5 seconds on screen. The edit marks it with a "Sped up" badge. To change `n` later, edit that idle event's `edit` value in the take's `manifest.json` and re-render. There's no need to record again.
+- **Speed up long waits with `s.lapse(n, …)`.** Pick `n` so the wait lasts 3 to 5 seconds on screen, longer than the screenplay skill's 2 to 3, because the edit marks it with a "Sped up" badge and the narration may speak over it. To change `n` later, edit that idle event's `edit` value in the take's `manifest.json` and re-render. There's no need to record again.
 - **Check answers that vary.** When the product's answer changes from run to run, read it inside the scenario. When it doesn't give the script what it needs, throw an error whose message starts with `BAD_ANSWER`, so the take stops before it renders a long failure. Record it in a loop, each run in a fresh chat: `for i in 1 2 3; do npx screenplay record NN-take.ts && break; done`.
+- **Redact private data you already know will show,** such as a column of customer names, in the scenario by CSS selector, by screenplay-scenarios' [Private data](../../screenplay-scenarios/SKILL.md#private-data). A redaction is drawn in every frame under the camera, so a zoom never uncovers it, where an edit's blur box must follow each camera position. Review's privacy pass still checks every take. screenplay 0.3.0 has no redaction: there, leave it all to the privacy pass.
 - **Enter secrets off camera.** Open the form, call `pauseRecording()`, fill the fields from `secrets("<name>")`, then call `resumeRecording()`.
 - **Handle known glitches in the scenario,** such as retrying a save that can fail, and note them for the edit to cut.
 - **Zoom for reading, and hold the zoom through the click.** Zoom when the viewer needs to read something, and zoom out after the click it leads to. Two to four zooms a minute is plenty.
@@ -44,11 +45,10 @@ Parallel `record` runs need nothing extra, because each one launches its own bro
 
 ## Record
 
-1. Dry run first with `npx screenplay dry-run NN-take.ts`, and read the contact sheet. A take with real side effects, such as a build, skips the dry run; its rehearsal was the dry run.
-2. Record with `npx screenplay record NN-take.ts`.
-3. Show the user the take as soon as it renders, with its path. Keep recording the other takes while they watch.
-4. Log it in `record/takes.md`: scenario, inputs, surface, result, what differs from the script, and each output file.
-5. When prep's side-effects answer says to protect what a take creates, protect what the usable take created, by the app note, so no later cleanup deletes what the video shows.
+1. Record with `npx screenplay record NN-take.ts`, and review it by the screenplay skill's [Record and review the take](../../screenplay/SKILL.md#record-and-review-the-take): its warnings, its keyframe sheet, and `steps.jpg`. Dry-run first only where screenplay-scenarios' [Check the edit](../../screenplay-scenarios/SKILL.md#check-the-edit) says to, because a take reviews itself and a dry run paces the page as long as a take does.
+2. Show the user the take as soon as it renders, with its path. Keep recording the other takes while they watch.
+3. Log it in `record/takes.md`: scenario, inputs, surface, result, what differs from the script, and each output file.
+4. When prep's side-effects answer says to protect what a take creates, protect what the usable take created, by the app note, so no later cleanup deletes what the video shows.
 
 Done when every take the shot plan needs is logged as usable, what it created is protected where prep said so, and the user has seen it.
 
@@ -60,13 +60,15 @@ A re-render changes the look, zooms, or lapse speed without recording again. Pas
 npx screenplay render recordings/<take> -o recordings/<take>/output-v2.mp4 -c "$(cat ../../../_shared/look.json)"
 ```
 
+The house look turns off screenplay's speed-up of loading spinners (`"loading": false`), because the edit speeds up each wait itself and badges it "Sped up", and a spinner sped up in the take would carry no badge. Fix a zoom, caption, or spotlight in the wrong place with an edit in the look's `edits`, by screenplay-look's [Fix a zoom, caption, spotlight or callout](../../screenplay-look/SKILL.md#fix-a-zoom-caption-spotlight-or-callout), and pass every edit the take keeps in each render, because `edits` replaces the saved list.
+
 Before hand-editing `manifest.json`, copy it to `manifest.vN.json`. Log each new output and what changed in `takes.md`.
 
 ## When a take fails
 
 - **Product failure,** such as an error or a bad answer: retry up to three times, each in a new session or chat. Then stop and show the user what you saw, with screenshots. The user decides whether anything in the product changes.
 - **Sign-in failure,** a sign-in page instead of the app: run `npm run signin -- --only "<site name>"` for the take's site, and try again. In an autonomous run, it's a stop; see [autonomous-run.md](autonomous-run.md#4-stop-rules).
-- **Scenario failure,** such as a missing target or a timeout: read the error and the last screenshot, fix the scenario, and dry-run again.
+- **Scenario failure,** such as a missing target or a timeout: read the error and the last screenshot, and the fix for it in the screenplay skill's [troubleshooting reference](../../screenplay/references/troubleshooting.md). Fix the scenario and record again; `npx screenplay dry-run --fast NN-take.ts` first checks that changed targets resolve.
 
 ## Update screenplay
 
