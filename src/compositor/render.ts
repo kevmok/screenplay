@@ -9,7 +9,7 @@ import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
-import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./camera-edits.js";
+import { applyEdits, editManifest, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
@@ -104,7 +104,7 @@ export interface RenderResult {
   subtitles: SubtitleFile[];
   /** What a file could not keep to, such as a GIF still over its size limit. */
   warnings: string[];
-  /** The take's zooms, numbered as `camera` edits name them, with the edits made. */
+  /** The take's zooms, numbered as `edits` name them, with the edits made. */
   zooms: ZoomInfo[];
   /** The take's captions and spotlights, numbered and timed like its zooms. */
   captions: CaptionInfo[];
@@ -185,7 +185,7 @@ export function displayUrl(url: string): string {
  * with `cfg`, unless `recorded` is a chapter whose edits are already made.
  */
 export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null, voice: VoiceClips | null = null, unedited: Unedited = { manifest: recorded, cfg }): RenderPlan {
-  const edited = applyCameraEdits(recorded, cfg, layoutLog);
+  const edited = editManifest(recorded, cfg, layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new Error(edited.error);
   const manifest = edited.manifest;
@@ -578,7 +578,7 @@ export const render = Effect.fn("render.render")(function* (
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
   // drawn. An edit that names an element finds it in the take's layout log.
   const all = [...targets, ...subtitleTargets];
-  const layoutLog = !chaptered && all.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
+  const layoutLog = !chaptered && all.some((t) => t.cfg.edits?.length) ? yield* readLayoutLog(dir) : null;
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
@@ -708,8 +708,8 @@ export const render = Effect.fn("render.render")(function* (
   // preset's settings belong to its file and are never part of it. A draft is for trying a look,
   // so it keeps none.
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
-  // `camera: []` has done its job of replacing the saved edits.
-  if (look.camera?.length === 0) delete look.camera;
+  // `edits: []` has done its job of replacing the saved edits.
+  if (look.edits?.length === 0) delete look.edits;
   if (opts.draft) {
     if (opts.config && Object.keys(lookOf(opts.config)).length) log("A draft does not save the look: render without --draft to keep it");
   } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
@@ -1074,13 +1074,13 @@ export function loadingLine(spans: LoadingSpeedUp[]): string {
 }
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "camera", "redact", "callouts", "chapters", "voiceover"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "edits", "redact", "callouts", "chapters", "voiceover"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
   for (const key of LOOK_KEYS) {
     const section = config?.[key];
-    // `camera: []` is kept, so it replaces the saved edits with none.
+    // `edits: []` is kept, so it replaces the saved edits with none.
     if (section && (Array.isArray(section) || Object.keys(section).length)) picked[key] = section;
   }
   // Loading spans in real time is a look like any other, so later renders keep it.

@@ -4,7 +4,7 @@
  * same moment however many others are made with it. Also where an edit's start, end and named
  * element are worked out, the same way for every kind.
  */
-import type { CameraEdit, EditSeconds, NamedElement, PageBox, RecordingManifest, ScenarioConfig } from "../types.js";
+import type { Edit, EditSeconds, NamedElement, PageBox, RecordingManifest, ScenarioConfig } from "../types.js";
 import { clamp } from "../motion.js";
 import { closestNames, describeElement, drawnBox, findIn, snapshotAt, type LayoutElement, type LayoutLog } from "../layout-log.js";
 import { buildTimeline, cameraBusyWindows, outToSource, planZooms, sourceToOut, type KeptRange, type LoadingSpeedUp, type ZoomSpan } from "./plan.js";
@@ -153,7 +153,7 @@ export class EditContext {
   }
 
   /** The source moment an edit starts at, from its `at` or its `step`, or undefined when it gives neither. */
-  start(e: CameraEdit, label: string): number | undefined {
+  start(e: Edit, label: string): number | undefined {
     if (e.at !== undefined && e.step !== undefined) throw new EditError(`${label} gives both at and step. Give one.`);
     if (e.step !== undefined) return this.step(e.step, label).t;
     return e.at !== undefined ? this.toSource(seconds(e.at), label) : undefined;
@@ -163,7 +163,7 @@ export class EditContext {
    * The source moment an edit ends at, from its `until`, or its `hold` counted from `start` in
    * video time, or undefined when it gives neither.
    */
-  stop(e: CameraEdit, start: number, label: string): number | undefined {
+  stop(e: Edit, start: number, label: string): number | undefined {
     if (e.until !== undefined && e.hold !== undefined) throw new EditError(`${label} gives both until and hold. Give one.`);
     const until = e.until !== undefined ? seconds(e.until) : e.hold !== undefined ? this.videoTime(start) + e.hold : undefined;
     if (until === undefined) return undefined;
@@ -244,7 +244,7 @@ export function checkOverlaps(ctx: EditContext, spans: FixedSpan[]) {
   for (const [i, a] of spans.entries()) {
     for (const b of spans.slice(i + 1)) {
       if (!(a.fixed || b.fixed) || a.start >= b.end || b.start >= a.end) continue;
-      const [edit, other] = a.label.startsWith("camera") || !b.fixed ? [a, b] : [b, a];
+      const [edit, other] = a.label.startsWith("edits[") || !b.fixed ? [a, b] : [b, a];
       throw new EditError(
         `${edit.label} (${ctx.secs(edit.start)} to ${ctx.secs(edit.end)}) overlaps ${other.label} (${ctx.secs(other.start)} to ${ctx.secs(other.end)}). Remove or move ${other.label} in the same render, or pick other times.`,
       );

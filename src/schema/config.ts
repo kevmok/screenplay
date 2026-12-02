@@ -143,7 +143,7 @@ const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)
  * without edits; `step` starts it at a step of the render's `timeline` instead. In a take
  * recorded in chapters, `chapter` names the chapter, and numbers and times count within it.
  */
-export const CameraEdit = Schema.Struct({
+export const Edit = Schema.Struct({
   /** In a take recorded in chapters, the chapter: its name, or its number from 1. */
   chapter: Schema.optional(Schema.Union([Schema.String, Nth])),
   /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
@@ -169,7 +169,7 @@ export const CameraEdit = Schema.Struct({
   /** A changed caption's new words. */
   text: Schema.optional(Schema.String),
 });
-export interface CameraEdit extends Types.DeepMutable<typeof CameraEdit.Type> {}
+export interface Edit extends Types.DeepMutable<typeof Edit.Type> {}
 
 export const OutputConfig = Schema.Struct({
   /** Output video width in pixels. Default 1920. */
@@ -724,7 +724,7 @@ export const ScenarioConfig = Schema.Struct({
    * Changes to the take's zooms, captions and spotlights, made at render time, so one in the
    * wrong place needs no new recording. Saved with the look like any other; `[]` drops them.
    */
-  camera: Schema.optional(Schema.mutable(Schema.Array(CameraEdit))),
+  edits: Schema.optional(Schema.mutable(Schema.Array(Edit))),
   /**
    * What the take hides. A list of targets: the take hides them for its whole length. An object
    * also sets the style, and boxes a render hides on any take. `false` renders without any
@@ -795,8 +795,18 @@ function partialStruct<F extends Schema.Struct.Fields>(struct: Schema.Struct<F>)
   return Schema.Struct(fields) as unknown as Schema.Struct<PartialFields<F>>;
 }
 
+/**
+ * `edits` was called `camera` in builds before its release, and a saved look may still have it.
+ * Decoding drops an unknown key, which would render the take unedited without a word, so the old
+ * key is refused by its new name. It never decodes, so its type is `any`. Not
+ * `frame.device.camera`, a phone's cutout.
+ */
+const RenamedToEdits = Schema.Any.check(
+  Schema.makeFilter(() => 'is now called "edits": rename the key and keep the list as it is'),
+);
+
 /** What a scenario, `--config` or a saved look may set: any part of the config. */
-export const UserScenarioConfig = partialStruct(ScenarioConfig);
+export const UserScenarioConfig = Schema.Struct({ ...partialStruct(ScenarioConfig).fields, camera: Schema.optional(RenamedToEdits) });
 
 const decodeUser = Schema.decodeUnknownEffect(UserScenarioConfig);
 

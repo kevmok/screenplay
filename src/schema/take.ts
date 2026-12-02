@@ -78,7 +78,7 @@ export const readTake = Effect.fnUntraced(function* (dir: string, withoutLook = 
 export const chapterList = (chapters: ReadonlyArray<{ name: string }>) => chapters.map((c, i) => `${i + 1} ${JSON.stringify(c.name)}`).join(", ");
 
 /**
- * The place, from 0, of the chapter a `--chapter`, `--from` or camera edit names: its exact name,
+ * The place, from 0, of the chapter a `--chapter`, `--from` or an edit names: its exact name,
  * its number from 1, or its name in any case.
  */
 export function findChapter(chapters: ReadonlyArray<{ name: string }>, want: string | number): number | undefined {

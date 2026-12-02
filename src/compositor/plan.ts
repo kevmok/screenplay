@@ -443,7 +443,7 @@ const FULL = (vw: number, vh: number): CameraTarget => ({ cx: vw / 2, cy: vh / 2
 
 /**
  * One zoom of a take, from when the camera starts moving in to when it starts moving out (or
- * another zoom takes over), in source time. Camera edits name zooms by their place in this list.
+ * another zoom takes over), in source time. A look's `edits` name zooms by their place in this list.
  */
 export interface ZoomSpan {
   kind: "manual" | "auto";
