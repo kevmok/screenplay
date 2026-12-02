@@ -32,6 +32,9 @@ const PORT = 4383;
 /** A GIF of the take, drawn by screenplay. Frame rates and colours are the ones the README's GIFs were made with. */
 const gif = (file, settings) => ({ file, take: true, make: (t, out) => render(t, [out], { output: { gif: settings } }) });
 
+/** The `readme` preset's GIF of the take: 960 px at 20 fps, kept under GitHub's 10 MB image limit. */
+const readme = (file) => ({ file, take: true, make: (t, out) => render(t, [], undefined, [`readme=${out}`]) });
+
 /** The take's video in its own look, and the keyframe sheet that render writes beside it. */
 const video = (file, keyframes) => ({
   file,
@@ -85,6 +88,7 @@ const MEDIA = {
   restyle: [restyleGrid("restyle.gif")],
   // 9:16, so 720 px tall is all a README needs.
   phone: [gif("phone.gif", { fps: 18, colors: 128, size: 720 })],
+  secrets: [readme("secrets.gif")],
 };
 
 // ---------------------------------------------------------------------------
@@ -218,12 +222,12 @@ async function sessionView(ex, url, steps, out) {
   }
 }
 
-/** Render a take into `outs` from its recorded look, with `config` on top. */
-async function render(take, outs, config) {
-  const args = ["render", take, "--reset-look", ...outs.flatMap((o) => ["-o", o]), ...(config ? ["--config", JSON.stringify(config)] : [])];
+/** Render a take into `outs` from its recorded look, with `config` on top, and a file for each of `presets` (`name=file`). */
+async function render(take, outs, config, presets = []) {
+  const args = ["render", take, "--reset-look", ...outs.flatMap((o) => ["-o", o]), ...presets.flatMap((p) => ["--preset", p]), ...(config ? ["--config", JSON.stringify(config)] : [])];
   if (!outs.some((o) => /\.(mp4|webm)$/.test(o))) args.push("--no-contact-sheet");
   const res = await cli_(args, join(take, "render.log"));
-  if (res.code !== 0) throw new Error(`Rendering ${outs.map((o) => basename(o)).join(", ")} failed:\n${errorText(res.stderr)}`);
+  if (res.code !== 0) throw new Error(`Rendering ${[...outs, ...presets.map((p) => p.slice(p.indexOf("=") + 1))].map((o) => basename(o)).join(", ")} failed:\n${errorText(res.stderr)}`);
   for (const w of lastJson(res.stdout)?.warnings ?? []) if (!warnings.includes(w)) warnings.push(w);
   return undefined;
 }
