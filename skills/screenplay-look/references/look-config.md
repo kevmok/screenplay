@@ -1,6 +1,6 @@
 # Look config
 
-Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. GIFs, presets, `outputs` and `maxBytes` need the release after 0.3.0. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
+Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. GIFs, presets, `outputs`, `maxBytes`, `camera` and `screenplay frame` need the release after 0.3.0. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
 
 ## Contents
 
@@ -11,6 +11,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [frame](#frame)
 - [cursor](#cursor)
 - [zoom](#zoom)
+- [camera](#camera)
 - [idleTrim](#idletrim)
 - [keys](#keys)
 - [captions](#captions)
@@ -35,7 +36,7 @@ With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<tak
 
 `render` also lists `--viewport`, `--dpr`, `--state`, `--profile`, `--chromium` and `--headed`, which it shares with `record`. They are capture settings and change nothing in a render.
 
-It prints `{ video, keyframes, durationMs, bytes }` for one file. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`.
+It prints `{ video, keyframes, durationMs, bytes }` for one file. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `camera` edits name them; with edits on, an edited zoom adds `edit`, a removed one `removed: true`, and an added one comes last without `zoom`. `timeline: [{ at, step, until }]` lists the take's steps on the same clock, and its time-lapses (`time-lapse x8`) and trimmed waits with the moment they end.
 
 `record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file.
 
@@ -107,7 +108,7 @@ Each entry takes `preset` and `file`, both optional. `{}` is the default `<take>
 
 ## zoom
 
-The camera moves are planned from the event log, so these change on render. Explicit `s.zoom()` steps stay where the scenario put them.
+The camera moves are planned from the event log, so these change on render. Explicit `s.zoom()` steps stay where the scenario put them, unless a `camera` edit moves them.
 
 | Key | Default | Notes |
 |---|---|---|
@@ -120,6 +121,22 @@ The camera moves are planned from the event log, so these change on render. Expl
 | `maxScale` | 3 | Caps every zoom |
 | `margin` | 0.12 | Fraction of the viewport kept around a zoom target |
 | `followCursor` | true | Pan to keep the cursor in view while an automatic zoom is on. An `s.zoom()` holds still on its target, unless it passes `{ follow: true }`, and then pans only as far as keeps the target in frame |
+
+## camera
+
+A list of edits to the take's zooms, numbered and timed as the render's `zooms` list shows them. Times are seconds into the video without camera edits, the clock `zooms` and `screenplay frame` use. Boxes are viewport CSS pixels. The list replaces the saved one whole; `[]` drops it.
+
+| Edit | Does |
+|---|---|
+| `{ zoom: n, remove: true }` | Takes zoom n out. An automatic zoom is left out by turning automatic zooming off around its clicks |
+| `{ zoom: n, box: { x, y, width, height } }` | Frames the box instead, with `zoom.margin` around it, up to `zoom.maxScale`. An automatic zoom becomes one that holds still |
+| `{ zoom: n, scale: s }` | Zooms to `s` (1 or more) on the same centre. With `box`, on the box's centre |
+| `{ zoom: n, at: s, until: s }` | Starts moving in at `at` and back out at `until`. Either one alone moves only that end |
+| `{ at: s, until: s, box: { … } }` | Adds a zoom. `scale` is optional |
+
+A render refuses an edit that names a zoom the take lacks, changes one zoom twice, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom, or keeps a zoom past the moment the next one took over from it. It names the edit (`camera[1]`) and draws nothing.
+
+`npx screenplay frame <take> --at <seconds> [-o file.png]` writes the page as captured at that moment, at its CSS size, with a grid every 50 px (labelled every 100), what the video shows dashed in cyan, and the cursor in a yellow ring. It prints `{ image, at, page, camera, zooms, timeline }`, where `camera` is the box and scale on screen then, with the `zoom` or `edit` it belongs to, through the move back out, or null when the camera is all the way out. The default file is `<take>/frame-<at>s.png`.
 
 ## idleTrim
 

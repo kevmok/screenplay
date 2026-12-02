@@ -74,6 +74,37 @@ export const GifConfig = Schema.Struct({
 });
 export interface GifConfig extends Types.DeepMutable<typeof GifConfig.Type> {}
 
+/** A box on the page, in viewport CSS pixels, as `screenplay frame` draws them. */
+export const PageBox = Schema.Struct({
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite.check(Schema.isGreaterThan(0)),
+  height: Schema.Finite.check(Schema.isGreaterThan(0)),
+});
+export interface PageBox extends Types.DeepMutable<typeof PageBox.Type> {}
+
+/**
+ * A change to a take's camera, made at render time. With `zoom`, it changes one of the take's
+ * zooms, numbered as the render's `zooms` list numbers them: `remove: true` takes it out, and
+ * `at`, `until`, `box` and `scale` move it. Without `zoom`, it adds a zoom, which needs `at`,
+ * `until` and `box`. Times are seconds into the video as it plays without camera edits.
+ */
+export const CameraEdit = Schema.Struct({
+  /** The zoom to change, from 1. Omitted, the edit adds a zoom. */
+  zoom: Schema.optional(Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))),
+  /** Take the zoom out. */
+  remove: Schema.optional(Schema.Literal(true)),
+  /** When the camera starts moving in, in seconds into the video. */
+  at: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** When it starts moving back out, in seconds into the video. */
+  until: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** What to frame, in viewport CSS pixels. The camera fits it with `zoom.margin` around it. */
+  box: Schema.optional(PageBox),
+  /** The zoom's scale, instead of the one that fits `box`. */
+  scale: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+});
+export interface CameraEdit extends Types.DeepMutable<typeof CameraEdit.Type> {}
+
 export const OutputConfig = Schema.Struct({
   /** Output video width in pixels. Default 1920. */
   width: Schema.Finite,
@@ -410,6 +441,11 @@ export const ScenarioConfig = Schema.Struct({
    * one file, `<take>/output.<format>`.
    */
   outputs: Schema.optional(Schema.mutable(Schema.Array(OutputSpec))),
+  /**
+   * Changes to the take's zooms, made at render time, so a zoom in the wrong place needs no new
+   * recording. Saved with the look like any other; `[]` drops them.
+   */
+  camera: Schema.optional(Schema.mutable(Schema.Array(CameraEdit))),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 

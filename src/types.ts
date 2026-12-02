@@ -12,6 +12,8 @@ export type {
   ByteSize,
   PresetName,
   OutputSpec,
+  PageBox,
+  CameraEdit,
   MotionBlurConfig,
   WindowConfig,
   ShadowConfig,

@@ -99,6 +99,7 @@ const Count: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isGreaterT
 const Positive: Numeric = { schema: Numeral.check(Schema.isGreaterThan(0)), expected: "a number above 0" };
 const Milliseconds: Numeric = { schema: Numeral.check(Schema.isGreaterThanOrEqualTo(0)), expected: "a number of milliseconds, 0 or more" };
 const Seconds: Numeric = { schema: Numeral.check(Schema.isGreaterThan(0)), expected: "a number of seconds above 0" };
+const Moment: Numeric = { schema: Numeral.check(Schema.isGreaterThanOrEqualTo(0)), expected: "a number of seconds, 0 or more" };
 const Port: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 65535 })), expected: "a port number from 1 to 65535" };
 
 /**
@@ -159,6 +160,9 @@ const renderedJson = (res: RenderResult) => ({
   ...(res.outputs.length > 1
     ? { outputs: res.outputs.map((o) => ({ video: o.file, keyframes: o.contactSheet, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) }
     : { bytes: res.outputs[0].bytes }),
+  // Numbered and timed as camera edits name them, so a wrong zoom is fixed at render time.
+  ...(res.zooms.length ? { zooms: res.zooms } : {}),
+  ...(res.timeline.length ? { timeline: res.timeline } : {}),
 });
 
 const scenarioLogin = value("scenario", "file", "when no session is running, start one with this scenario's browser config and login setup");
@@ -607,6 +611,22 @@ const render = command(
     }),
 );
 
+const frame = command(
+  "frame",
+  "Write one moment of a captured recording as the page was captured, with a grid in CSS pixels, the camera's view and the cursor: read a camera edit's box from it",
+  {
+    recordingDir: Argument.String("recordingDir").pipe(Argument.withDescription("directory containing manifest.json")),
+    at: numeric("at", "seconds", "seconds into the video, as render's zooms list times them", Moment),
+    out: value("out", "file", "the PNG to write. Default <recordingDir>/frame-<at>s.png", "o"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { frameAt } = yield* Effect.promise(() => import("./compositor/frame.js"));
+      const res = yield* frameAt({ recordingDir: o.recordingDir, at: o.at, out: o.out });
+      console.log(JSON.stringify(res, null, 2));
+    }),
+);
+
 const dryRun = command(
   "dry-run",
   "Run a scenario at recording pace without capturing or rendering, screenshotting every step into one contact sheet",
@@ -952,6 +972,9 @@ THE LOOK (after the export works)
   landscape, vertical, square or portrait for a file shaped for where it goes. output.maxBytes
   ("10MB") keeps a file under a size limit; a GIF has 10 MB unless it says otherwise, and false
   lifts it.
+  A zoom in the wrong place needs no new take: render lists the take's zooms, \`screenplay frame
+  <dir> --at <s>\` draws the page with a CSS-pixel grid, and --config '{"camera":[{"zoom":2,
+  "remove":true}]}' (or box, scale, at, until) changes them. A camera edit without zoom adds one.
   Waits play in real time unless wrapped: s.lapse(8, () => ...) or s.trim(() => ...).
 `;
 
@@ -983,7 +1006,7 @@ function progress(done: number, total: number) {
 
 const cli = Command.make("screenplay").pipe(
   Command.withDescription(pkg.description),
-  Command.withSubcommands([record, sessionCmd, doCmd, run, look, mark, journal, find, explore, render, dryRun, login, doctor, setup, init, mcp, guide, help]),
+  Command.withSubcommands([record, sessionCmd, doCmd, run, look, mark, journal, find, explore, render, frame, dryRun, login, doctor, setup, init, mcp, guide, help]),
 );
 
 /** `--version` prints the bare version, as scripts that read it expect. */

@@ -3,7 +3,9 @@ import { errors as playwrightErrors, type Locator, type Page } from "playwright"
 import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effect";
 import type { CameraTarget, Easing, Point, Rect, RecordedEvent, ScenarioConfig, WaitEdit } from "../types.js";
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
-import { clamp, curvedPath, mulberry32, resolveEasing } from "../motion.js";
+import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
+
+export { fitScale };
 import { resolveCursorSpeed } from "../config.js";
 import { isEasing } from "../schema/config.js";
 import { labelBoxOffset, type InventoryPage } from "../inventory.js";
@@ -1236,12 +1238,6 @@ const focusedEditable = () => {
 /** A zoom below this scale reads as a wobble, not a zoom. */
 const MIN_USEFUL_ZOOM = 1.15;
 
-/** The scale at which a rectangle, with a margin around it, fills the viewport. */
-export function fitScale(rect: { width: number; height: number }, vp: { width: number; height: number }, margin: number): number {
-  const fitW = vp.width / (rect.width * (1 + 2 * margin));
-  const fitH = vp.height / (rect.height * (1 + 2 * margin));
-  return Math.min(fitW, fitH);
-}
 
 /**
  * Runs inside the page. The part of an element that is actually drawn: its text, images, controls
