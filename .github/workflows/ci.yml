@@ -19,24 +19,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS takes a code path Linux never runs: Chromium is launched with
-        # --use-angle=metal --enable-gpu (src/browser.ts), so the capture tests composite on the
-        # GPU there and in software here. @napi-rs/canvas also loads a different native binary
-        # on each. Most people record on a Mac, so both are checked.
-        os: [ubuntu-latest, macos-latest]
+        # @napi-rs/canvas loads a different native binary on each OS, and the native and render
+        # tests draw with it. Most people record on a Mac, so both are checked.
+        #
+        # A job that runs out of its budget fails. Each budget is about 3 times what a run from
+        # cold caches should take, estimated from run 46852639517's steps: Linux at most 55 s warm
+        # and 80 s cold, macOS at most 73 s warm and 115 s cold. Measure again and tighten them.
+        include:
+          - os: ubuntu-latest
+            budget: 4
+          - os: macos-latest
+            budget: 6
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.budget }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The test files that launch Chromium or start the CLI (*.e2e.test.ts) run only on a
+      # developer's machine, so CI installs no browser. docs/ci.md has why. dist/ is built by the
+      # last check, after the tests, which must not need it.
       - uses: ./.github/actions/setup
+        with:
+          chromium: "false"
+          build: "false"
 
+      # The test files run side by side, but for code-mode.test.ts, which runs alone after them
+      # (vitest.config.ts and docs/ci.md say why).
       - name: Lint, typecheck, test and build
-        env:
-          # Test files run one at a time. The runners have 3 or 4 slow cores, and the e2e files each
-          # drive a Chromium while cli.test starts 21 CLI processes at once. Run side by side, they
-          # starved each other past the 5 s test timeout, a different file each run.
-          VITEST_MAX_WORKERS: 1
-        run: bun run validate
+        run: bun run validate:ci
