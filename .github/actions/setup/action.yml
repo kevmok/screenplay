@@ -31,6 +31,16 @@ runs:
         floor=$(jq -r '.engines.node' package.json | sed -E 's/^>=[[:space:]]*//')
         echo "version=${WANTED:-$floor}" >> "$GITHUB_OUTPUT"
 
+    # The runner images carry only the newest Node 22, so setup-node downloads the engines floor,
+    # 22.19, on every run: 4.3 s on Linux and 6.9 s on macOS. Restored into the tool cache first, it
+    # is found there instead.
+    - name: Restore Node
+      if: inputs.node-version == ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.tool_cache }}/node/${{ steps.node.outputs.version }}*
+        key: node-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.version }}
+
     - id: setup-node
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
