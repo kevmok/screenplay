@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
-import { join, resolve, dirname, isAbsolute } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, statSync } from "node:fs";
+import { basename, join, resolve, dirname, isAbsolute } from "node:path";
 import { cpus } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Worker as NodeWorker } from "node:worker_threads";
@@ -7,7 +7,9 @@ import { chromium } from "playwright";
 import { Deferred, Effect, Layer, ManagedRuntime, Predicate, Queue, Stream } from "effect";
 import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
-import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent } from "../types.js";
+import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
+import { presets } from "../presets.js";
+import { COLOR, drawingKey, encodeGif, formatBytes, formatOfFile, gifDrawing, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveWindow } from "../config.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -30,8 +32,13 @@ export { nativeRendererError } from "./canvas.js";
 export interface RenderOptions {
   /** Directory containing manifest.json and frames/. */
   recordingDir: string;
-  /** Output file. Default <recordingDir>/output.<format>. */
+  /** Output file. Default <recordingDir>/output.<format>. Its extension picks the format. */
   outFile?: string;
+  /**
+   * More files to write from the same take, each with its own preset. With neither this nor
+   * `outFile`, the config's `outputs` are written, or one `output.<format>`.
+   */
+  outputs?: ReadonlyArray<OutputSpec>;
   /**
    * Overrides on top of the config stored in the manifest and the look saved by earlier renders.
    * Their look (frame, cursor, zoom, output...) is saved in the manifest for later renders.
@@ -45,13 +52,32 @@ export interface RenderOptions {
   onProgress?: (done: number, total: number) => void;
 }
 
+/** One file a render wrote. */
+export interface RenderedOutput {
+  file: string;
+  contactSheet?: string;
+  preset?: PresetName;
+  format: OutputFormat;
+  /** The file's own size and frame rate: a GIF's, once fitted under its size limit. */
+  width: number;
+  height: number;
+  fps: number;
+  bytes: number;
+}
+
 export interface RenderResult {
+  /** The first output's file and keyframe sheet. */
   outFile: string;
   contactSheet?: string;
   durationMs: number;
+  /** Frames drawn, over every output. Outputs that look the same share theirs. */
   frames: number;
   /** Which renderer drew the frames. Skia is the only one now. */
   renderer: "native";
+  /** Every file written, in the order asked for. */
+  outputs: RenderedOutput[];
+  /** What a file could not keep to, such as a GIF still over its size limit. */
+  warnings: string[];
 }
 
 /** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
@@ -372,14 +398,23 @@ function addMotionBlur(ins: FrameInstruction[], cuts: boolean[], cfg: ScenarioCo
 }
 
 /** A BT.709-tagged stream, so players do not guess the colours. */
-const COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+/** An output with its settings worked out: the render's, then its preset's. */
+interface Target {
+  readonly spec: OutputSpec;
+  readonly cfg: ScenarioConfig;
+  readonly file: string;
+}
 
 /**
  * Render the final video: background frame, camera zoom, synthetic cursor, click ripples,
  * overlays, idle trimming. Deterministic and re-runnable with different looks.
  *
+ * It writes every output asked for. Outputs whose frames look the same, such as an MP4 and a WebM
+ * of one look, are drawn once and the frames handed to each encoder as they are drawn; the
+ * others are drawn one after another, each with every worker.
+ *
  * Interrupted or failed, it stops ffmpeg and the workers and leaves things as they were when it
- * stopped: the video ffmpeg had written so far, the scratch folder, and the look not saved.
+ * stopped: the videos ffmpeg had written so far, the scratch folder, and the look not saved.
  */
 export const render = Effect.fn("render.render")(function* (
   opts: RenderOptions,
@@ -391,86 +426,160 @@ export const render = Effect.fn("render.render")(function* (
   const { manifest, dropped } = yield* readManifest(manifestPath, opts.resetLook);
   const saved = opts.resetLook ? undefined : manifest.renderConfig;
   if (saved) log("Using the look saved by earlier renders (renderConfig in manifest.json; --reset-look drops it)");
-  const cfg: ScenarioConfig = resolveConfig(manifest.config, saved, opts.config);
-  const { width: W, height: H, fps } = cfg.output;
-  const outFile = resolve(opts.outFile ?? join(dir, `output.${cfg.output.format}`));
-  mkdirSync(dirname(outFile), { recursive: true });
   if (!manifest.frames.length) {
     return yield* new RenderError({ message: "Recording has no frames. Did the scenario call startRecording() and do something visible?", recording: dir });
   }
 
-  const plan = planRender(manifest, cfg);
-  const totalFrames = plan.instructions.length;
-  const workers = clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
+  const asked = [...(opts.outFile ? [{ file: opts.outFile }] : []), ...(opts.outputs ?? [])];
+  const specs: ReadonlyArray<OutputSpec> = asked.length ? asked : (resolveConfig(manifest.config, saved, opts.config).outputs ?? [{}]);
+  if (!specs.length) return yield* new RenderError({ message: "The config's outputs list is empty, so there is nothing to write.", recording: dir });
+  const targets: Target[] = [];
+  for (const spec of specs) {
+    const resolved = resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config);
+    // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
+    const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
+    const chosen: ScenarioConfig = { ...resolved, output: { ...resolved.output, format } };
+    const cfg = format === "gif" ? gifDrawing(chosen) : chosen;
+    const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
+    const { width: W, height: H } = cfg.output;
+    if (W % 2 || H % 2) return yield* new RenderError({ message: `Output size ${W}x${H} must be even in both directions (${file}).`, recording: dir });
+    if (format !== "gif" && cfg.output.lossless && sizeLimit(cfg) !== undefined) {
+      return yield* new RenderError({ message: `${file} is lossless, which no size limit can hold: drop output.maxBytes or lossless.`, recording: dir });
+    }
+    const twin = targets.find((t) => t.file === file);
+    if (twin) return yield* new RenderError({ message: `Two outputs write ${file}. Give one of them its own file.`, recording: dir });
+    targets.push({ spec, cfg, file });
+  }
+
+  // Outputs that draw the same frames, in the order they were first asked for.
+  const groups = new Map<string, Target[]>();
+  for (const t of targets) {
+    // A GIF's frames are drawn as RGBA, a video's as YUV, so the two never share a drawing.
+    const key = `${t.cfg.output.format === "gif" ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
+    groups.set(key, [...(groups.get(key) ?? []), t]);
+  }
+  const plans = [...groups.values()].map((group) => ({ group, plan: planRender(manifest, group[0].cfg) }));
+  const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   yield* nativeCanvas;
-  if (W % 2 || H % 2) return yield* new RenderError({ message: `Output size ${W}x${H} must be even in both directions for H.264/VP9.`, recording: dir });
-  log(`Rendering ${totalFrames} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}`);
 
-  const segDir = join(dir, ".segments");
-  rmSync(segDir, { recursive: true, force: true });
-  mkdirSync(segDir, { recursive: true });
-  const isWebm = cfg.output.format === "webm";
-  const faststart = isWebm ? [] : ["-movflags", "+faststart"];
-  // Audio is mixed in afterwards with the picture copied, so with audio the picture goes to a scratch file first.
-  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
-  const picture = hasAudio ? join(segDir, `picture.${cfg.output.format}`) : outFile;
-  const ffmpeg = yield* Ffmpeg;
-
+  const root = join(dir, ".segments");
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(root, { recursive: true });
   const start = Date.now();
   let done = 0;
   const report = () => opts.onProgress?.(done, totalFrames);
-  const background = yield* nativeBackground(cfg, segDir);
-  // One encoder using every core: the frames are already BT.709 YUV, so it only encodes.
-  const quality = cfg.output.lossless
-    ? isWebm ? ["-lossless", "1"] : ["-qp", "0"]
-    : ["-crf", String(cfg.output.crf)];
-  const encoder = isWebm
-    ? ["-c:v", "libvpx-vp9", "-b:v", "0", ...quality, "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
-    : ["-c:v", "libx264", "-preset", "medium", ...quality, "-pix_fmt", "yuv420p"];
-  const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: join(dir, "frames"), background }, workers).pipe(
-    Stream.tap(() =>
-      Effect.sync(() => {
-        done++;
-        if (done % 30 === 0) report();
-      }),
-    ),
-  );
-  yield* ffmpeg.run(
-    ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-", ...encoder, ...COLOR, "-r", String(fps), ...faststart, picture],
-    frames,
-  );
-  report();
-  if (hasAudio) yield* mixAudio(picture, outFile, plan, cfg, dir, log);
-  rmSync(segDir, { recursive: true, force: true });
-  const took = Date.now() - start;
-  log(`Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${outFile}`);
+  const written = new Map<Target, RenderedOutput>();
+  const warnings: string[] = [];
 
-  // Remember this look, so a later render without overrides still looks like this one.
+  for (const [g, { group, plan }] of plans.entries()) {
+    const cfg = group[0].cfg;
+    const { width: W, height: H, fps } = cfg.output;
+    const workers = clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
+    const names = group.map((t) => basename(t.file)).join(", ");
+    log(`Rendering ${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
+    const segDir = join(root, `draw-${g}`);
+    mkdirSync(segDir, { recursive: true });
+    const background = yield* nativeBackground(cfg, segDir);
+    const pixels = cfg.output.format === "gif" ? "rgba" : "yuv420p";
+    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: join(dir, "frames"), background, pixels }, workers).pipe(
+      Stream.tap(() =>
+        Effect.sync(() => {
+          done++;
+          if (done % 30 === 0) report();
+        }),
+      ),
+    );
+    const encodeAll = (streams: ReadonlyArray<Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>>) =>
+      Effect.forEach(group, (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log), { concurrency: "unbounded" });
+    // One output takes the frames as they come. Several share them: the drawing waits for the
+    // slowest encoder, so no frame piles up in memory.
+    const results = group.length === 1 ? yield* encodeAll([frames]) : yield* Effect.scoped(Effect.flatMap(Stream.broadcastN(frames, { n: group.length, capacity: 4 }), encodeAll));
+    for (const [i, r] of results.entries()) {
+      written.set(group[i], r.output);
+      if (r.warning) warnings.push(r.warning);
+    }
+  }
+  report();
+  rmSync(root, { recursive: true, force: true });
+  const took = Date.now() - start;
+  log(`Encoded ${totalFrames} frames in ${(took / 1000).toFixed(1)}s (${(totalFrames / (took / 1000)).toFixed(1)} fps) -> ${targets.map((t) => t.file).join(", ")}`);
+
+  // Remember this look, so a later render without overrides still looks like this one. A
+  // preset's settings belong to its file and are never part of it.
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
   if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     yield* saveLook(manifestPath, look);
     log(Object.keys(look).length ? `Saved the look in ${manifestPath}; later renders start from it` : `Dropped the saved look from ${manifestPath}`);
   }
 
-  let contactSheet: string | undefined;
+  // One keyframe sheet for each set of frames drawn: an MP4 and a WebM of one look show the same
+  // frames, so they share a sheet. It is named after the video (output.mp4 -> output-keyframes.jpg),
+  // so a render to another file keeps the earlier sheet; a file of another look with the same
+  // name gets its format in the sheet's name too (demo-gif-keyframes.jpg).
+  const outputs = targets.map((t) => written.get(t)!);
   if (opts.contactSheet !== false) {
-    // Named after the video (output.mp4 -> output-keyframes.jpg), so a render to another file keeps
-    // the earlier sheet.
-    const sheet = `${outFile.replace(/\.[^./\\]+$/, "")}-keyframes.jpg`;
-    const secs = plan.outDuration / 1000;
-    const every = Math.max(1, Math.round(secs / 12));
-    const tiles = Math.max(1, Math.ceil(secs / every));
-    const cols = Math.min(4, tiles);
-    contactSheet = yield* ffmpeg
-      .run(["-i", outFile, "-vf", `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`, "-frames:v", "1", "-q:v", "4", sheet])
-      .pipe(
-        Effect.as(sheet),
-        // The video is done and good; a missing sheet is only a warning. A sheet at that path is
-        // from an earlier render, not this video, so none is reported.
-        Effect.catchTag("FfmpegError", (e) => Effect.sync(() => void log(`Keyframe sheet failed: ${e.message}`))),
-      );
+    const stem = (t: Target) => t.file.replace(/\.[^./\\]+$/, "");
+    for (const { group, plan } of plans) {
+      const first = group[0];
+      const shared = targets.some((t) => !group.includes(t) && stem(t) === stem(first));
+      const sheet = `${stem(first)}${shared ? `-${first.cfg.output.format}` : ""}-keyframes.jpg`;
+      const made = yield* keyframeSheet(first.file, sheet, plan.outDuration, log);
+      for (const t of group) written.get(t)!.contactSheet = made;
+    }
   }
-  return { outFile, contactSheet, durationMs: plan.outDuration, frames: totalFrames, renderer: "native" };
+  for (const w of warnings) log(`! ${w}`);
+  return { outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs, warnings };
+});
+
+/**
+ * Encode one output from the frames drawn for it, then lay its sound under it. An MP4 or WebM
+ * with sound is encoded to a scratch file first, and the sound mixed in with the picture copied.
+ */
+const encodeTarget = Effect.fnUntraced(function* (
+  t: Target,
+  frames: Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>,
+  plan: RenderPlan,
+  segDir: string,
+  dir: string,
+  log: (m: string) => void,
+): Effect.fn.Return<{ output: RenderedOutput; warning?: string }, RenderError | FfmpegError | BrowserError, Ffmpeg | Worker.WorkerPlatform> {
+  const ffmpeg = yield* Ffmpeg;
+  const { cfg, file } = t;
+  const { width: W, height: H, fps, format } = cfg.output;
+  mkdirSync(segDir, { recursive: true });
+  mkdirSync(dirname(file), { recursive: true });
+  const raw = ["-f", "rawvideo", "-pix_fmt", format === "gif" ? "rgba" : "yuv420p", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "-"];
+  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
+  const base = { file, preset: t.spec.preset, format };
+  if (format === "gif") {
+    const gif = yield* encodeGif(raw, frames, file, cfg, segDir, log);
+    if (hasAudio) log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
+    return { output: { ...base, width: gif.width, height: gif.height, fps: gif.fps, bytes: gif.bytes }, warning: gif.warning };
+  }
+  const seconds = plan.outDuration / 1000;
+  const picture = hasAudio ? join(segDir, `picture.${format}`) : file;
+  yield* ffmpeg.run([...raw, ...videoEncoder(cfg, seconds, hasAudio), ...COLOR, "-r", String(fps), ...(format === "webm" ? [] : ["-movflags", "+faststart"]), picture], frames);
+  if (hasAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
+  const bytes = statSync(file).size;
+  const limit = sizeLimit(cfg);
+  const warning = limit !== undefined && bytes > limit ? `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit. Lower output.fps or the size, or trim the take.` : undefined;
+  return { output: { ...base, width: W, height: H, fps, bytes }, warning };
+});
+
+/**
+ * A tiled sheet of frames from the finished file, about 12. The file is done and good, so a
+ * sheet that fails is only logged; a sheet at that path from an earlier render is not reported.
+ */
+const keyframeSheet = Effect.fnUntraced(function* (file: string, sheet: string, durationMs: number, log: (m: string) => void): Effect.fn.Return<string | undefined, never, Ffmpeg> {
+  const ffmpeg = yield* Ffmpeg;
+  const secs = durationMs / 1000;
+  const every = Math.max(1, Math.round(secs / 12));
+  const tiles = Math.max(1, Math.ceil(secs / every));
+  const cols = Math.min(4, tiles);
+  return yield* ffmpeg.run(["-i", file, "-vf", `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`, "-frames:v", "1", "-q:v", "4", sheet]).pipe(
+    Effect.as<string | undefined>(sheet),
+    Effect.catchTag("FfmpegError", (e) => Effect.as(Effect.sync(() => log(`Keyframe sheet failed: ${e.message}`)), undefined)),
+  );
 });
 
 /** What `render` needs: ffmpeg, and worker threads to draw in. */

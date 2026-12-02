@@ -68,7 +68,7 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `goto(url, { waitUntil, edit })` | `waitUntil`: `load` (default), `domcontentloaded`, `networkidle`, `commit`. Follow it with `ready()` |
 | `ready({ timeout, settle, edit })` | Waits for the network to go quiet and the count of interactive elements to settle. `readyForInteraction` is the same |
 | `wait(ms)` | A pause that stays in the video. Skipped by `dry-run --fast` |
-| `waitFor(target, { state, timeout, edit })` | `state`: `visible` (default), `attached`, `hidden`, `detached`. Use `hidden` to wait for something to go |
+| `waitFor(target, { state, timeout, edit })` | `state`: `visible` (default), `attached`, `hidden`, `detached`. Use `hidden` to wait for something to go. `timeout` defaults to `browser.timeout` (15000 ms), not the rehearsal's 30000 |
 | `waitForURL(urlOrRegExp, { timeout, edit })` | |
 | `waitForNetworkIdle({ timeout, edit })` | |
 | `click(target, { button, hold, clickCount, offset, settle, duration, easing })` | Scrolls the target into view first when needed. `settle` (150) is the pause after. `offset` is px, or a fraction -0.5..0.5 of the element's size |
@@ -84,7 +84,7 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `autoZoom(on)` | Automatic zoom toward clicks and typing, from here on. Not awaited |
 | `spotlight(target, { wait })` | Dims everything but the target until `spotlightOff()`, and follows it when the page moves. `wait` (300) ms after. A second `spotlight()` glides to the new target |
 | `spotlightOff()` | |
-| `caption(text, { hold })` | Text over the video until the next caption, or its reading time (about 300 ms a word), or `hold` ms. Both count time in the video, so a lapse or trim under the caption doesn't cut it short. `caption(null)` clears it. Does not wait |
+| `caption(text, { hold })` | Text over the video until the next caption, `hold` ms, or its reading time: 900 ms plus 320 ms a word, from 1800 to 8000 ms. Both count time in the video, so a lapse or trim under the caption doesn't cut it short. `caption(null)` clears it. Does not wait |
 | `sound(file, { volume })` | Plays an audio file from this moment. A relative path is read from the folder screenplay runs in |
 | `keep(fn)`, `lapse(n, fn)`, `trim(fn)`, `hold(edit, fn)` | How the waits inside `fn` play in the video. `hold` takes `"keep"`, `"trim"` or a speed-up number |
 | `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()` | The video's boundaries. Without `startRecording()`, the whole run is recorded |
@@ -117,8 +117,10 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
 ```ts
 {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },        // capture: 2x records 3840x2160 frames
-  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm" */, crf: 18,
-              lossless: false, workers: /* CPU count - 2, at most 6 */ undefined,
+  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm", "gif" */, crf: 18,
+              lossless: false, gif: { size: 960, fps: 20, colors: 256, loop: true },
+              maxBytes /* "10MB", "800KB", bytes, or false; a GIF has "10MB" unless set */,
+              workers: /* CPU count - 2, at most 6 */ undefined,
               motionBlur: { enabled: true, samples: 16, shutter: 0.35 } },
   frame:    { padding: 96, background: "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)",
               borderRadius: 16, shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" } /* or false */,
@@ -142,6 +144,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   audio:    { music /* "bed.mp3" */, musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun:   { scale: 0.5, contactSheet: true, columns: 3 },
   explore:  { index: ".screenplay/inventory.json", max: 250, scroll: true },
+  outputs:  [{ preset /* readme | github | landscape | vertical | square | portrait */, file }],
 }
 ```
 
@@ -154,6 +157,7 @@ Notes on the keys a scenario author changes most:
 - `browser.timeout` is how long a named target waits to appear, and the default navigation timeout.
 - `browser.sameTabLinks` rewrites `target=_blank` links so navigation stays in the recorded tab.
 - `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.
+- `outputs` lists the files `record` and a plain `render` write, one entry each: `[{}, { preset: "readme", file: "docs/media/demo.gif" }]`, where `{}` is the default `output.<format>`. It is not a look key, so a render never saves it. The presets are in the screenplay-look skill.
 - Unknown keys are dropped, and a wrong type fails with the key's path.
 
 ## record and dry-run flags
@@ -164,10 +168,10 @@ Both take:
 - `--viewport 1920x1080`, `--dpr 2`
 - `--width 1920 --height 1080`, `--fps 60`
 - `--state state.json`, `--profile <dir>`, `--chromium <path>`, `--headed`
-- `--out <dir>`, `-o`: the take folder, instead of `recordings/<name>-<time>`
+- `--out <dir>`, `-o`: the take folder, instead of `recordings/<name>-<time>`. Never a video file: `render -o` takes the file
 - `--no-session`: a fresh browser instead of a tab of the running session
 
-`record` also takes `--no-render` (capture only; `screenplay render <dir>` renders it later) and `--no-contact-sheet` (no keyframe sheet). Its JSON result has `outDir`, `video`, `steps`, `keyframes`, `durationMs` and, when there are any, `warnings`.
+`record` also takes `--no-render` (capture only; `screenplay render <dir>` renders it later), `--no-contact-sheet` (no keyframe sheet), and `--preset name[=file]`, repeatable, which writes the take's own files and then one per preset. Its JSON result has `outDir`, `video`, `steps`, `keyframes`, `durationMs`, `outputs` when it wrote more than one file, and `warnings` when there are any.
 
 `dry-run` also takes `--scale 0.35` (a cheaper contact sheet), `--columns n`, `--no-contact-sheet`, and `--fast`, which skips pacing: quicker, but not the run the recording will be.
 

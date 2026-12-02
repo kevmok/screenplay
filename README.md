@@ -55,7 +55,7 @@ That installs three skills. Each works on its own, so you can install only the o
 |---|---|
 | `screenplay` | The whole job: install and set up, choose the MCP server or the CLI, rehearse the path with code-mode scripts, export it as a scenario, record the take and review its warnings. Start here. |
 | `screenplay-scenarios` | Edit an exported scenario or write one by hand: pacing, zooms, spotlights, captions, sound, time-lapses, logins, dry runs, the SDK and every config key. |
-| `screenplay-look` | Restyle a take without recording it again: background, browser window, cursor, title cards, music, vertical and square cuts, 4K capture and lossless masters. |
+| `screenplay-look` | Restyle a take without recording it again: background, browser window, cursor, title cards, music, GIFs, vertical and square cuts, 4K capture and lossless masters. |
 
 It works with Claude Code, Codex, Cursor and the other agents the [skills CLI](https://skills.sh) supports.
 
@@ -75,7 +75,7 @@ Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]
 | Tool | What it does |
 |---|---|
 | `screenplay_run {code, timeout, screenshot}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
-| `screenplay_record {file, render}` | Records, renders and reviews a take. |
+| `screenplay_record {file, render, presets}` | Records, renders and reviews a take. `presets` adds one file per preset, such as a README GIF. |
 | `screenplay_dry_run {file, fast, scale}` | Runs a scenario at recording pace without capturing. Only worth it when a take creates data that is slow to reset. |
 | `screenplay_start {scenario, url, headed, viewport}` | Starts the session with a login, a start URL, a visible window or a browser size. Optional. |
 | `screenplay_stop` | Closes the session and clears `state`. |
@@ -280,6 +280,7 @@ On top of that:
 - **Title cards.** `cards: { intro: { title, subtitle }, outro: { title } }` fades in and out of the recording.
 - **Sound.** `audio: { music: "bed.mp3" }` lays a looped, faded music bed under the video. `s.sound("chime.wav")` plays a cue at a step.
 - **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor. During a zoom it holds on the zoom's target instead.
+- **GIFs and size limits.** `-o demo.gif` writes a GIF: 960 px at 20 fps, with one palette for the whole take so flat UI colours hold still. A GIF is kept under GitHub's 10 MB image limit: one that comes out larger is made again at a lower frame rate and size until it fits. `output.maxBytes` sets another limit for any file (a video's bitrate is capped), and `false` lifts it.
 
 A recording keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
 
@@ -287,6 +288,23 @@ A recording keeps its raw frames, so `npx screenplay render recordings/demo-<tim
 npx screenplay render recordings/restyle-<time> --reset-look --config '{"frame":{"window":{"style":"macos","dark":true},"background":"linear-gradient(135deg, #fde68a, #f97316)"},"cursor":{"size":"xl"}}'
 npx screenplay render recordings/restyle-<time> --reset-look --width 1080 --height 1920 --config '{"frame":{"fit":"fill"}}'
 ```
+
+One render can write every file a launch needs. Each `-o` is one more file, and each `--preset` one more file shaped for where it goes. Files that draw the same frames, like an MP4 and a WebM of one look, are drawn once:
+
+```bash
+npx screenplay render recordings/demo-<time> -o demo.mp4 --preset readme --preset vertical --preset github
+```
+
+| Preset | Makes |
+|---|---|
+| `readme` | A GIF for a README, issue or pull request, under GitHub's 10 MB image limit |
+| `github` | A 1920x1080, 30 fps MP4 under 10 MB, to attach to an issue or pull request |
+| `landscape` | 16:9 at 1920x1080 with the whole page in frame |
+| `vertical` | 9:16 at 1080x1920, cropped to follow the action, for Shorts, Reels and TikTok |
+| `square` | 1:1 at 1080x1080, cropped the same way |
+| `portrait` | 4:5 at 1080x1350, for Instagram and LinkedIn feeds |
+
+`record` takes `--preset` too, and a scenario's `outputs: [{ preset: "readme", file: "docs/media/demo.gif" }]` makes every take write those files. A preset shapes only its own file and is never saved as the take's look.
 
 The recording also remembers the look of its latest render, so a later `render` without flags, say after editing `manifest.json`, keeps that look. `--reset-look` goes back to the look it was recorded with.
 
@@ -342,9 +360,9 @@ The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.loca
 
 Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
-The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to a single ffmpeg encoder. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
+The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to ffmpeg, one encoder per file when a render writes several. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
-The output is H.264 MP4 by default, or VP9 WebM, tagged BT.709. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
+The output is H.264 MP4 by default, VP9 WebM, or a GIF. The videos are tagged BT.709. A GIF is drawn in RGB at its own size, so its colours never pass through video's YUV. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 
 ## Limitations
 

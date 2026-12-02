@@ -1,6 +1,6 @@
 ---
 name: screenplay
-description: Operate screenplay (the screenplay-video npm package) to record a web app as a polished screen recording. Covers install and setup, the MCP server or CLI, rehearsing the path in a live browser with code-mode scripts, exporting the rehearsal as a scenario, and recording and reviewing the take, including its warnings and failed steps. Use whenever a website or web app needs a demo video, walkthrough, feature clip or screen recording made, even if screenplay isn't named, and whenever a project has screenplay scenarios, a .screenplay folder or recordings/ takes. Hand-editing a scenario is the screenplay-scenarios skill. Restyling a finished take is the screenplay-look skill. Planning, scripting, voiceover and editing a video are outside both.
+description: Operate screenplay (the screenplay-video npm package) to record a web app as a polished screen recording. Covers install and setup, the MCP server or CLI, rehearsing the path in a live browser with code-mode scripts, exporting the rehearsal as a scenario, and recording and reviewing the take, including its warnings and failed steps. Use whenever a website or web app needs a demo video, GIF, walkthrough, feature clip or screen recording made, including a GIF for a README or pull request and cuts for social feeds, even if screenplay isn't named, and whenever a project has screenplay scenarios, a .screenplay folder or recordings/ takes. Hand-editing a scenario is the screenplay-scenarios skill. Restyling a finished take is the screenplay-look skill. Planning, scripting, voiceover and editing a video are outside both.
 ---
 
 # screenplay
@@ -21,7 +21,7 @@ The loop, in this order:
 Once per project. Every step is safe to repeat.
 
 1. If `package.json` (in the project or in a `videos/` folder) already lists `screenplay-video`, skip to step 4.
-2. Run `node -v`. It must be 22.19 or later. If it is older or missing, tell the user and stop, because nothing else runs without it. screenplay 0.2.0 ran on Node 20, and 0.3.0 does not.
+2. Run `node -v`. It must be 22.19 or later. If it is older or missing, tell the user and stop, because nothing else runs without it.
 3. Install the package next to where the scenarios will live, because an exported scenario runs `import … from "screenplay-video"`.
    - A JavaScript or TypeScript project: add it as a dev dependency with the package manager the lockfile shows (`npm i -D screenplay-video`, `pnpm add -D`, `yarn add -D`, `bun add -d`).
    - Anything else, or when the app's dependencies must stay untouched, give the videos their own folder and run every screenplay command from it:
@@ -82,7 +82,17 @@ The first step starts one headless Chrome that every later step, the MCP server 
 
 Write the beats down: three to six, each something the viewer sees change ("open Builds, retry the failed build, show it passing, zoom on the status"). Rehearse only those. The plan tells you which steps belong in the video and which are looking around.
 
-- Keep a video to 20 to 60 seconds. Make two videos rather than one longer one: each is easier to get right and to watch.
+- Ask where the video goes before you plan its length, because that decides how long it can be:
+  ```
+  Where will it be watched?
+  ├── Inline in a README, issue or pull request → a GIF of 5 to 15 s, one or two beats.
+  │   A GIF costs about 0.5 MB a second, and GitHub refuses images over 10 MB.
+  ├── A phone feed (Shorts, Reels, TikTok) and the app has a mobile layout → plan a
+  │   separate portrait take (screenplay-look, "Which vertical?"): it needs its own viewport.
+  └── Anywhere else → 20 to 60 s. Make two videos rather than one longer one:
+      each is easier to get right and to watch.
+  ```
+  Several places → one take, and one file per place from the same render (screenplay-look, "Which file").
 - Start on a settled page. Navigation and loading go before `mark start`, so the first frame isn't a spinner.
 - Create data the video needs before rehearsing, in setup steps or through the app's API. Create it on camera only when creating it is the point.
 - Rehearsals change real data. Use names that can't collide with an earlier take ("acme-prod-2"), or reset the app between takes. A second run otherwise fails on "name already taken".
@@ -155,7 +165,7 @@ return (await s.findAll("row")).map((r) => r.name);
 - **Keep cross-run data on `state`:** ids you created, names you found. Element numbers change from view to view, and `state` does not. Over MCP it lasts until `screenplay_stop`. `npx screenplay run` starts each run with `{}`.
 - A run gives up after 120000 ms (raise it with `timeout`, or `--timeout` on the CLI). It stops wherever the script is, even in a loop, and the steps before it stay journaled. A misspelt method such as `s.clik` runs nothing, and the reply names the method you meant.
 
-This `s` is not a scenario file's `s`. It has no `s.page`, `s.ready`, `s.run` or `s.lapse`, and no step options such as `wpm` or `scale`, so a script that uses one runs nothing. Those belong in the exported file. Over MCP the reply also comes as fields (`structuredContent`): `ok`, each step's journal `id`, `line` and `changed`, then `output`, `returned`, `error` and the final `view`.
+This `s` is not a scenario file's `s`. It has no `s.page`, `s.ready`, `s.run` or `s.lapse`, and no step options such as `wpm` or `scale`, so a script that uses one runs nothing. Those belong in the exported file.
 
 ## Mark, tidy, export
 
@@ -171,19 +181,17 @@ This `s` is not a scenario file's `s`. It has no `s.page`, `s.ready`, `s.run` or
 
 What the export writes:
 
-- role and name addresses (`{ role: "button", name: "Retry", near: "Build 102" }`), never view numbers. A name with a live count becomes a pattern: `"Issues 157"` is written `/^Issues(?![\w.])/`.
-- the steps that ran. A `findAll` loop becomes one line per pass, in the order it ran.
 - a beat between steps (`s.wait(800)`, 600 after typing) and a pause before the end, so don't add waits in the rehearsal only for pacing.
 - in an existing file, only the block between `// screenplay:steps-begin` and `// screenplay:steps-end`, so your config and helpers are kept. If that block was edited by hand since the last export, the export refuses: export to a new file, or pass `force: true` (`--force`), which overwrites the whole file.
 
 ## Record and review the take
 
-`screenplay_record {file}` or `npx screenplay record demo.ts` writes `recordings/<name>-<time>/` with `output.mp4`, `steps.jpg` and `output-keyframes.jpg`, and returns JSON with `warnings` when there are any. Rendering takes seconds, so a take is the cheapest full check.
+`screenplay_record {file}` or `npx screenplay record demo.ts` writes `recordings/<name>-<time>/` with `output.mp4`, `steps.jpg` and `output-keyframes.jpg`, and returns JSON with `warnings` when there are any. Rendering takes seconds, so a take is the cheapest full check. When the plan named a place, add its preset: `--preset readme` (CLI) or `screenplay_record {file, presets: ["readme"]}` also writes `readme.gif` and its own keyframe sheet, which the JSON lists under `outputs`.
 
 Review every take in this order:
 
 1. **`warnings`.** Each one names what happened and what to change. Fix them unless the video meant it (a loading bar that is the point of the beat). `references/troubleshooting.md` gives the fix for each.
-2. **`output-keyframes.jpg`**, about one frame a second of the finished video. It is the only sheet that shows zooms, spotlights, captions and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off.
+2. **`output-keyframes.jpg`**, about one frame a second of the finished video, and the sheet of every other file in `outputs`. It is the only sheet that shows zooms, spotlights, captions and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off, on each sheet, because a vertical cut can crop away what the 16:9 sheet shows.
 3. **`steps.jpg`**, the raw page after each step. Check that each step landed and that nothing on the page is loading or broken.
 
 Fix everything the three show in one pass, then record again, because each take costs a full run. A take is done when its warnings are gone or intended, every beat shows on the keyframe sheet, and nothing is cut off.
@@ -196,22 +204,11 @@ What needs to change?
 │   → rehearse that part again and export (to a new file if you edited the steps block)
 ├── Timing, typing speed, a zoom, a spotlight, a caption, a sound, a pause
 │   → edit the scenario (the screenplay-scenarios skill), then record again
-└── Only the look: background, window, cursor, size, title cards, music, a vertical cut
-    → `npx screenplay render <take>` with other config (the screenplay-look skill).
-      Never record again for the look.
+└── Only the look or the file: background, window, cursor, title cards, music, size,
+    aspect ratio, a GIF, a file-size limit
+    → `npx screenplay render <take>` (the screenplay-look skill). Never record again
+      for these: the take keeps its raw frames, and a render takes seconds.
 ```
-
-```
-Which run checks an edited scenario?
-├── Default → record. A take reviews itself and costs about as much as a dry run.
-├── The take creates data that is slow to reset → dry-run first. It paces the page
-│   exactly like a recording, without capturing.
-└── You only changed targets and want to know they resolve → dry-run --fast.
-    Never treat a fast pass as proof: it skips the waits and types instantly,
-    so a timing problem passes.
-```
-
-Dry-run sheets show the raw page, never zooms, spotlights or captions. Check those on a take's keyframe sheet.
 
 ## Logged-in apps
 
@@ -234,12 +231,7 @@ export default withExplore(defineScenario({ name: "login" }, async () => {}), {
 
 Never write credentials into the file. A login saved with `npx screenplay login` (a state file), and app state such as a theme the app stores itself, are covered in the screenplay-scenarios skill.
 
-## Other screenplay skills
-
-- **screenplay-scenarios**: editing an exported scenario or writing one by hand, with pacing, zooms, spotlights, captions, sound, time-lapses, logins, the SDK and every config key.
-- **screenplay-look**: re-rendering a take with another background, window, cursor, title cards, music, size or a vertical cut, plus 4K capture and lossless masters.
-
-If they aren't installed, `npx screenplay guide` prints the whole workflow on one screen.
+If the screenplay-scenarios or screenplay-look skill isn't installed, `npx screenplay guide` prints the whole workflow on one screen.
 
 ## References
 
