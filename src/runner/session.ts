@@ -7,6 +7,7 @@ import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from ".
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
 
 import { dropRule, giveElements, measureNow, trackRules, type PageRule, type Tracked } from "./track.js";
+import { clockSkew } from "./loading.js";
 
 export { fitScale };
 import { resolveCursorSpeed } from "../config.js";
@@ -1404,17 +1405,27 @@ export class Session {
   private followSeq = { redact: 0, callout: 0 };
   private configArmed = false;
   private loadListener = false;
+  /** How far the page's clock is ahead of this process's: `clean.clock` gives a page a clock of its own. */
+  private pageSkew = 0;
 
   /** Ask the page to follow the rules as they are now. Every change, with the page's time, goes to the log. */
   private readonly retrack = Effect.fnUntraced({ self: this }, function* () {
     const rules = [...this.followed.values()].flatMap((f) => (f.rule ? [f.rule] : []));
-    yield* trackRules(this.page, rules, (t, tracked) => this.logTracked(t - (Date.now() - this.now()), tracked)).pipe(
+    // The page stamps its reports on its own clock. Taken as this process's, a pinned clock would
+    // put every report months away, and each frame would hide where an element ended up.
+    if (!this.loadListener) this.pageSkew = yield* clockSkew(this.page);
+    yield* trackRules(this.page, rules, (t, tracked) => this.logTracked(t - this.pageSkew - (Date.now() - this.now()), tracked)).pipe(
       Effect.catchTag("BrowserError", (e) => Effect.sync(() => this.note(`could not follow the redacted and called-out elements on this page: ${e.message}`))),
     );
     if (!this.loadListener) {
       this.loadListener = true;
-      // A new document has none of the elements Node handed in, so they are found again as it loads.
-      this.page.on("domcontentloaded", () => void this.runtime.runFork(this.handFollowed()));
+      // A new document has none of the elements Node handed in, so they are found again as it
+      // loads, and its clock may have been set again (a session tab's is, before each goto).
+      const reload = clockSkew(this.page).pipe(
+        Effect.tap((skew) => Effect.sync(() => (this.pageSkew = skew))),
+        Effect.andThen(this.handFollowed()),
+      );
+      this.page.on("domcontentloaded", () => void this.runtime.runFork(reload));
     }
   });
 
