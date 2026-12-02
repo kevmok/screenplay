@@ -290,7 +290,8 @@ On top of that:
 - **Sound.** `audio: { music: "bed.mp3" }` lays a looped, faded music bed under the video. `s.sound("chime.wav")` plays a cue at a step.
 - **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor. During a zoom it holds on the zoom's target instead.
 - **Zoom, caption and spotlight fixes without a new take.** Every render lists the take's zooms, captions, spotlights and steps, numbered and timed. `"camera": [{ "zoom": 2, "remove": true }]` takes a zoom out; `{ "zoom": { "role": "group", "name": "Live deployment" }, "step": 3, "hold": 2 }` adds one onto an element by name, framed as `s.zoom()` would frame it, because a take logs where each named element was after every step (`layout.jsonl`). `{ "caption": 1, "text": "…" }` rewords a caption and `{ "spotlight": 2, "box": { "role": "region", "name": "Previews" } }` moves a spotlight. `npx screenplay frame <take> --at 4.5` draws the page at that moment with a grid in CSS pixels and lists the named elements on screen.
-- **GIFs and size limits.** `-o demo.gif` writes a GIF: 960 px at 20 fps, with one palette for the whole take so flat UI colours hold still. A GIF is kept under GitHub's 10 MB image limit: one that comes out larger is made again at a lower frame rate and size until it fits. `output.maxBytes` sets another limit for any file (a video's bitrate is capped), and `false` lifts it.
+- **GIFs, WebPs and size limits.** `-o demo.gif` writes a GIF: 960 px at 20 fps, with one palette for the whole take so flat UI colours hold still. `-o demo.webp` writes an animated WebP at the same size and rate, about a third of the GIF's bytes and sharper: the 10.6 s hero take is a 5.2 MB GIF and a 1.5 MB WebP. GitHub shows both inline; Safari animates a WebP from version 16. With [gifski](https://gif.ski) installed, `output.gif.encoder: "gifski"` makes a GIF with a palette per frame, which keeps gradients smooth. A GIF or WebP is kept under GitHub's 10 MB image limit: one that comes out larger is made again at a lower frame rate and size until it fits. `output.maxBytes` sets another limit for any file (a video's bitrate is capped), and `false` lifts it.
+- **Subtitles.** `-o captions.vtt` or `-o captions.srt` writes the take's captions as WebVTT or SRT, timed to where each fades in and out in the video, without drawing a frame. `output.subtitles: ["vtt", "srt"]` writes them next to the video instead (`demo.mp4` and `demo.vtt`).
 
 A recording keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
 
@@ -308,6 +309,7 @@ npx screenplay render recordings/demo-<time> -o demo.mp4 --preset readme --prese
 | Preset | Makes |
 |---|---|
 | `readme` | A GIF for a README, issue or pull request, under GitHub's 10 MB image limit |
+| `webp` | An animated WebP for the same places, under 10 MB, about a third of the GIF's size |
 | `github` | A 1920x1080, 30 fps MP4 under 10 MB, to attach to an issue or pull request |
 | `landscape` | 16:9 at 1920x1080 with the whole page in frame |
 | `vertical` | 9:16 at 1080x1920, cropped to follow the action, for Shorts, Reels and TikTok |
@@ -393,7 +395,7 @@ Playwright drives headless Chromium. Frames come from the DevTools screencast at
 
 The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to ffmpeg, one encoder per file when a render writes several. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
-The output is H.264 MP4 by default, VP9 WebM, or a GIF. The videos are tagged BT.709. A GIF is drawn in RGB at its own size, so its colours never pass through video's YUV. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
+The output is H.264 MP4 by default, VP9 WebM, a GIF or an animated WebP. The videos are tagged BT.709. A GIF or WebP is drawn in RGB at its own size, so its colours never pass through video's YUV; libwebp makes its own YUV from the RGB frames. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 
 ## Limitations
 
