@@ -197,6 +197,29 @@ test("the config's redaction of a selector the page cannot follow fails the firs
   await page.close();
 });
 
+test("typing while anything is redacted reaches the page, but not the key overlay or the step's text", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session({ fast: false, config: { keys: { mode: "all" } } });
+  await s.redact("h1");
+  await s.type("#name", "SECRET", { wpm: 1200, settle: 0 });
+  await s.press("x", { settle: 0 });
+  assert.equal(await page.inputValue("#name"), "SECRETx");
+  const keys = s.events.filter((e): e is Extract<RecordedEvent, { type: "key" }> => e.type === "key");
+  assert.deepEqual(keys.map((e) => [e.key, e.show]), [...Array(7)].map(() => ["•", false]));
+  const steps = s.events.filter((e): e is Extract<RecordedEvent, { type: "step" }> => e.type === "step");
+  assert.deepEqual(steps.slice(-2).map((e) => e.detail), ["•••", "•"]);
+  // A shortcut is no secret typed: it still shows.
+  await s.press("Enter", { settle: 0 });
+  const last = <T extends RecordedEvent["type"]>(type: T) => s.events.filter((e): e is Extract<RecordedEvent, { type: T }> => e.type === type).at(-1)!;
+  assert.equal(last("key").key, "Enter");
+  // Once nothing is redacted, typing shows again.
+  await s.unredact();
+  await s.type(null, "ok", { wpm: 1200, settle: 0 });
+  assert.equal(last("step").detail, "ok");
+  assert.equal(last("key").key, "k");
+  await page.close();
+});
+
 test("a dry run's screenshots hide what the scenario redacts", async (t) => {
   if (skip) return t.skip(skip);
   const out = mkdtempSync(join(tmpdir(), "screenplay-redact-"));

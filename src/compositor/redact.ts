@@ -60,11 +60,7 @@ export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig)
   const look = redactLook(cfg);
   if (!look) return { at: () => [], count: 0 };
   const rules = rulesOf(manifest.events);
-  const boxes = look.boxes.map((b) => ({
-    rect: b.box,
-    from: b.from === undefined ? -Infinity : sourceAt(manifest, cfg, b.from),
-    until: b.until === undefined ? Infinity : sourceAt(manifest, cfg, b.until),
-  }));
+  const boxes = boxesOf(manifest, cfg, look.boxes);
   const of = (r: Rect, style = look.style, amount = look.amount): RedactRect => ({
     x: r.x - PAD, y: r.y - PAD, width: r.width + 2 * PAD, height: r.height + 2 * PAD, style, amount,
   });
@@ -82,6 +78,28 @@ export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig)
       return out;
     },
   };
+}
+
+/**
+ * Whether what was typed at source time `t` stays off the key overlay: while anything was redacted,
+ * by the take or by one of the look's boxes, as the session hides typing while it records (see
+ * `typingHidden` in session.ts). It is read from the take's redactions, so a take recorded before
+ * the session hid typing is covered too, and `redact: false` leaves it hidden: that render shows
+ * what the redactions covered on the page, not what was typed.
+ */
+export function typingHidden(manifest: RecordingManifest, cfg: ScenarioConfig): (t: number) => boolean {
+  const spans = [...rulesOf(manifest.events).values()].map((r) => ({ from: r.start, until: r.end }));
+  spans.push(...boxesOf(manifest, cfg, redactLook(cfg)?.boxes ?? []));
+  return (t) => spans.some((s) => t >= s.from && t <= s.until);
+}
+
+/** The look's boxes, timed on the take's clock. */
+function boxesOf(manifest: RecordingManifest, cfg: ScenarioConfig, boxes: RedactBox[]) {
+  return boxes.map((b) => ({
+    rect: b.box,
+    from: b.from === undefined ? -Infinity : sourceAt(manifest, cfg, b.from),
+    until: b.until === undefined ? Infinity : sourceAt(manifest, cfg, b.until),
+  }));
 }
 
 /** Every redaction a take recorded, by id. */

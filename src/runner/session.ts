@@ -1140,6 +1140,18 @@ export class Session {
   // Keyboard
   // ----------------------------------------------------------------------
 
+  /**
+   * Whether what is typed now stays out of the event log, the sheets and the key overlay; the page
+   * still gets it. Text typed while recording is paused or stopped is off camera, and often a
+   * secret. So is text typed while anything is redacted, whatever field it goes into: a name typed
+   * into a search box is often the one redacted in the results, the session cannot tell which
+   * field a redaction will cover, and the overlay and the sheets' labels are drawn outside the
+   * page, where no redaction reaches.
+   */
+  private get typingHidden(): boolean {
+    return this.recordingState === "paused" || this.recordingState === "stopped" || this.redacting;
+  }
+
   /** What has focus now. A page in the middle of navigating cannot say, and that is no reason to stop typing. */
   private focused() {
     return tryPage(() => this.page.evaluate(focusedEditable)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
@@ -1167,9 +1179,7 @@ export class Session {
       const wpm = opts.wpm ?? m.wpm;
       const jitter = opts.jitter ?? m.typingJitter;
       const base = 60000 / (wpm * 5);
-      // Text typed while recording is paused or stopped is off camera, and often a secret:
-      // the page gets it, the event log, the dry-run sheet and the key overlay do not.
-      const hidden = this.recordingState === "paused" || this.recordingState === "stopped";
+      const hidden = this.typingHidden;
       const key = (k: string) => (hidden ? "•" : k);
       const at = { x: this.cursor.x, y: this.cursor.y, source: "type" as const, show: hidden ? false : opts.showKeys };
       const keyboard = this.page.keyboard;
@@ -1211,9 +1221,12 @@ export class Session {
 
   readonly pressEffect = Effect.fn("Session.press")({ self: this }, function* (key: string, opts: { settle?: number; showKeys?: boolean } = {}): Effect.fn.Return<void, BrowserError> {
     yield* tryPage(() => this.page.keyboard.press(key));
-    this.log({ type: "key", t: this.now(), key, x: this.cursor.x, y: this.cursor.y, source: "press", show: opts.showKeys });
+    // A key that types a character is typing, and hidden as type() hides it. A chord or a named key is not.
+    const hidden = key.length === 1 && this.typingHidden;
+    const shown = hidden ? "•" : key;
+    this.log({ type: "key", t: this.now(), key: shown, x: this.cursor.x, y: this.cursor.y, source: "press", show: hidden ? false : opts.showKeys });
     if (!this.mode.fast) yield* pause(opts.settle ?? 150);
-    yield* this.step("press", key);
+    yield* this.step("press", shown);
   });
 
   /** Press a key or chord, e.g. "Enter", "Control+K". `showKeys` overrides the keys.mode overlay rule. */

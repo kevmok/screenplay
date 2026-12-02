@@ -39,7 +39,7 @@ export default withExplore(
 
 - **Edit outside the steps block when the path may be re-exported.** A re-export replaces only the block between `// screenplay:steps-begin` and `// screenplay:steps-end`, and refuses a block edited by hand since the last export. Config, steps before `startRecording()` and steps after `steps-end` are kept. Setup steps have their own `// screenplay:setup-begin` and `// screenplay:setup-end` pair.
 - **Edit inside the block when the path is final.** A later export then needs a new file name, or `--force`, which overwrites the whole file.
-- **Anything before `startRecording()` stays out of the video.** A scenario with no `startRecording()` records the whole run. `pauseRecording()` and `resumeRecording()` cut a stretch out. Text typed while recording is paused or stopped is logged as `•`, so a password typed off camera stays out of `manifest.json` and the sheets.
+- **Anything before `startRecording()` stays out of the video.** A scenario with no `startRecording()` records the whole run. `pauseRecording()` and `resumeRecording()` cut a stretch out. Text typed while recording is paused or stopped is logged as `•`, so a password typed off camera stays out of `manifest.json` and the sheets. So is text typed while anything is redacted, into any field, and the key overlay leaves it out: type a value the video should show before `s.redact()` or after `s.unredact()`.
 
 ## Targets
 
