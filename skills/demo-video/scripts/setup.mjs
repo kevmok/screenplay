@@ -10,11 +10,11 @@
 // installs the missing ones.
 //
 // --machine checks whether this machine can make a video in <workspace>, videos by default, and
-// changes nothing: the screenplay skills, the tools (Xcode's command line tools, Python 3, swiftc, Homebrew when a tool is
-// missing, Node, npm, ffmpeg and ffprobe, uv), then the workspace's machine state (the toolkit,
-// screenplay, Chromium, config.local.json, Chrome and the saved sign-in when the config
-// has sites, the taste file, and the voice guide). It ends with the fixes, in order, and exits 1 when
-// there is one.
+// changes nothing: the screenplay skills, the tools (Xcode's command line tools, Python 3, swiftc,
+// Homebrew when a tool is missing, Node, npm, ffmpeg and ffprobe, uv), then the workspace's machine
+// state (the toolkit, screenplay, Chromium, config.local.json, Chrome and the saved sign-in when the
+// config has sites, the taste file, and the voice guide). It ends with the fixes, in order, and
+// exits 1 when there is one.
 //
 // First run, when <workspace>/_shared/.toolkit.json doesn't exist yet:
 //   Creates the workspace from the skill's templates/workspace/ (its gitignore becomes .gitignore),
