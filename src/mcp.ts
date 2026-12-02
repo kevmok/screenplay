@@ -37,7 +37,7 @@ import { viewports } from "./config.js";
 import { PresetName } from "./schema/config.js";
 import { presetNames, presets } from "./presets.js";
 import type { Ffmpeg } from "./ffmpeg.js";
-import { failureText } from "./errors.js";
+import { UsageError, failureText } from "./errors.js";
 import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { exportRequest } from "./package-import.js";
@@ -71,7 +71,7 @@ LOOP
 2. Act with a script: screenplay_run {code:'await s.goto("https://acme.dev"); await s.click("12");'}. Each await s.<verb> is one journaled step. The reply lists what each step changed (+ new elements, numbered; - removed; ~ state changes; alerts, dialogs, page errors !), what the script printed and returned, and ends with the page again. Look, then write the next script; send as many steps as you are sure of. When the target depends on what the page shows (the row whose status is Failed), let the script pick it with s.find or s.findAll and pass the element to the step. It is journaled by role and name, never by number.
 3. await s.mark("start") where the video begins (and s.mark("setup") before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours.
 4. journal.entries() shows where each step lands; journal.drop, keep and setup override it. journal.export("demo.ts") replays the kept steps to prove them, then writes the scenario. Numbers are never written: each becomes a role+name address.
-5. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat.
+5. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat. A scenario with s.chapter() records each chapter as a take of its own: a failed chapter keeps the others, and the error gives the screenplay_record {file, chapter} call that records it again.
 
 TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., "x,y", or an element from s.find. A control literally named with digits: "button:2".
 Zooms are camera moves only: s.zoom(7), s.zoomOut(). Overlays are drawn in post too: s.spotlight(7) dims everything else until s.spotlightOff(); s.callout(7, "Your balance") points at an element with a label until s.calloutOff(); s.caption("Deploys in seconds") puts text over the video.
@@ -210,10 +210,19 @@ export const TOOLS = [
           items: { type: "string", enum: presetNames },
           description: `Also write one file per preset, named <take>/<preset>.<format>: ${presetNames.map((n) => `${n}, ${presets[n].description}`).join("; ")}`,
         },
+        chapter: {
+          anyOf: [{ type: "string" }, { type: "number" }, { type: "array", items: { anyOf: [{ type: "string" }, { type: "number" }] } }],
+          description: "In a scenario with chapters: record only this chapter (a name or a number from 1), or these, and keep the take's others",
+        },
+        from: { anyOf: [{ type: "string" }, { type: "number" }], description: "In a scenario with chapters: record this chapter and every one after it" },
+        take: { type: "string", description: "The take folder chapter and from record into. Default the newest take of the scenario in recordings/" },
       },
       required: ["file"],
     },
-    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean), presets: opt(Schema.Array(PresetName)) }),
+    input: Schema.Struct({
+      file: Text, render: opt(Schema.Boolean), presets: opt(Schema.Array(PresetName)),
+      chapter: opt(Schema.Union([Text, Schema.Array(Text)])), from: opt(Text), take: opt(Text),
+    }),
   },
   {
     name: "screenplay_start",
@@ -512,8 +521,22 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const job = jobLog();
       const took = yield* Effect.gen(function* () {
         const { runner, path, scenario } = yield* scenarioAt(a.file);
-        const rec = yield* runner.record(scenario, { outDir: runner.defaultOutDir(path, scenario.config.name), log: job.say });
-        if (a.render === false) return { outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) };
+        const only = a.chapter === undefined ? [] : typeof a.chapter === "string" ? [a.chapter] : a.chapter;
+        const chapters = only.length || a.from !== undefined ? { only, from: a.from } : undefined;
+        const { latestTake } = yield* Effect.promise(() => import("./runner/chapters.js"));
+        const name = scenario.config.name ?? path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+        const outDir = a.take ?? (chapters ? latestTake(name) : runner.defaultOutDir(path, scenario.config.name));
+        if (!outDir) return yield* new UsageError({ message: `chapter and from record into a take recorded in chapters, and recordings/ has none of "${name}". Record every chapter first, or name the take.` });
+        // The command that records chapters again, in this tool's terms.
+        const rerecord = (which: { chapters: number[] } | { from: number }) =>
+          `screenplay_record {file: ${JSON.stringify(a.file)}, ${"from" in which ? `from: ${which.from}` : `chapter: [${which.chapters.join(", ")}]`}, take: ${JSON.stringify(outDir)}}`;
+        const rec = yield* runner.record(scenario, { outDir, log: job.say, chapters, scenarioFile: a.file, rerecord });
+        const sheets = rec.chapters?.map((c) => ({ chapter: c.chapter, name: c.name, steps: c.stepSheet, frames: c.frames }));
+        if (a.render === false) {
+          return sheets
+            ? { outDir: rec.outDir, take: rec.manifestPath, chapters: sheets, sheets: sheets.flatMap((c) => (c.steps ? [c.steps] : [])), ...warn(rec.warnings) }
+            : { outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) };
+        }
         const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
         const extra = (a.presets ?? []).map((preset) => ({ preset }));
         const res = yield* render({ recordingDir: rec.outDir, outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined, contactSheet: true, log: job.say, onProgress: job.progress });
@@ -524,13 +547,18 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
           ...(res.timeline.length ? { timeline: res.timeline } : {}),
         };
-        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...zooms, ...warn([...rec.warnings, ...res.warnings]) };
+        // A take in chapters: where each starts in the video, its step sheet if recorded this time, and the YouTube list.
+        const listed = res.chapters && { chapters: res.chapters.map((c) => ({ ...c, ...sheets?.find((r) => r.chapter === c.chapter) })), youtube: res.youtube };
+        const shown = sheets ? { sheets: sheets.flatMap((c) => (c.steps ? [c.steps] : [])) } : { steps: rec.stepSheet };
+        return { outDir: rec.outDir, video: res.outFile, ...shown, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...listed, ...zooms, ...warn([...rec.warnings, ...res.warnings]) };
       }).pipe(job.capture, Effect.result);
       // A take that failed is still saved; its error says so, under what it logged.
       if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);
       const result = took.success;
-      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: the step sheet (one labelled frame per step), then the keyframe sheet of the finished video.`;
-      return { content: [{ type: "text", text: summary }, ...image(result.steps), ...image("keyframes" in result ? result.keyframes : undefined)] } satisfies ToolResult;
+      const sheets = "sheets" in result ? (result.sheets ?? []).slice(0, 4) : ["steps" in result ? result.steps : undefined];
+      const which = "sheets" in result ? "the step sheet of each chapter recorded (up to 4), each tile numbered chapter.step" : "the step sheet (one labelled frame per step)";
+      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: ${which}, then the keyframe sheet of the finished video.`;
+      return { content: [{ type: "text", text: summary }, ...sheets.flatMap((s) => image(s)), ...image("keyframes" in result ? result.keyframes : undefined)] } satisfies ToolResult;
     }),
   screenplay_stop: () =>
     Effect.map(stopSession, (stopped) => {

@@ -9,7 +9,7 @@ import type { PlatformMessage as FromMain } from "effect/workers/WorkerRunner";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
-import { drawComposite, type CompositorSetup, type DrawEnv, type FrameInstruction } from "./draw.js";
+import { drawFrame, type CompositorSetup, type DrawEnv, type FrameInstruction } from "./draw.js";
 import { paintBackground, paintImage } from "./background.js";
 import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
 
@@ -96,8 +96,7 @@ function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => Ar
   return (instructions) => {
     const frames: ArrayBuffer[] = [];
     for (const ins of instructions) {
-      env.img = load(ins.file);
-      drawComposite(env, ins);
+      drawFrame(env, ins, load);
       if (init.pixels === "rgba") {
         // A copy: the canvas's pixels are drawn over by the next frame.
         frames.push(new Uint8Array(canvas.data()).buffer);

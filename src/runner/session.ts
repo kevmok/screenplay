@@ -129,6 +129,27 @@ export interface SessionHooks {
   onStep?: (name: string, detail?: string) => Promise<void>;
   /** Called as a wait ends, when the page may have changed with no step to show it. Must not block. */
   onWaited?: () => void;
+  /**
+   * Runs a chapter: a recording makes it a take of its own (runner/chapters.ts). Without it, as in
+   * a dry run, the chapter's setup and body run in line.
+   */
+  chapter?: (chapter: ChapterSpec) => Promise<void>;
+}
+
+export interface ChapterOptions {
+  /**
+   * Brings the app to where the chapter starts, off camera. It runs before every take of the
+   * chapter, alone or in a full run, so the two are the same take. Without one, the chapter
+   * starts where the chapter before it ended.
+   */
+  setup?: () => Promise<void>;
+}
+
+/** A chapter as `s.chapter()` was given it. */
+export interface ChapterSpec {
+  name: string;
+  setup?: () => Promise<void>;
+  body: () => Promise<void>;
 }
 
 export interface SessionMode {
@@ -215,6 +236,9 @@ export class Session {
   private waitEditStack: WaitEdit[][] = [];
   /** Things a step did that the author should know about but that did not fail it. */
   private notes: string[] = [];
+  /** Where the scenario is among its chapters. Only a chapter records, once a scenario has one. */
+  private chapterState: "none" | "inside" | "between" = "none";
+  private chaptersBegun = 0;
   /** Runs every step's program. One per session rather than one per call, so what the steps share is provided in one place. */
   private readonly runtime = ManagedRuntime.make(Layer.empty);
 
@@ -299,6 +323,9 @@ export class Session {
 
   readonly startRecordingEffect = Effect.fn("Session.startRecording")({ self: this }, function* () {
     if (this.recordingState === "recording") return;
+    if (this.chapterState === "between") {
+      return yield* new StepError({ step: "startRecording", message: "s.startRecording() outside a chapter: in a scenario with chapters, only a chapter's body is recorded. Move the steps into an s.chapter()." });
+    }
     yield* this.armConfigRedactions();
     this.recordingState = "recording";
     yield* this.recordingChange("start");
@@ -349,6 +376,75 @@ export class Session {
 
   get isRecording() {
     return this.recordingState === "recording";
+  }
+
+  // ----------------------------------------------------------------------
+  // Chapters
+  // ----------------------------------------------------------------------
+
+  /**
+   * A chapter of the video, recorded as a take of its own: a failure re-records only it, and one
+   * render stitches the chapters. Its body is on camera from its first line. `setup` runs off
+   * camera before it, every time it is recorded; without one, it starts where the chapter before
+   * it ended. Names are unique, because a chapter is re-recorded by its name.
+   */
+  async chapter(name: string, body: () => Promise<void>): Promise<void>;
+  async chapter(name: string, opts: ChapterOptions, body: () => Promise<void>): Promise<void>;
+  async chapter(name: string, a: ChapterOptions | (() => Promise<void>), b?: () => Promise<void>): Promise<void> {
+    const opts = typeof a === "function" ? {} : (a ?? {});
+    const body = typeof a === "function" ? a : b;
+    if (typeof name !== "string" || !name.trim()) {
+      throw new StepError({ step: "chapter", message: "s.chapter() needs a name as its first argument: a chapter is re-recorded by it, and its title card shows it." });
+    }
+    if (typeof body !== "function") {
+      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) needs its steps as a function: s.chapter(${JSON.stringify(name)}, async () => { … }).` });
+    }
+    if (opts.setup !== undefined && typeof opts.setup !== "function") {
+      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}, { setup }) takes setup as a function: { setup: async () => { … } }.` });
+    }
+    const spec: ChapterSpec = { name: name.trim(), setup: opts.setup, body };
+    if (this.hooks.chapter) return this.hooks.chapter(spec);
+    // Not recording, as in a dry run: the chapter in line, marked on the contact sheet.
+    this.beginChapter(spec.name);
+    try {
+      await this.runtime.runPromise(this.step("chapter", spec.name));
+      await spec.setup?.();
+      await this.startRecording();
+      await spec.body();
+    } finally {
+      await this.endChapter();
+    }
+  }
+
+  /**
+   * Start a chapter. It is a take of its own, so nothing a step left on, a zoom or a spotlight,
+   * carries into it, and its typing jitter is seeded by its place in the scenario, so it types
+   * the same recorded alone as in a full run.
+   */
+  beginChapter(name: string, index = this.chaptersBegun + 1) {
+    if (this.chapterState === "inside") throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) is inside another chapter. Chapters follow one another; they don't nest.` });
+    if (this.recordingState === "recording" || this.recordingState === "paused") {
+      throw new StepError({ step: `chapter ${name}`, message: `s.chapter(${JSON.stringify(name)}) began while recording. In a scenario with chapters only a chapter's body is recorded: remove the s.startRecording() before it.` });
+    }
+    this.chapterState = "inside";
+    this.recordingState = "idle";
+    this.manualZoomActive = false;
+    this.spotRect = null;
+    this.spotTarget = null;
+    this.chaptersBegun = index;
+    this.rng = mulberry32(1337 + index);
+  }
+
+  /** End the chapter, and its recording if it is still on. */
+  async endChapter() {
+    if (this.recordingState === "recording" || this.recordingState === "paused") await this.stopRecording();
+    this.chapterState = "between";
+  }
+
+  /** Put the cursor at a point at once, off camera: where the chapter before this one left it. */
+  async placeCursor(p: Point) {
+    await this.runtime.runPromise(tryPage(() => this.page.mouse.move(p.x, p.y)));
+    this.cursor = { x: p.x, y: p.y };
   }
 
   // ----------------------------------------------------------------------
