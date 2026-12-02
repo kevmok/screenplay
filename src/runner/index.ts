@@ -10,10 +10,11 @@ import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
 import { applyClean } from "./clean.js";
 import { Session } from "./session.js";
 import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
+import { loadingNow, watchLoading, type LoadingLog } from "./loading.js";
 import { LAYOUT_FILE } from "../layout-log.js";
 import type { Scenario } from "../scenario.js";
 import { contactSheet as drawContactSheet } from "../contact-sheet.js";
-import { recordingSegments } from "../compositor/plan.js";
+import { planLoading, recordingSegments } from "../compositor/plan.js";
 import { ChapterRecorder, clearChapters, type ChapterSelection, type Rerecord, type SavedTake } from "./chapters.js";
 import { BrowserError, CaptureError, ConfigError, RenderError, SessionError, StepError, messageOf } from "../errors.js";
 import { LastWords, PlaywrightSignals, StoppedBy, leaveLastWord, secondSignal, signalExitCode, type LastWord } from "../signals.js";
@@ -126,6 +127,8 @@ interface Take {
   steps: TakeStep[];
   /** The loading indicator on screen as recording started, for each start that had one. */
   loadingAtStart: { t: number; busy: string }[];
+  /** Every loading indicator the page showed, as spans, for the render to speed up. */
+  loading: LoadingLog;
   /** What went wrong on the page, and when. */
   pageProblems: { t: number; problem: string }[];
   /** Why the scenario failed. The take is still saved. */
@@ -156,16 +159,23 @@ interface TakeStep {
  * them. It can only be told once the take is over. Until it calls startRecording(), a scenario may
  * be in its setup, or may never call it and so record the whole run.
  */
-function onCamera(take: Pick<Take, "steps" | "loadingAtStart" | "pageProblems">, events: RecordedEvent[]) {
+function onCamera(take: Pick<Take, "steps" | "loadingAtStart" | "pageProblems">, { events, duration }: Pick<RecordingManifest, "events" | "duration">, config: ScenarioConfig) {
   // Infinity: a recording still running when the take ended runs to its end.
   const segments = recordingSegments(events, Infinity);
   const shown = (t: number) => segments.some(([a, b]) => t >= a && t <= b);
   const steps = take.steps.filter((st) => shown(st.t));
-  const loading = (when: string, busy: string) => `${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`;
+  // The spans the render speeds up with this config. The check after a step and the page's own
+  // watch see the same indicator a frame or two apart.
+  const sped = planLoading({ events, duration }, config).spans;
+  const loading = (when: string, t: number, busy: string) => {
+    const span = sped.find((s) => s.t <= t + 250 && s.end >= t);
+    if (!span) return `${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`;
+    return `${when}: a loading indicator (${busy}) was on screen for ${(span.shown / 1000).toFixed(1)}s. The video plays it ${span.speed}x faster; \`loading: false\` in the config plays it in real time.`;
+  };
   const loadingNotes = [
-    ...take.loadingAtStart.filter((l) => shown(l.t)).map((l) => loading("the first frame", l.busy)),
+    ...take.loadingAtStart.filter((l) => shown(l.t)).map((l) => loading("the first frame", l.t, l.busy)),
     // Numbered as the step sheet numbers them.
-    ...steps.flatMap((st, i) => (st.loading ? [loading(`step ${i + 1} (${st.name}${st.detail ? ` ${st.detail.slice(0, 40)}` : ""})`, st.loading)] : [])),
+    ...steps.flatMap((st, i) => (st.loading ? [loading(`step ${i + 1} (${st.name}${st.detail ? ` ${st.detail.slice(0, 40)}` : ""})`, st.t, st.loading)] : [])),
   ].slice(0, 3);
   // Times in the video, which starts as recording first starts.
   const start = segments[0]?.[0] ?? 0;
@@ -209,7 +219,7 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
   if (take.chapters.active) return yield* recordedChapters(take, config, opts, log);
   const { manifest, manifestPath } = take.saved! as { manifest: RecordingManifest; manifestPath: string };
 
-  const shown = onCamera(take, manifest.events);
+  const shown = onCamera(take, manifest, config);
   const warnings = [...take.session.drainNotes(), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
   for (const w of warnings) log(`! ${w}`);
   const stepSheet = yield* takeSheet(manifest, shown.steps, outDir, config).pipe(
@@ -230,7 +240,7 @@ const recordedChapters = Effect.fnUntraced(function* (take: Take, config: Scenar
   for (const ch of saved?.chapters.filter((c) => c.status === "recorded") ?? []) {
     // The chapter's steps and page problems, on its own clock.
     const within = <T extends { t: number }>(list: T[]) => list.filter((x) => x.t >= ch.start && x.t <= ch.end).map((x) => ({ ...x, t: x.t - ch.start }));
-    const shown = onCamera({ steps: within(take.steps), loadingAtStart: within(take.loadingAtStart), pageProblems: within(take.pageProblems) }, ch.manifest.events);
+    const shown = onCamera({ steps: within(take.steps), loadingAtStart: within(take.loadingAtStart), pageProblems: within(take.pageProblems) }, ch.manifest, config);
     const about = `chapter ${ch.index} ${JSON.stringify(ch.name)}`;
     const warnings = [...ch.notes, ...shown.warnings, ...(yield* stillStretches(ch.manifest, ch.dir))].map((w) => `${about}: ${w}`);
     for (const w of warnings) log(`! ${w}`);
@@ -286,9 +296,15 @@ const shootTake = Effect.fnUntraced(function* (
   const steps: TakeStep[] = [];
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
-  const loadingNow = tryBrowser(() => page.evaluate(loadingIndicator)).pipe(
-    // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
-    Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+  // The page stamps its reports with the clock the capture's origin is on.
+  const loading = yield* watchLoading(page, (wall) => wall - capture.origin).pipe(
+    // The spans are an edit the render makes. A take without them renders every spinner in real time.
+    Effect.catchTag("BrowserError", (e) =>
+      Effect.sync((): LoadingLog => {
+        log(`Not watching for loading indicators: ${e.message}`);
+        return { spans: () => [] };
+      }),
+    ),
   );
   page.on("pageerror", (e) => void pageProblems.push({ t: capture.now(), problem: `page error: ${e.message.split("\n")[0].slice(0, 160)}` }));
   page.on("response", (r) => {
@@ -307,7 +323,7 @@ const shootTake = Effect.fnUntraced(function* (
           if (name === "mark") return;
           const t = capture.now();
           // A camera move or an overlay leaves the page as it was.
-          const busy = /^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow;
+          const busy = /^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow(page);
           steps.push({ t, name, detail, loading: busy ?? undefined });
         }),
       ),
@@ -317,7 +333,7 @@ const shootTake = Effect.fnUntraced(function* (
     if (state === "start" || state === "resume") layout.snapshot(state);
     if (state === "start") {
       const t = capture.now();
-      setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push({ t, busy })))), 0);
+      setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow(page), (busy) => void (busy && loadingAtStart.push({ t, busy })))), 0);
     }
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
@@ -326,11 +342,11 @@ const shootTake = Effect.fnUntraced(function* (
   // Don't write frames until the scenario opts in; if it never does we keep everything.
   capture.setWriting(true);
 
-  const take: Take = { session, steps, loadingAtStart, pageProblems, chapters };
+  const take: Take = { session, steps, loadingAtStart, loading, pageProblems, chapters };
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
-    take.ended ??= { duration: Date.now() - started, events: [...session.events] };
+    take.ended ??= ending(take, Date.now() - started);
     const frames = Effect.runSyncWith(services)(Effect.exit(capture.written));
     if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
     take.saved = save(take, take.ended, capture, config, outDir, framesDir, frames.value, () => {});
@@ -352,6 +368,9 @@ const shootTake = Effect.fnUntraced(function* (
   return take;
 });
 
+/** The take as recording stops: its length, and its events, with a loading span still on screen ending there. */
+const ending = (take: Take, duration: number): NonNullable<Take["ended"]> => ({ duration, events: [...take.session.events, ...take.loading.spans(duration)] });
+
 /**
  * Stop the capture, trim the frames to the recording segments and write the manifest. Runs as the
  * take's finalizer, so a failure or an interruption saves the take as a finished one does.
@@ -370,7 +389,7 @@ const finishTake = (
   Effect.gen(function* () {
     // The take ends when recording stops, not once the capture has: a browser slow to stop would
     // otherwise add its wait to the video, as a frozen last frame.
-    const ended = (take.ended ??= { duration: Date.now() - started, events: [...take.session.events] });
+    const ended = (take.ended ??= ending(take, Date.now() - started));
     const stopped = yield* Effect.exit(capture.stop);
     // A capture that will not stop still has the frames it wrote on disk.
     const frames = Exit.isSuccess(stopped) ? stopped : yield* Effect.exit(capture.written);
@@ -491,33 +510,6 @@ export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise
     });
   });
 }
-
-/**
- * Runs inside the page. A visible loading indicator's description, or null. A progress bar with a
- * value has finished once the value reaches its maximum, and is left on screen as often as not. One
- * with no value is indeterminate, so it is still loading.
- */
-const loadingIndicator = () => {
-  const sel = '[aria-busy="true"], [role="progressbar"], progress, .spinner, .loading, .skeleton, [class*="skeleton" i], [class*="spinner" i]';
-  for (const el of Array.from(document.querySelectorAll(sel))) {
-    const r = el.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
-    const cs = getComputedStyle(el);
-    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) < 0.1) continue;
-    const role = el.getAttribute("role");
-    const busy = el.getAttribute("aria-busy") === "true";
-    if (!busy && el instanceof HTMLProgressElement) {
-      // `position` is the value over the maximum, or -1 with no value.
-      if (el.position >= 1) continue;
-    } else if (!busy && role === "progressbar") {
-      // ARIA's default maximum for a progress bar is 100.
-      const max = parseFloat(el.getAttribute("aria-valuemax") ?? "");
-      if (parseFloat(el.getAttribute("aria-valuenow") ?? "") >= (Number.isNaN(max) ? 100 : max)) continue;
-    }
-    return role ? `role=${role}` : busy ? "aria-busy" : el instanceof HTMLProgressElement ? "<progress>" : `.${(el.getAttribute("class") ?? "").trim().split(/\s+/)[0]}`;
-  }
-  return null;
-};
 
 /**
  * Stretches of the finished video where nothing moves: no repaint, cursor, camera or overlay
