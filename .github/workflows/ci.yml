@@ -19,24 +19,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS takes a code path Linux never runs: Chromium is launched with
-        # --use-angle=metal --enable-gpu (src/browser.ts), so the capture tests composite on the
-        # GPU there and in software here. @napi-rs/canvas also loads a different native binary
-        # on each. Most people record on a Mac, so both are checked.
         os: [ubuntu-latest, macos-latest]
+        # A pull request is checked on Linux only. macOS runs after a merge into main, or from the
+        # Actions tab: GitHub's free macOS runners are few, and pull request #12's macOS job waited
+        # 10 minutes for one, then ran in 75 s. Without a browser, macOS checks only what a Mac
+        # also checks in `bun run validate`: macOS `say` and the macOS builds of @napi-rs/canvas
+        # and ffmpeg. docs/ci.md has more.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # A job that runs out of its budget fails. Each budget is about 3 to 5 times what run
+    # 46909831481 took with no cache at all: Linux 66 s and macOS 75 s, once a runner was free.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 6 || 4 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The test files that launch Chromium or start the CLI (*.e2e.test.ts) run only on a
+      # developer's machine, so CI installs no browser. docs/ci.md has why. dist/ is built by the
+      # last check, after the tests, which must not need it.
       - uses: ./.github/actions/setup
+        with:
+          chromium: "false"
+          build: "false"
 
+      # The test files run side by side, but for code-mode.test.ts, which runs alone after them
+      # (vitest.config.ts and docs/ci.md say why).
       - name: Lint, typecheck, test and build
-        env:
-          # Test files run one at a time. The runners have 3 or 4 slow cores, and the e2e files each
-          # drive a Chromium while cli.test starts 21 CLI processes at once. Run side by side, they
-          # starved each other past the 5 s test timeout, a different file each run.
-          VITEST_MAX_WORKERS: 1
-        run: bun run validate
+        run: bun run validate:ci
