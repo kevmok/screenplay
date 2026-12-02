@@ -10,11 +10,15 @@ import { loadingIn, redactionsOn } from "../src/runner/chapters.js";
 import { resolveConfig } from "../src/config.js";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import { decodeTake, findChapter } from "../src/schema/take.js";
-import type { CameraEdit, RecordedEvent, RecordingManifest, UserScenarioConfig } from "../src/types.js";
-import { manifest } from "./helpers.js";
+import type { CameraEdit, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../src/types.js";
+import type { Unedited } from "../src/compositor/camera-edits.js";
+import { boxMisses, manifest } from "./helpers.js";
 
 /** Output at 10 fps without motion blur, so frame counts are easy to read. */
 const look = (config: UserScenarioConfig = {}) => resolveConfig({ output: { fps: 10, width: 640, height: 360, motionBlur: { enabled: false } } }, config);
+
+/** A chapter's plan as a render makes one, without a voiceover. */
+const planOne = (m: RecordingManifest, c: ScenarioConfig, unedited: Unedited) => planRender(m, c, null, null, unedited);
 
 /** A take of these chapters, as the render reads one. */
 const take = (chapters: { name: string; manifest: RecordingManifest }[]): ChapteredTake => ({
@@ -36,7 +40,7 @@ describe("a take recorded in chapters renders", () => {
   test("each chapter on its own clock, joined in order, with its sounds moved to where it plays", () => {
     const a = manifest([at(100, 100)], { duration: 2000 });
     const b = manifest([at(100, 100), { type: "sound", t: 500, file: "/tmp/chime.wav" }], { duration: 3000 });
-    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look(), planRender);
+    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look(), planOne);
     assert.equal(plan.instructions.length, 20 + 30);
     assert.match(plan.instructions[0].file, /^chapters\/01\/frames\//);
     assert.match(plan.instructions[20].file, /^chapters\/02\/frames\//);
@@ -48,7 +52,7 @@ describe("a take recorded in chapters renders", () => {
   test("a cut keeps the cursor still when the next chapter starts where the last one ended", () => {
     const a = manifest([at(100, 100)], { duration: 2000 });
     const b = manifest([at(100, 100)], { duration: 2000 });
-    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look(), planRender);
+    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look(), planOne);
     const alone = planRender(b, { ...look(), cards: {} });
     assert.deepEqual(plan.instructions.slice(20).map((f) => f.cursor), alone.instructions.map((f) => f.cursor));
   });
@@ -56,7 +60,7 @@ describe("a take recorded in chapters renders", () => {
   test("a cut glides the cursor from where the last chapter left it, ending before the next chapter's first click", () => {
     const a = manifest([at(100, 100)], { duration: 2000 });
     const b = manifest([at(500, 300), { type: "mousedown", t: 300, x: 500, y: 300, button: "left" }, { type: "mouseup", t: 400, x: 500, y: 300, button: "left" }], { duration: 2000 });
-    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look(), planRender);
+    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look(), planOne);
     const before = plan.instructions[19].cursor!, own = planRender(b, look()).instructions.map((f) => f.cursor!);
     const glide = plan.instructions.slice(20, 24).map((f) => f.cursor!);
     // The first frame of B has the cursor where A left it; it then closes in on B's own.
@@ -69,7 +73,7 @@ describe("a take recorded in chapters renders", () => {
   test("a card names the next chapter, fading in over one chapter's last frame and out into the next one's first", () => {
     const a = manifest([at(100, 100)], { duration: 2000 });
     const b = manifest([at(100, 100)], { duration: 2000 });
-    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look({ chapters: { transition: "card" } }), planRender);
+    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look({ chapters: { transition: "card" } }), planOne);
     // 600 ms of fade in after A, then 1800 ms of card before B: 2400 ms, the default card.
     assert.equal(plan.instructions.length, 20 + 6 + 18 + 20);
     assert.equal(plan.instructions[19].card, null);
@@ -84,7 +88,7 @@ describe("a take recorded in chapters renders", () => {
   test("the take's intro card opens only the first chapter, and its outro closes only the last", () => {
     const m = () => manifest([at(100, 100)], { duration: 1000 });
     const cards = { intro: { title: "Acme", duration: 1000 }, outro: { title: "Thanks", duration: 1000 } };
-    const plan = planChapters(take([{ name: "A", manifest: m() }, { name: "B", manifest: m() }, { name: "C", manifest: m() }]), look({ cards }), planRender);
+    const plan = planChapters(take([{ name: "A", manifest: m() }, { name: "B", manifest: m() }, { name: "C", manifest: m() }]), look({ cards }), planOne);
     assert.equal(plan.instructions.length, 10 + 10 + 10 + 10 + 10);
     assert.equal(plan.instructions[0].card?.title, "Acme");
     assert.equal(plan.instructions.at(-1)!.card?.title, "Thanks");
@@ -94,7 +98,7 @@ describe("a take recorded in chapters renders", () => {
   test("a fade holds both frames and dissolves one into the other, so neither chapter loses time", () => {
     const a = manifest([at(100, 100)], { duration: 2000 });
     const b = manifest([at(100, 100)], { duration: 3000 });
-    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look({ chapters: { transition: "fade" } }), planRender);
+    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look({ chapters: { transition: "fade" } }), planOne);
     assert.equal(plan.instructions.length, 20 + 5 + 30);
     const fades = plan.instructions.slice(20, 25);
     assert.ok(fades.every((f) => f.fade?.from.file === plan.instructions[19].file && f.file === plan.instructions[25].file));
@@ -130,7 +134,7 @@ describe("camera edits in a take recorded in chapters", () => {
   });
 
   test("take a zoom out of its chapter only", () => {
-    const plan = planChapters(chapters(), look({ camera: [{ chapter: 2, zoom: 1, remove: true }] }), planRender);
+    const plan = planChapters(chapters(), look({ camera: [{ chapter: 2, zoom: 1, remove: true }] }), planOne);
     assert.ok(plan.instructions.every((f) => f.cam.scale === plan.instructions[0].cam.scale));
   });
 
@@ -218,6 +222,25 @@ describe("redactions across chapters", () => {
     assert.deepEqual(planRedactions(chapter2, cfg).at(0, 0).map((r) => r.y), [297]);
     assert.deepEqual(planRedactions(chapter2, cfg).at(2000, 2000).map((r) => r.y), [297]);
   });
+
+  test("a look's box hides what screenplay frame --chapter showed between its times, after a card and a zoom the look adds", () => {
+    // 1 s into chapter 2 is 8 s into its wait played at 8x, counted from the chapter's start
+    // without cards and without camera edits, as screenplay frame --chapter counts it. The card
+    // before the chapter and a zoom added in it both move the lapse later in the video.
+    const lapse = manifest([at(10, 10), { type: "idle", t: 0, end: 10_000, reason: "build", edit: 8 }], { duration: 10_000 });
+    const ct = take([{ name: "Intro", manifest: manifest([at(10, 10)], { duration: 2000 }) }, { name: "Build", manifest: lapse }]);
+    const cfg = look({
+      output: { fps: 60 },
+      chapters: { transition: "card" },
+      redact: { boxes: [{ box: { x: 100, y: 100, width: 200, height: 40 }, from: 1, until: 1.1 }] },
+      camera: [{ chapter: 2, at: 0.2, until: 0.6, box: { x: 0, y: 0, width: 960, height: 540 } }],
+    });
+    const plan = planChapters(ct, cfg, planOne);
+    const misses = boxMisses(plan.instructions.filter((f) => f.file.startsWith("chapters/02/")), 8000, 8800);
+    assert.ok(misses.inside > 0, "chapter 2 shows no frame between the box's times");
+    assert.deepEqual(misses.showing, [], "frames left showing");
+    assert.deepEqual(misses.hidden, [], "frames hidden outside the box's times");
+  });
 });
 
 describe("loading spans across chapters", () => {
@@ -233,7 +256,7 @@ describe("loading spans across chapters", () => {
 
     const a = manifest([at(100, 100), { type: "loading", t: 500, end: 2500, what: ".spinner" }], { duration: 3000 });
     const b = manifest([at(100, 100)], { duration: 2000 });
-    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look(), planRender);
+    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look(), planOne);
     assert.equal(plan.loading.length, 1);
     assert.ok(plan.outDuration < 5000, `${plan.outDuration} ms, shorter than the 5000 recorded`);
   });

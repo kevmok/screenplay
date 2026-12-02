@@ -13,3 +13,19 @@ export function manifest(events: RecordedEvent[], opts: { duration?: number; con
     duration,
   };
 }
+
+/**
+ * The frames of a plan made from `manifest()` that get a box from `from` to `until` ms of the take
+ * wrong: those left showing between its times, and those hidden outside them. A frame stays on
+ * screen until the next one, 33 ms later, so the frame on screen as the box starts or ends may
+ * go either way, and is not counted.
+ */
+export function boxMisses(frames: { file: string; redact?: unknown[] }[], from: number, until: number) {
+  const shown = frames.map((f) => ({ t: 33 * Number(/f(\d+)\.jpg$/.exec(f.file)![1]), hidden: Boolean(f.redact?.length) }));
+  const inside = shown.filter((f) => f.t >= from && f.t + 33 <= until);
+  return {
+    inside: inside.length,
+    showing: inside.filter((f) => !f.hidden).map((f) => f.t),
+    hidden: shown.filter((f) => (f.t + 33 <= from || f.t > until) && f.hidden).map((f) => f.t),
+  };
+}

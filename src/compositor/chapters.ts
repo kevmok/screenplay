@@ -13,7 +13,7 @@ import { RenderError, messageOf } from "../errors.js";
 import { lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
 import { chapterList, decodeTake, findChapter, readTake, TAKE_FILE, type TakeManifest } from "../schema/take.js";
-import { applyEdits, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { applyEdits, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import type { FrameInstruction } from "./draw.js";
 import type { RenderPlan } from "./render.js";
@@ -138,21 +138,25 @@ function editsByChapter(ct: ChapteredTake, cfg: ScenarioConfig): Map<number, { e
 const relabel = (text: string, labels: number[]) => text.replace(/camera\[(\d+)\]/g, (_, j: string) => `camera[${labels[Number(j)] ?? j}]`);
 
 /** A chapter's config, as its zooms and times are counted: its own edits, no cards. */
-function chapterConfig(cfg: ScenarioConfig, edits: { edit: CameraEdit }[]): ScenarioConfig {
+export function chapterConfig(cfg: ScenarioConfig, edits: { edit: CameraEdit }[]): ScenarioConfig {
   return { ...cfg, camera: edits.map((e) => e.edit), cards: { intro: false, outro: false } };
 }
 
-/** Each chapter with its edits made, or why one can't be made, named by its place in the look. */
-function editEach(ct: ChapteredTake, cfg: ScenarioConfig): { ch: TakeChapterFootage; edited: Edited; labels: number[] }[] | { error: string } {
+/**
+ * Each chapter with its edits made, and the clock they were timed on; or why one can't be made,
+ * named by its place in the look.
+ */
+function editEach(ct: ChapteredTake, cfg: ScenarioConfig): { ch: TakeChapterFootage; edited: Edited; unedited: Unedited; labels: number[] }[] | { error: string } {
   const by = editsByChapter(ct, cfg);
   if ("error" in by) return by;
-  const out: { ch: TakeChapterFootage; edited: Edited; labels: number[] }[] = [];
+  const out: { ch: TakeChapterFootage; edited: Edited; unedited: Unedited; labels: number[] }[] = [];
   for (const ch of ct.chapters) {
     const edits = by.get(ch.index) ?? [];
     const labels = edits.map((e) => e.label);
-    const edited = applyEdits(ch.manifest, chapterConfig(cfg, edits), ch.layout);
+    const unedited = { manifest: ch.manifest, cfg: chapterConfig(cfg, edits) };
+    const edited = applyEdits(unedited.manifest, unedited.cfg, ch.layout);
     if ("error" in edited) return { error: `In chapter ${ch.index} ${JSON.stringify(ch.name)}, ${relabel(edited.error, labels)}` };
-    out.push({ ch, edited, labels });
+    out.push({ ch, edited, unedited, labels });
   }
   return out;
 }
@@ -242,7 +246,7 @@ function glideCursor(from: FrameInstruction | undefined, frames: FrameInstructio
  * first, so it is the title card a single take has. A `fade` holds both frames and dissolves one
  * into the other, so neither chapter loses time.
  */
-export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m: RecordingManifest, cfg: ScenarioConfig) => RenderPlan): ChapteredPlan {
+export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m: RecordingManifest, cfg: ScenarioConfig, unedited: Unedited) => RenderPlan): ChapteredPlan {
   const { fps } = cfg.output;
   const each = editEach(ct, cfg);
   // render checks the edits before it plans, so this is for callers that don't.
@@ -258,14 +262,15 @@ export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m
   const loading: RenderPlan["loading"] = [];
   const chapterStarts: ChapteredPlan["chapterStarts"] = [];
   let setup: RenderPlan["setup"] | undefined;
-  for (const [i, { ch, edited }] of each.entries()) {
+  for (const [i, { ch, edited, unedited }] of each.entries()) {
     const next = ct.chapters[i + 1];
     const cards = {
       intro: i === 0 ? cfg.cards.intro : transition === "card" ? card(ch, cardMs - CARD_FADE) : false,
       outro: !next ? cfg.cards.outro : transition === "card" ? card(next, CARD_FADE) : false,
     } satisfies ScenarioConfig["cards"];
     // Edits are timed in the chapter without cards, so they were made before the cards are added.
-    const plan = planOne(edited.manifest, { ...cfg, camera: [], cards });
+    // The look's redaction boxes are timed the same way, so the plan gets that clock too.
+    const plan = planOne(edited.manifest, { ...cfg, camera: [], cards }, unedited);
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
     const before = instructions.at(-1);

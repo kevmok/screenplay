@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Cause, Effect, Exit } from "effect";
 import { chromium } from "playwright";
+import { createCanvas, Image } from "@napi-rs/canvas";
 import { dryRun, record, type DryRunResult, type RecordResult } from "../src/runner/index.js";
 import { renderRecording, type RenderResult } from "../src/compositor/render.js";
 import { defineScenario } from "../src/scenario.js";
@@ -229,5 +230,70 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
   test("recording outside a chapter, once a scenario has one, fails", () => {
     assert.ok(Exit.isFailure(runs.stray));
     assert.match(String(Cause.squash(runs.stray.cause)), /s\.startRecording\(\) outside a chapter/);
+  });
+});
+
+/** A black block on white, and a counter that keeps the page repainting so every moment has its frame. */
+const BLOCK = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Block</title>
+<style>body { margin: 0; background: #fff; font-family: system-ui, sans-serif; } #block { position: absolute; left: 100px; top: 100px; width: 100px; height: 100px; background: #000; } button { position: absolute; top: 320px; }</style></head>
+<body><div id="block"></div><p id="tick" style="position: absolute; left: 400px; top: 40px; margin: 0">0</p>
+<button style="left: 60px">Go</button><button style="left: 480px">Other</button>
+<script>let n = 0; setInterval(() => { document.getElementById("tick").textContent = String(++n); }, 40);</script></body></html>`;
+
+describe.skipIf(!hasChromium)("a chapter's step sheet", () => {
+  /** How bright the middle of the black block is on each tile, 0 to 255. */
+  let block: number[] = [];
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-chapter-sheet-"));
+    writeFileSync(join(dir, "block.html"), BLOCK);
+    const url = pathToFileURL(join(dir, "block.html")).href;
+    const scenario = defineScenario(
+      {
+        name: "block",
+        viewport: { width: 640, height: 400, deviceScaleFactor: 1 },
+        zoom: { auto: false },
+        idleTrim: { enabled: false },
+        output: { width: 320, height: 200, fps: 10, workers: 2, motionBlur: { enabled: false } },
+        // The card plays before the chapter, but a box's times count from the chapter's start.
+        cards: { intro: { title: "Block", duration: 2400 } },
+        // Solid, a box over the block and the white round it turns the block grey.
+        redact: { style: "solid", boxes: [{ box: { x: 60, y: 90, width: 180, height: 120 }, from: 0, until: 1.5 }] },
+      },
+      async (s) => {
+        await s.goto(url);
+        await s.chapter("One", async () => {
+          await s.move(button("Go"));
+          await s.wait(2500);
+          await s.move(button("Other"));
+        });
+      },
+    );
+    const exit = await Effect.runPromiseExit(record(scenario, { outDir: join(dir, "take"), session: false, scenarioFile: "block.ts" }));
+    if (Exit.isFailure(exit)) assert.fail(String(Cause.squash(exit.cause)));
+    const sheet = exit.value.chapters?.[0].stepSheet;
+    assert.ok(sheet, "the chapter has no step sheet");
+    // Tiles are half the page's size, three to a row, 12 px apart with a 28 px label under each.
+    const img = new Image();
+    img.src = readFileSync(sheet);
+    const ctx = createCanvas(img.width, img.height).getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    const brightness = (tile: number, x: number, y: number) => {
+      const px = ctx.getImageData(12 + (tile % 3) * 332 + x / 2 - 3, 12 + Math.floor(tile / 3) * 240 + y / 2 - 3, 6, 6).data;
+      let sum = 0;
+      for (let p = 0; p < px.length; p += 4) sum += (px[p] + px[p + 1] + px[p + 2]) / 3;
+      return sum / (px.length / 4);
+    };
+    const cells = Math.round((img.width - 12) / 332) * Math.round((img.height - 12) / 240);
+    // A cell the last row leaves empty is the sheet's dark background, where a tile is white.
+    const tiles = Array.from({ length: cells }, (_, i) => i).filter((i) => brightness(i, 20, 20) > 200);
+    block = tiles.map((i) => brightness(i, 150, 150));
+  }, 60_000);
+
+  test("hides a box between its times, counted from the chapter's start as screenplay frame --chapter counts them", () => {
+    assert.ok(block.length >= 2, `${block.length} tiles`);
+    // The first step is a moment into the chapter, inside the box's times; the last is after them.
+    assert.ok(block[0] > 60 && block[0] < 200, `the block is ${Math.round(block[0])} on the first tile, not hidden`);
+    assert.ok(block.at(-1)! < 40, `the block is ${Math.round(block.at(-1)!)} on the last tile, hidden after the box ends`);
   });
 });
