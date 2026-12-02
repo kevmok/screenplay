@@ -6,7 +6,7 @@ import { Effect, Schema, SchemaTransformation } from "effect";
 import type { Types } from "effect";
 import { resolveConfig } from "../config.js";
 import { RenderError } from "../errors.js";
-import { Easing, isEasing, ScenarioConfig, UserScenarioConfig, ViewportConfig, WaitEdit } from "./config.js";
+import { CalloutSide, CalloutStyle, Easing, isEasing, RedactStyle, ScenarioConfig, UserScenarioConfig, ViewportConfig, WaitEdit } from "./config.js";
 import { describeIssue } from "./issue.js";
 
 export const Point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
@@ -59,6 +59,11 @@ export const RecordedEvent = Schema.Union([
   event("autoZoomOff", {}),
   event("autoZoomOn", {}),
   event("idle", { end: Schema.Finite, reason: Schema.String, edit: Schema.optional(WaitEdit) }),
+  /**
+   * A loading indicator was on screen from `t` to `end`, as the page saw it frame by frame. `what`
+   * is the first one found: `.spinner`, `role=progressbar`, `aria-busy`, `<progress>`.
+   */
+  event("loading", { end: Schema.Finite, what: Schema.String }),
   event("step", { name: Schema.String, detail: Schema.optional(Schema.String) }),
   event("recording", { state: Schema.Literals(["start", "pause", "resume", "stop"]) }),
   /** The page's address changed. */
@@ -67,8 +72,26 @@ export const RecordedEvent = Schema.Union([
   event("spotlight", { rect: Schema.NullOr(Rect) }),
   /** Show a caption, or (text null) clear it. Without a hold it stays until the next caption or its reading time passes. */
   event("caption", { text: Schema.NullOr(Schema.String), hold: Schema.optional(Schema.Finite) }),
+  /** A line for the voiceover to speak from this moment, with no caption on screen. Silent unless the look turns `voiceover` on. */
+  event("say", { text: Schema.String }),
   /** Play a sound file from this moment. */
   event("sound", { file: Schema.String, volume: Schema.optional(Schema.Finite) }),
+  /**
+   * Hide the elements of `target` from here on, wherever the `track` events with this id say they
+   * are. The style and amount override the look's for this one.
+   */
+  event("redact", { id: Schema.String, target: Schema.String, style: Schema.optional(RedactStyle), amount: Schema.optional(Schema.Finite) }),
+  /** Stop hiding what the redaction with this id hid. */
+  event("unredact", { id: Schema.String }),
+  /** Point at `target` with a label from here on, wherever the `track` events with this id say it is. */
+  event("callout", { id: Schema.String, target: Schema.String, text: Schema.String, style: Schema.optional(CalloutStyle), side: Schema.optional(CalloutSide) }),
+  /** Take the callout with this id away. */
+  event("calloutOff", { id: Schema.String }),
+  /**
+   * Where the elements of a redaction or callout are from here on, in viewport CSS px, as the page
+   * measured them on the frame drawn at `t`. Empty: none of them is on screen.
+   */
+  event("track", { id: Schema.String, rects: Schema.mutable(Schema.Array(Rect)) }),
 ])
   // Without it, an unknown type is reported with the shape of every event.
   .annotate({ expected: "an event with a known type" })
@@ -87,7 +110,7 @@ export interface FrameIndexEntry extends Types.DeepMutable<typeof FrameIndexEntr
  * A manifest's config, filled out with today's defaults. A recording made before a config key
  * existed lacks it, and renders the way `resolveConfig` already made it render.
  */
-const ManifestConfig = UserScenarioConfig.pipe(
+export const ManifestConfig = UserScenarioConfig.pipe(
   Schema.decodeTo(
     ScenarioConfig,
     SchemaTransformation.transform({ decode: (config) => resolveConfig(config), encode: (config) => config }),

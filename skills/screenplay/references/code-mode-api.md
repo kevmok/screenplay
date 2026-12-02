@@ -2,9 +2,9 @@
 
 What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, or a file (or stdin) given to `npx screenplay run`. This is the interface `apiInterface()` in `src/code-mode/api.ts` prints, the same text the `screenplay_run` tool description shows. 0.3.0's takes no `{ role, name }` or `{ text }` target and refuses `caption(null)`: pass it an element from `s.find`, and clear a caption with `s.caption()`.
 
-Read it when a script needs a method or option the skill does not show. Two things trip scripts up:
+Read it when a script needs a method or option the skill does not show, or the CLI command for an MCP call ([MCP and CLI](#mcp-and-cli)). Two things trip scripts up:
 
-- This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.lapse` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
+- This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.keep` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
 - A target written as in a scenario, `{ role, name }` or `{ text }`, is acted on and journaled as written, so its name is a string. For a RegExp, find the element with `s.find(role, /…/)` and pass that. `s.waitFor` takes text or such a target, and `{ gone: true }` waits for it to disappear.
 
 ```ts
@@ -40,6 +40,10 @@ interface PageElement {
   covered?: string;
   /** Scrolled out of view; scrollTo(element) brings it back. */
   offscreen?: "above" | "below" | "left" | "right";
+  /** How many options a native select has. value is the one chosen. */
+  options?: number;
+  /** A file input, or the control that shows for one: s.upload(element, file) takes it. */
+  upload?: boolean;
 }
 /** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */
 interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }
@@ -47,6 +51,8 @@ interface Look { url: string; title: string; dialog?: string; elements: PageElem
 type Which = { role?: string; nth?: number };
 /** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */
 type Within = { region?: string | RegExp; within?: PageElement };
+/** A value or a label; or by label, by value, or by place from 0. */
+type SelectOption = string | { label: string } | { value: string } | { index: number };
 /** Each step resolves to what it reported. look, find and findAll only read the page. */
 interface S {
   /** Open a URL, or a path on the current site. */
@@ -77,10 +83,32 @@ interface S {
   spotlight(target: Target, opts?: Which): Promise<string>;
   /** End the spotlight. */
   spotlightOff(): Promise<string>;
+  /** Hide an element in the video from now on, following it as it moves: a name, a number, an amount. "css=.customer" or "text=Acme" hides every match, including ones that appear later. */
+  redact(target: Target, opts?: Which): Promise<string>;
+  /** Show again what redact(target) hid; with no target, everything redact() hid. */
+  unredact(target?: Target, opts?: Which): Promise<string>;
+  /** Point at an element with a label, until calloutOff(). Several can be on at once. */
+  callout(target: Target, text: string, opts?: Which): Promise<string>;
+  /** Take the callout on target away; with no target, every callout. */
+  calloutOff(target?: Target, opts?: Which): Promise<string>;
   /** Put text over the video. null, or no text, clears it. */
   caption(text?: string | null): Promise<string>;
+  /** A line the voiceover speaks from here, with no caption. Silent unless the look turns voiceover on. */
+  say(text: string): Promise<string>;
   /** Play a sound file at this point. */
   sound(file: string): Promise<string>;
+  /** Double-click an element. */
+  dblclick(target: Target, opts?: Which): Promise<string>;
+  /** Press on one element, drag to another, and release there. */
+  drag(from: Target, to: Target): Promise<string>;
+  /** Pick an option of a <select>, a listbox, or a control that opens one: its value or label, { label }, { value } or { index } (from 0). A listbox that is not native is opened with a click and the option clicked. */
+  select(target: Target, option: SelectOption): Promise<string>;
+  /** Set the files of a file input. target: the input, or the control that shows for it: its label, a dropzone, a button that opens a file chooser. A relative path is from the working directory; the export writes it relative to the scenario. */
+  upload(target: Target, files: string | string[]): Promise<string>;
+  /** Run the steps inside as one group, whose waits play factor times faster in the video. Journaled and exported as s.lapse(factor, async () => { … }). Resolves to what steps returns. */
+  lapse<T>(factor: number, steps: () => Promise<T>): Promise<T>;
+  /** Run the steps inside as one group, whose waits are shortened to idleTrim.keep in the video. Journaled and exported as s.trim(async () => { … }). Resolves to what steps returns. */
+  trim<T>(steps: () => Promise<T>): Promise<T>;
   /** "start": the recording begins here. "setup": unrecorded preparation begins. Any other name is a beat. */
   mark(name: string): Promise<string>;
   /** The page: its numbered elements as data, and the view as text. Prints as the text. Not journaled. */
@@ -90,8 +118,8 @@ interface S {
   /** Every element with this role, and this name if given, in the order of their numbers, off screen too. Reads the page now; not journaled. */
   findAll(role: string, name?: string | RegExp, opts?: Within): Promise<PageElement[]>;
 }
-/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. */
-interface JournalEntry { id: number; code: string; lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark" }
+/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. group: for a step inside s.lapse or s.trim, the id of the step that opened it. */
+interface JournalEntry { id: number; code: string; lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark"; group?: number }
 /** The file written, its setup and recorded step counts, whether the replay proved it, and what the export said. */
 interface Exported { file: string; setup: number; steps: number; verified: boolean; notes: string[] }
 /** The journal and its export. These calls are not steps and are not journaled. */
@@ -122,10 +150,27 @@ declare function sleep(ms: number): Promise<void>;
 
 | Value | In the export |
 |---|---|
-| `explore` | Left out: looking around before the first mark. The export opens the page `start` was marked on |
+| `explore` | Left out: looking around before the first mark. The export opens the page `start` was marked on. A `redact` or `unredact` before the first mark lands in `setup` instead, so the take still hides the data |
 | `setup` | Replayed before the recording starts, unrecorded |
 | `record` | A recorded step |
 | `detour` | Left out: it brought the page back to an earlier state. `journal.keep(id)` puts it back |
 | `drop` | Left out by `journal.drop` |
 | `failed` | Left out: the step failed |
 | `mark` | The `start` or `setup` mark, or a named beat |
+
+## MCP and CLI
+
+| Step | MCP | CLI |
+|---|---|---|
+| Show the page | `screenplay_run {}` (no code) | `npx screenplay look` (`--filter <text>`, `--all`) |
+| Act, one step or many | `screenplay_run {code}` | `npx screenplay run script.ts`, or `run -` with the script on stdin |
+| One step | in a script | `npx screenplay do <verb> <target> [text]` |
+| Mark | `await s.mark("start")` in a script | `npx screenplay mark start` |
+| Journal | `journal.entries()`, `drop`, `keep`, `setup`, `clear` in a script | `npx screenplay journal [drop\|keep\|setup\|clear] 3-5` |
+| Export | `return journal.export("demo.ts")` in a script | `npx screenplay session export demo.ts` |
+| Record | `screenplay_record {file, presets, chapter, from, take, draft}` | `npx screenplay record demo.ts` (`--preset`, `--chapter`, `--from`, `-o`, `--draft`) |
+| Dry run | `screenplay_dry_run {file, fast, scale}` | `npx screenplay dry-run demo.ts` |
+| Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}` | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts` |
+| Stop | `screenplay_stop` | `npx screenplay session stop` |
+
+CLI scripts have `journal` too, so either path can tidy and export from a script.

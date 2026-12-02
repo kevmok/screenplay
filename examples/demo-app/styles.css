@@ -299,6 +299,7 @@ nav { display: flex; flex-direction: column; gap: 2px; }
   opacity: 1; scale: 1;
   transition: opacity var(--enter) var(--ease-out), scale var(--enter) var(--ease-out);
 }
+.dialog.dialog-wide { width: 620px; }
 .dialog header { padding: 22px 24px 4px; }
 .dialog h2 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
 .dialog header p { margin: 6px 0 0; color: var(--text-2); font-size: 14px; text-wrap: pretty; }
@@ -322,6 +323,41 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
 .segmented .fw { width: 18px; height: 18px; font-size: 9px; border-radius: 5px; }
 .dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
 
+/* Environment variables: the name, its value in full, and the deployments that read it. */
+.env-list { margin: 14px 0 0; padding: 0 24px; list-style: none; }
+.env { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 44px; font-size: 13px; }
+.env + .env { border-top: 1px solid var(--border); }
+.env-name { font-family: var(--mono); font-weight: 600; }
+.env-value { font-family: var(--mono); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.env-scope { font-size: 12px; font-weight: 550; color: var(--text-2); padding: 2px 8px; border-radius: 6px; background: var(--sunken); }
+.field > .label { font-size: 14px; font-weight: 550; }
+.combo { position: relative; }
+.combo-button {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; height: 40px; padding: 0 12px;
+  border-radius: 9px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 16px; text-align: left;
+}
+.combo-button svg { width: 16px; height: 16px; fill: none; stroke: var(--text-2); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.combo-button[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px oklch(54% 0.2 262 / 0.15); }
+.listbox {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 2; margin: 0; padding: 6px; list-style: none;
+  border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-pop);
+  transform-origin: top; visibility: hidden; opacity: 0; scale: 0.97; translate: 0 -4px;
+  transition: opacity 100ms var(--ease-in), scale 100ms var(--ease-in), translate 100ms var(--ease-in), visibility 0s 100ms;
+}
+.listbox[data-open] {
+  visibility: visible; opacity: 1; scale: 1; translate: 0 0;
+  transition: opacity 150ms var(--ease-out), scale 150ms var(--ease-out), translate 150ms var(--ease-out);
+}
+.listbox [role="option"] { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 7px; font-size: 14px; cursor: default; }
+.listbox [role="option"] svg { width: 14px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.listbox [aria-selected="true"] { font-weight: 550; }
+.listbox [aria-selected="true"] svg { visibility: visible; }
+.logo-row { display: flex; align-items: center; gap: 12px; }
+.logo-preview { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 11px; overflow: hidden; background: var(--sunken); }
+.logo-preview .fw { width: 44px; height: 44px; font-size: 15px; border-radius: 11px; }
+.logo-preview img, img.logo { width: 44px; height: 44px; border-radius: 11px; object-fit: cover; }
+.logo-row label { cursor: pointer; }
+
 /* Toast: rises 16px from the bottom edge, leaves faster with a smaller drop. */
 .toast {
   position: fixed; left: 50%; bottom: 28px; z-index: 40;
@@ -343,6 +379,7 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
   .card:hover { border-color: var(--border-strong); box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 6px 16px rgb(15 23 42 / 0.07); }
   .preview:hover { background: var(--sunken); }
   .menu [role="menuitem"]:hover { background: var(--sunken); }
+  .listbox [role="option"]:hover { background: var(--sunken); }
   .live-text a:hover { text-decoration: underline; }
 }
 
@@ -353,3 +390,39 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
 /* The log scrolls under its newest line and never sets the panel's height. */
 .deploy .log { position: relative; height: 0; min-height: 100%; }
 .deploy .log::before { content: ""; position: absolute; inset: 0 0 auto; height: 40px; background: linear-gradient(oklch(21% 0.012 255) 8px, transparent); }
+
+/* A phone layout, for examples/phone.ts at 390 px. Wider screens never see it, so the desktop
+   takes look as they always have. The sidebar becomes a row of tabs, and every two-column panel stacks. */
+@media (max-width: 640px) {
+  .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .sidebar { flex-direction: row; align-items: center; gap: 4px; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .brand { padding: 0 6px 0 2px; }
+  .brand span, .team, .sidebar-foot, .nav-link svg { display: none; }
+  nav { flex-direction: row; gap: 2px; }
+  .nav-link { padding: 6px 9px; font-size: 14px; }
+  .main { min-height: 0; }
+  .topbar { height: 46px; padding: 0 16px; }
+  .search { display: none; }
+  #view { padding: 18px 16px 28px; }
+  .page-head { flex-wrap: wrap; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+  .page-head h1 { font-size: 23px; }
+  .page-head .actions { margin-left: 0; }
+  .grid { grid-template-columns: 1fr; gap: 12px; }
+  .a-who, .a-when { display: none; }
+  .activity td { padding: 11px 12px; }
+  .a-msg { white-space: normal; }
+  .deploy { grid-template-columns: 1fr; }
+  .deploy-main { padding: 16px; }
+  .deploy .log { height: 150px; min-height: 0; }
+  .live-text a { font-size: 13px; }
+  .steps { gap: 4px; }
+  .step { flex-direction: column; align-items: flex-start; gap: 5px; font-size: 12.5px; }
+  .lower { grid-template-columns: 1fr; }
+  .preview-msg { display: none; }
+  .preview-action { margin-left: auto; }
+  .dialog { width: calc(100% - 24px); }
+  .dialog header { padding: 20px 18px 4px; }
+  .dialog form, .dialog-actions { padding-left: 18px; padding-right: 18px; }
+  .segmented { grid-template-columns: repeat(2, 1fr); }
+  .menu { min-width: 200px; }
+}

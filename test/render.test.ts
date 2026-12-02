@@ -10,6 +10,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { render, RenderLayer, type RenderedOutput, type RenderResult } from "../src/compositor/render.js";
+import { frameAt } from "../src/compositor/frame.js";
 import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
@@ -230,14 +231,21 @@ describe("render", () => {
 /** No padding, so the page fills the small test output: the default 96 px leaves it a speck. */
 const fillWindow = (m: Record<string, unknown>) => void ((m.config as { frame: { padding: number } }).frame.padding = 0);
 
-/** Overwrite a recording's frames with noise, which no encoder can squeeze, so a size limit has to cut in. */
+/**
+ * Overwrite a recording's frames with noise, which no encoder can squeeze, so a size limit has to
+ * cut in. Grey noise: a GIF's palette is then picked from a few thousand colours. Colour noise has
+ * millions, which ffmpeg's palettegen and paletteuse took seconds over on every GIF.
+ */
 function noisy(dir: string) {
   const canvas = createCanvas(192, 108);
   const ctx = canvas.getContext("2d");
   const img = ctx.createImageData(192, 108);
   const files = readdirSync(join(dir, "frames"));
   for (const file of files) {
-    for (let i = 0; i < img.data.length; i++) img.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256);
+    for (let i = 0; i < img.data.length; i += 4) {
+      img.data.fill(Math.floor(Math.random() * 256), i, i + 3);
+      img.data[i + 3] = 255;
+    }
     ctx.putImageData(img, 0, 0);
     writeFileSync(join(dir, "frames", file), canvas.toBuffer("image/jpeg"));
   }
@@ -266,16 +274,17 @@ describe("several outputs", () => {
 
   it.live("a preset shapes only its own file, is named after itself, and is not saved as the look", () =>
     Effect.gen(function* () {
-      const dir = recording("preset", 1);
-      const res = yield* render({ recordingDir: dir, outputs: [{}, { preset: "vertical" }, { preset: "readme" }], config: { frame: { padding: 10 } }, contactSheet: false, log: () => {} });
-      assert.deepStrictEqual(res.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`]), [["output.mp4", "320x180"], ["vertical.mp4", "1080x1920"], ["readme.gif", "320x180"]]);
+      // A preset's 1080 px frames are slow to draw and encode, so the take is short and the preset the smallest.
+      const dir = recording("preset", 0.3);
+      const res = yield* render({ recordingDir: dir, outputs: [{}, { preset: "square" }, { preset: "readme" }], config: { frame: { padding: 10 } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(res.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`]), [["output.mp4", "320x180"], ["square.mp4", "1080x1080"], ["readme.gif", "320x180"]]);
       const saved = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
       assert.deepStrictEqual(saved, { frame: { padding: 10 } });
     }).pipe(Effect.provide(RenderLayer)));
 
   it.live("writes the config's outputs when it is not told which", () =>
     Effect.gen(function* () {
-      const dir = recording("config-outputs", 1);
+      const dir = recording("config-outputs", 0.3);
       const file = join(dir, "manifest.json");
       const m = JSON.parse(readFileSync(file, "utf8"));
       m.config.outputs = [{ preset: "square" }, { file: join(dir, "docs.gif") }];
@@ -291,6 +300,51 @@ describe("several outputs", () => {
       assert.include(twice.message, "Two outputs write");
       const lossless = yield* Effect.flip(render({ recordingDir: dir, config: { output: { lossless: true, maxBytes: "1MB" } }, log: () => {} }));
       assert.include(lossless.message, "lossless");
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
+describe("a draft", () => {
+  /** A draft of a take that already has its video, and what it left behind. */
+  let draft: { dir: string; res: RenderResult; lines: string[]; video: { before: Buffer; after: Buffer }; manifest: { before: string; after: string }; decoded: string };
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        const dir = recording("draft", 2);
+        const full = yield* render({ recordingDir: dir, contactSheet: false, log: () => {} });
+        const video = readFileSync(full.outFile);
+        const manifest = readFileSync(join(dir, "manifest.json"), "utf8");
+        const lines: string[] = [];
+        const res = yield* render({ recordingDir: dir, draft: true, config: { output: { fps: 60 }, frame: { padding: 10 } }, log: (m) => void lines.push(m) });
+        const decoded = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", res.outFile, "-f", "framemd5", "-"], { encoding: "utf8" });
+        draft = { dir, res, lines, video: { before: video, after: readFileSync(full.outFile) }, manifest: { before: manifest, after: readFileSync(join(dir, "manifest.json"), "utf8") }, decoded };
+      }).pipe(Effect.provide(RenderLayer)),
+    30_000,
+  );
+
+  it("is half the size at 30 fps, in draft.mp4, and leaves the take's video and look alone", () => {
+    const { dir, res, lines, video, manifest, decoded } = draft;
+    assert.strictEqual(res.outFile, join(dir, "draft.mp4"));
+    assert.deepStrictEqual(res.outputs.map((o) => [o.format, `${o.width}x${o.height}`, o.fps]), [["mp4", "160x90", 30]]);
+    // 2 s at 30 fps, though the look asks for 60.
+    assert.include(decoded, "#dimensions 0: 160x90");
+    assert.strictEqual(decoded.split("\n").filter((l) => l && !l.startsWith("#")).length, 60);
+    assert.strictEqual(basename(res.contactSheet ?? ""), "draft-keyframes.jpg");
+    assert.ok(video.after.equals(video.before), "the take's video is untouched");
+    assert.strictEqual(manifest.after, manifest.before, "no look is saved");
+    assert.ok(lines.some((l) => l.includes("A draft does not save the look")));
+  });
+
+  it.live("may be named, drafts one preset's look, and is one MP4", () =>
+    Effect.gen(function* () {
+      const dir = recording("draft-named", 1);
+      const named = yield* render({ recordingDir: dir, draft: true, outFile: join(dir, "look-a.mp4"), contactSheet: false, log: () => {} });
+      assert.strictEqual(named.outFile, join(dir, "look-a.mp4"));
+      const vertical = yield* render({ recordingDir: dir, draft: true, outputs: [{ preset: "vertical" }], contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(vertical.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`, o.fps]), [["draft.mp4", "540x960", 30]]);
+      const gif = yield* Effect.flip(render({ recordingDir: dir, draft: true, outFile: join(dir, "a.gif"), log: () => {} }));
+      assert.include(gif.message, "A draft is an MP4");
+      const two = yield* Effect.flip(render({ recordingDir: dir, draft: true, outputs: [{ preset: "readme" }, { preset: "vertical" }], log: () => {} }));
+      assert.include(two.message, "A draft is one file");
     }).pipe(Effect.provide(RenderLayer)));
 });
 
@@ -346,6 +400,135 @@ describe("output.maxBytes", () => {
     }).pipe(Effect.provide(RenderLayer)));
 });
 
+describe("edits", () => {
+  /** A 2 s take with one `s.zoom()` from 0.5 s to 1.5 s. */
+  const zoomed = (name: string) =>
+    recording(name, 2, (m) => {
+      const events = m.events as Record<string, unknown>[];
+      events.splice(2, 0,
+        { type: "zoom", t: 500, target: { cx: 960, cy: 540, scale: 2 }, duration: 300, easing: "smooth", source: "manual" },
+        { type: "zoomOut", t: 1500, duration: 300, easing: "smooth", source: "manual" },
+      );
+    });
+  const savedLook = (dir: string) => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
+
+  it.live("are kept with the look until edits: [] drops them, and the render lists the zooms", () =>
+    Effect.gen(function* () {
+      const dir = zoomed("edits-saved");
+      const first = yield* render({ recordingDir: dir, config: { edits: [{ zoom: 1, remove: true }] }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(first.zooms.map((z) => [z.zoom, z.kind, z.at, z.until]), [[1, "manual", 0.5, 1.5]]);
+      assert.deepStrictEqual(savedLook(dir), { edits: [{ zoom: 1, remove: true }] });
+      yield* render({ recordingDir: dir, config: { edits: [] }, contactSheet: false, log: () => {} });
+      assert.isUndefined(savedLook(dir));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("that can't be made fail before a frame is drawn, and leave the look as it was", () =>
+    Effect.gen(function* () {
+      const dir = zoomed("edits-bad");
+      const error = yield* Effect.flip(render({ recordingDir: dir, config: { edits: [{ zoom: 2, remove: true }] }, log: () => {} }));
+      assert.strictEqual(error._tag, "RenderError");
+      assert.include(error.message, "edits[0] names zoom 2, but the take has 1 zoom,");
+      assert.isFalse(existsSync(join(dir, "output.mp4")));
+      assert.isUndefined(savedLook(dir));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("screenplay frame draws the page at its CSS size, with the camera's view at that moment", () =>
+    Effect.gen(function* () {
+      const dir = zoomed("camera-frame");
+      const inZoom = yield* frameAt({ recordingDir: dir, at: 1 });
+      const before = yield* frameAt({ recordingDir: dir, at: 0.1, out: join(dir, "early.png") });
+      assert.strictEqual(inZoom.image, join(dir, "frame-1s.png"));
+      // A PNG's width and height are the first two numbers of its header chunk.
+      const png = readFileSync(inZoom.image);
+      assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1920, 1080]);
+      assert.deepStrictEqual(inZoom.camera, { zoom: 1, box: { x: 480, y: 270, width: 960, height: 540 }, scale: 2 });
+      assert.isNull(before.camera);
+      assert.strictEqual(inZoom.zooms.length, 1);
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
+describe("callouts", () => {
+  /** A 1 s take with a callout on a named card, and the layout log that names it. */
+  const called = (name: string) => {
+    const dir = recording(name, 1, (m) => {
+      (m.events as unknown[]).splice(1, 0,
+        { type: "callout", t: 100, id: "c1", target: 'role=region name="Balance"', text: "Your balance" },
+        { type: "track", t: 100, id: "c1", rects: [{ x: 40, y: 116, width: 384, height: 120 }] },
+      );
+    });
+    writeFileSync(join(dir, "layout.jsonl"), [{ layout: 1, viewport: { width: 1920, height: 1080 } }, { t: 0, why: "start", set: [["region", "Balance", 1, 40, 116, 384, 120]], gone: [] }].map((l) => JSON.stringify(l)).join("\n") + "\n");
+    return dir;
+  };
+  const savedLook = (dir: string) => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
+
+  it.live("callouts: false is kept with the look, and callouts: {} brings them back", () =>
+    Effect.gen(function* () {
+      const dir = called("callouts-off");
+      const off = yield* render({ recordingDir: dir, config: { callouts: false }, contactSheet: false, log: () => {} });
+      // Still listed, so an edit can name them.
+      assert.deepStrictEqual(off.callouts.map((c) => c.text), ["Your balance"]);
+      assert.deepStrictEqual(savedLook(dir), { callouts: false });
+      yield* render({ recordingDir: dir, config: { callouts: {} }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(savedLook(dir), { callouts: {} });
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
+describe("redaction", () => {
+  /** A take of fine black and white stripes, with a box of it redacted for the whole take. */
+  const striped = (name: string) => {
+    const dir = recording(name, 1, (m) => {
+      const events = m.events as unknown[];
+      events.splice(1, 0, { type: "redact", t: 0, id: "r1", target: ".pnl" }, { type: "track", t: 0, id: "r1", rects: [{ x: 600, y: 300, width: 600, height: 300 }] });
+    });
+    const canvas = createCanvas(192, 108);
+    const ctx = canvas.getContext("2d");
+    for (let x = 0; x < 192; x++) {
+      ctx.fillStyle = x % 2 ? "#000" : "#fff";
+      ctx.fillRect(x, 0, 1, 108);
+    }
+    const jpeg = canvas.toBuffer("image/png");
+    for (const f of readdirSync(join(dir, "frames"))) writeFileSync(join(dir, "frames", f), jpeg);
+    return dir;
+  };
+  /** The spread of the luma in a box of the middle frame of a 320x180 video. */
+  const spread = (file: string, box: { x: number; y: number; w: number; h: number }) => {
+    const yuv = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", file, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 1 << 28 });
+    const frame = 320 * 180 * 1.5;
+    const y0 = 15 * frame;
+    let lo = 255, hi = 0;
+    for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) {
+      const v = yuv[y0 + y * 320 + x];
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+    return hi - lo;
+  };
+  const look = { frame: { padding: 0 }, output: { lossless: true } };
+  /** The take rendered as it is and with redact: false: the luma's spread inside the redaction and beside it, and what was logged. */
+  let rendered: { dir: string; on: { inside: number; beside: number }; off: number; logs: string[] };
+  // The page is 1920 CSS px over 320 output px: the redacted box is 100,50 100x50 in the video.
+  const inside = { x: 110, y: 60, w: 80, h: 30 }, beside = { x: 10, y: 60, w: 80, h: 30 };
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        const dir = striped("redact");
+        const on = yield* render({ recordingDir: dir, config: look, contactSheet: false, log: () => {} });
+        const logs: string[] = [];
+        const off = yield* render({ recordingDir: dir, outFile: join(dir, "check.mp4"), config: { ...look, redact: false }, contactSheet: false, log: (m) => void logs.push(m) });
+        rendered = { dir, on: { inside: spread(on.outFile, inside), beside: spread(on.outFile, beside) }, off: spread(off.outFile, inside), logs };
+      }).pipe(Effect.provide(RenderLayer)),
+    30_000,
+  );
+
+  it("hides what the take redacted, under the camera, and redact: false shows it without saving that", () => {
+    assert.isBelow(rendered.on.inside, 40, "inside the redaction");
+    assert.isAbove(rendered.on.beside, 120, "the stripes beside it");
+    assert.isAbove(rendered.off, 120, "redact: false draws the page as captured");
+    assert.ok(rendered.logs.some((l) => /redact: false: this render shows what the take's redactions hide/.test(l)), rendered.logs.join("\n"));
+    assert.notProperty(JSON.parse(readFileSync(join(rendered.dir, "manifest.json"), "utf8")).renderConfig ?? {}, "redact");
+  });
+});
+
 describe("ffmpeg", () => {
   it.live("an ffmpeg that fails says why, with its stderr", () =>
     Effect.gen(function* () {
@@ -367,4 +550,127 @@ describe("ffmpeg", () => {
       assert.strictEqual(error._tag, "FfmpegError");
       assert.include(error.stderr, "no-such-encoder");
     }).pipe(Effect.provide(Ffmpeg.layer)));
+});
+
+describe("subtitles, WebP and gifski", () => {
+  const captioned = (name: string) =>
+    recording(name, 2, (m) => {
+      const events = m.events as unknown[];
+      events.splice(1, 0, { type: "caption", t: 300, text: "First", hold: 600 }, { type: "caption", t: 1000, text: "Second", hold: 600 });
+    });
+  /** The chunk names of a RIFF file, such as a WebP's VP8X, ANIM and ANMF. */
+  const chunks = (file: string) => {
+    const b = readFileSync(file);
+    const names: string[] = [];
+    for (let at = 12; at + 8 <= b.length; at += 8 + b.readUInt32LE(at + 4) + (b.readUInt32LE(at + 4) % 2)) names.push(b.toString("latin1", at, at + 4));
+    return { riff: b.toString("latin1", 0, 4) + b.toString("latin1", 8, 12), names, buffer: b };
+  };
+
+  it.live("-o captions.vtt writes the captions without drawing a frame", () =>
+    Effect.gen(function* () {
+      const dir = captioned("vtt-only");
+      const res = yield* render({ recordingDir: dir, outFile: join(dir, "captions.vtt"), outputs: [{ file: join(dir, "captions.srt") }], log: () => {} });
+      assert.strictEqual(res.frames, 0);
+      assert.deepStrictEqual(res.outputs, []);
+      assert.strictEqual(res.outFile, join(dir, "captions.vtt"));
+      assert.deepStrictEqual(res.subtitles.map((s) => [basename(s.file), s.cues]), [["captions.vtt", 2], ["captions.srt", 2]]);
+      const vtt = readFileSync(join(dir, "captions.vtt"), "utf8");
+      // The second replaces the first at 1 s, on the 30 fps clock.
+      assert.match(vtt, /^WEBVTT\n\n1\n00:00:00\.333 --> 00:00:01\.000\nFirst\n\n2\n00:00:01\.033 --> /);
+      assert.include(readFileSync(join(dir, "captions.srt"), "utf8"), "00:00:00,333 --> 00:00:01,000\nFirst");
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("subtitles alone for a take with no captions fail and say why", () =>
+    Effect.gen(function* () {
+      const dir = recording("vtt-none", 1);
+      const error = yield* Effect.flip(render({ recordingDir: dir, outFile: join(dir, "captions.vtt"), log: () => {} }));
+      assert.strictEqual(error._tag, "RenderError");
+      assert.include(error.message, "no captions");
+      assert.isFalse(existsSync(join(dir, "captions.vtt")));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("output.subtitles writes them next to the video, and a take with no captions warns instead", () =>
+    Effect.gen(function* () {
+      const dir = captioned("vtt-sidecar");
+      const res = yield* render({ recordingDir: dir, outFile: join(dir, "demo.mp4"), config: { output: { subtitles: ["vtt", "srt"] } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(res.subtitles.map((s) => basename(s.file)), ["demo.vtt", "demo.srt"]);
+      assert.ok(existsSync(join(dir, "demo.vtt")) && existsSync(join(dir, "demo.srt")));
+      const bare = recording("vtt-sidecar-none", 1);
+      const none = yield* render({ recordingDir: bare, outFile: join(bare, "demo.mp4"), config: { output: { subtitles: "vtt" } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(none.subtitles, []);
+      assert.isFalse(existsSync(join(bare, "demo.vtt")));
+      assert.include(none.warnings[0], "no captions");
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("-o demo.webp writes an animated WebP at webp.size and webp.fps, drawn with the GIF of the same look", () =>
+    Effect.gen(function* () {
+      const dir = recording("webp", 2);
+      const res = yield* render({
+        recordingDir: dir, outFile: join(dir, "demo.webp"), outputs: [{ file: join(dir, "demo.gif") }],
+        config: { output: { gif: { size: 160 }, webp: { size: 160, loop: false } } }, contactSheet: false, log: () => {},
+      });
+      assert.strictEqual(res.frames, 40, "one drawing at 20 fps for both files");
+      const [webp, gif] = res.outputs;
+      assert.deepStrictEqual([webp.format, webp.width, webp.height, webp.fps], ["webp", 160, 90, 20]);
+      assert.strictEqual(gif.format, "gif");
+      const { riff, names, buffer } = chunks(webp.file);
+      assert.strictEqual(riff, "RIFFWEBP");
+      assert.deepStrictEqual(names.slice(0, 2), ["VP8X", "ANIM"]);
+      // The canvas size is stored less one, in 24 bits; the loop count follows the ANIM background colour.
+      assert.deepStrictEqual([buffer.readUIntLE(24, 3) + 1, buffer.readUIntLE(27, 3) + 1], [160, 90]);
+      assert.strictEqual(buffer.readUInt16LE(30 + 8 + 4), 1, "plays once");
+      assert.ok(names.includes("ANMF"));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("gif.encoder gifski with no gifski fails before drawing, with the install command", () =>
+    Effect.gen(function* () {
+      const dir = recording("gifski-missing", 1);
+      const before = process.env.GIFSKI_PATH;
+      process.env.GIFSKI_PATH = join(root, "no-gifski");
+      const error = yield* Effect.flip(render({ recordingDir: dir, outFile: join(dir, "demo.gif"), config: { output: { gif: { encoder: "gifski" } } }, log: () => {} })).pipe(
+        Effect.ensuring(Effect.sync(() => (before === undefined ? delete process.env.GIFSKI_PATH : (process.env.GIFSKI_PATH = before)))),
+      );
+      assert.strictEqual(error._tag, "RenderError");
+      assert.include(error.message, "brew install gifski");
+      assert.isFalse(existsSync(join(dir, ".segments")), "nothing was drawn");
+    }).pipe(Effect.provide(RenderLayer)));
+
+  const hasGifski = (() => {
+    try {
+      execFileSync("gifski", ["--version"], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  /** A small gifski GIF on a blue background, and a noisy take's GIF with no limit and then held to half that. */
+  let gifski: { rgb: Buffer; limit: number; fitted: RenderedOutput } | undefined;
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        if (!hasGifski) return;
+        const plain = recording("gifski-colour", 1);
+        const small = yield* render({ recordingDir: plain, outFile: join(plain, "demo.gif"), config: { output: { gif: { size: 160, encoder: "gifski" } }, frame: { background: "#2563eb" } }, contactSheet: false, log: () => {} });
+        const rgb = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", small.outFile, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        const dir = recording("gifski", 2, fillWindow);
+        noisy(dir);
+        const big = { width: 640, height: 360, gif: { encoder: "gifski" as const } };
+        const free = yield* render({ recordingDir: dir, outFile: join(dir, "free.gif"), config: { output: { ...big, maxBytes: false } }, contactSheet: false, log: () => {} });
+        const limit = Math.floor(free.outputs[0].bytes / 2);
+        const fitted = yield* render({ recordingDir: dir, outFile: join(dir, "fitted.gif"), config: { output: { ...big, maxBytes: limit } }, contactSheet: false, log: () => {} });
+        gifski = { rgb, limit, fitted: fitted.outputs[0] };
+      }).pipe(Effect.provide(RenderLayer)),
+    30_000,
+  );
+
+  it.skipIf(!hasGifski)("gif.encoder gifski makes the GIF with gifski, keeping its colours, and fits it under its limit", () => {
+    const { rgb, limit, fitted } = gifski!;
+    assert.strictEqual(rgb.length, 160 * 90 * 3);
+    // A saturated blue, which BT.601 would shift.
+    const [r, g, b] = rgb.subarray(0, 3);
+    assert.ok(Math.abs(r - 0x25) <= 6 && Math.abs(g - 0x63) <= 6 && Math.abs(b - 0xeb) <= 6, `corner is ${r},${g},${b}`);
+    assert.isAtMost(fitted.bytes, limit);
+    assert.isBelow(fitted.width, 640);
+  });
 });

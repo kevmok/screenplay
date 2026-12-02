@@ -1,0 +1,115 @@
+name: Set up screenplay
+description: >-
+  Node (the lowest package.json engines allows, unless node-version says otherwise), Bun from
+  packageManager, the dependencies from bun.lock, dist/, and Playwright's Chromium with the system
+  libraries it needs.
+inputs:
+  node-version:
+    description: A Node version to use instead of the lowest one engines.node allows.
+    required: false
+    default: ""
+  chromium:
+    description: Whether to install Playwright's Chromium. CI and publishing need none.
+    required: false
+    default: "true"
+  build:
+    description: >-
+      Whether to build dist/. CI builds it as one of its checks, after the tests, which must not
+      need it.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Read the Node version from engines
+      id: node
+      shell: bash
+      env:
+        WANTED: ${{ inputs.node-version }}
+      run: |
+        # engines.node is ">=22.19": test on the oldest Node users may run.
+        floor=$(jq -r '.engines.node' package.json | sed -E 's/^>=[[:space:]]*//')
+        echo "version=${WANTED:-$floor}" >> "$GITHUB_OUTPUT"
+
+    # The runner images carry only the newest Node 22, so setup-node downloads the engines floor,
+    # 22.19, on every run: 4.3 s on Linux and 6.9 s on macOS. Restored into the tool cache first, it
+    # is found there instead.
+    - name: Restore Node
+      if: inputs.node-version == ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.tool_cache }}/node/${{ steps.node.outputs.version }}*
+        key: node-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.version }}
+
+    - id: setup-node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ steps.node.outputs.version }}
+        package-manager-cache: false
+
+    - id: setup-bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+
+    # node_modules itself, with what the dependencies' install scripts left there (ffmpeg-static's
+    # ffmpeg). The entries saved by runs on main are the ones every pull request starts from.
+    - name: Restore node_modules
+      id: modules
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-bun${{ steps.setup-bun.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
+
+    # Only for an install from scratch: it saves fetching every package from the registry, where a
+    # cold install once stalled for 6 minutes on macOS.
+    - name: Restore Bun's package cache
+      if: steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install dependencies
+      shell: bash
+      env:
+        RESTORED: ${{ steps.modules.outputs.cache-hit }}
+        BUILD: ${{ inputs.build }}
+      run: |
+        if [ "$RESTORED" = true ]; then
+          # Nothing to install: this only fails when package.json no longer matches bun.lock.
+          bun install --frozen-lockfile --ignore-scripts
+          if [ "$BUILD" = true ]; then bun run build; fi
+        else
+          # The package's prepare script builds dist/ as part of the install.
+          bun install --frozen-lockfile
+          if [ "$BUILD" != true ]; then rm -rf dist; fi
+        fi
+
+    - name: Read the Playwright version
+      id: playwright
+      if: inputs.chromium == 'true'
+      shell: bash
+      run: |
+        echo "version=$(node -p 'require("playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+        if [ "$RUNNER_OS" = macOS ]; then echo "cache=$HOME/Library/Caches/ms-playwright"; else echo "cache=$HOME/.cache/ms-playwright"; fi >> "$GITHUB_OUTPUT"
+
+    - name: Cache Chromium
+      id: chromium
+      if: inputs.chromium == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.playwright.outputs.cache }}
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+    - name: Install Chromium
+      if: inputs.chromium == 'true' && steps.chromium.outputs.cache-hit != 'true'
+      shell: bash
+      run: node node_modules/playwright/cli.js install --with-deps chromium
+
+    # The browser comes from the cache, but its system libraries are not in it.
+    - name: Install Chromium's system libraries
+      if: inputs.chromium == 'true' && steps.chromium.outputs.cache-hit == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: node node_modules/playwright/cli.js install-deps chromium

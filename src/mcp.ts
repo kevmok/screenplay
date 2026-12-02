@@ -22,6 +22,7 @@ import { Writable } from "node:stream";
 import { NodeSink, NodeStdio } from "@effect/platform-node";
 import { Context, Effect, Layer, Logger, PlatformError, Schema, SchemaParser, SchemaTransformation, Result, Stdio } from "effect";
 import type * as Worker from "effect/workers/Worker";
+import type { ChildProcessSpawner } from "effect/process";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import {
   clearSession,
@@ -33,10 +34,11 @@ import {
   type CommandReply,
 } from "./runner/session-store.js";
 import type { UserScenarioConfig } from "./types.js";
+import { viewports } from "./config.js";
 import { PresetName } from "./schema/config.js";
 import { presetNames, presets } from "./presets.js";
 import type { Ffmpeg } from "./ffmpeg.js";
-import { failureText } from "./errors.js";
+import { UsageError, failureText } from "./errors.js";
 import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { exportRequest } from "./package-import.js";
@@ -70,10 +72,12 @@ LOOP
 2. Act with a script: screenplay_run {code:'await s.goto("https://acme.dev"); await s.click("12");'}. Each await s.<verb> is one journaled step. The reply lists what each step changed (+ new elements, numbered; - removed; ~ state changes; alerts, dialogs, page errors !), what the script printed and returned, and ends with the page again. Look, then write the next script; send as many steps as you are sure of. When the target depends on what the page shows (the row whose status is Failed), let the script pick it with s.find or s.findAll and pass the element to the step. It is journaled by role and name, never by number.
 3. await s.mark("start") where the video begins (and s.mark("setup") before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours.
 4. journal.entries() shows where each step lands; journal.drop, keep and setup override it. journal.export("demo.ts") replays the kept steps to prove them, then writes the scenario. Numbers are never written: each becomes a role+name address.
-5. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat.
+5. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat. A scenario with s.chapter() records each chapter as a take of its own: a failed chapter keeps the others, and the error gives the screenplay_record {file, chapter} call that records it again.
 
 TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., "x,y", or an element from s.find. A control literally named with digits: "button:2".
-Zooms are camera moves only: s.zoom(7), s.zoomOut(). Overlays are drawn in post too: s.spotlight(7) dims everything else until s.spotlightOff(); s.caption("Deploys in seconds") puts text over the video.
+Zooms are camera moves only: s.zoom(7), s.zoomOut(). Overlays are drawn in post too: s.spotlight(7) dims everything else until s.spotlightOff(); s.callout(7, "Your balance") points at an element with a label until s.calloutOff(); s.caption("Deploys in seconds") puts text over the video.
+A slow step goes inside await s.lapse(8, async () => { … }), a time-lapse, or s.trim(async () => { … }), cut short; the export writes the same wrapper. s.select and s.upload work a select and a file input.
+REDACT any real customer data on screen: s.redact("css=.customer-name") or s.redact("text=Acme Corp") hides every match in the video, the sheets and the screenshots, following it as it moves, until s.unredact().
 state keeps plain data between runs, until screenplay_stop. Nothing hangs: every call gives up with an error instead.`;
 
 /** The instructions for a host that drives the classic per-step tools. */
@@ -90,12 +94,13 @@ LOOP
 SEVERAL STEPS AT ONCE: once you know the next steps' targets (from a view you have seen, or plain words you are sure of), send them as one screenplay_run script: await s.type("project name", "acme"); await s.click("create project"); await s.waitFor("Created"). Each s call is the same journaled step as screenplay_do; the reply lists what each changed and ends with the page. Use screenplay_do for a single step, or when you need to see the page before choosing the next target. When the target depends on what the page shows (the row whose status is Failed, each tab in turn), let the script pick it with s.find or s.findAll and pass the element to the step: await s.click(await s.find("button", "Retry", { within: row })). It is journaled by role and name, never by number.
 
 TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., or "x,y". A control literally named with digits: "button:2".
-Zooms are camera moves only: screenplay_do {verb:"zoom", target:"7"} / {verb:"zoom-out"}. Overlays are drawn in post too: {verb:"spotlight", target:"7"} dims everything else until {verb:"spotlight-off"}; {verb:"caption", target:"Deploys in seconds"} puts text over the video.
+Zooms are camera moves only: screenplay_do {verb:"zoom", target:"7"} / {verb:"zoom-out"}. Overlays are drawn in post too: {verb:"spotlight", target:"7"} dims everything else until {verb:"spotlight-off"}; {verb:"callout", target:"7", text:"Your balance"} points at an element with a label until {verb:"callout-off"}; {verb:"caption", target:"Deploys in seconds"} puts text over the video.
+REDACT any real customer data on screen: {verb:"redact", target:"css=.customer-name"} or target:"text=Acme Corp" hides every match in the video, the sheets and the screenshots, following it as it moves, until {verb:"unredact"}.
 Nothing hangs: every call gives up with an error instead.`;
 
-const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). sound: a sound file path.';
+const TARGET_HELP = 'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). say: the words the voiceover speaks, with no caption. sound: a sound file path. lapse: how many times faster, such as "8". redact: what to hide; css=… or text=… hides every match. unredact, callout-off: omit to end every one.';
 
-const VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "sound"] as const;
+const VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "say", "sound", "dblclick", "drag", "select", "upload", "lapse", "trim", "end", "redact", "unredact", "callout", "callout-off"] as const;
 
 const RUN_DESCRIPTION = `Drive the live browser with a script, for every page interaction: the body of an async function, in JavaScript or TypeScript. With no code, only the numbered view of the page and its screenshot.
 
@@ -206,10 +211,20 @@ export const TOOLS = [
           items: { type: "string", enum: presetNames },
           description: `Also write one file per preset, named <take>/<preset>.<format>: ${presetNames.map((n) => `${n}, ${presets[n].description}`).join("; ")}`,
         },
+        chapter: {
+          anyOf: [{ type: "string" }, { type: "number" }, { type: "array", items: { anyOf: [{ type: "string" }, { type: "number" }] } }],
+          description: "In a scenario with chapters: record only this chapter (a name or a number from 1), or these, and keep the take's others",
+        },
+        from: { anyOf: [{ type: "string" }, { type: "number" }], description: "In a scenario with chapters: record this chapter and every one after it" },
+        take: { type: "string", description: "The take folder chapter and from record into. Default the newest take of the scenario in recordings/" },
+        draft: { type: "boolean", description: "Render a quick draft instead of the video, to check a look: <take>/draft.mp4 at half size, at most 30 fps, no motion blur. Takes no presets. Render the take again without draft for the video" },
       },
       required: ["file"],
     },
-    input: Schema.Struct({ file: Text, render: opt(Schema.Boolean), presets: opt(Schema.Array(PresetName)) }),
+    input: Schema.Struct({
+      file: Text, render: opt(Schema.Boolean), presets: opt(Schema.Array(PresetName)),
+      chapter: opt(Schema.Union([Text, Schema.Array(Text)])), from: opt(Text), take: opt(Text), draft: opt(Schema.Boolean),
+    }),
   },
   {
     name: "screenplay_start",
@@ -220,7 +235,7 @@ export const TOOLS = [
         scenario: { type: "string", description: "Scenario file whose config and explore.setup (login) the session should use" },
         url: { type: "string", description: "Page to open once the session is up" },
         headed: { type: "boolean", description: "Show the browser window (needs a display)" },
-        viewport: { type: "string", description: "Browser size, e.g. 1920x1080" },
+        viewport: { type: "string", description: "Browser size, e.g. 1920x1080, or phone or tablet for a mobile, touch page" },
       },
     },
     input: Schema.Struct({ scenario: opt(Text), url: opt(Text), headed: opt(Schema.Boolean), viewport: opt(Text) }),
@@ -239,7 +254,7 @@ export const TOOLS = [
       properties: {
         verb: { type: "string", enum: VERBS },
         target: { type: "string", description: TARGET_HELP },
-        text: { type: "string", description: "type: the text to type. Omit target to type into the focused element." },
+        text: { type: "string", description: "type: the text to type. Omit target to type into the focused element. drag: where to drop. select: the option's value or label, or label=…, value=…, index=N. upload: the file's path. callout: the label." },
         nth: { type: "number", description: "Pick the n-th of several equally good plain-word matches" },
         role: { type: "string", description: "Only consider elements with this ARIA role" },
         timeout: { type: "number", description: "wait-for / wait-url: milliseconds to wait (default 30000)" },
@@ -409,7 +424,7 @@ const scenarioAt = (file: string) =>
   });
 
 /** What a tool does with its arguments. A failure is the tool's error result, with its message. */
-type Handler<N extends Tool["name"]> = (a: Args<N>) => Effect.Effect<ToolResult, Error, Ffmpeg | Worker.WorkerPlatform>;
+type Handler<N extends Tool["name"]> = (a: Args<N>) => Effect.Effect<ToolResult, Error, Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner>;
 
 const handlers: { [N in Tool["name"]]: Handler<N> } = {
   screenplay_start: (a) =>
@@ -418,8 +433,9 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const config: UserScenarioConfig = {};
       if (a.headed) config.browser = { headless: false };
       if (a.viewport) {
+        const named = Object.hasOwn(viewports, a.viewport) ? viewports[a.viewport as keyof typeof viewports] : undefined;
         const [width, height] = a.viewport.split("x").map(Number);
-        config.viewport = { width, height };
+        config.viewport = named ? { ...named } : { width, height };
       }
       const info = yield* session({ scenario: a.scenario ? resolve(a.scenario) : undefined, url: a.url, config });
       const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));
@@ -440,10 +456,12 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const verb = a.verb;
       const args: string[] = [];
       if (a.target !== undefined && a.target !== null && a.target !== "") args.push(a.target);
-      if (verb === "type") {
-        if (a.text === undefined) return { content: [{ type: "text", text: "type needs text." }], isError: true } satisfies ToolResult;
+      if (verb === "type" || verb === "callout") {
+        if (a.text === undefined) return { content: [{ type: "text", text: `${verb} needs text.` }], isError: true } satisfies ToolResult;
         args.push(a.text);
       }
+      // The second end of a drag, a select's option, an upload's file (read from the server's folder).
+      if ((verb === "drag" || verb === "select" || verb === "upload") && a.text !== undefined) args.push(verb === "upload" ? resolve(a.text) : a.text);
       const isWait = verb === "wait-for" || verb === "wait-url";
       const info = yield* session();
       const r = yield* sessionCommand(info, (daemon) =>
@@ -503,21 +521,57 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
   screenplay_record: (a) =>
     Effect.gen(function* () {
       const job = jobLog();
+      // Said before the take, not after it.
+      if (a.draft && a.presets?.length) return text("✗ A draft is one file, so it takes no presets. Record with presets and without draft.");
       const took = yield* Effect.gen(function* () {
         const { runner, path, scenario } = yield* scenarioAt(a.file);
-        const rec = yield* runner.record(scenario, { outDir: runner.defaultOutDir(path, scenario.config.name), log: job.say });
-        if (a.render === false) return { outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) };
+        const only = a.chapter === undefined ? [] : typeof a.chapter === "string" ? [a.chapter] : a.chapter;
+        const chapters = only.length || a.from !== undefined ? { only, from: a.from } : undefined;
+        const { latestTake } = yield* Effect.promise(() => import("./runner/chapters.js"));
+        const name = scenario.config.name ?? path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+        const outDir = a.take ?? (chapters ? latestTake(name) : runner.defaultOutDir(path, scenario.config.name));
+        if (!outDir) return yield* new UsageError({ message: `chapter and from record into a take recorded in chapters, and recordings/ has none of "${name}". Record every chapter first, or name the take.` });
+        // The command that records chapters again, in this tool's terms.
+        const rerecord = (which: { chapters: number[] } | { from: number }) =>
+          `screenplay_record {file: ${JSON.stringify(a.file)}, ${"from" in which ? `from: ${which.from}` : `chapter: [${which.chapters.join(", ")}]`}, take: ${JSON.stringify(outDir)}}`;
+        const rec = yield* runner.record(scenario, { outDir, log: job.say, chapters, scenarioFile: a.file, rerecord });
+        const sheets = rec.chapters?.map((c) => ({ chapter: c.chapter, name: c.name, steps: c.stepSheet, frames: c.frames }));
+        if (a.render === false) {
+          return sheets
+            ? { outDir: rec.outDir, take: rec.manifestPath, chapters: sheets, sheets: sheets.flatMap((c) => (c.steps ? [c.steps] : [])), ...warn(rec.warnings) }
+            : { outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) };
+        }
         const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
         const extra = (a.presets ?? []).map((preset) => ({ preset }));
-        const res = yield* render({ recordingDir: rec.outDir, outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined, contactSheet: true, log: job.say, onProgress: job.progress });
+        const res = yield* render({
+          recordingDir: rec.outDir,
+          outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined,
+          draft: a.draft || undefined,
+          contactSheet: true,
+          log: job.say,
+          onProgress: job.progress,
+        });
         const files = res.outputs.length > 1 ? { outputs: res.outputs.map((o) => ({ video: o.file, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) } : {};
-        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...warn([...rec.warnings, ...res.warnings]) };
+        const zooms = {
+          ...(res.zooms.length ? { zooms: res.zooms } : {}),
+          ...(res.captions.length ? { captions: res.captions } : {}),
+          ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+          ...(res.callouts.length ? { callouts: res.callouts } : {}),
+          ...(res.timeline.length ? { timeline: res.timeline } : {}),
+        };
+        // A take in chapters: where each starts in the video, its step sheet if recorded this time, and the YouTube list.
+        const listed = res.chapters && { chapters: res.chapters.map((c) => ({ ...c, ...sheets?.find((r) => r.chapter === c.chapter) })), youtube: res.youtube };
+        const shown = sheets ? { sheets: sheets.flatMap((c) => (c.steps ? [c.steps] : [])) } : { steps: rec.stepSheet };
+        const subtitles = res.subtitles.length ? { subtitles: res.subtitles } : {};
+        return { outDir: rec.outDir, video: res.outFile, ...shown, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...subtitles, ...listed, ...zooms, ...warn([...rec.warnings, ...res.warnings]) };
       }).pipe(job.capture, Effect.result);
       // A take that failed is still saved; its error says so, under what it logged.
       if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);
       const result = took.success;
-      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: the step sheet (one labelled frame per step), then the keyframe sheet of the finished video.`;
-      return { content: [{ type: "text", text: summary }, ...image(result.steps), ...image("keyframes" in result ? result.keyframes : undefined)] } satisfies ToolResult;
+      const sheets = "sheets" in result ? (result.sheets ?? []).slice(0, 4) : ["steps" in result ? result.steps : undefined];
+      const which = "sheets" in result ? "the step sheet of each chapter recorded (up to 4), each tile numbered chapter.step" : "the step sheet (one labelled frame per step)";
+      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: ${which}, then the keyframe sheet of the finished video.`;
+      return { content: [{ type: "text", text: summary }, ...sheets.flatMap((s) => image(s)), ...image("keyframes" in result ? result.keyframes : undefined)] } satisfies ToolResult;
     }),
   screenplay_stop: () =>
     Effect.map(stopSession, (stopped) => {
@@ -559,7 +613,7 @@ export const McpTools = (set: ToolSet) =>
       const server = yield* McpServer.McpServer;
       // What the tools run with (the renderer's services), from the CLI's `runMain`. A call runs in
       // the server's own context, so each is given it.
-      const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform>();
+      const services = yield* Effect.context<Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner>();
       for (const tool of toolsFor(set)) {
         const { input: _input, ...definition } = tool;
         yield* server.addTool({

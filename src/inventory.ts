@@ -40,6 +40,10 @@ export interface InventoryElement {
   covered?: string;
   /** Where the centre is relative to the viewport. Absent when it is on screen. */
   offscreen?: "above" | "below" | "left" | "right";
+  /** How many options a native select has. */
+  options?: number;
+  /** A file input, or the control that shows for one: its label, a dropzone with one inside, or a control whose aria-controls names one. */
+  upload?: boolean;
   /**
    * The element's first piece of text when its name is longer ("Issues" of "Issues 157",
    * "v1.64" of "v1.64 Popular"). The rest is often a live count or a badge.
@@ -49,6 +53,8 @@ export interface InventoryElement {
   label?: number;
   /** Behind the open dialog: outside it, and covered, out of view or inert. Left out of the view. */
   behind?: boolean;
+  /** The part of the element that is drawn, when an `ink` reader was given and it differs from the box. */
+  ink?: { x: number; y: number; width: number; height: number };
 }
 
 export interface InventoryPage {
@@ -74,11 +80,25 @@ export interface InventoryBundle {
 }
 
 /**
+ * What `collectInventory` reads. `layout` reads the layout log's snapshot instead of the view's:
+ * every named element on screen, landmarks and groups as well as controls, with its role, name
+ * and box and nothing else, so it stays cheap enough to read after every step. `ink`, a page
+ * function such as the session's `inkRect`, adds what of each element is drawn; it can only be
+ * passed by building the evaluated source, since a function does not cross into the page.
+ */
+export interface InventoryOptions {
+  max: number;
+  scroll: boolean;
+  layout?: boolean;
+  ink?: (el: Element) => { x: number; y: number; width: number; height: number } | null;
+}
+
+/**
  * Runs inside the page. Walks interactive elements in visual order and reports the
  * best available address for each. Kept dependency-free so it can be dropped into
  * any Playwright page.
  */
-export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean }) => {
+export const collectInventory = ({ max, scroll, layout, ink }: InventoryOptions) => {
   // Roles and names are computed the way Playwright's getByRole computes them (its roleUtils, after
   // the W3C accessible name computation), so the role and name the view shows are an address that
   // finds the same element when a journaled step replays. Hidden text is no part of a name: an
@@ -437,13 +457,13 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
   };
 
   /**
-   * The label that draws a checkbox or radio whose input is transparent or a few pixels wide, a
-   * common way to style one. The control is shown where the label is: that is where a viewer sees
-   * it, and a click there sets it. `labelBoxOffset` below is the same rule, for code outside this
-   * function.
+   * The label that draws a checkbox, radio or file input whose input is hidden, transparent or a
+   * few pixels wide, a common way to style one. The control is shown where the label is: that is
+   * where a viewer sees it, and a click there sets it. `labelBoxOffset` below is the same rule,
+   * for code outside this function.
    */
   const drawingLabel = (el: Element): Element | null => {
-    if (tagOf(el) !== "INPUT" || !["checkbox", "radio"].includes((el as HTMLInputElement).type)) return null;
+    if (tagOf(el) !== "INPUT" || !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)) return null;
     const r = el.getBoundingClientRect();
     if (Number(styleOf(el).opacity) !== 0 && r.width >= 4 && r.height >= 4) return null;
     return (
@@ -526,6 +546,13 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
     return parts.length ? parts.join(", ") : undefined;
   };
 
+  /** Does the element set files: a file input, its label, a dropzone with one inside, or a control whose aria-controls names one? The same rule as `fileInputOf` in runner/forms.ts. */
+  const uploadOf = (el: Element): true | undefined => {
+    const isFile = (e: Element | null | undefined) => !!e && tagOf(e) === "INPUT" && (e as HTMLInputElement).type === "file";
+    if (isFile(el) || isFile(el.querySelector("input[type=file]")) || isFile(el.closest("label")?.control)) return true;
+    return (el.getAttribute("aria-controls") ?? "").split(/\s+/).some((id) => id && isFile(document.getElementById(id))) || undefined;
+  };
+
   const ICON = /(?:^|\s)(?:lucide-|icon-|octicon-|tabler-icon-|heroicon-[a-z]+-|mdi-|ph-|bi-|ri-|fa-)([a-z0-9-]+)/;
   const FA_STYLE = /^(solid|regular|light|thin|duotone|brands|sharp|lg|xs|sm|xl|[0-9]x|fw|spin|pulse)$/;
   const iconOf = (el: Element): string | undefined => {
@@ -582,20 +609,36 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
     return { covered: describeTop(top) };
   };
 
-  const selector = "a[href], button, input, select, textarea, [role], summary, h1, h2, h3";
+  // The layout log also keeps what a zoom or a spotlight frames: landmarks, groups, tables, images.
+  const viewSelector = "a[href], button, input, select, textarea, [role], summary, h1, h2, h3";
+  const selector = layout ? `${viewSelector}, h4, h5, h6, section, fieldset, details, dialog, nav, main, aside, header, footer, form, article, figure, table, tr, img, svg, ul, ol` : viewSelector;
+  const onScreen = (r: DOMRect) => r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
   const seen = new Set<Element>();
   const found: { el: Element; box: Element; r: DOMRect; role: string; name: string; nameFrom: string }[] = [];
 
   const scan = () => {
+    // A table row off screen holds nothing on screen, so what is inside it is not measured.
+    let offRow: Element | null = null;
     for (const el of Array.from(document.querySelectorAll(selector))) {
       if (seen.has(el)) continue;
+      if (offRow?.contains(el)) continue;
       const box = drawingLabel(el) ?? el;
+      // Off screen is the cheaper test, and most of a long page is off screen.
+      if (layout && !onScreen(box.getBoundingClientRect())) {
+        if (tagOf(el) === "TR" || el.getAttribute("role") === "row") offRow = el;
+        continue;
+      }
       const r = visible(box);
       if (!r) continue;
       const role = listedRole(el);
       if (!role) continue;
       seen.add(el);
-      const { name, from } = nameOf(el);
+      // The log finds an element by name: one the view would not list goes by its accessible
+      // name alone, not by all of its text. An input hidden outright has no accessible name of
+      // its own; the label that draws it says what it is.
+      const own = layout && !el.matches(viewSelector) ? accessibleName(el) : nameOf(el);
+      const { name, from } = !own.name && box !== el ? { name: clean(box.textContent, 80), from: "label" } : own;
+      if (layout && !name) continue;
       const live = isLiveRegion(el);
       found.push({
         el,
@@ -627,6 +670,29 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
     if (Math.abs(ay - by) > 8) return ay - by;
     return a.r.left - b.r.left;
   });
+
+  if (layout) {
+    const box = (r: { left?: number; top?: number; x?: number; y?: number; width: number; height: number }) => ({
+      x: Math.round(r.left ?? r.x ?? 0), y: Math.round(r.top ?? r.y ?? 0), width: Math.round(r.width), height: Math.round(r.height),
+    });
+    return {
+      url: location.href,
+      title: document.title,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      scrollHeight: document.documentElement.scrollHeight,
+      elements: found.slice(0, max).map((f, i): InventoryElement => {
+        const b = box(f.r);
+        // One bigger than the screen is never framed whole, and measuring what of it is drawn
+        // walks all of it.
+        const drawn = f.r.width <= window.innerWidth && f.r.height <= window.innerHeight ? ink?.(f.box) : null;
+        const d = drawn ? box(drawn) : null;
+        const differs = d && Math.abs(d.x - b.x) + Math.abs(d.y - b.y) + Math.abs(d.width - b.width) + Math.abs(d.height - b.height) > 2;
+        return { handle: `@e${i + 1}`, tag: f.el.tagName.toLowerCase(), role: f.role, name: f.name.slice(0, 80), nameFrom: f.nameFrom, disabled: false, ...b, ...(differs ? { ink: d } : {}) };
+      }),
+      ambiguous: [],
+      truncated: found.length > max,
+    };
+  }
 
   const counts = new Map<string, number>();
   for (const f of found) {
@@ -678,6 +744,8 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
         : f.nameFrom === "aria-labelledby" ? leadOf(document.getElementById((f.el.getAttribute("aria-labelledby") || "").split(/\s+/)[0]) ?? f.el, f.name)
         : undefined,
       icon: f.name.length <= 2 || f.nameFrom === "title" || f.nameFrom === "aria-label" ? iconOf(f.el) : undefined,
+      options: tagOf(f.el) === "SELECT" ? (f.el as HTMLSelectElement).options.length : undefined,
+      upload: uploadOf(f.el),
       ...where,
       behind: behind || undefined,
     };
@@ -720,13 +788,13 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
 };
 
 /**
- * Runs inside the page. For a checkbox or radio its label draws (the input transparent or a few
- * pixels wide), the label's box, as an offset from the input's: where a viewer sees the control,
+ * Runs inside the page. For a checkbox, radio or file input its label draws (the input hidden,
+ * transparent or a few pixels wide), the label's box, as an offset from the input's: where a viewer sees the control,
  * and where a click sets it. Null for any other element. The same rule as `drawingLabel` in
  * collectInventory, which runs on its own in the page and so cannot share it.
  */
 export const labelBoxOffset = (el: Element): { dx: number; dy: number; width: number; height: number } | null => {
-  if (el.tagName !== "INPUT" || !["checkbox", "radio"].includes((el as HTMLInputElement).type)) return null;
+  if (el.tagName !== "INPUT" || !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)) return null;
   const r = el.getBoundingClientRect();
   if (Number(getComputedStyle(el).opacity) !== 0 && r.width >= 4 && r.height >= 4) return null;
   for (const label of Array.from((el as HTMLInputElement).labels ?? [])) {

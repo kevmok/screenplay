@@ -47,7 +47,11 @@
     "lint": "oxlint --deny-warnings",
     "typecheck": "effect-tsgo tsrs --noEmit -p tsconfig.json",
     "test": "vitest run",
+    "test:ci": "PLAYWRIGHT_BROWSERS_PATH=/dev/null/no-browser SCREENPLAY_CHROMIUM_PATH= vitest run --project unit --project unit-alone",
     "validate": "bun run lint && bun run typecheck && bun run test && bun run build",
+    "validate:ci": "node scripts/ci-checks.mjs lint typecheck test:ci build",
+    "examples:record": "bun run build && node scripts/record-examples.mjs",
+    "release": "node scripts/release.mjs",
     "prepublishOnly": "bun run build",
     "prepare": "bun run build"
   },

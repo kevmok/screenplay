@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire, register } from "node:module";
 import { Effect, Predicate } from "effect";
@@ -7,6 +7,7 @@ import type { Scenario } from "./scenario.js";
 import { ConfigError, ScenarioLoadError, messageOf } from "./errors.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { packageRoot } from "./paths.js";
+import { withThemeFontFrom } from "./config.js";
 
 /**
  * Import a .ts/.js scenario file and return its default (or `scenario`) export, with its config
@@ -31,8 +32,9 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
   const sc = [exports.default, exports.scenario, cjs.default, cjs.scenario].find((c) => Predicate.isObject(c) && Predicate.isFunction(c.run));
   if (!sc) return yield* new ScenarioLoadError({ file: abs, message: `${file} must export a scenario created with defineScenario().` });
   const scenario = sc as unknown as Scenario;
-  const config = yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`);
-  return { ...scenario, config };
+  // The scenario's theme font is found from its own folder, wherever screenplay runs.
+  const config = withThemeFontFrom(yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`), dirname(abs));
+  return { ...scenario, config, file: abs };
 });
 
 /** {@link importScenario} for code outside Effect. */

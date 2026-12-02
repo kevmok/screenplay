@@ -1,26 +1,13 @@
 ---
 name: screenplay-scenarios
-description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, captions, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight or pause, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
+description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Use when changing an exported scenario's steps, targets, pacing, waits, time-lapses or trims; adding a zoom, spotlight, callout, caption, sound or s.say narration to takes still to record; hiding customer or private data with redact; recording a phone or tablet layout with touch; splitting a long or flaky scenario into chapters, or recording a failed chapter again; logging in (withExplore, storage state, screenplay login); hiding dev badges and cookie banners and pinning the clock with clean; checking an edit with a dry run; recording from code with the SDK; or looking up a scenario method or config key. Rehearsing and exporting in a live browser is the screenplay skill. Changing a take already recorded, including its zooms, captions, spotlights, callouts and redaction boxes, is the screenplay-look skill.
 ---
 
 # screenplay scenarios
 
-A scenario is a TypeScript module that screenplay replays to record a take. Every method, option and config key is in `references/scenario-api.md`.
+A scenario is a TypeScript module that screenplay replays to record a take. This skill covers everything that happens on the page while it records. Every method, option and config key is in `references/scenario-api.md`.
 
-## Edit, re-rehearse, or re-render
-
-```
-What has to change?
-├── Which elements, or their order → rehearse that part again and export.
-│   A rehearsed target is proven by the export's replay, and a typed one is a guess.
-├── Timing, typing speed, zoom, spotlight, caption, sound, a pause, a time-lapse
-│   → edit the file (this skill), then record again
-└── Only background, window, cursor, size, aspect ratio, a GIF, cards or music
-    → `npx screenplay render <take>` with other config (the screenplay-look skill).
-      Never edit and re-record for these: the take keeps its raw frames.
-```
-
-Write a scenario from scratch only when you already know every target as a role and name, as in a scenario for CI or a page you control. Otherwise rehearse it, because the export checks each step against the real page.
+Before you edit, sort the change. A new target, or a new order of targets, is a rehearsal (the screenplay skill), because the export's replay proves a rehearsed target and a typed one is a guess. A change to how a recorded take looks, or to its zooms, captions and spotlights, is a render (screenplay-look), because the take keeps its raw frames and a render takes seconds. Everything else that happens on the page while it records is an edit here, including a restructure that keeps every target in its order (chapters, wrappers, waits, overlays). Write a scenario from scratch only when you already know every target as a role and name, as for CI or a page you control.
 
 ## The exported file
 
@@ -50,9 +37,9 @@ export default withExplore(
 );
 ```
 
-- **Edit outside the steps block when the path may be re-exported.** A re-export replaces only the block between `// screenplay:steps-begin` and `// screenplay:steps-end`, and refuses to touch a block edited by hand since the last export. Config, steps before `startRecording()` and steps after `steps-end` are kept. Setup steps have their own `// screenplay:setup-begin` and `// screenplay:setup-end` pair, before `startRecording()`.
-- **Edit inside the block when the path is final.** Then a later export needs a new file name, or `--force`, which overwrites the whole file.
-- **Anything before `startRecording()` stays out of the video.** A scenario with no `startRecording()` records the whole run. `pauseRecording()` and `resumeRecording()` cut a stretch out. Text typed while recording is paused or stopped still reaches the page but is logged as `•`, so a password typed off camera stays out of `manifest.json` and the sheets.
+- **Edit outside the steps block when the path may be re-exported.** A re-export replaces only the block between `// screenplay:steps-begin` and `// screenplay:steps-end`, and refuses a block edited by hand since the last export. Config, steps before `startRecording()` and steps after `steps-end` are kept. Setup steps have their own `// screenplay:setup-begin` and `// screenplay:setup-end` pair.
+- **Edit inside the block when the path is final.** A later export then needs a new file name, or `--force`, which overwrites the whole file.
+- **Anything before `startRecording()` stays out of the video.** A scenario with no `startRecording()` records the whole run. `pauseRecording()` and `resumeRecording()` cut a stretch out. Text typed while recording is paused or stopped is logged as `•`, so a password typed off camera stays out of `manifest.json` and the sheets. So is text typed while anything is redacted, into any field, and the key overlay leaves it out: type a value the video should show before `s.redact()` or after `s.unredact()`.
 
 ## Targets
 
@@ -68,7 +55,9 @@ What are you pointing at?
 └── A canvas or video → a point { x: "50%", y: 200 }, or a rect for a zoom
 ```
 
-An element that shows only sometimes, such as a cookie banner, gets dismissed before `startRecording()` with a check, never with a plain step. An exported step always runs and fails the take when the element is missing:
+- **A role target always needs `name`**, because a role alone doesn't say which element: `{ role: "list" }` fails the step. Use a selector for an element without a name.
+- **Never add a wait before a step only to let the page render.** A named target waits up to `browser.timeout` (15000 ms) to appear.
+- **Dismiss an element that shows only sometimes, such as a cookie banner, before `startRecording()` with a check**, because a plain step always runs and fails the take when the element is missing. Prefer `clean` (below) for a banner it knows.
 
 ```ts
 await s.run(async (page) => {
@@ -77,24 +66,36 @@ await s.run(async (page) => {
 }, "dismiss banner");
 ```
 
-A role target always needs `name`, because a role alone doesn't say which element: `{ role: "list" }` fails the step. Use a selector for an element without a name. A named target waits up to `browser.timeout` (15000 ms) to appear, so never add a wait before a step only to let the page render.
-
 ## Pacing
 
-- **Between steps:** the export puts `s.wait(800)` between steps and `s.wait(600)` after typing. Leave those. Raise one to 1500 ms after a step whose result the viewer must read (a status, a new row, a value), because at 800 ms the result is on screen for under a second before the cursor moves on. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
+- **Between steps:** leave the export's `s.wait(800)`, and `s.wait(600)` after typing. Raise one to 1500 ms after a step whose result the viewer must read (a status, a new row), because at 800 ms the result is on screen for under a second before the cursor moves on. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
 - **After navigation:** `s.ready()`, never a fixed wait. It waits for the network to go quiet and the element count to settle, which a single-page app needs after `load`.
-- **Typing:** `motion.wpm` is 220 by default. Slow text the viewer must read with `{ wpm: 120 }`. Type long filler text with `{ instant: true }`. `{ mistakes: 0.03 }` adds typos that are corrected at once.
-- **Waiting for the app:** `waitFor` the text that appears when it is done, and always pass a `timeout` above the slowest real run. Without one a scenario waits `browser.timeout` (15000 ms), half a rehearsal's 30000, so a wait that passed in the rehearsal can fail the take. Then choose how the wait plays:
+- **Typing:** `motion.wpm` is 220. Slow text the viewer must read with `{ wpm: 120 }`, because at 220 it is gone before it is read. Type long filler text with `{ instant: true }`, because watching it type out is dead time.
+- **Waiting for the app:** `waitFor` the text that appears when it is done, and always pass a `timeout` above the slowest real run. Without one a scenario waits `browser.timeout` (15000 ms), half a rehearsal's 30000, so a wait that passed in the rehearsal can fail the take.
+
+## How a wait plays
+
+A wait plays in real time unless it is wrapped. The render also speeds up every loading indicator (a spinner, a skeleton, `aria-busy`, an unfinished progress bar) on screen for 1 s or more, 4x by default (screenplay-look, "Loading spinners"), so never wrap a wait only to hide its spinner.
 
 ```
-Is the wait part of the story?
-├── Yes, and under 4 s → leave it: waits play in real time by default
-├── Yes, and 4 s or longer (a deploy, a build) → s.lapse(8, () => s.waitFor(…)):
-│   an 8x time-lapse. 4 s is where a take warns that nothing moves.
-└── No, it's dead time → s.trim(() => s.waitFor(…)): cut to idleTrim.keep (600 ms)
+How long does the wait take, and does the viewer need to see it?
+├── Under 4 s → leave it bare. 4 s is where a take warns that nothing moves; below that
+│   it is pacing.
+├── 4 s or more, and the viewer watches progress: a build log, a progress bar, stages
+│   → s.lapse(factor, async () => { … }), factor = seconds ÷ 2.5, at least 2: a 20 s
+│     build is 8, a 60 s one 24. 2 to 3 s on screen shows the progress without reading
+│     as frozen.
+├── 4 s or more, and only the end matters: a spinner, a blank page loading
+│   → s.trim(async () => { … }): cut to idleTrim.keep (600 ms), because a spinner shows
+│     nothing worth watching.
+└── The loading itself is the point (a progress demo) → s.keep(async () => { … }):
+    real time, spinner and all, with no speed-up.
 ```
 
-A cut never lands inside a zoom, and a time-lapse slows to normal speed for one, so a camera move is never broken.
+- **Put the step that starts the wait inside the wrapper with its `waitFor`.** Only the waits play faster, so the click still plays at normal speed, and moving the pair keeps them together.
+- **A wrapper wins over the loading speed-up where they overlap**, so nothing is sped up twice.
+- **A camera move is never broken**: a cut never lands inside a zoom, and a time-lapse slows to normal speed for one.
+- A rehearsal writes `s.lapse` and `s.trim` itself (screenplay skill, "Wrap slow steps while you rehearse"). Add a wrapper by hand only to a wait the rehearsal left bare.
 
 ## Camera and overlays
 
@@ -106,26 +107,167 @@ What should the viewer notice?
 │   → s.zoom(target); s.wait(1500); s.zoomOut()
 ├── A large region a zoom would crop: a panel, a table, a form
 │   → s.spotlight(target) … s.spotlightOff()
-├── What the beat means → s.caption("Deploys in seconds")
+├── One element they must find and know the name of: where to click, what a figure is
+│   → s.callout(target, "Your balance"); s.wait(1400) … s.calloutOff()
+├── What the beat means, wherever it happens → s.caption("Deploys in seconds")
+├── Something to hear said, not read → s.say("…"), for a voiceover
 ├── A click or typing they already follow → nothing: auto zoom follows clicks and typing
 └── A moment to hear → s.sound("chime.wav")
 ```
 
-- **Zoom two to four times a minute.** Constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. A zoom fits what is drawn, so zoom onto the text itself, not its full-width row. The take warns when the target is too big to fit. `s.autoZoom(false)` before three or more clicks less than 2 s apart, and `s.autoZoom(true)` after, because the automatic zoom holds each click for 1.5 s and closer clicks keep the camera moving.
-- **A spotlight** dims everything else and stays on through the following steps, following its element when the page scrolls, until `spotlightOff()`. A second `spotlight()` glides to the new target. Spotlight what stays on the page: if the page removes the element, the spotlight ends and the take warns.
-- **A caption** is one line of eight words or fewer. It stays until the next caption, for `{ hold: ms }`, or for its reading time: 900 ms plus 320 ms a word, at least 1800 ms and at most 8000 (eight words is 3460 ms). `s.caption(null)` clears it. Those times count in the video, so a caption over `s.lapse()` or `s.trim()` stays up as long as it says. It doesn't wait: the next steps play under it. On a page where nothing else happens, follow it with `s.wait(900 + 320 * words)`, and at least `s.wait(1800)`, so the video doesn't move on under it.
-- **A sound** plays from that moment. A relative path is read from the folder screenplay runs in, not the scenario's folder. `{ volume: 0.5 }` mixes it lower. A music bed for the whole video is a look setting: see the screenplay-look skill.
-- **`s.mark("name")`** labels a beat in the dry-run sheet and in `manifest.json`. It changes nothing in the video and is left off a take's `steps.jpg`.
+A spotlight says where, so it suits a region. A callout says where and what, so it suits one control or value. A caption says what without where, so it suits the beat. Never put a callout and a caption up at once with the same words, because the viewer reads them twice.
+
+- **Zoom two to four times a minute**, because constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. Zoom onto the text itself, not its full-width row: a zoom fits what is drawn, and the take warns when the target is too big. Put `s.autoZoom(false)` before three or more clicks less than 2 s apart and `s.autoZoom(true)` after, because the automatic zoom holds each click 1.5 s and closer clicks keep the camera moving.
+- **Spotlight what stays on the page.** A spotlight follows its element until `spotlightOff()`; if the page removes the element, the spotlight ends and the take warns. A second `spotlight()` glides to the new target.
+- **A caption is one line of eight words or fewer.** It stays until the next caption, `{ hold: ms }`, or its reading time (900 ms plus 320 ms a word, 1800 to 8000 ms), counted in the video, so a lapse or trim under it doesn't cut it short. It doesn't wait: on a page where nothing else happens, follow it with `s.wait(900 + 320 * words)`, at least 1800, so the video doesn't move on under it. `s.caption(null)` clears it.
+- **A callout label is two to five words**, because it sits at the element at 28 px and a longer one wraps over the page. Hold it with `s.wait(1400)`. Keep at most two on at once, because each label needs a free side of its element. `{ style: "box" }` draws round an element smaller than its label. Leave `side` off, because the render puts the label where it covers the least of the page and keeps it there; give one only when a recorded take shows the label over something, and then with an edit (screenplay-look). `calloutOff(target)` ends one, `calloutOff()` every one.
+- **`s.say("…")` is a line for the voiceover, with no caption.** It is spoken only when the look turns `voiceover` on (screenplay-look, "Voiceover"); otherwise it changes nothing. Write numbers and product names the way they sound ("version two point one"), because a TTS reads "v2.1" badly. Never `say` a caption's words: captions are spoken too, so the viewer would hear them twice.
+- **Give a spoken line its time.** Neither a caption nor `s.say()` waits, and a line that needs longer than the steps after it leave holds the video still until it ends. To have it spoken over action, follow it with `s.wait()` of about 400 ms a word (150 words a minute), or put the steps it describes before the next line.
+- **A sound** plays from that moment; a relative path is read from the folder screenplay runs in. A music bed for the whole video is a look setting (screenplay-look).
+- `s.mark("name")` labels a beat in the dry-run sheet and `manifest.json`, and changes nothing in the video.
+
+## Private data
+
+This is the one place the redaction rules live; the screenplay and screenplay-look skills point here.
+
+```
+Is any real person's or customer's data on screen: a name, an email, an address,
+an account number, a balance, a P&L figure? A staging copy of production data counts.
+├── No (seeded demo data you made up) → nothing to do
+└── Yes → redact it, always, before the first take, because a video gets copied
+    where no one can take it back.
+    ├── For the whole take → the config: redact: [".customer-name", ".amount"]
+    ├── Only until the video reveals it → s.redact(target) … s.unredact(target)
+    └── On a take already recorded → redact.boxes at render time (screenplay-look,
+        "Hide private data"), or add the target here and record again
+```
+
+- **Redact by CSS selector.** A selector is matched on every frame, so an element that appears is hidden from its first frame, and it names no customer. Use `{ text }` only for text that is not itself private (a label beside the value), because the scenario file holds the target and gets committed. Use `{ role, name }` last: it is found again only after each step and page load, so a row that loads between two steps shows until the next step.
+- **Read the selector from the app's source, or ask the user**, because the view lists roles and names, not classes.
+- **Redact the column, not the value**: `.amount`, not `{ text: "$12,400" }`, because a selector covers every row, the ones that load later included.
+- **Use `redact: { style: "solid" }` for figures whose size is private** (balances, P&L), because a blur keeps the width of the digits. The default blur suits names and emails.
+- **Check `steps.jpg` after every take** for a name or figure left showing; each tile is redacted as the video is.
+- **Never share the take folder.** `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted. Share the video, the GIF or WebP, the sheets and `frame` images, which are redacted.
+
+## A clean page
+
+`clean` takes off what a viewer shouldn't see and what changes between takes. Decide it before the rehearsal, because the session has to start with it.
+
+```
+What does the page show?
+├── A framework dev badge (next dev, vite, astro dev, nuxt dev), a cookie banner, a text
+│   field focused on camera, or a relative date or clock
+│   → clean: true. Without it the badge and the banner are in every frame, the caret blinks
+│     so two takes never match, and "3 minutes ago" reads differently in each take. Then the clock:
+│   ├── The take creates a record whose time the server stamps, and shows it
+│   │   → clean: { clock: false }. A pinned clock is months from the server's, so the new
+│   │     record reads "in 6 months".
+│   ├── The dates on screen come from seed data with fixed timestamps
+│   │   → clean: { clock: "<the newest seed time plus 10 minutes>" }, as "2026-03-14T09:30:00"
+│   │     on the page's clock, so the newest record reads "10 minutes ago".
+│   └── Neither → clean: true. The clock starts at 2026-06-09 09:30 in every take and runs on.
+└── None of these → leave clean out. It changes nothing on such a page.
+```
+
+- **After changing `clean`, stop the session and start it again with the scenario** (`--scenario demo.ts`), because a session keeps the `clean` it started with, and its rehearsal would wait for text the take won't show.
+- **Never keep a take that warns `clean hid a … error overlay`.** The page behind it is broken: fix the error the dev server reports, then record again.
+
+## Phone and tablet takes
+
+```
+Is the app's phone or tablet layout what the viewer should see?
+├── Phone → viewport: viewports.phone (390x844 at 3x, isMobile, hasTouch),
+│   output: { width: 1080, height: 1920 }, frame: { device: "phone" }
+├── Tablet → viewport: viewports.tablet (820x1180 at 2x), frame: { device: "tablet" },
+│   output 1080x1920 upright, or a 1180x820 viewport and 1920x1080 on its side
+└── No, the desktop layout → keep a desktop viewport. A 9:16 cut of it is a fill crop
+    (screenplay-look, "Window, device or crop"), never a device frame
+```
+
+```ts
+import { defineScenario, viewports } from "screenplay-video";
+
+export default defineScenario(
+  { name: "phone", viewport: viewports.phone, output: { width: 1080, height: 1920 }, frame: { device: "phone" }, zoom: { auto: false } },
+  async (s) => { /* … */ },
+);
+```
+
+- **390x844 is below every phone breakpoint** (most apps switch at 640 or 768), so the app shows the layout its users see. Capture at 3x, because the phone's screen in a 1080x1920 video is about 2 output px per CSS px, and a 1.5x zoom needs 3.
+- **The page needs `<meta name="viewport" content="width=device-width, initial-scale=1">`.** Without it a mobile page lays out 980 px wide and shrinks to fit: desktop-sized text on the first dry-run tile means the tag is missing.
+- **Zoom with `{ scale: 1.5 }` and `zoom: { auto: false }`.** Most phone targets are the page's full width, which a fitted zoom can't frame, so it falls back to `zoom.autoScale` and the take warns.
+- **Taps are clicks.** `s.click()` sends the mouse events a phone browser sends after a tap. A control that listens only for `touchstart` needs `s.run(page => page.tap(selector))`.
+- **Leave the 800 ms between steps.** The drawn cursor is a touch that shows only while a tap is down, so the wait reads as a pause between taps.
+- **Scroll to the next beat with `s.scrollTo(target, { block: "start" })`**, because a phone page is three or four screens long and a tap leaves it scrolled to where it landed.
+- A 3x take runs in a fresh browser when the session started at 2x, because a tab keeps its browser's device scale. Start the session with the phone scenario so the rehearsal and the take match.
+
+## Chapters
+
+A chapter is a part of the scenario recorded as a take of its own, so a failure records that part again instead of the whole video. One render stitches the chapters.
+
+```
+Does a step fail one run in five or more (a third-party service, a slow build)?
+├── Yes → give it a chapter of its own, with a setup (below), at any length, so a failure
+│   records that chapter alone
+└── No → how long is the video?
+    ├── Under 60 s → one take, no chapters. A re-record costs under a minute, and a cut
+    │   inside a short video reads as a glitch.
+    └── 60 s or longer → chapters of 10 to 60 s, one per section of the story. 10 s is the
+        shortest chapter YouTube lists, and past 60 s a chapter costs as much to redo as a
+        whole short take.
+```
+
+```ts
+await s.goto(PROJECTS);                     // outside every chapter: runs before every take, off camera
+await s.ready();
+
+await s.chapter("Find the project", async () => { … });       // chapter 1 starts from the code above
+await s.chapter("Run the build", {
+  setup: async () => {                      // off camera, before every take of this chapter
+    await s.goto("about:blank");            // leave the page, so the app starts from its first state
+    await s.goto(BUILDS);
+    await s.ready();
+  },
+}, async () => { … });
+await s.chapter("Check the deployment", async () => { … });   // no setup: continues from chapter 2
+```
+
+- **A chapter's body is on camera from its first line.** Never call `startRecording()` in a scenario with chapters: inside a body it does nothing, and outside one it fails the take.
+- **Give every chapter after the first a setup when navigation alone reaches its start.** A chapter with a setup records alone in seconds; one without replays every chapter before it, back to the last with a setup.
+- **Leave the setup out only when the chapter needs what the chapter before made on camera** (the project it created, the deploy it started). It then continues from that chapter, so a failure in either records both. Never add a setup that doesn't rebuild that state, because the chapter would start elsewhere and the cut would jump.
+- **A setup reaches the same state whether the chapters before it ran or not.** Go to `about:blank` before the URL, because a goto that only changes the hash keeps the app's state, and reset server data through the app's API. A chapter recorded alone sits next to chapters from a full run, and two start states show as a jump at the cut.
+- **Wait in a chapter for text only this run makes** (the new build's id, "Build 104 passed"), never for text an earlier take may have left on the page, because a chapter recorded again starts on a page where "Build passed" may already show.
+- **End a setup with `s.ready()` or a `waitFor` of what the body's first step needs**, so a wrong start fails as "did not reach its start state" instead of on camera.
+- **Outside the chapters, put only what every take needs**: the login and the first goto. It runs off camera before every take, so anything else there slows every chapter recorded again.
+- **End every chapter zoomed out, with the spotlight off**, because the next chapter starts on the full frame.
+- **Give each chapter a unique name, and keep it.** A chapter is recorded again by name or number, and a renamed chapter is a new one.
+- How chapters join (a cut, a title card or a fade) is a look key: screenplay-look, "Title cards, music and chapter transitions".
+
+### When a chapter fails
+
+The record keeps every chapter recorded, goes on with the next chapter that has a setup, and ends with the command that records the rest into the same take.
+
+```
+What does the error say?
+├── Chapter N "…" failed: <step> → fix that step, then run the printed command.
+├── Chapter N "…" did not reach its start state → the setup failed. Fix it, then run the
+│   printed command.
+├── Chapter N "…" was not recorded: it continues from chapter M → nothing in N failed.
+│   The printed command records M and N together.
+└── Stopped by SIGINT → run the printed `--from N`.
+```
+
+- **Run the printed command; never record every chapter again**, because a plain `record` starts a new take and records them all. `--chapter 3` (repeatable, a number or a name) records into the newest take of the scenario, `-o <take>` names another, and `--from 3` records chapter 3 and every one after. Over MCP: `screenplay_record {file, chapter: [3]}` or `{file, from: 3}`.
+- **Review each chapter as a take**: its `steps.jpg` is in `<take>/chapters/<nn>-<name>/`, tiles numbered chapter.step (`2.3`), and its warnings start with the chapter. Every other chapter error is in the screenplay skill's `references/troubleshooting.md` ("A chapter failed").
 
 ## Logged-in apps
 
 ```
 How does the app log in?
-├── A form the scenario can fill → withExplore(…, { pages: [], setup }) with
-│   credentials from environment variables. The session and every exported
-│   scenario run the same setup.
-└── SSO, 2FA or a captcha → save a real login with `npx screenplay login`
-    and point browser.storageState at the file
+├── A form the scenario can fill → withExplore(…, { pages: [], setup }) with credentials
+│   from environment variables. The session and every exported scenario run it.
+└── SSO, 2FA or a captcha → save a real login with `npx screenplay login` and point
+    browser.storageState at the file
 ```
 
 ```ts
@@ -142,9 +284,9 @@ export default withExplore(defineScenario({ name: "login" }, async () => {}), {
 });
 ```
 
-- Never write a credential into a scenario file.
-- `npx screenplay login --url <app> -o state.json` opens a visible browser, so it needs a display: run it on a laptop. Log in, then press Enter or close the window. An agent can't press Enter, so add `--wait-for-url <regex>` to save once a tab reaches a logged-in URL, and `--timeout <seconds>` to give up instead of waiting forever. Then set `browser: { storageState: "state.json" }`. A relative path is read from the folder screenplay runs in, and a missing file is an error.
-- `browser.colorScheme: "dark"` sets only the browser's `prefers-color-scheme`. If the app stores its own theme, set it in `setup`, as above.
+- **Never write a credential into a scenario file**, because scenario files get committed.
+- **`npx screenplay login --url <app> -o state.json` needs a display**, so run it on a laptop. An agent can't press Enter, so add `--wait-for-url <regex>` to save once a tab reaches a logged-in URL, and `--timeout <seconds>` to give up. Then set `browser: { storageState: "state.json" }`.
+- **Set a theme the app stores itself in `setup`**, as above, because `browser.colorScheme: "dark"` sets only `prefers-color-scheme`.
 
 ## Check the edit
 
@@ -153,25 +295,12 @@ Which run?
 ├── Default → record it. The take reviews itself, and rendering takes seconds.
 ├── The take creates data that is slow to reset → dry-run first. It paces the page
 │   exactly like a recording without capturing, so a pass means the take will pass.
-└── Only targets changed → dry-run --fast checks that they resolve. Never treat it
-    as proof: it skips waits and types instantly, so a timing problem passes.
+└── Only targets changed → dry-run --fast checks that they resolve. Never treat it as
+    proof: it skips waits and types instantly, so a timing problem passes.
 ```
 
-`npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `recordings/<name>-<time>/dry-run/contact-sheet.jpg`, one screenshot per step. `--scale 0.35` makes a cheaper sheet. The sheet shows the raw page only: zooms, spotlights and captions appear only on a recorded take's `output-keyframes.jpg`, so check overlays there. With a session running, a dry run or take uses a tab of the session's browser; `--no-session` launches a fresh one. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
-
-## Recording from code
-
-```ts
-import { recordScenario, renderRecording, dryRunScenario } from "screenplay-video";
-import scenario from "./demo.js";
-
-const dry = await dryRunScenario(scenario, { outDir: "out/demo-dry" });           // { steps, contactSheet, error, warnings }
-const rec = await recordScenario(scenario, { outDir: "out/demo" });               // { outDir, warnings, stepSheet, manifest }
-const out = await renderRecording({ recordingDir: rec.outDir, config: { frame: { background: "#0b0b0f" } } });
-```
-
-`recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`. `renderRecording` takes `{ recordingDir, outFile, outputs, config, resetLook, contactSheet, log, onProgress }`, where `outputs` is `[{ preset?, file? }]`, one entry per file. It returns `{ outFile, contactSheet, durationMs, frames, outputs, warnings }`, with `outputs` listing each file's `file`, `format`, `width`, `height`, `fps` and `bytes`. A failed step rejects `recordScenario`, but the take up to it is saved. Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself.
+`npx screenplay record demo.ts` (or `screenplay_record {file}`) records and reviews the take, as the screenplay skill's "Record and review the take" describes. `npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `dry-run/contact-sheet.jpg`, one screenshot per step, redacted. Zooms, spotlights, callouts and captions show only on a recorded take's keyframe sheet, so check overlays there. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
 
 ## Reference
 
-`references/scenario-api.md`: every session method and its options, target forms, how waits play in the video, the full config with defaults, and the `record` and `dry-run` flags.
+`references/scenario-api.md`: every session method and its options, target forms, how waits play, the full config with defaults, the `record` and `dry-run` flags, and recording from code (`recordScenario`, `renderRecording`, `dryRunScenario`).

@@ -1,5 +1,7 @@
-import type { CameraTarget, Easing, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
+import type { CameraTarget, Easing, FrameIndexEntry, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
+import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
+import { typesCharacter } from "../keys.js";
 
 /**
  * Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never
@@ -28,12 +30,23 @@ export function recordingSegments(events: RecordingManifest["events"], duration:
  * A stretch of source time that is kept in the output. `rate` is how fast source time
  * advances relative to output time: 1 is real time, 8 means the stretch plays 8x faster
  * (time-lapse), so it occupies `(srcEnd - srcStart) / rate` of output time.
+ *
+ * A range with `rateEnd` changes pace as it plays: its rate moves in a straight line, over output
+ * time, from `rate` at its start to `rateEnd` at its end. That is how a sped-up loading span eases
+ * into and out of its faster pace without a jump. It occupies its source time over the average of
+ * the two rates.
  */
 export interface KeptRange {
   srcStart: number;
   srcEnd: number;
   outStart: number;
   rate: number;
+  rateEnd?: number;
+  /**
+   * A hold: the video stays on the frame at `srcStart` for this many ms of output, with `rate` 0
+   * and `srcEnd` equal to `srcStart`. Only a voiceover adds them, so a line can finish.
+   */
+  still?: number;
 }
 
 /**
@@ -55,6 +68,81 @@ interface Piece {
   srcStart: number;
   srcEnd: number;
   rate: number;
+  /** The rate at the piece's end, when its pace changes as it plays. See {@link KeptRange}. */
+  rateEnd?: number;
+}
+
+type Paced = Pick<Piece, "srcStart" | "srcEnd" | "rate" | "rateEnd">;
+
+/** How long a range or piece plays in the video: its source time over its average rate. */
+const outLength = (p: Paced) => (p.rateEnd === undefined ? (p.srcEnd - p.srcStart) / p.rate : (2 * (p.srcEnd - p.srcStart)) / (p.rate + p.rateEnd));
+
+/**
+ * Source time into a range at `tau` of output time into it. A changing pace covers
+ * `rate * tau + (rateEnd - rate) * tau² / (2 * length)`.
+ */
+function srcInto(p: Paced, tau: number): number {
+  if (p.rateEnd === undefined) return tau * p.rate;
+  const len = outLength(p);
+  const t = clamp(tau, 0, len);
+  return p.rate * t + ((p.rateEnd - p.rate) * t * t) / (2 * len);
+}
+
+/**
+ * Output time into a range at which source time `d` into it plays: {@link srcInto} solved for
+ * tau. Written as `2d / (rate + √…)` so a pace that barely changes loses no precision.
+ */
+function outInto(p: Paced, d: number): number {
+  if (p.rateEnd === undefined) return d / p.rate;
+  const a = (p.rateEnd - p.rate) / (2 * outLength(p));
+  return (2 * d) / (p.rate + Math.sqrt(Math.max(0, p.rate * p.rate + 4 * a * d)));
+}
+
+/** Part of a piece, from source time `from` to `to`, playing at the pace the whole piece has there. */
+function clipPiece(p: Piece, from: number, to: number): Piece {
+  if (p.rateEnd === undefined) return { srcStart: from, srcEnd: to, rate: p.rate };
+  const { rate, rateEnd } = p;
+  const len = outLength(p);
+  const rateAt = (src: number) => rate + ((rateEnd - rate) * outInto(p, src - p.srcStart)) / len;
+  return { srcStart: from, srcEnd: to, rate: rateAt(from), rateEnd: rateAt(to) };
+}
+
+/** How long a range lasts in the output, a hold included. */
+const rangeLength = (r: KeptRange) => (r.rate === 0 ? (r.still ?? 0) : outLength(r));
+
+/**
+ * The timeline with the video held still at each of `holds`: `at` is ms of output on the timeline
+ * as given, and the frame there stays up for `ms` before the video goes on. Holds at one moment
+ * add up. A hold at or past the end holds the last frame.
+ */
+export function holdStill(ranges: KeptRange[], holds: { at: number; ms: number }[]): { ranges: KeptRange[]; added: number } {
+  const queue = holds.filter((h) => h.ms > 0).sort((a, b) => a.at - b.at);
+  if (!queue.length || !ranges.length) return { ranges, added: 0 };
+  const out: KeptRange[] = [];
+  let shift = 0;
+  let q = 0;
+  for (const r of ranges) {
+    const end = r.outStart + rangeLength(r);
+    let piece = { ...r };
+    while (q < queue.length && queue[q].at < end) {
+      const at = Math.max(queue[q].at, piece.outStart);
+      const src = piece.rate === 0 ? piece.srcStart : Math.min(piece.srcEnd, piece.srcStart + srcInto(piece, at - piece.outStart));
+      // Each part keeps the pace the whole range has there, so a hold inside a ramp doesn't change it.
+      if (at > piece.outStart) out.push({ ...piece, ...clipPiece(piece, piece.srcStart, src), outStart: piece.outStart + shift });
+      out.push({ srcStart: src, srcEnd: src, outStart: at + shift, rate: 0, still: queue[q].ms });
+      shift += queue[q].ms;
+      piece = { ...piece, ...clipPiece(piece, src, piece.srcEnd), outStart: at };
+      q++;
+    }
+    if (end > piece.outStart || piece.rate === 0) out.push({ ...piece, outStart: piece.outStart + shift });
+  }
+  const last = ranges[ranges.length - 1];
+  const total = last.outStart + rangeLength(last);
+  for (; q < queue.length; q++) {
+    out.push({ srcStart: last.srcEnd, srcEnd: last.srcEnd, outStart: total + shift, rate: 0, still: queue[q].ms });
+    shift += queue[q].ms;
+  }
+  return { ranges: out, added: shift };
 }
 
 /**
@@ -123,27 +211,131 @@ function realTimeSpans(ev: { t: number; end: number }, spans: [number, number][]
   return pieces;
 }
 
+/** Stretches of time, sorted, with any that touch or overlap joined. */
+function joined(spans: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else if (b > a) out.push([a, b]);
+  }
+  return out;
+}
+
+/** What is left of `spans` once every stretch in `cuts` is taken out. */
+function without(spans: [number, number][], cuts: [number, number][]): [number, number][] {
+  const holes = joined(cuts);
+  return spans.flatMap(([a, b]) => {
+    const left: [number, number][] = [];
+    let cursor = a;
+    for (const [c0, c1] of holes) {
+      if (c1 <= cursor || c0 >= b) continue;
+      if (c0 > cursor) left.push([cursor, c0]);
+      cursor = Math.max(cursor, c1);
+    }
+    if (cursor < b) left.push([cursor, b]);
+    return left;
+  });
+}
+
+/**
+ * Play a stretch at `speed`, rising to it from real time over `ramp` ms of output and falling back
+ * the same way, so the viewer sees the pace pick up rather than jump. A rise covers
+ * `ramp * (1 + speed) / 2` of source time. A stretch too short for both at full speed peaks lower,
+ * still taking `ramp` each way, and one too short to get past real time is left as it is.
+ */
+function rampPieces(a: number, b: number, speed: number, ramp: number): Piece[] {
+  const len = b - a;
+  if (ramp <= 0) return [{ srcStart: a, srcEnd: b, rate: speed }];
+  const rise = (ramp * (1 + speed)) / 2;
+  if (2 * rise <= len) {
+    const middle: Piece[] = len - 2 * rise > 1e-6 ? [{ srcStart: a + rise, srcEnd: b - rise, rate: speed }] : [];
+    return [{ srcStart: a, srcEnd: a + rise, rate: 1, rateEnd: speed }, ...middle, { srcStart: b - rise, srcEnd: b, rate: speed, rateEnd: 1 }];
+  }
+  // Up for `ramp` and straight back down: the two halves cover `ramp * (1 + peak)` of source time.
+  const peak = len / ramp - 1;
+  if (peak <= 1.01) return [];
+  const mid = a + len / 2;
+  return [{ srcStart: a, srcEnd: mid, rate: 1, rateEnd: peak }, { srcStart: mid, srcEnd: b, rate: peak, rateEnd: 1 }];
+}
+
+/** A loading span the render plays faster, in source time, and how long it plays in the video. */
+export interface LoadingSpeedUp {
+  t: number;
+  end: number;
+  what: string;
+  speed: number;
+  /** Source ms of it on camera, and the ms of video they play in. */
+  shown: number;
+  out: number;
+}
+
+/**
+ * The loading spans the look speeds up, as pieces of the timeline. A span plays faster only where
+ * it is on camera and the scenario has not edited the time itself: a wait with an edit of its own
+ * (`s.lapse`, `s.trim`, `s.keep`, `edit:`) keeps that edit, so nothing is sped up twice, and a
+ * camera move inside a span plays in real time, as it does in a time-lapse.
+ */
+export function planLoading(
+  { events, duration }: Pick<RecordingManifest, "events" | "duration">,
+  cfg: ScenarioConfig,
+  protect: [number, number][] = [],
+): { pieces: Piece[]; spans: LoadingSpeedUp[] } {
+  const look = cfg.loading;
+  const logged = events.filter((ev): ev is Extract<RecordedEvent, { type: "loading" }> => ev.type === "loading");
+  if (!look || !(look.speed > 1) || !logged.length) return { pieces: [], spans: [] };
+  const segments = recordingSegments(events, duration);
+  const claimed = events.flatMap((ev): [number, number][] => (ev.type === "idle" && ev.edit !== undefined ? [[ev.t, ev.end]] : []));
+  // The page logs one span at a time; a hand-edited manifest may not, so overlapping spans join.
+  const spans: { t: number; end: number; what: string }[] = [];
+  for (const ev of [...logged].sort((x, y) => x.t - y.t)) {
+    const last = spans[spans.length - 1];
+    if (last && ev.t <= last.end) last.end = Math.max(last.end, ev.end);
+    else if (ev.end > ev.t) spans.push({ t: ev.t, end: ev.end, what: ev.what });
+  }
+
+  const pieces: Piece[] = [];
+  const out: LoadingSpeedUp[] = [];
+  for (const span of spans) {
+    const whole: [number, number][] = [[span.t, span.end]];
+    // The span less its time off camera: before recording starts, while paused, after it stops.
+    const onCamera = without(whole, without(whole, segments));
+    const shown = onCamera.reduce((n, [a, b]) => n + b - a, 0);
+    if (shown < look.minDuration) continue;
+    const mine = without(onCamera, [...claimed, ...protect]).flatMap(([a, b]) => rampPieces(a, b, look.speed, look.ramp));
+    if (!mine.length) continue;
+    const sped = mine.reduce((n, p) => n + p.srcEnd - p.srcStart, 0);
+    pieces.push(...mine);
+    out.push({ ...span, speed: look.speed, shown, out: shown - sped + mine.reduce((n, p) => n + outLength(p), 0) });
+  }
+  return { pieces, spans: out };
+}
+
 /**
  * Build the mapping from output time to source time.
  *
  * Recording segments are split by every wait's edit mode. Cuts never begin inside a camera
  * animation: when a wait and a zoom overlap, the wait plays through the zoom whole and only
  * the remainder is trimmed. Time-lapse waits replay at their own rate instead of jumping,
- * and slow down to real time for any zoom inside them.
+ * and slow down to real time for any zoom inside them. Loading spans play faster too, where the
+ * look asks, easing in and out of their pace.
  */
 export function buildTimeline(
   manifest: RecordingManifest,
   cfg: ScenarioConfig,
   busy: [number, number][] = [],
-): { ranges: KeptRange[]; outDuration: number } {
+): { ranges: KeptRange[]; outDuration: number; loading: LoadingSpeedUp[] } {
   const segments = recordingSegments(manifest.events, manifest.duration);
   const protect = cfg.idleTrim.protectCamera ? busy : [];
 
-  // Every wait becomes explicit pieces covering exactly its own span.
+  // Every wait becomes pieces covering its own span. Those in real time are left out: real time
+  // is what fills the gaps between pieces anyway, and a loading span may speed up a plain wait.
+  const loading = planLoading(manifest, cfg, protect);
   const edits = manifest.events
     .filter((ev): ev is Extract<RecordedEvent, { type: "idle" }> => ev.type === "idle")
     .flatMap((ev) => editIdle(ev, cfg, protect))
-    .filter((p) => p.srcEnd > p.srcStart)
+    .filter((p) => p.srcEnd > p.srcStart && p.rate !== 1)
+    .concat(loading.pieces)
     .sort((a, b) => a.srcStart - b.srcStart);
 
   const ranges: KeptRange[] = [];
@@ -174,15 +366,16 @@ export function buildTimeline(
       const from = Math.max(cursor, next.srcStart);
       const to = Math.min(next.srcEnd, segEnd);
       if (Number.isFinite(next.rate)) {
-        ranges.push({ srcStart: from, srcEnd: to, outStart: out, rate: next.rate });
-        out += (to - from) / next.rate;
+        const piece = from === next.srcStart && to === next.srcEnd ? next : clipPiece(next, from, to);
+        ranges.push({ srcStart: from, srcEnd: to, outStart: out, rate: piece.rate, ...(piece.rateEnd === undefined ? {} : { rateEnd: piece.rateEnd }) });
+        out += outLength(piece);
       }
       // Infinite rate (a trimmed tail) contributes no output and is simply skipped.
       cursor = to;
       ei++;
     }
   }
-  return { ranges, outDuration: out };
+  return { ranges, outDuration: out, loading: loading.spans };
 }
 
 export function outToSource(ranges: KeptRange[], tOut: number): number {
@@ -192,8 +385,8 @@ export function outToSource(ranges: KeptRange[], tOut: number): number {
     if (ranges[mid].outStart <= tOut) lo = mid; else hi = mid - 1;
   }
   const r = ranges[lo];
-  // Advance source time at the range's own rate, clamped to the end of the range.
-  return Math.min(r.srcEnd, r.srcStart + (tOut - r.outStart) * r.rate);
+  // Advance source time at the range's own pace, clamped to the end of the range.
+  return Math.min(r.srcEnd, r.srcStart + srcInto(r, tOut - r.outStart));
 }
 
 /**
@@ -202,9 +395,13 @@ export function outToSource(ranges: KeptRange[], tOut: number): number {
  */
 export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
   if (!ranges.length || tSrc < ranges[0].srcStart) return null;
-  for (const r of ranges) {
+  for (const [i, r] of ranges.entries()) {
     if (tSrc < r.srcStart) return r.outStart;
-    if (tSrc <= r.srcEnd) return r.outStart + (tSrc - r.srcStart) / r.rate;
+    if (tSrc > r.srcEnd) continue;
+    // A moment where the video holds still plays as the hold ends: the hold waits for it.
+    if (r.rate === 0) return r.outStart + (r.still ?? 0);
+    if (tSrc === r.srcEnd && ranges[i + 1]?.rate === 0) continue;
+    return r.outStart + outInto(r, tSrc - r.srcStart);
   }
   return null;
 }
@@ -245,14 +442,44 @@ export interface CameraKeyframe {
 const FULL = (vw: number, vh: number): CameraTarget => ({ cx: vw / 2, cy: vh / 2, scale: 1 });
 
 /**
+ * One zoom of a take, from when the camera starts moving in to when it starts moving out (or
+ * another zoom takes over), in source time. A look's `edits` name zooms by their place in this list.
+ */
+export interface ZoomSpan {
+  kind: "manual" | "auto";
+  start: number;
+  end: number;
+  /** Where the camera went first. An automatic zoom may re-centre on later clicks. */
+  target: CameraTarget;
+  /** A manual zoom's event, and the zoomOut that ended it, if one did. */
+  event?: Extract<RecordedEvent, { type: "zoom" }>;
+  endEvent?: Extract<RecordedEvent, { type: "zoomOut" }>;
+  /** An automatic zoom's first and last interaction. */
+  first?: number;
+  last?: number;
+}
+
+/**
  * Turn zoom events plus (optionally) click and typing events into a camera keyframe list.
  * Auto zooms start slightly before the interaction, which is only possible because we
  * do this in post.
  */
 export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): CameraKeyframe[] {
+  return planZooms(manifest, cfg).keys;
+}
+
+/** {@link planCamera}, with the zooms the keyframes make. */
+export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { keys: CameraKeyframe[]; zooms: ZoomSpan[] } {
   const { width: vw, height: vh } = manifest.viewport;
   const z = cfg.zoom;
   const keys: CameraKeyframe[] = [];
+  const zooms: ZoomSpan[] = [];
+  // The zoom on screen, until the camera moves out or another zoom takes over.
+  let open = null as ZoomSpan | null;
+  const end = (t: number) => {
+    if (open) open.end = t;
+    open = null;
+  };
   const events = [...manifest.events].sort((a, b) => a.t - b.t);
 
   let autoOn = z.auto;
@@ -268,13 +495,21 @@ export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): Ca
     if (!autoActive) return;
     pendingOut = { t: autoActive.lastInteraction + z.autoHold, target: FULL(vw, vh), duration: z.duration, easing: z.easing, follow: false };
     keys.push(pendingOut);
+    end(pendingOut.t);
     autoActive = null;
   };
   // A zoom starting no later than the pending ease-out replaces it, so the camera moves straight on.
-  const zoomTo = (key: CameraKeyframe) => {
-    if (pendingOut && key.t <= pendingOut.t) keys.splice(keys.indexOf(pendingOut), 1);
+  const zoomTo = (key: CameraKeyframe, span: Omit<ZoomSpan, "start" | "end" | "target">) => {
+    if (pendingOut && key.t <= pendingOut.t) {
+      keys.splice(keys.indexOf(pendingOut), 1);
+      const last = zooms[zooms.length - 1];
+      if (last && last.end === pendingOut.t) last.end = key.t;
+    }
     pendingOut = null;
     keys.push(key);
+    end(key.t);
+    open = { ...span, start: key.t, end: Infinity, target: key.target };
+    zooms.push(open);
   };
 
   for (const ev of events) {
@@ -288,23 +523,31 @@ export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): Ca
       }
       manualActive = true;
       // A manual zoom framed its target, so it follows the cursor only when it says so.
-      zoomTo({ t: ev.t, target: ev.target, duration: ev.duration, easing: ev.easing, follow: ev.follow ?? false, framed: true });
+      zoomTo({ t: ev.t, target: ev.target, duration: ev.duration, easing: ev.easing, follow: ev.follow ?? false, framed: true }, { kind: "manual", event: ev });
       continue;
     }
     if (ev.type === "zoomOut") {
       manualActive = false;
       keys.push({ t: ev.t, target: FULL(vw, vh), duration: ev.duration, easing: ev.easing, follow: false });
+      if (open?.kind === "manual") open.endEvent = ev;
+      end(ev.t);
       continue;
     }
     if (ev.type === "recording") {
       if (ev.state === "start" || ev.state === "resume") {
         segmentStart = ev.t;
         // Interactions from setup must not leave the camera zoomed at the first frame.
-        if (autoActive) { keys.push({ t: ev.t - 1, target: FULL(vw, vh), duration: 1, easing: "linear", follow: false }); autoActive = null; }
+        if (autoActive) {
+          keys.push({ t: ev.t - 1, target: FULL(vw, vh), duration: 1, easing: "linear", follow: false });
+          // Over before the recording starts, so never seen, and not a zoom to edit.
+          if (open?.kind === "auto") zooms.pop();
+          open = null;
+          autoActive = null;
+        }
       } else if (autoActive) {
         // Don't let an auto zoom straddle a cut; ease out normally if the hold already expired.
         if (ev.t > autoActive.lastInteraction + z.autoHold) closeAuto();
-        else { keys.push({ t: ev.t, target: FULL(vw, vh), duration: 1, easing: "linear", follow: false }); autoActive = null; }
+        else { keys.push({ t: ev.t, target: FULL(vw, vh), duration: 1, easing: "linear", follow: false }); end(ev.t); autoActive = null; }
       }
       continue;
     }
@@ -324,15 +567,17 @@ export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): Ca
           keys.push({ t: ev.t - LEAD / 2, target: autoActive.target, duration: z.duration * 0.8, easing: z.easing, follow: z.followCursor });
         }
         autoActive.lastInteraction = ev.t;
+        if (open?.kind === "auto") open.last = ev.t;
         continue;
       }
     }
     autoActive = { target: { cx: p.x, cy: p.y, scale: z.autoScale }, lastInteraction: ev.t };
-    zoomTo({ t: Math.max(segmentStart, ev.t - LEAD), target: autoActive.target, duration: z.duration, easing: z.easing, follow: z.followCursor });
+    zoomTo({ t: Math.max(segmentStart, ev.t - LEAD), target: autoActive.target, duration: z.duration, easing: z.easing, follow: z.followCursor }, { kind: "auto", first: ev.t, last: ev.t });
   }
   closeAuto();
+  end(manifest.duration);
   keys.sort((a, b) => a.t - b.t);
-  return keys;
+  return { keys, zooms };
 }
 
 export interface CameraState extends CameraTarget {
@@ -400,6 +645,32 @@ export function cursorAt(samples: CursorSample[], t: number): Point {
   return { x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) };
 }
 
+/** How long a touch indicator takes to appear before a tap lands, and to fade after it lifts, ms. */
+const TOUCH_IN = 100, TOUCH_OUT = 320;
+
+/**
+ * Where a finger is at `t`, and how far its indicator has faded in, or null between taps. It
+ * appears where the tap lands just before it lands, follows a drag while down, and fades where it
+ * lifted, so the cursor's travel to the next tap never shows.
+ */
+export function touchAt(
+  samples: CursorSample[],
+  downs: { t: number; up: number; x: number; y: number }[],
+  t: number,
+): { x: number; y: number; alpha: number; pressed: boolean } | null {
+  for (let i = downs.length - 1; i >= 0; i--) {
+    const d = downs[i];
+    if (t < d.t - TOUCH_IN || t > d.up + TOUCH_OUT) continue;
+    if (t < d.t) return { x: d.x, y: d.y, alpha: 1 - (d.t - t) / TOUCH_IN, pressed: false };
+    if (t <= d.up) return { ...cursorAt(samples, t), alpha: 1, pressed: true };
+    const lift = cursorAt(samples, d.up);
+    const p = (t - d.up) / TOUCH_OUT;
+    // Eased out, so it lingers a moment before it goes.
+    return { x: lift.x, y: lift.y, alpha: 1 - p * p, pressed: false };
+  }
+  return null;
+}
+
 /** Index of the last frame whose timestamp is <= t. */
 export function frameIndexAt(frames: { t: number }[], t: number): number {
   if (!frames.length) return -1;
@@ -410,6 +681,27 @@ export function frameIndexAt(frames: { t: number }[], t: number): number {
     if (frames[mid].t <= t) lo = mid; else hi = mid - 1;
   }
   return lo;
+}
+
+/** How long after its step a step sheet's tile is taken, so the page has repainted. */
+const TILE_AFTER = 150;
+
+/**
+ * The frame a step sheet shows for the step that ended at `t`, and what it hides. A page that has
+ * not repainted since may have sent that frame long before the step, before a redact() even, so
+ * a redaction is on or off by when the tile is shown, as it is in the video.
+ *
+ * That moment stays inside the step's recording segment, as the video does. A step just before a
+ * pause or stop is shown as the video leaves it: an unredact() off camera, a moment later, would
+ * otherwise uncover the last frame, which still holds what was redacted.
+ */
+export function stepTile(manifest: Pick<RecordingManifest, "frames" | "events" | "duration">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
+  const segments = recordingSegments(manifest.events, manifest.duration);
+  // The segment the step is in, or the last before it: an off-camera step shows what the video last did.
+  const segment = segments.filter(([a]) => a <= t).at(-1) ?? segments[0];
+  const shown = segment ? clamp(t + TILE_AFTER, segment[0], segment[1]) : t;
+  const frame = manifest.frames[frameIndexAt(manifest.frames, shown)];
+  return { frame, rects: hidden.at(frame.t, shown) };
 }
 
 // ---------------------------------------------------------------------------
@@ -438,7 +730,12 @@ export function keyLabels(key: string, platform: "mac" | "windows"): string[] {
 
 const isSpecial = (key: string) => key.includes("+") || key.length > 1;
 
-export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig): KeyToast[] {
+/**
+ * The key overlay's pills. `hidden` says when typing stays off it (see `typingHidden` in
+ * redact.ts): a character typed then is left out, and so is a key pressed that types one, such
+ * as "KeyS", as a take recorded before the session hid it logged it as pressed.
+ */
+export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidden: (t: number) => boolean = () => false): KeyToast[] {
   const k = cfg.keys;
   if (k.mode === "off") return [];
   const toasts: KeyToast[] = [];
@@ -452,6 +749,7 @@ export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig): Key
   for (const ev of events) {
     if (ev.type !== "key" || ev.key === "insertText") continue;
     const fromPress = ev.source !== "type";
+    if ((!fromPress || typesCharacter(ev.key)) && hidden(ev.t)) continue;
     let show: boolean;
     if (ev.show !== undefined) show = ev.show;
     else if (k.mode === "manual") show = false;
@@ -513,4 +811,10 @@ export function keyHudAt(toasts: KeyToast[], t: number): KeyHud | null {
     return { kind: "text", alpha, groups: [[s]] };
   }
   return null;
+}
+
+/** How long a caption stays up when the scenario does not say: long enough to read it. */
+export function readingTime(text: string): number {
+  const words = text.trim().split(/\s+/).length;
+  return clamp(900 + words * 320, 1800, 8000);
 }
