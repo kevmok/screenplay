@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
 import { Cause, Clock, Effect, Exit, Scope } from "effect";
@@ -582,15 +582,14 @@ const takeSheet = Effect.fnUntraced(function* (
   prefix = "",
 ): Effect.fn.Return<string | undefined, RenderError> {
   if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
-  const { frameIndexAt } = yield* Effect.promise(() => import("../compositor/plan.js"));
+  const { stepTile } = yield* Effect.promise(() => import("../compositor/plan.js"));
   const { planRedactions } = yield* Effect.promise(() => import("../compositor/redact.js"));
   // The sheet shows the page as the video does, with what the take redacted hidden.
   const hidden = planRedactions(manifest, config);
   const items = steps.map((st, i) => {
-    const f = manifest.frames[frameIndexAt(manifest.frames, st.t + 150)];
-    const rects = hidden.at(f.t, f.t);
+    const { frame, rects } = stepTile(manifest, hidden, st.t);
     return {
-      file: join(outDir, "frames", f.file),
+      file: join(outDir, "frames", frame.file),
       label: `${prefix}${i + 1}${prefix ? "" : "."} ${st.name}${st.detail ? " · " + st.detail : ""}`,
       ...(rects.length ? { redact: { rects, cssWidth: manifest.viewport.width } } : {}),
     };
@@ -629,10 +628,12 @@ export interface DryRunResult {
   warnings: string[];
 }
 
+/** A screenshot of the page as it is now. */
+const screenshot = (page: Page) => tryBrowser(() => page.screenshot({ type: "jpeg", quality: 80 }));
+
 /** A screenshot taken after a step that may have started a navigation, retried until the page holds still. */
-const stepShot = (page: Page, path: string, attempt = 0): Effect.Effect<void, BrowserError> =>
-  tryBrowser(() => page.screenshot({ path, type: "jpeg", quality: 80 })).pipe(
-    Effect.asVoid,
+const stepShot = (page: Page, attempt = 0): Effect.Effect<Buffer, BrowserError> =>
+  screenshot(page).pipe(
     Effect.catchTag("BrowserError", (e) =>
       attempt >= 5
         ? Effect.fail(e)
@@ -640,19 +641,22 @@ const stepShot = (page: Page, path: string, attempt = 0): Effect.Effect<void, Br
             // A page still loading after 3s gets its screenshot tried again all the same.
             Effect.catchIf((w) => w.cause instanceof playwrightErrors.TimeoutError, () => Effect.void),
             Effect.andThen(Effect.sleep(300)),
-            Effect.andThen(stepShot(page, path, attempt + 1)),
+            Effect.andThen(stepShot(page, attempt + 1)),
           ),
     ),
   );
 
-/** Hide what the session redacts on a screenshot it took, in place. */
-const redactShot = Effect.fnUntraced(function* (session: Session, file: string, config: ScenarioConfig) {
-  const rects = yield* session.redactedRectsEffect();
-  if (!rects.length) return;
+/**
+ * Write a screenshot the session took, with what it redacts hidden. It is redacted before it is
+ * written, so a screenshot that cannot be redacted fails without ever reaching the disk.
+ */
+const keepShot = Effect.fnUntraced(function* (session: Session, jpeg: Buffer, file: string, config: ScenarioConfig) {
+  const rects = session.redacting ? yield* session.redactedRectsEffect() : [];
+  if (!rects.length) return writeFileSync(file, jpeg);
   const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
   const { redactJpeg, stillRects } = yield* Effect.promise(() => import("../compositor/redact.js"));
   const native = yield* nativeCanvas;
-  writeFileSync(file, redactJpeg(native, readFileSync(file), stillRects(rects, config), config.viewport.width));
+  writeFileSync(file, redactJpeg(native, jpeg, stillRects(rects, config), config.viewport.width));
 });
 
 /**
@@ -722,8 +726,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
             Effect.gen(function* () {
               index++;
               const file = `step-${String(index).padStart(3, "0")}.jpg`;
-              yield* stepShot(page, join(shotsDir, file));
-              if (session.redacting) yield* redactShot(session, join(shotsDir, file), config);
+              yield* keepShot(session, yield* stepShot(page), join(shotsDir, file), config);
               steps.push({ index, name, detail, file });
               log(`  ${index}. ${name}${detail ? ` ${detail}` : ""}`);
             }),
@@ -755,7 +758,8 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
             error = e.message;
             index++;
             const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
-            const shot = yield* Effect.exit(tryBrowser(() => page.screenshot({ path: join(shotsDir, file), type: "jpeg", quality: 80 })));
+            // Hidden as every other screenshot is. One that cannot be is not kept: it would show what the scenario hid.
+            const shot = yield* Effect.exit(screenshot(page).pipe(Effect.flatMap((jpeg) => keepShot(session, jpeg, join(shotsDir, file), config))));
             if (Exit.isSuccess(shot)) steps.push({ index, name: "error", detail: error, file });
             else log(`  (no screenshot of the failure: ${Cause.pretty(shot.cause).split("\n")[0]})`);
             log(`  ! ${error}`);

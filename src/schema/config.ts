@@ -565,7 +565,8 @@ export interface CaptureConfig extends Types.DeepMutable<typeof CaptureConfig.Ty
 export const KeysConfig = Schema.Struct({
   /**
    * Which key presses get an on-screen overlay.
-   * `shortcuts`: chords and special keys from press() only. `all`: also typed text.
+   * `shortcuts`: chords and special keys from press() only. `all`: also typed text, except while
+   * anything is redacted.
    * `manual`: only steps that pass `showKeys: true`. `off`: never.
    */
   mode: Schema.Literals(["shortcuts", "all", "manual", "off"]),

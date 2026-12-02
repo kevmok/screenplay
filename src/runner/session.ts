@@ -6,7 +6,7 @@ import type { CameraTarget, Easing, Point, Rect, RecordedEvent, RedactStyle, Sce
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
 
-import { dropRule, giveElements, measureNow, trackRules, type PageRule, type Tracked } from "./track.js";
+import { cssProblem, dropRule, giveElements, measure, measureNow, pageSelector, trackRules, type PageRule, type Tracked } from "./track.js";
 import { clockSkew } from "./loading.js";
 
 export { fitScale };
@@ -214,6 +214,8 @@ interface Followed {
   locator?: Locator;
   /** A callout points at what of its element is drawn: this part of the element's box. */
   inset?: { dx: number; dy: number; width: number; height: number } | null;
+  /** A rect redaction: hidden where it is on screen, since there is no element to follow. */
+  rect?: Rect;
   /** A redaction from the config, which lasts the whole take. */
   fromConfig?: boolean;
 }
@@ -1138,6 +1140,18 @@ export class Session {
   // Keyboard
   // ----------------------------------------------------------------------
 
+  /**
+   * Whether what is typed now stays out of the event log, the sheets and the key overlay; the page
+   * still gets it. Text typed while recording is paused or stopped is off camera, and often a
+   * secret. So is text typed while anything is redacted, whatever field it goes into: a name typed
+   * into a search box is often the one redacted in the results, the session cannot tell which
+   * field a redaction will cover, and the overlay and the sheets' labels are drawn outside the
+   * page, where no redaction reaches.
+   */
+  private get typingHidden(): boolean {
+    return this.recordingState === "paused" || this.recordingState === "stopped" || this.redacting;
+  }
+
   /** What has focus now. A page in the middle of navigating cannot say, and that is no reason to stop typing. */
   private focused() {
     return tryPage(() => this.page.evaluate(focusedEditable)).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
@@ -1165,9 +1179,7 @@ export class Session {
       const wpm = opts.wpm ?? m.wpm;
       const jitter = opts.jitter ?? m.typingJitter;
       const base = 60000 / (wpm * 5);
-      // Text typed while recording is paused or stopped is off camera, and often a secret:
-      // the page gets it, the event log, the dry-run sheet and the key overlay do not.
-      const hidden = this.recordingState === "paused" || this.recordingState === "stopped";
+      const hidden = this.typingHidden;
       const key = (k: string) => (hidden ? "•" : k);
       const at = { x: this.cursor.x, y: this.cursor.y, source: "type" as const, show: hidden ? false : opts.showKeys };
       const keyboard = this.page.keyboard;
@@ -1209,9 +1221,12 @@ export class Session {
 
   readonly pressEffect = Effect.fn("Session.press")({ self: this }, function* (key: string, opts: { settle?: number; showKeys?: boolean } = {}): Effect.fn.Return<void, BrowserError> {
     yield* tryPage(() => this.page.keyboard.press(key));
-    this.log({ type: "key", t: this.now(), key, x: this.cursor.x, y: this.cursor.y, source: "press", show: opts.showKeys });
+    // A key that types a character is typing, and hidden as type() hides it. A chord or a named key is not.
+    const hidden = key.length === 1 && this.typingHidden;
+    const shown = hidden ? "•" : key;
+    this.log({ type: "key", t: this.now(), key: shown, x: this.cursor.x, y: this.cursor.y, source: "press", show: hidden ? false : opts.showKeys });
     if (!this.mode.fast) yield* pause(opts.settle ?? 150);
-    yield* this.step("press", key);
+    yield* this.step("press", shown);
   });
 
   /** Press a key or chord, e.g. "Enter", "Control+K". `showKeys` overrides the keys.mode overlay rule. */
@@ -1461,14 +1476,17 @@ export class Session {
     for (const id of ids) if (now[id]) this.log({ type: "track", t, id, rects: now[id] });
   });
 
-  /** Where every redacted element is now, for a screenshot of the page that must not show them. */
+  /**
+   * Where every redacted element is now, for a screenshot of the page that must not show them. A
+   * page that cannot be measured fails it: the screenshot would hide nothing.
+   */
   readonly redactedRectsEffect = Effect.fnUntraced({ self: this }, function* () {
     yield* this.armConfigRedactions();
     const redacted = [...this.followed.values()].filter((f) => f.kind === "redact");
     if (!redacted.length) return [] as Rect[];
     yield* this.handFollowed();
-    const now = yield* measureNow(this.page);
-    return redacted.flatMap((f) => now[f.id] ?? []);
+    const now: Tracked = redacted.some((f) => !f.rect) ? yield* measure(this.page) : {};
+    return redacted.flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])));
   });
 
   /** Whether anything is redacted now. */
@@ -1478,16 +1496,48 @@ export class Session {
     return fromConfig || [...this.followed.values()].some((f) => f.kind === "redact");
   }
 
-  /** The config's redactions, from the session's first navigation or recording start on. */
+  /**
+   * The config's redactions, from the session's first navigation or recording start on. Each is
+   * checked before any is armed, and a target the page cannot follow fails the step, this one and
+   * every one after: no step runs with only some of the config's redactions on.
+   */
   private readonly armConfigRedactions = Effect.fnUntraced({ self: this }, function* () {
     if (this.configArmed) return;
-    this.configArmed = true;
     const cfg = this.config.redact;
-    const targets = !cfg ? [] : Array.isArray(cfg) ? cfg : (cfg.targets ?? []);
+    const given = !cfg ? [] : Array.isArray(cfg) ? cfg : (cfg.targets ?? []);
+    const targets: Target[] = [];
+    for (const target of given) {
+      targets.push(
+        yield* this.followable(target as Target, "The config's redact target ").pipe(
+          Effect.catchTag("TargetNotFound", (e) => Effect.fail(new StepError({ step: "redact (config)", message: e.message, cause: e }))),
+        ),
+      );
+    }
+    this.configArmed = true;
     if (!targets.length) return;
-    for (const target of targets) this.addRedaction(target as Target, {}, true);
+    for (const target of targets) this.addRedaction(target, {}, true);
     yield* this.retrack();
     yield* this.handFollowed();
+  });
+
+  /**
+   * A redaction's target as the page follows it: a selector string as {@link pageSelector} reads
+   * it, checked against the page's own CSS parser. A selector the page cannot follow fails here,
+   * since the box it left would be empty, or would miss what appears between steps.
+   */
+  private readonly followable = Effect.fnUntraced({ self: this }, function* (target: Target, prefix = ""): Effect.fn.Return<Target, TargetNotFound | BrowserError> {
+    if (typeof target !== "string" || isHandle(target)) return target;
+    const what = `${prefix}${JSON.stringify(target)}`;
+    const sel = pageSelector(target);
+    if (sel === null) {
+      return yield* new TargetNotFound({
+        message: `${what} is a Playwright selector, which the page cannot follow on its own: an element it matches that appears between steps would show until the next step. Redact a CSS selector, with or without css=, or a text (text=… or { text }); the page matches those from the frame an element appears in.`,
+      });
+    }
+    if (typeof sel !== "string") return sel;
+    const problem = yield* cssProblem(this.page, sel);
+    if (problem) return yield* new TargetNotFound({ message: `${what} is not a CSS selector the page can match: ${problem}` });
+    return sel;
   });
 
   /** Add a redaction rule and log it. A point cannot be redacted; a rect is hidden where it is. */
@@ -1496,9 +1546,9 @@ export class Session {
     const label = describe(target);
     const f: Followed = { id, label, kind: "redact", fromConfig };
     if (typeof target === "string" && !isHandle(target)) {
-      // CSS the page matches itself; anything else Playwright reads is handed in. The page skips a rule it cannot parse.
+      // CSS, as `followable` left it: the page matches it, and Node hands in what Playwright finds too.
       f.rule = { id, css: target };
-      f.locator = this.page.locator(target);
+      f.locator = this.page.locator(`css=${target}`);
     } else if (isLocator(target)) {
       f.locator = target;
     } else if (isRoleTarget(target)) {
@@ -1519,18 +1569,20 @@ export class Session {
 
   readonly redactEffect = Effect.fn("Session.redact")(
     { self: this },
-    function* (target: Target, opts: RedactOptions = {}): Effect.fn.Return<void, Failure> {
+    function* (given: Target, opts: RedactOptions = {}): Effect.fn.Return<void, Failure> {
       yield* this.armConfigRedactions();
+      const target = yield* this.followable(given);
       if (typeof target === "object" && !isLocator(target) && !isRoleTarget(target) && !isTextTarget(target)) {
         const misnamed = notAPlace(target);
         if (misnamed) return yield* new TargetNotFound({ message: misnamed });
         if (!("width" in target)) return yield* new TargetNotFound({ message: `${describe(target)} is a point, which has nothing to hide. Pass a selector, { role, name }, { text } or a rect { x, y, width, height }.` });
         // A rect stays where it is on screen: there is no element for it to follow.
-        const rect = target as Rect;
+        const t = target as Rect;
+        const rect = { x: t.x, y: t.y, width: t.width, height: t.height };
         const id = `r${++this.followSeq.redact}`;
-        this.followed.set(id, { id, label: describe(target), kind: "redact" });
+        this.followed.set(id, { id, label: describe(target), kind: "redact", rect });
         this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
-        this.log({ type: "track", t: this.now(), id, rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] });
+        this.log({ type: "track", t: this.now(), id, rects: [rect] });
         return yield* this.step("redact", unsaid(target));
       }
       if (typeof target === "string" && isHandle(target)) {
@@ -1562,7 +1614,9 @@ export class Session {
   }
 
   readonly unredactEffect = Effect.fn("Session.unredact")({ self: this }, function* (target?: Target) {
-    const label = target === undefined ? undefined : describe(target);
+    // Read as redact() read it, so unredact("css=.name") ends redact(".name").
+    const read = typeof target === "string" && !isHandle(target) ? (pageSelector(target) ?? target) : target;
+    const label = read === undefined ? undefined : describe(read);
     const ended = [...this.followed.values()].filter((f) => f.kind === "redact" && (label === undefined ? !f.fromConfig : f.label === label));
     if (!ended.length) this.note(target !== undefined ? `${unsaid(target)} was not redacted, so there was nothing to unredact.` : "nothing was redacted by s.redact(), so there was nothing to unredact.");
     for (const f of ended) {
