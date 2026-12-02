@@ -34,4 +34,9 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Lint, typecheck, test and build
+        env:
+          # The macOS runner has 3 cores. A render test runs two render workers and ffmpeg, and an
+          # e2e test a Chromium, so test files run at once there starve each other past their 5 s
+          # timeout. On macOS they run one at a time; Linux keeps vitest's default.
+          VITEST_MAX_WORKERS: ${{ runner.os == 'macOS' && '1' || '' }}
         run: bun run validate
