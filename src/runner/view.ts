@@ -86,7 +86,7 @@ export class Views extends Context.Service<
           let raw = yield* browserCall(() => page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 }));
           if (redact.length) {
             const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
-            const { redactJpeg } = yield* Effect.promise(() => import("../compositor/redact.js"));
+            const { redactJpeg } = yield* Effect.promise(() => import("../compositor/redact-pixels.js"));
             const native = yield* nativeCanvas.pipe(
               // A view the canvas cannot redact is not shown at all: it would show what is meant to be hidden.
               Effect.mapError((e) => new BrowserErrorCtor({ message: `The view was not drawn, because the redaction could not be: ${e.message}` })),
