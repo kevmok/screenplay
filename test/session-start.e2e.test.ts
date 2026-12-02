@@ -21,23 +21,40 @@ const SESSION = { SCREENPLAY_SESSION_PORT: "", SCREENPLAY_SESSION_FILE: join(dir
 
 const viewport = { width: 640, height: 400, deviceScaleFactor: 1 };
 const scenario = (name: string, body: string) => {
-  writeFileSync(join(dir, name), `export default {\n  config: ${JSON.stringify({ name, viewport })},\n${body}};\n`);
+  writeFileSync(
+    join(dir, name),
+    `export default {\n  config: ${JSON.stringify({ name, viewport })},\n${body}};\n`,
+  );
   return join(dir, name);
 };
 writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
 /** Browser config and nothing else: there is no login. */
 const look = scenario("look.js", "  run: async () => {},\n");
 /** A login that throws, as one run without its password does. */
-const login = scenario("login.js", '  run: async () => {},\n  explore: { pages: [], setup: async () => { throw new Error("DEMO_PASSWORD is not set"); } },\n');
+const login = scenario(
+  "login.js",
+  '  run: async () => {},\n  explore: { pages: [], setup: async () => { throw new Error("DEMO_PASSWORD is not set"); } },\n',
+);
 /** A take with the same browser config, so it can record in a tab of the session. */
-const take = scenario("take.js", "  run: async (s) => {\n    await s.goto(process.env.SCREENPLAY_TEST_URL);\n    await s.startRecording();\n    await s.wait(300);\n    await s.stopRecording();\n  },\n");
+const take = scenario(
+  "take.js",
+  "  run: async (s) => {\n    await s.goto(process.env.SCREENPLAY_TEST_URL);\n    await s.startRecording();\n    await s.wait(300);\n    await s.stopRecording();\n  },\n",
+);
 const threw = `explore.setup in ${relative(process.cwd(), login)} threw: DEMO_PASSWORD is not set`;
 
 /** The CLI as an agent calls it, on this test's session. */
 const cli = (...args: string[]) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((done) =>
-    execFile(process.execPath, [...CLI, ...args], { env: { ...process.env, ...SESSION } }, (error, stdout, stderr) =>
-      done({ code: typeof error?.code === "number" ? error.code : error ? 1 : 0, stdout, stderr }),
+    execFile(
+      process.execPath,
+      [...CLI, ...args],
+      { env: { ...process.env, ...SESSION } },
+      (error, stdout, stderr) =>
+        done({
+          code: typeof error?.code === "number" ? error.code : error ? 1 : 0,
+          stdout,
+          stderr,
+        }),
     ),
   );
 
@@ -118,7 +135,12 @@ describe.skipIf(cannotStart)("session start", () => {
 
 const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
 const start = (args: object) =>
-  Effect.runPromise(callTool(tool("screenplay_start"), args) as Effect.Effect<{ content: { type: string; text?: string }[]; isError?: boolean }>);
+  Effect.runPromise(
+    callTool(tool("screenplay_start"), args) as Effect.Effect<{
+      content: { type: string; text?: string }[];
+      isError?: boolean;
+    }>,
+  );
 
 describe.skipIf(cannotStart)("screenplay_start", () => {
   let configOnly: Awaited<ReturnType<typeof start>>;
@@ -139,7 +161,10 @@ describe.skipIf(cannotStart)("screenplay_start", () => {
 
     const text = failed.content[0].text!;
     assert.equal(failed.isError, true);
-    assert.equal(text.split("\n")[0], `Session started with ${login}. Login setup FAILED: ${threw}.`);
+    assert.equal(
+      text.split("\n")[0],
+      `Session started with ${login}. Login setup FAILED: ${threw}.`,
+    );
     assert.match(text, /app\.html\s+"Acme"/);
   });
 });

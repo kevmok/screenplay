@@ -11,7 +11,8 @@ import { join } from "node:path";
 
 const version = process.argv[2]?.replace(/^v/, "");
 const semver = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
-if (!version || !semver.test(version)) fail("Usage: bun run release <version>, such as `bun run release 0.3.1`.");
+if (!version || !semver.test(version))
+  fail("Usage: bun run release <version>, such as `bun run release 0.3.1`.");
 
 const root = git("rev-parse", "--show-toplevel");
 process.chdir(root);
@@ -21,7 +22,10 @@ const pkgText = readFileSync(pkgFile, "utf8");
 const current = JSON.parse(pkgText).version;
 const tag = `v${version}`;
 
-if (git("status", "--porcelain")) fail("The working tree has changes. Commit or remove them first, so the release commit holds only the release.");
+if (git("status", "--porcelain"))
+  fail(
+    "The working tree has changes. Commit or remove them first, so the release commit holds only the release.",
+  );
 const branch = git("rev-parse", "--abbrev-ref", "HEAD");
 if (branch !== "main") fail(`On ${branch}. Releases are cut from main: \`git switch main\`.`);
 if (git("tag", "--list", tag)) fail(`The tag ${tag} already exists.`);
@@ -30,16 +34,25 @@ if (compare(version, current) <= 0) fail(`${version} is not above package.json's
 const changelog = readFileSync(changelogFile, "utf8");
 const unreleased = /^## Unreleased[ \t]*$/m.exec(changelog);
 if (!unreleased) fail("CHANGELOG.md has no `## Unreleased` heading to release.");
-if (new RegExp(`^## ${version.replaceAll(".", "\\.")}\\s*$`, "m").test(changelog)) fail(`CHANGELOG.md already has a \`## ${version}\` section.`);
+if (new RegExp(`^## ${version.replaceAll(".", "\\.")}\\s*$`, "m").test(changelog))
+  fail(`CHANGELOG.md already has a \`## ${version}\` section.`);
 const after = changelog.slice(unreleased.index + unreleased[0].length);
-const section = after.slice(0, after.search(/^## /m) === -1 ? undefined : after.search(/^## /m)).trim();
-if (!section) fail("The `## Unreleased` section of CHANGELOG.md is empty: there is nothing to release.");
+const section = after
+  .slice(0, after.search(/^## /m) === -1 ? undefined : after.search(/^## /m))
+  .trim();
+if (!section)
+  fail("The `## Unreleased` section of CHANGELOG.md is empty: there is nothing to release.");
 
 // Text edits, so package.json keeps its formatting.
 const versionLine = /^(\s*"version":\s*")[^"]+(")/m;
 if (!versionLine.test(pkgText)) fail('package.json has no "version" line.');
 writeFileSync(pkgFile, pkgText.replace(versionLine, `$1${version}$2`));
-writeFileSync(changelogFile, changelog.slice(0, unreleased.index) + `## Unreleased\n\n## ${version}` + changelog.slice(unreleased.index + unreleased[0].length));
+writeFileSync(
+  changelogFile,
+  changelog.slice(0, unreleased.index) +
+    `## Unreleased\n\n## ${version}` +
+    changelog.slice(unreleased.index + unreleased[0].length),
+);
 
 git("add", "package.json", "CHANGELOG.md");
 git("commit", "--quiet", "-m", `Release ${version}`);
@@ -62,7 +75,8 @@ function git(...args) {
 function compare(a, b) {
   const [pa, pb] = [semver.exec(a), semver.exec(b)];
   if (!pb) fail(`package.json's version, ${b}, is not a version this script can compare.`);
-  for (let i = 1; i <= 3; i++) if (Number(pa[i]) !== Number(pb[i])) return Number(pa[i]) - Number(pb[i]);
+  for (let i = 1; i <= 3; i++)
+    if (Number(pa[i]) !== Number(pb[i])) return Number(pa[i]) - Number(pb[i]);
   if (pa[4] === pb[4]) return 0;
   if (!pa[4]) return 1;
   if (!pb[4]) return -1;

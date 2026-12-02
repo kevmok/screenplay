@@ -13,11 +13,11 @@ Before you edit, sort the change. A new target, or a new order of targets, is a 
 
 ```ts
 import { defineScenario, withExplore } from "screenplay-video";
-import base from "./login.js";                      // only when the session logged in with a scenario
+import base from "./login.js"; // only when the session logged in with a scenario
 
 export default withExplore(
   defineScenario({ ...base.config, name: "create" }, async (s) => {
-    await s.run(base.explore!.setup!, "setup");     // the same login, unrecorded
+    await s.run(base.explore!.setup!, "setup"); // the same login, unrecorded
     await s.goto("http://localhost:3000/projects");
     await s.ready();
 
@@ -188,8 +188,16 @@ Is the app's phone or tablet layout what the viewer should see?
 import { defineScenario, viewports } from "screenplay-video";
 
 export default defineScenario(
-  { name: "phone", viewport: viewports.phone, output: { width: 1080, height: 1920 }, frame: { device: "phone" }, zoom: { auto: false } },
-  async (s) => { /* … */ },
+  {
+    name: "phone",
+    viewport: viewports.phone,
+    output: { width: 1080, height: 1920 },
+    frame: { device: "phone" },
+    zoom: { auto: false },
+  },
+  async (s) => {
+    /* … */
+  },
 );
 ```
 
@@ -271,17 +279,21 @@ How does the app log in?
 ```
 
 ```ts
-export default withExplore(defineScenario({ name: "login" }, async () => {}), {
-  pages: [],
-  setup: async (page) => {           // a Playwright Page
-    await page.goto("http://localhost:3000/login");
-    await page.fill('input[name="email"]', process.env.DEMO_EMAIL!);
-    await page.fill('input[name="password"]', process.env.DEMO_PASSWORD!);
-    await page.click('button[type="submit"]');
-    await page.waitForURL(/dashboard/);
-    await page.evaluate(() => localStorage.setItem("theme", "dark"));   // state the app keeps itself
+export default withExplore(
+  defineScenario({ name: "login" }, async () => {}),
+  {
+    pages: [],
+    setup: async (page) => {
+      // a Playwright Page
+      await page.goto("http://localhost:3000/login");
+      await page.fill('input[name="email"]', process.env.DEMO_EMAIL!);
+      await page.fill('input[name="password"]', process.env.DEMO_PASSWORD!);
+      await page.click('button[type="submit"]');
+      await page.waitForURL(/dashboard/);
+      await page.evaluate(() => localStorage.setItem("theme", "dark")); // state the app keeps itself
+    },
   },
-});
+);
 ```
 
 - **Never write a credential into a scenario file**, because scenario files get committed.

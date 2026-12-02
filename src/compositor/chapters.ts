@@ -12,8 +12,24 @@ import { resolveConfig } from "../config.js";
 import { RenderError, messageOf } from "../errors.js";
 import { lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
-import { chapterList, decodeTake, findChapter, readTake, TAKE_FILE, type TakeManifest } from "../schema/take.js";
-import { applyEdits, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
+import {
+  chapterList,
+  decodeTake,
+  findChapter,
+  readTake,
+  TAKE_FILE,
+  type TakeManifest,
+} from "../schema/take.js";
+import {
+  applyEdits,
+  type CalloutInfo,
+  type CaptionInfo,
+  type Edited,
+  type SpotlightInfo,
+  type StepInfo,
+  type Unedited,
+  type ZoomInfo,
+} from "./edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import type { FrameInstruction } from "./draw.js";
 import type { RenderPlan } from "./render.js";
@@ -79,18 +95,26 @@ const smooth = resolveEasing("smooth");
  * The take in `dir` when it was recorded in chapters, or nothing for a single take. A chapter
  * that is not recorded is left out, with why and the command that records it.
  */
-export const openChapters = Effect.fnUntraced(function* (dir: string, withoutLook = false): Effect.fn.Return<ChapteredTake | undefined, RenderError> {
+export const openChapters = Effect.fnUntraced(function* (
+  dir: string,
+  withoutLook = false,
+): Effect.fn.Return<ChapteredTake | undefined, RenderError> {
   const take = yield* readTake(dir, withoutLook);
   if (!take) return undefined;
   const takePath = join(dir, TAKE_FILE);
-  const hadLook = withoutLook && JSON.parse(readFileSync(takePath, "utf8")).renderConfig !== undefined;
+  const hadLook =
+    withoutLook && JSON.parse(readFileSync(takePath, "utf8")).renderConfig !== undefined;
   const chapters: TakeChapterFootage[] = [];
   const left: string[] = [];
-  const redo = (n: number) => `screenplay record ${take.scenario ?? "<scenario>"} --chapter ${n} -o ${relative(process.cwd(), dir) || "."}`;
+  const redo = (n: number) =>
+    `screenplay record ${take.scenario ?? "<scenario>"} --chapter ${n} -o ${relative(process.cwd(), dir) || "."}`;
   for (const [i, c] of take.chapters.entries()) {
     const about = `chapter ${i + 1} ${JSON.stringify(c.name)}`;
     if (c.status !== "recorded" || !c.dir) {
-      const why = c.status === "failed" ? `it failed${c.error ? `: ${c.error.split("\n")[0]}` : ""}` : `it is not recorded yet${c.error ? `: ${c.error.split("\n")[0]}` : ""}`;
+      const why =
+        c.status === "failed"
+          ? `it failed${c.error ? `: ${c.error.split("\n")[0]}` : ""}`
+          : `it is not recorded yet${c.error ? `: ${c.error.split("\n")[0]}` : ""}`;
       left.push(`${about} is left out of the video: ${why}. Record it: ${redo(i + 1)}`);
       continue;
     }
@@ -101,17 +125,36 @@ export const openChapters = Effect.fnUntraced(function* (dir: string, withoutLoo
     }
     const json = yield* Effect.try({
       try: (): unknown => JSON.parse(readFileSync(file, "utf8")),
-      catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${messageOf(cause)}`, recording: dir, cause }),
+      catch: (cause) =>
+        new RenderError({
+          message: `${file} is not valid JSON: ${messageOf(cause)}`,
+          recording: dir,
+          cause,
+        }),
     });
     const layout = yield* readLayoutLog(join(dir, c.dir));
-    chapters.push({ index: i + 1, name: c.name, rel: c.dir.split("\\").join("/"), manifest: yield* decodeManifest(json, file), layout });
+    chapters.push({
+      index: i + 1,
+      name: c.name,
+      rel: c.dir.split("\\").join("/"),
+      manifest: yield* decodeManifest(json, file),
+      layout,
+    });
   }
   const first = chapters.find((c) => c.manifest.frames.length);
   if (!first) {
-    return yield* new RenderError({ message: `No chapter of ${dir} is recorded yet, so there is nothing to render. Its chapters: ${chapterList(take.chapters)}.`, recording: dir });
+    return yield* new RenderError({
+      message: `No chapter of ${dir} is recorded yet, so there is nothing to render. Its chapters: ${chapterList(take.chapters)}.`,
+      recording: dir,
+    });
   }
   return {
-    dir, takePath, take, chapters, left, dropped: hadLook,
+    dir,
+    takePath,
+    take,
+    chapters,
+    left,
+    dropped: hadLook,
     manifest: { ...first.manifest, config: take.config, renderConfig: take.renderConfig },
   };
 });
@@ -120,15 +163,26 @@ export const openChapters = Effect.fnUntraced(function* (dir: string, withoutLoo
  * Each edit's chapter, from its `chapter` key. An edit without one, or naming a chapter
  * the take does not have or did not record, is the error.
  */
-function editsByChapter(ct: ChapteredTake, cfg: ScenarioConfig): Map<number, { edit: Edit; label: number }[]> | { error: string } {
+function editsByChapter(
+  ct: ChapteredTake,
+  cfg: ScenarioConfig,
+): Map<number, { edit: Edit; label: number }[]> | { error: string } {
   const by = new Map<number, { edit: Edit; label: number }[]>();
   for (const [i, e] of (cfg.edits ?? []).entries()) {
     if (e.chapter === undefined) {
-      return { error: `edits[${i}] doesn't say which chapter it changes. In a take recorded in chapters, give it "chapter": the chapter's name or number, as the render's zooms list shows it.` };
+      return {
+        error: `edits[${i}] doesn't say which chapter it changes. In a take recorded in chapters, give it "chapter": the chapter's name or number, as the render's zooms list shows it.`,
+      };
     }
     const at = findChapter(ct.take.chapters, e.chapter);
-    if (at === undefined) return { error: `edits[${i}] names chapter ${JSON.stringify(e.chapter)}, but the take's chapters are ${chapterList(ct.take.chapters)}.` };
-    if (!ct.chapters.some((c) => c.index === at + 1)) return { error: `edits[${i}] changes chapter ${at + 1} ${JSON.stringify(ct.take.chapters[at].name)}, which is not recorded.` };
+    if (at === undefined)
+      return {
+        error: `edits[${i}] names chapter ${JSON.stringify(e.chapter)}, but the take's chapters are ${chapterList(ct.take.chapters)}.`,
+      };
+    if (!ct.chapters.some((c) => c.index === at + 1))
+      return {
+        error: `edits[${i}] changes chapter ${at + 1} ${JSON.stringify(ct.take.chapters[at].name)}, which is not recorded.`,
+      };
     const { chapter: _chapter, ...edit } = e;
     by.set(at + 1, [...(by.get(at + 1) ?? []), { edit, label: i }]);
   }
@@ -136,7 +190,8 @@ function editsByChapter(ct: ChapteredTake, cfg: ScenarioConfig): Map<number, { e
 }
 
 /** An edit's message names it by its place in the chapter's list; this names it by its place in the look's. */
-const relabel = (text: string, labels: number[]) => text.replace(/edits\[(\d+)\]/g, (_, j: string) => `edits[${labels[Number(j)] ?? j}]`);
+const relabel = (text: string, labels: number[]) =>
+  text.replace(/edits\[(\d+)\]/g, (_, j: string) => `edits[${labels[Number(j)] ?? j}]`);
 
 /** A chapter's config, as its zooms and times are counted: its own edits, no cards. */
 export function chapterConfig(cfg: ScenarioConfig, edits: { edit: Edit }[]): ScenarioConfig {
@@ -147,16 +202,25 @@ export function chapterConfig(cfg: ScenarioConfig, edits: { edit: Edit }[]): Sce
  * Each chapter with its edits made, and the clock they were timed on; or why one can't be made,
  * named by its place in the look.
  */
-function editEach(ct: ChapteredTake, cfg: ScenarioConfig): { ch: TakeChapterFootage; edited: Edited; unedited: Unedited; labels: number[] }[] | { error: string } {
+function editEach(
+  ct: ChapteredTake,
+  cfg: ScenarioConfig,
+):
+  | { ch: TakeChapterFootage; edited: Edited; unedited: Unedited; labels: number[] }[]
+  | { error: string } {
   const by = editsByChapter(ct, cfg);
   if ("error" in by) return by;
-  const out: { ch: TakeChapterFootage; edited: Edited; unedited: Unedited; labels: number[] }[] = [];
+  const out: { ch: TakeChapterFootage; edited: Edited; unedited: Unedited; labels: number[] }[] =
+    [];
   for (const ch of ct.chapters) {
     const edits = by.get(ch.index) ?? [];
     const labels = edits.map((e) => e.label);
     const unedited = { manifest: ch.manifest, cfg: chapterConfig(cfg, edits) };
     const edited = applyEdits(unedited.manifest, unedited.cfg, ch.layout);
-    if ("error" in edited) return { error: `In chapter ${ch.index} ${JSON.stringify(ch.name)}, ${relabel(edited.error, labels)}` };
+    if ("error" in edited)
+      return {
+        error: `In chapter ${ch.index} ${JSON.stringify(ch.name)}, ${relabel(edited.error, labels)}`,
+      };
     out.push({ ch, edited, unedited, labels });
   }
   return out;
@@ -178,8 +242,14 @@ export function chapterEdits(ct: ChapteredTake, cfg: ScenarioConfig): Edited | {
     captions: each.flatMap(({ ch, edited, labels }) => tag(edited.captions, ch.index, labels)),
     spotlights: each.flatMap(({ ch, edited, labels }) => tag(edited.spotlights, ch.index, labels)),
     callouts: each.flatMap(({ ch, edited, labels }) => tag(edited.callouts, ch.index, labels)),
-    timeline: each.flatMap(({ ch, edited }) => edited.timeline.map((step) => ({ chapter: ch.index, ...step }))),
-    notes: each.flatMap(({ ch, edited, labels }) => edited.notes.map((n) => `chapter ${ch.index} ${JSON.stringify(ch.name)}: ${relabel(n, labels)}`)),
+    timeline: each.flatMap(({ ch, edited }) =>
+      edited.timeline.map((step) => ({ chapter: ch.index, ...step })),
+    ),
+    notes: each.flatMap(({ ch, edited, labels }) =>
+      edited.notes.map(
+        (n) => `chapter ${ch.index} ${JSON.stringify(ch.name)}: ${relabel(n, labels)}`,
+      ),
+    ),
   };
 }
 
@@ -193,30 +263,55 @@ export function editedChapters(ct: ChapteredTake, cfg: ScenarioConfig): Recordin
 /** In a single take, an edit that names a chapter can't be made. */
 export function singleTakeEditError(cfg: ScenarioConfig): string | undefined {
   const i = (cfg.edits ?? []).findIndex((e) => e.chapter !== undefined);
-  return i < 0 ? undefined : `edits[${i}] names chapter ${JSON.stringify(cfg.edits![i].chapter)}, but this take was not recorded in chapters. Leave "chapter" out.`;
+  return i < 0
+    ? undefined
+    : `edits[${i}] names chapter ${JSON.stringify(cfg.edits![i].chapter)}, but this take was not recorded in chapters. Leave "chapter" out.`;
 }
 
 /**
  * The chapter `screenplay frame --chapter` draws a moment of: its folder, its manifest, and the
  * take's saved look with the chapter's edits, timed in the chapter without cards.
  */
-export const chapterSource = Effect.fnUntraced(function* (ct: ChapteredTake, want: string | number | undefined) {
+export const chapterSource = Effect.fnUntraced(function* (
+  ct: ChapteredTake,
+  want: string | number | undefined,
+) {
   if (want === undefined) {
-    return yield* new RenderError({ message: `${ct.dir} was recorded in chapters, and --at counts from the start of one: add --chapter <name or number>. Its chapters: ${chapterList(ct.take.chapters)}.`, recording: ct.dir });
+    return yield* new RenderError({
+      message: `${ct.dir} was recorded in chapters, and --at counts from the start of one: add --chapter <name or number>. Its chapters: ${chapterList(ct.take.chapters)}.`,
+      recording: ct.dir,
+    });
   }
   const at = findChapter(ct.take.chapters, want);
   const ch = at === undefined ? undefined : ct.chapters.find((c) => c.index === at + 1);
   if (!ch) {
-    const why = at === undefined ? `has no chapter ${JSON.stringify(want)}` : `has not recorded chapter ${at + 1} ${JSON.stringify(ct.take.chapters[at].name)}`;
-    return yield* new RenderError({ message: `${ct.dir} ${why}. Its chapters: ${chapterList(ct.take.chapters)}.`, recording: ct.dir });
+    const why =
+      at === undefined
+        ? `has no chapter ${JSON.stringify(want)}`
+        : `has not recorded chapter ${at + 1} ${JSON.stringify(ct.take.chapters[at].name)}`;
+    return yield* new RenderError({
+      message: `${ct.dir} ${why}. Its chapters: ${chapterList(ct.take.chapters)}.`,
+      recording: ct.dir,
+    });
   }
   const cfg = resolveConfig(ct.take.config, ct.take.renderConfig);
   const by = editsByChapter(ct, cfg);
-  return { dir: join(ct.dir, ch.rel), manifest: ch.manifest, layout: ch.layout, cfg: chapterConfig(cfg, "error" in by ? [] : (by.get(ch.index) ?? [])), chapter: ch.index };
+  return {
+    dir: join(ct.dir, ch.rel),
+    manifest: ch.manifest,
+    layout: ch.layout,
+    cfg: chapterConfig(cfg, "error" in by ? [] : (by.get(ch.index) ?? [])),
+    chapter: ch.index,
+  };
 });
 
 /** A frame held still through a crossfade: nothing on it moves, so nothing is blurred. */
-const still = (f: FrameInstruction): FrameInstruction => ({ ...f, blur: undefined, ripples: [], cursor: f.cursor ? { ...f.cursor, trail: undefined } : null });
+const still = (f: FrameInstruction): FrameInstruction => ({
+  ...f,
+  blur: undefined,
+  ripples: [],
+  cursor: f.cursor ? { ...f.cursor, trail: undefined } : null,
+});
 
 /**
  * At a cut, the cursor glides from where the chapter before left it onto the next chapter's
@@ -225,13 +320,18 @@ const still = (f: FrameInstruction): FrameInstruction => ({ ...f, blur: undefine
  * chapter recorded again after the one after it, or a camera that changes at the cut.
  */
 function glideCursor(from: FrameInstruction | undefined, frames: FrameInstruction[], fps: number) {
-  const a = from?.cursor, b = frames[0]?.cursor;
+  const a = from?.cursor,
+    b = frames[0]?.cursor;
   if (!a || !b || !a.visible || !b.visible || Math.hypot(a.x - b.x, a.y - b.y) <= 2) return;
   const press = frames.findIndex((f) => f.cursor?.pressed);
   const n = Math.min(Math.round(0.4 * fps), press < 0 ? frames.length : press, frames.length);
   for (let j = 0; j < n; j++) {
     const e = smooth(j / n);
-    const toward = <P extends { x: number; y: number }>(p: P): P => ({ ...p, x: lerp(a.x, p.x, e), y: lerp(a.y, p.y, e) });
+    const toward = <P extends { x: number; y: number }>(p: P): P => ({
+      ...p,
+      x: lerp(a.x, p.x, e),
+      y: lerp(a.y, p.y, e),
+    });
     const f = frames[j];
     frames[j] = {
       ...f,
@@ -251,7 +351,12 @@ function glideCursor(from: FrameInstruction | undefined, frames: FrameInstructio
 export function planChapters(
   ct: ChapteredTake,
   cfg: ScenarioConfig,
-  planOne: (m: RecordingManifest, cfg: ScenarioConfig, unedited: Unedited, ch: TakeChapterFootage) => RenderPlan,
+  planOne: (
+    m: RecordingManifest,
+    cfg: ScenarioConfig,
+    unedited: Unedited,
+    ch: TakeChapterFootage,
+  ) => RenderPlan,
 ): ChapteredPlan {
   const { fps } = cfg.output;
   const each = editEach(ct, cfg);
@@ -260,7 +365,11 @@ export function planChapters(
   const transition = cfg.chapters.transition;
   const cardMs = Math.max(2 * CARD_FADE, cfg.chapters.duration ?? 2400);
   const fadeFrames = Math.max(1, Math.round(((cfg.chapters.duration ?? 500) / 1000) * fps));
-  const card = (ch: TakeChapterFootage, duration: number) => ({ title: ch.name, subtitle: `Chapter ${ch.index}`, duration });
+  const card = (ch: TakeChapterFootage, duration: number) => ({
+    title: ch.name,
+    subtitle: `Chapter ${ch.index}`,
+    duration,
+  });
 
   const instructions: FrameInstruction[] = [];
   const sounds: RenderPlan["sounds"] = [];
@@ -271,7 +380,8 @@ export function planChapters(
   for (const [i, { ch, edited, unedited }] of each.entries()) {
     const next = ct.chapters[i + 1];
     const cards = {
-      intro: i === 0 ? cfg.cards.intro : transition === "card" ? card(ch, cardMs - CARD_FADE) : false,
+      intro:
+        i === 0 ? cfg.cards.intro : transition === "card" ? card(ch, cardMs - CARD_FADE) : false,
       outro: !next ? cfg.cards.outro : transition === "card" ? card(next, CARD_FADE) : false,
     } satisfies ScenarioConfig["cards"];
     // Edits are timed in the chapter without cards, so they were made before the cards are added.
@@ -280,9 +390,17 @@ export function planChapters(
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
     const before = instructions.at(-1);
-    chapterStarts.push({ chapter: ch.index, name: ch.name, at: (instructions.length * 1000) / fps });
+    chapterStarts.push({
+      chapter: ch.index,
+      name: ch.name,
+      at: (instructions.length * 1000) / fps,
+    });
     if (before && transition === "fade") {
-      for (let k = 1; k <= fadeFrames; k++) instructions.push({ ...still(frames[0]), fade: { from: still(before), alpha: smooth(k / (fadeFrames + 1)) } });
+      for (let k = 1; k <= fadeFrames; k++)
+        instructions.push({
+          ...still(frames[0]),
+          fade: { from: still(before), alpha: smooth(k / (fadeFrames + 1)) },
+        });
     }
     if (transition === "cut") glideCursor(before, frames, fps);
     const offset = (instructions.length * 1000) / fps;
@@ -290,13 +408,22 @@ export function planChapters(
     loading.push(...plan.loading);
     instructions.push(...frames);
   }
-  return { setup: setup!, instructions, outDuration: (instructions.length * 1000) / fps, sounds, loading, chapterStarts };
+  return {
+    setup: setup!,
+    instructions,
+    outDuration: (instructions.length * 1000) / fps,
+    sounds,
+    loading,
+    chapterStarts,
+  };
 }
 
 /** `75` -> `1:15`, `3725` -> `1:02:05`: a timestamp as YouTube reads it. */
 export function youtubeStamp(seconds: number): string {
   const s = Math.floor(seconds);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, "0");
+  const h = Math.floor(s / 3600),
+    m = Math.floor((s % 3600) / 60),
+    ss = String(s % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
@@ -304,13 +431,25 @@ export function youtubeStamp(seconds: number): string {
  * A YouTube description's chapter list, or why YouTube would not show one: it needs the first at
  * 0:00, at least 3 chapters in ascending order, and each 10 s or longer.
  */
-export function youtubeChapters(starts: ChapterStart[], videoSeconds: number): { list: string } | { skipped: string } {
-  if (starts.length < 3) return { skipped: `YouTube shows chapters only when there are 3 or more, and this video has ${starts.length}` };
+export function youtubeChapters(
+  starts: ChapterStart[],
+  videoSeconds: number,
+): { list: string } | { skipped: string } {
+  if (starts.length < 3)
+    return {
+      skipped: `YouTube shows chapters only when there are 3 or more, and this video has ${starts.length}`,
+    };
   const stamps = starts.map((s) => Math.floor(s.at));
-  if (stamps[0] !== 0) return { skipped: `the first chapter starts at ${youtubeStamp(stamps[0])}, and YouTube needs it at 0:00` };
+  if (stamps[0] !== 0)
+    return {
+      skipped: `the first chapter starts at ${youtubeStamp(stamps[0])}, and YouTube needs it at 0:00`,
+    };
   for (const [i, s] of starts.entries()) {
     const length = (stamps[i + 1] ?? Math.floor(videoSeconds)) - stamps[i];
-    if (length < 10) return { skipped: `chapter ${s.chapter} ${JSON.stringify(s.name)} lasts ${length} s in the video, and YouTube needs every chapter to last 10 s or more` };
+    if (length < 10)
+      return {
+        skipped: `chapter ${s.chapter} ${JSON.stringify(s.name)} lasts ${length} s in the video, and YouTube needs every chapter to last 10 s or more`,
+      };
   }
   return { list: starts.map((s, i) => `${youtubeStamp(stamps[i])} ${s.name}`).join("\n") };
 }
@@ -320,9 +459,18 @@ export function youtubeChapters(starts: ChapterStart[], videoSeconds: number): {
  * `output.<format>`, `<name>-chapters.txt` for a file of another name, as keyframe sheets are
  * named. One that would break YouTube's rules is not written, and a stale one is removed.
  */
-export function writeYoutubeChapters(video: string, takeDir: string, starts: ChapterStart[], videoSeconds: number, log: (m: string) => void): YoutubeChapters {
-  const own = resolve(dirname(video)) === resolve(takeDir) && /^output\.[^.]+$/.test(basename(video));
-  const file = own ? join(takeDir, "chapters.txt") : video.replace(/\.[^./\\]+$/, "") + "-chapters.txt";
+export function writeYoutubeChapters(
+  video: string,
+  takeDir: string,
+  starts: ChapterStart[],
+  videoSeconds: number,
+  log: (m: string) => void,
+): YoutubeChapters {
+  const own =
+    resolve(dirname(video)) === resolve(takeDir) && /^output\.[^.]+$/.test(basename(video));
+  const file = own
+    ? join(takeDir, "chapters.txt")
+    : video.replace(/\.[^./\\]+$/, "") + "-chapters.txt";
   const made = youtubeChapters(starts, videoSeconds);
   if ("skipped" in made) {
     rmSync(file, { force: true });
@@ -339,12 +487,19 @@ export const saveTakeLook = (takePath: string, look: UserScenarioConfig) =>
   Effect.gen(function* () {
     const json = yield* Effect.try({
       try: () => JSON.parse(readFileSync(takePath, "utf8")) as Record<string, unknown>,
-      catch: (cause) => new RenderError({ message: `${takePath} is not valid JSON: ${messageOf(cause)}`, recording: dirname(takePath), cause }),
+      catch: (cause) =>
+        new RenderError({
+          message: `${takePath} is not valid JSON: ${messageOf(cause)}`,
+          recording: dirname(takePath),
+          cause,
+        }),
     });
     delete json.renderConfig;
     yield* decodeTake(json, takePath);
     const { version, name, scenario, createdAt, updatedAt, config, ...rest } = json;
-    const next = Object.keys(look).length ? { version, name, scenario, createdAt, updatedAt, config, renderConfig: look, ...rest } : json;
+    const next = Object.keys(look).length
+      ? { version, name, scenario, createdAt, updatedAt, config, renderConfig: look, ...rest }
+      : json;
     writeFileSync(`${takePath}.tmp`, JSON.stringify(next, null, 2));
     renameSync(`${takePath}.tmp`, takePath);
   });

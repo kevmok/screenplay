@@ -77,7 +77,12 @@ export function contrast(a: Rgba, b: Rgba): number {
 
 const over = (top: Rgba, under: Rgba): Rgba => {
   const a = top[3];
-  return [top[0] * a + under[0] * (1 - a), top[1] * a + under[1] * (1 - a), top[2] * a + under[2] * (1 - a), 1];
+  return [
+    top[0] * a + under[0] * (1 - a),
+    top[1] * a + under[1] * (1 - a),
+    top[2] * a + under[2] * (1 - a),
+    1,
+  ];
 };
 
 /**
@@ -85,10 +90,17 @@ const over = (top: Rgba, under: Rgba): Rgba => {
  * judged over a white page and a black one, and the worse of the two counts.
  */
 export function labelContrast(text: Rgba, surface: Rgba): number {
-  return Math.min(...([[255, 255, 255, 1], [0, 0, 0, 1]] as Rgba[]).map((page) => {
-    const behind = over(surface, page);
-    return contrast(over(text, behind), behind);
-  }));
+  return Math.min(
+    ...(
+      [
+        [255, 255, 255, 1],
+        [0, 0, 0, 1],
+      ] as Rgba[]
+    ).map((page) => {
+      const behind = over(surface, page);
+      return contrast(over(text, behind), behind);
+    }),
+  );
 }
 
 /** Families of theme fonts this process has loaded already, so a second render does not load them again. */
@@ -99,7 +111,12 @@ const loaded = new Set<string>();
  * loads, and has the text's letters and digits. Returns the warnings: label text that is hard to
  * read on its surface, and symbols the font lacks, which come from the bundled Inter instead.
  */
-export const checkTheme = Effect.fnUntraced(function* (theme: ThemeConfig, text: string, canvas: Canvas, recording?: string) {
+export const checkTheme = Effect.fnUntraced(function* (
+  theme: ThemeConfig,
+  text: string,
+  canvas: Canvas,
+  recording?: string,
+) {
   const fail = (message: string) => new RenderError({ message, recording });
   const warnings: string[] = [];
   const ctx = canvas.createCanvas(1, 1).getContext("2d");
@@ -110,7 +127,12 @@ export const checkTheme = Effect.fnUntraced(function* (theme: ThemeConfig, text:
       ctx.fillStyle = value;
       return ctx.fillStyle === probe;
     });
-    if (kept) return Effect.fail(fail(`theme.${key} is "${value}", which is not a CSS colour such as "#1f6feb" or "rgb(31 111 235)".`));
+    if (kept)
+      return Effect.fail(
+        fail(
+          `theme.${key} is "${value}", which is not a CSS colour such as "#1f6feb" or "rgb(31 111 235)".`,
+        ),
+      );
     ctx.clearRect(0, 0, 1, 1);
     ctx.fillRect(0, 0, 1, 1);
     const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
@@ -120,30 +142,51 @@ export const checkTheme = Effect.fnUntraced(function* (theme: ThemeConfig, text:
   const surface = theme.surface ? yield* parse("surface", theme.surface) : null;
   const fore = theme.text ? yield* parse("text", theme.text) : null;
   if (surface || fore) {
-    const ratio = labelContrast(fore ?? [255, 255, 255, 1], surface ?? (yield* parse("surface", DEFAULT_SURFACE)));
+    const ratio = labelContrast(
+      fore ?? [255, 255, 255, 1],
+      surface ?? (yield* parse("surface", DEFAULT_SURFACE)),
+    );
     if (ratio < MIN_CONTRAST) {
-      warnings.push(`theme: label text ${theme.text ?? "#ffffff"} on ${theme.surface ?? "the dark label surface"} has a contrast of ${ratio.toFixed(1)}:1, under the ${MIN_CONTRAST}:1 small text needs to read. Make one of them darker or lighter.`);
+      warnings.push(
+        `theme: label text ${theme.text ?? "#ffffff"} on ${theme.surface ?? "the dark label surface"} has a contrast of ${ratio.toFixed(1)}:1, under the ${MIN_CONTRAST}:1 small text needs to read. Make one of them darker or lighter.`,
+      );
     }
   }
 
   const path = theme.font;
   if (!path) return warnings;
   if (!existsSync(path)) {
-    return yield* fail(`theme.font is ${path}, which is not there. A relative path in a scenario's config is found from the scenario's folder, and in --config from the folder screenplay runs in.`);
+    return yield* fail(
+      `theme.font is ${path}, which is not there. A relative path in a scenario's config is found from the scenario's folder, and in --config from the folder screenplay runs in.`,
+    );
   }
-  const notFont = (why: string) => fail(`theme.font is ${path}, which screenplay can't draw with: ${why}. Give a .ttf, .otf, .woff or .woff2 file.`);
+  const notFont = (why: string) =>
+    fail(
+      `theme.font is ${path}, which screenplay can't draw with: ${why}. Give a .ttf, .otf, .woff or .woff2 file.`,
+    );
   const map = readCharacterMap(readFileSync(path));
   if ("error" in map) return yield* notFont(map.error);
   const face = themeFace(path);
   if (!loaded.has(face.family)) {
-    if (!canvas.GlobalFonts.registerFromPath(path, face.family, { weight: face.weight })) return yield* notFont("Skia could not load it");
+    if (!canvas.GlobalFonts.registerFromPath(path, face.family, { weight: face.weight }))
+      return yield* notFont("Skia could not load it");
     loaded.add(face.family);
   }
   const missing = [...text].filter((c) => !/\s/u.test(c) && !map.has(c.codePointAt(0)!));
-  const list = (cs: string[]) => cs.slice(0, 12).map((c) => `"${c}"`).join(", ") + (cs.length > 12 ? ` and ${cs.length - 12} more` : "");
+  const list = (cs: string[]) =>
+    cs
+      .slice(0, 12)
+      .map((c) => `"${c}"`)
+      .join(", ") + (cs.length > 12 ? ` and ${cs.length - 12} more` : "");
   const letters = missing.filter((c) => /[\p{L}\p{N}]/u.test(c));
   // A word with a letter from another font looks broken; a key symbol from Inter does not.
-  if (letters.length) return yield* fail(`theme.font ${path} has no ${list(letters)}, which the take's overlays show. Give a font that has them, or drop theme.font to draw them in the bundled Inter.`);
-  if (missing.length) warnings.push(`theme.font ${path} has no ${list(missing)}, so the overlays draw those in the bundled Inter.`);
+  if (letters.length)
+    return yield* fail(
+      `theme.font ${path} has no ${list(letters)}, which the take's overlays show. Give a font that has them, or drop theme.font to draw them in the bundled Inter.`,
+    );
+  if (missing.length)
+    warnings.push(
+      `theme.font ${path} has no ${list(missing)}, so the overlays draw those in the bundled Inter.`,
+    );
   return warnings;
 });

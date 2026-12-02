@@ -5,7 +5,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Locator, Page } from "playwright";
 import { Effect, Predicate, Schema } from "effect";
-import { BrowserError, InventoryError, TargetAmbiguous, TargetNotFound, messageOf } from "./errors.js";
+import {
+  BrowserError,
+  InventoryError,
+  TargetAmbiguous,
+  TargetNotFound,
+  messageOf,
+} from "./errors.js";
 import { describeIssue } from "./schema/issue.js";
 import type { InventoryElement, InventoryPage } from "./inventory.js";
 
@@ -38,8 +44,21 @@ export interface RoleTarget {
 /** Any address a scenario can pass to the session. */
 export type Target =
   | string
-  | { role: string; name: string | RegExp; nth?: number; exact?: boolean; within?: string | Locator; near?: string }
-  | { text: string | RegExp; nth?: number; exact?: boolean; within?: string | Locator; near?: string };
+  | {
+      role: string;
+      name: string | RegExp;
+      nth?: number;
+      exact?: boolean;
+      within?: string | Locator;
+      near?: string;
+    }
+  | {
+      text: string | RegExp;
+      nth?: number;
+      exact?: boolean;
+      within?: string | Locator;
+      near?: string;
+    };
 
 export interface TextTarget {
   /**
@@ -135,7 +154,11 @@ export function indexFromPages(pages: InventoryPage[]): AvrIndex {
  * only meaningful together with a URL. Callers that know the current URL must pass it,
  * or they will resolve a same-numbered element from a different page.
  */
-export function findEntry(index: AvrIndex, handle: string, currentUrl?: string): IndexEntry | undefined {
+export function findEntry(
+  index: AvrIndex,
+  handle: string,
+  currentUrl?: string,
+): IndexEntry | undefined {
   if (currentUrl) {
     const here = index.pages.find((p) => samePage(p.url, currentUrl));
     const hit = here?.elements.find((e) => e.handle === handle);
@@ -166,38 +189,74 @@ export function isHandle(target: unknown): target is string {
 // A Locator is an object too: it is told apart by its boundingBox().
 export function isTextTarget(target: unknown): target is TextTarget {
   if (!Predicate.isObject(target) || "boundingBox" in target) return false;
-  return (Predicate.isString(target.text) || Predicate.isRegExp(target.text)) && !Predicate.isString(target.role);
+  return (
+    (Predicate.isString(target.text) || Predicate.isRegExp(target.text)) &&
+    !Predicate.isString(target.role)
+  );
 }
 
 export function isRoleTarget(target: unknown): target is RoleTarget {
   if (!Predicate.isObject(target) || "boundingBox" in target) return false;
-  return Predicate.isString(target.role) && (Predicate.isString(target.name) || Predicate.isRegExp(target.name));
+  return (
+    Predicate.isString(target.role) &&
+    (Predicate.isString(target.name) || Predicate.isRegExp(target.name))
+  );
 }
 
 /**
  * Candidate locators for an entry, most durable first. The resolver tries each in
  * order and uses the first that matches exactly one element.
  */
-export function candidateLocators(page: Page, entry: IndexEntry, within?: string | Locator): { how: string; locator: Locator }[] {
-  const scope = within ? (typeof within === "string" ? page.locator(within).first() : within) : page;
+export function candidateLocators(
+  page: Page,
+  entry: IndexEntry,
+  within?: string | Locator,
+): { how: string; locator: Locator }[] {
+  const scope = within
+    ? typeof within === "string"
+      ? page.locator(within).first()
+      : within
+    : page;
   const out: { how: string; locator: Locator }[] = [];
   const nth = Math.max(1, entry.nth);
 
   if (entry.stable) {
     const v = entry.stable.value;
-    if (entry.stable.kind === "id") out.push({ how: `id=${v}`, locator: scope.locator(`#${cssEscape(v)}`) });
+    if (entry.stable.kind === "id")
+      out.push({ how: `id=${v}`, locator: scope.locator(`#${cssEscape(v)}`) });
     else if (entry.stable.kind === "aria-label")
-      out.push({ how: `aria-label=${v}`, locator: scope.locator(`[aria-label="${attrEscape(v)}"]`) });
+      out.push({
+        how: `aria-label=${v}`,
+        locator: scope.locator(`[aria-label="${attrEscape(v)}"]`),
+      });
     else if (entry.stable.kind === "placeholder")
-      out.push({ how: `placeholder=${v}`, locator: scope.locator(`[placeholder="${attrEscape(v)}"]`) });
-    else out.push({ how: `${entry.stable.kind}=${v}`, locator: scope.locator(`[${entry.stable.kind}="${attrEscape(v)}"]`) });
+      out.push({
+        how: `placeholder=${v}`,
+        locator: scope.locator(`[placeholder="${attrEscape(v)}"]`),
+      });
+    else
+      out.push({
+        how: `${entry.stable.kind}=${v}`,
+        locator: scope.locator(`[${entry.stable.kind}="${attrEscape(v)}"]`),
+      });
   }
 
   // role + name, exact then substring.
-  out.push({ how: `getByRole(${entry.role}, ${JSON.stringify(entry.name)})`, locator: scope.getByRole(entry.role as any, { name: entry.name, exact: true }).nth(nth - 1) });
+  out.push({
+    how: `getByRole(${entry.role}, ${JSON.stringify(entry.name)})`,
+    locator: scope.getByRole(entry.role as any, { name: entry.name, exact: true }).nth(nth - 1),
+  });
   if (entry.name) {
-    out.push({ how: `getByRole(${entry.role}, /${truncate(entry.name)}/i)`, locator: scope.getByRole(entry.role as any, { name: new RegExp(escapeRe(truncate(entry.name)), "i") }).nth(Math.max(0, nth - 1)) });
-    out.push({ how: `getByText(${JSON.stringify(entry.name)})`, locator: scope.getByText(entry.name, { exact: true }).nth(Math.max(0, nth - 1)) });
+    out.push({
+      how: `getByRole(${entry.role}, /${truncate(entry.name)}/i)`,
+      locator: scope
+        .getByRole(entry.role as any, { name: new RegExp(escapeRe(truncate(entry.name)), "i") })
+        .nth(Math.max(0, nth - 1)),
+    });
+    out.push({
+      how: `getByText(${JSON.stringify(entry.name)})`,
+      locator: scope.getByText(entry.name, { exact: true }).nth(Math.max(0, nth - 1)),
+    });
   }
   return out;
 }
@@ -207,9 +266,28 @@ export function candidateLocators(page: Page, entry: IndexEntry, within?: string
  * the text is the reliable address: `role: "status"` has no name to match on.
  */
 const NAME_FROM_CONTENT = new Set([
-  "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "listitem",
-  "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "rowheader",
-  "sectionhead", "switch", "tab", "term", "tooltip", "treeitem", "definition",
+  "button",
+  "cell",
+  "checkbox",
+  "columnheader",
+  "gridcell",
+  "heading",
+  "link",
+  "listitem",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "radio",
+  "row",
+  "rowheader",
+  "sectionhead",
+  "switch",
+  "tab",
+  "term",
+  "tooltip",
+  "treeitem",
+  "definition",
 ]);
 
 /** The address a scenario should use for this element. */
@@ -336,22 +414,38 @@ const unusable = (file: string, why: string, cause?: unknown) =>
   });
 
 /** Check a parsed index, filling in `target` like {@link normalizeIndex}. `file` names it in the message. */
-export const decodeIndex = Effect.fnUntraced(function* (input: unknown, file: string): Effect.fn.Return<AvrIndex, InventoryError> {
+export const decodeIndex = Effect.fnUntraced(function* (
+  input: unknown,
+  file: string,
+): Effect.fn.Return<AvrIndex, InventoryError> {
   const index = yield* decodeIndexFile(input, { errors: "all" }).pipe(
-    Effect.mapError((e) => unusable(file, `it is not an index screenplay wrote (${describeIssue(e.issue).text})`)),
+    Effect.mapError((e) =>
+      unusable(file, `it is not an index screenplay wrote (${describeIssue(e.issue).text})`),
+    ),
   );
   const pages = index.pages.map((p) => ({
     ...p,
-    elements: p.elements.map((e) => ({ ...e, target: e.target ?? suggestedTarget({ ...e, handle: e.handle }, e.nth) })),
+    elements: p.elements.map((e) => ({
+      ...e,
+      target: e.target ?? suggestedTarget({ ...e, handle: e.handle }, e.nth),
+    })),
   }));
   return { ...index, pages };
 });
 
 /** Read the index at `file`. No file is not an error: selectors keep working without one. */
-export const readIndex = Effect.fnUntraced(function* (file: string): Effect.fn.Return<AvrIndex | null, InventoryError> {
+export const readIndex = Effect.fnUntraced(function* (
+  file: string,
+): Effect.fn.Return<AvrIndex | null, InventoryError> {
   if (!existsSync(file)) return null;
-  const text = yield* Effect.try({ try: () => readFileSync(file, "utf8"), catch: (e) => unusable(file, messageOf(e), e) });
-  const json = yield* Effect.try({ try: () => JSON.parse(text) as unknown, catch: (e) => unusable(file, `it is not JSON (${messageOf(e)})`, e) });
+  const text = yield* Effect.try({
+    try: () => readFileSync(file, "utf8"),
+    catch: (e) => unusable(file, messageOf(e), e),
+  });
+  const json = yield* Effect.try({
+    try: () => JSON.parse(text) as unknown,
+    catch: (e) => unusable(file, `it is not JSON (${messageOf(e)})`, e),
+  });
   return yield* decodeIndex(json, file);
 });
 
@@ -365,7 +459,10 @@ export function describeEntry(entry: IndexEntry): string {
  * destroyed, its own timeout running out) becomes a BrowserError with Playwright's message.
  */
 export const tryPage = <A>(call: () => Promise<A>): Effect.Effect<A, BrowserError> =>
-  Effect.tryPromise({ try: call, catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) });
+  Effect.tryPromise({
+    try: call,
+    catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
+  });
 
 type Resolved = { locator: Locator; how: string };
 
@@ -379,7 +476,11 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
   t: RoleTarget,
   opts: { visible?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
-  const scope = t.within ? (typeof t.within === "string" ? page.locator(t.within).first() : t.within) : page;
+  const scope = t.within
+    ? typeof t.within === "string"
+      ? page.locator(t.within).first()
+      : t.within
+    : page;
   const nameStr = nameToText(t.name);
   const noMatch = opts.visible ? "No visible element matched" : "No element matched";
 
@@ -388,9 +489,15 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
     const loc = visibleOnly(scope.getByRole(t.role as any, { name: t.name }), opts.visible);
     const count = yield* tryPage(() => loc.count());
     const how = `getByRole(${t.role}, ${t.name})`;
-    if (count === 0) return yield* new TargetNotFound({ message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, t.role, nameStr)}` });
+    if (count === 0)
+      return yield* new TargetNotFound({
+        message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, t.role, nameStr)}`,
+      });
     if (t.near) return yield* nearOf(loc, t.near, how, count);
-    return { locator: t.nth !== undefined ? loc.nth(t.nth - 1) : loc.first(), how: `${how} (${count} matches)` };
+    return {
+      locator: t.nth !== undefined ? loc.nth(t.nth - 1) : loc.first(),
+      how: `${how} (${count} matches)`,
+    };
   }
 
   const exact = t.exact ?? true;
@@ -399,16 +506,25 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
   let how = `getByRole(${t.role}, ${JSON.stringify(t.name)})`;
 
   if (count === 0 && exact) {
-    loc = visibleOnly(scope.getByRole(t.role as any, { name: new RegExp(escapeRe(truncate(nameStr)), "i") }), opts.visible);
+    loc = visibleOnly(
+      scope.getByRole(t.role as any, { name: new RegExp(escapeRe(truncate(nameStr)), "i") }),
+      opts.visible,
+    );
     count = yield* tryPage(() => loc.count());
     how = `getByRole(${t.role}, /${truncate(nameStr)}/i)`;
   }
   if (count === 0) {
-    return yield* new TargetNotFound({ message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, t.role, nameStr)}` });
+    return yield* new TargetNotFound({
+      message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, t.role, nameStr)}`,
+    });
   }
   if (t.near) return yield* nearOf(loc, t.near, how, count);
   if (t.nth !== undefined) {
-    if (t.nth > count) return yield* new TargetAmbiguous({ message: `${how} matched ${count} elements; nth=${t.nth} is out of range.`, count });
+    if (t.nth > count)
+      return yield* new TargetAmbiguous({
+        message: `${how} matched ${count} elements; nth=${t.nth} is out of range.`,
+        count,
+      });
     return { locator: loc.nth(t.nth - 1), how: `${how} nth=${t.nth}` };
   }
   if (count > 1) {
@@ -422,19 +538,30 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
 });
 
 /** {@link resolveRoleTargetEffect} for code outside Effect. Rejects with its error. */
-export function resolveRoleTarget(page: Page, t: RoleTarget, opts: { visible?: boolean } = {}): Promise<Resolved> {
+export function resolveRoleTarget(
+  page: Page,
+  t: RoleTarget,
+  opts: { visible?: boolean } = {},
+): Promise<Resolved> {
   return Effect.runPromise(resolveRoleTargetEffect(page, t, opts));
 }
 
 /** Apply a `near` tie-break to a set of matches. */
-const nearOf = Effect.fnUntraced(function* (loc: Locator, near: string, how: string, count: number): Effect.fn.Return<Resolved, TargetAmbiguous | BrowserError> {
+const nearOf = Effect.fnUntraced(function* (
+  loc: Locator,
+  near: string,
+  how: string,
+  count: number,
+): Effect.fn.Return<Resolved, TargetAmbiguous | BrowserError> {
   const i = yield* pickNearEffect(loc, near);
   if (i < 0) {
     const marks = (yield* distinguishEffect(loc)).filter(Boolean);
     return yield* new TargetAmbiguous({
       message:
         `${how} matched ${count} elements, but none of them has ${JSON.stringify(near)} next to it.` +
-        (marks.length ? `\n  Text that does set them apart: ${marks.map((m) => JSON.stringify(m)).join(", ")}` : ""),
+        (marks.length
+          ? `\n  Text that does set them apart: ${marks.map((m) => JSON.stringify(m)).join(", ")}`
+          : ""),
       count,
     });
   }
@@ -450,10 +577,17 @@ export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(f
   t: TextTarget,
   opts: { visible?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
-  const scope = t.within ? (typeof t.within === "string" ? page.locator(t.within).first() : t.within) : page;
+  const scope = t.within
+    ? typeof t.within === "string"
+      ? page.locator(t.within).first()
+      : t.within
+    : page;
   const text = t.text instanceof RegExp ? t.text : t.text;
   const noMatch = opts.visible ? "No visible element matched" : "No element matched";
-  let loc = visibleOnly(scope.getByText(text as any, { exact: t.exact ?? (t.text instanceof RegExp ? false : true) }), opts.visible);
+  let loc = visibleOnly(
+    scope.getByText(text as any, { exact: t.exact ?? (t.text instanceof RegExp ? false : true) }),
+    opts.visible,
+  );
   let count = yield* tryPage(() => loc.count());
   let how = `getByText(${t.text instanceof RegExp ? t.text : JSON.stringify(t.text)})`;
 
@@ -463,21 +597,39 @@ export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(f
     count = yield* tryPage(() => loc.count());
     how = `getByText(/${text instanceof RegExp ? text.source : escapeRe(truncate(String(text)))}/i)`;
   }
-  if (count === 0) return yield* new TargetNotFound({ message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, "", nameToText(t.text))}` });
+  if (count === 0)
+    return yield* new TargetNotFound({
+      message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, "", nameToText(t.text))}`,
+    });
   if (t.near) return yield* nearOf(loc, t.near, how, count);
   if (t.nth !== undefined) {
-    if (t.nth > count) return yield* new TargetAmbiguous({ message: `${how} matched ${count} elements; nth=${t.nth} is out of range.`, count });
+    if (t.nth > count)
+      return yield* new TargetAmbiguous({
+        message: `${how} matched ${count} elements; nth=${t.nth} is out of range.`,
+        count,
+      });
     return { locator: loc.nth(t.nth - 1), how: `${how} nth=${t.nth}` };
   }
   if (count > 1) {
-    const { lines, hint } = yield* ambiguityLines(loc, yield* matchesOf(loc), (m) => ` "${truncate(m.name, 40)}"`);
-    return yield* new TargetAmbiguous({ message: `${how} matched ${count} elements.\n  ${lines}\n${hint}, or use "within" to scope the search.`, count });
+    const { lines, hint } = yield* ambiguityLines(
+      loc,
+      yield* matchesOf(loc),
+      (m) => ` "${truncate(m.name, 40)}"`,
+    );
+    return yield* new TargetAmbiguous({
+      message: `${how} matched ${count} elements.\n  ${lines}\n${hint}, or use "within" to scope the search.`,
+      count,
+    });
   }
   return { locator: loc.first(), how };
 });
 
 /** {@link resolveTextTargetEffect} for code outside Effect. Rejects with its error. */
-export function resolveTextTarget(page: Page, t: TextTarget, opts: { visible?: boolean } = {}): Promise<Resolved> {
+export function resolveTextTarget(
+  page: Page,
+  t: TextTarget,
+  opts: { visible?: boolean } = {},
+): Promise<Resolved> {
   return Effect.runPromise(resolveTextTargetEffect(page, t, opts));
 }
 
@@ -485,9 +637,21 @@ export function resolveTextTarget(page: Page, t: TextTarget, opts: { visible?: b
  * Every element matching a target, so a script can act on a group instead of one element.
  * `{ role: "button", name: /^Delete/ }` answers "which delete buttons are on this page".
  */
-export const findAllRoleTargetsEffect = Effect.fn("resolver.findAllRoleTargets")(function* (page: Page, t: RoleTarget): Effect.fn.Return<Match[], BrowserError> {
-  const scope = t.within ? (typeof t.within === "string" ? page.locator(t.within).first() : t.within) : page;
-  const name = t.name instanceof RegExp ? t.name : t.exact === false ? new RegExp(escapeRe(truncate(nameToText(t.name))), "i") : t.name;
+export const findAllRoleTargetsEffect = Effect.fn("resolver.findAllRoleTargets")(function* (
+  page: Page,
+  t: RoleTarget,
+): Effect.fn.Return<Match[], BrowserError> {
+  const scope = t.within
+    ? typeof t.within === "string"
+      ? page.locator(t.within).first()
+      : t.within
+    : page;
+  const name =
+    t.name instanceof RegExp
+      ? t.name
+      : t.exact === false
+        ? new RegExp(escapeRe(truncate(nameToText(t.name))), "i")
+        : t.name;
   const loc = scope.getByRole(t.role as any, { name });
   const matches = yield* matchesOf(loc);
   return matches.map((m) => ({ ...m }));
@@ -512,7 +676,8 @@ export const pickNearEffect = (loc: Locator, near: string): Effect.Effect<number
       els.forEach((el, i) => {
         let depth = 0;
         for (let p: Element | null = el; p; p = p.parentElement, depth++) {
-          if (!((p as HTMLElement).innerText || p.textContent || "").toLowerCase().includes(want)) continue;
+          if (!((p as HTMLElement).innerText || p.textContent || "").toLowerCase().includes(want))
+            continue;
           const inside = els.filter((o) => p!.contains(o)).length;
           if (inside < bestScore[0] || (inside === bestScore[0] && depth < bestScore[1])) {
             best = i;
@@ -540,7 +705,8 @@ export const distinguishEffect = (loc: Locator): Effect.Effect<(string | undefin
     loc.evaluateAll((els) => {
       const cards = els.map((el) => {
         let card: Element = el;
-        while (card.parentElement && !els.some((o) => o !== el && card.parentElement!.contains(o))) card = card.parentElement;
+        while (card.parentElement && !els.some((o) => o !== el && card.parentElement!.contains(o)))
+          card = card.parentElement;
         return ((card as HTMLElement).innerText || "")
           .split("\n")
           .map((l) => l.trim())
@@ -550,7 +716,10 @@ export const distinguishEffect = (loc: Locator): Effect.Effect<(string | undefin
         const others = new Set(cards.flatMap((c, j) => (j === i ? [] : c)));
         const own = lines.filter((l) => !others.has(l));
         // Ids and slugs make the steadiest anchors; numbers that look like live metrics do not.
-        return own.find((l) => /^[\w.-]*[a-z][\w.-]*[-_.\d][\w.-]*$/i.test(l)) ?? own.find((l) => !/^[\d.,:%\s]+\w{0,3}$/.test(l));
+        return (
+          own.find((l) => /^[\w.-]*[a-z][\w.-]*[-_.\d][\w.-]*$/i.test(l)) ??
+          own.find((l) => !/^[\d.,:%\s]+\w{0,3}$/.test(l))
+        );
       });
     }),
   ).pipe(
@@ -564,9 +733,18 @@ export function distinguish(loc: Locator): Promise<(string | undefined)[]> {
 }
 
 /** The ambiguity message, with what sets each match apart when something does. */
-const ambiguityLines = Effect.fnUntraced(function* (loc: Locator, matches: Match[], label: (m: Match) => string) {
+const ambiguityLines = Effect.fnUntraced(function* (
+  loc: Locator,
+  matches: Match[],
+  label: (m: Match) => string,
+) {
   const marks = yield* distinguishEffect(loc);
-  const lines = matches.map((m, i) => `nth=${m.nth}${label(m)} at (${m.x},${m.y})${marks[i] ? `  near ${JSON.stringify(marks[i])}` : ""}`).join("\n  ");
+  const lines = matches
+    .map(
+      (m, i) =>
+        `nth=${m.nth}${label(m)} at (${m.x},${m.y})${marks[i] ? `  near ${JSON.stringify(marks[i])}` : ""}`,
+    )
+    .join("\n  ");
   const hint = marks.some(Boolean)
     ? `Add near: "<text>" to pick one by what is next to it (steadier than nth, which depends on order)`
     : `Add "nth" to choose one`;
@@ -583,18 +761,25 @@ function visibleOnly(loc: Locator, visible?: boolean): Locator {
 }
 
 /** Match positions in visual order, with the role and name each carries. */
-const matchesOf = Effect.fnUntraced(function* (loc: Locator): Effect.fn.Return<Match[], BrowserError> {
+const matchesOf = Effect.fnUntraced(function* (
+  loc: Locator,
+): Effect.fn.Return<Match[], BrowserError> {
   const n = yield* tryPage(() => loc.count());
   const out: Match[] = [];
   for (let i = 0; i < n; i++) {
     const el = loc.nth(i);
     // A match that went away since the count is still listed, without a position or name, so
     // the numbers stay the ones `nth` takes.
-    const box = yield* tryPage(() => el.boundingBox()).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+    const box = yield* tryPage(() => el.boundingBox()).pipe(
+      Effect.catchTag("BrowserError", () => Effect.succeed(null)),
+    );
     const meta = yield* tryPage(() =>
       el.evaluate((node) => ({
         role: node.getAttribute("role") || node.tagName.toLowerCase(),
-        name: (node.getAttribute("aria-label") || (node as HTMLElement).innerText || "").replace(/\s+/g, " ").trim().slice(0, 60),
+        name: (node.getAttribute("aria-label") || (node as HTMLElement).innerText || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 60),
       })),
     ).pipe(Effect.catchTag("BrowserError", () => Effect.succeed({ role: "", name: "" })));
     out.push({
@@ -614,13 +799,24 @@ const matchesOf = Effect.fnUntraced(function* (loc: Locator): Effect.fn.Return<M
  * When a lookup fails, take a fresh inventory of the page and suggest the closest
  * live elements. This is what turns a 40s opaque timeout into one line of advice.
  */
-export const nearMissReportEffect = Effect.fnUntraced(function* (page: Page, wantedRole: string, wantedName: string, limit = 5) {
+export const nearMissReportEffect = Effect.fnUntraced(function* (
+  page: Page,
+  wantedRole: string,
+  wantedName: string,
+  limit = 5,
+) {
   const { collectInventory } = yield* Effect.promise(() => import("./inventory.js"));
-  const inventory = yield* tryPage(() => page.evaluate(collectInventory, { max: 250, scroll: false }) as Promise<InventoryPage>).pipe(Effect.result);
-  if (inventory._tag === "Failure") return `  (could not inventory the page: ${inventory.failure.message})`;
+  const inventory = yield* tryPage(
+    () => page.evaluate(collectInventory, { max: 250, scroll: false }) as Promise<InventoryPage>,
+  ).pipe(Effect.result);
+  if (inventory._tag === "Failure")
+    return `  (could not inventory the page: ${inventory.failure.message})`;
   const page_inv = inventory.success;
   const scored = page_inv.elements
-    .map((el) => ({ el, score: similarity(`${el.role} ${el.name}`, `${wantedRole} ${wantedName}`) }))
+    .map((el) => ({
+      el,
+      score: similarity(`${el.role} ${el.name}`, `${wantedRole} ${wantedName}`),
+    }))
     .filter((s) => s.score > 0.25)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
@@ -634,13 +830,21 @@ export const nearMissReportEffect = Effect.fnUntraced(function* (page: Page, wan
   }
   return [
     `  Closest elements on ${page_inv.url}:`,
-    ...scored.map((s) => `    ${s.el.handle} ${s.el.role} "${truncate(s.el.name, 48)}" at (${s.el.x},${s.el.y})`),
+    ...scored.map(
+      (s) =>
+        `    ${s.el.handle} ${s.el.role} "${truncate(s.el.name, 48)}" at (${s.el.x},${s.el.y})`,
+    ),
     gist,
   ].join("\n");
 });
 
 /** {@link nearMissReportEffect} for code outside Effect. Never rejects: a page it cannot read says so. */
-export function nearMissReport(page: Page, wantedRole: string, wantedName: string, limit = 5): Promise<string> {
+export function nearMissReport(
+  page: Page,
+  wantedRole: string,
+  wantedName: string,
+  limit = 5,
+): Promise<string> {
   return Effect.runPromise(nearMissReportEffect(page, wantedRole, wantedName, limit));
 }
 
@@ -654,7 +858,10 @@ function similarity(a: string, b: string): number {
 }
 
 function tokenize(s: string): string[] {
-  return s.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 1);
+  return s
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length > 1);
 }
 
 function truncate(s: string, n = 60): string {

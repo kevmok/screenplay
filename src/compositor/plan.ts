@@ -1,4 +1,13 @@
-import type { CameraTarget, Easing, FrameIndexEntry, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
+import type {
+  CameraTarget,
+  Easing,
+  FrameIndexEntry,
+  Point,
+  RecordedEvent,
+  RecordingManifest,
+  ScenarioConfig,
+  WaitEdit,
+} from "../types.js";
 import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
@@ -7,7 +16,10 @@ import { typesCharacter } from "../keys.js";
  * Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never
  * opted in. Here rather than in the runner, so rendering does not load the runner.
  */
-export function recordingSegments(events: RecordingManifest["events"], duration: number): [number, number][] {
+export function recordingSegments(
+  events: RecordingManifest["events"],
+  duration: number,
+): [number, number][] {
   const segs: [number, number][] = [];
   let open: number | null = null;
   let sawAny = false;
@@ -75,7 +87,10 @@ interface Piece {
 type Paced = Pick<Piece, "srcStart" | "srcEnd" | "rate" | "rateEnd">;
 
 /** How long a range or piece plays in the video: its source time over its average rate. */
-const outLength = (p: Paced) => (p.rateEnd === undefined ? (p.srcEnd - p.srcStart) / p.rate : (2 * (p.srcEnd - p.srcStart)) / (p.rate + p.rateEnd));
+const outLength = (p: Paced) =>
+  p.rateEnd === undefined
+    ? (p.srcEnd - p.srcStart) / p.rate
+    : (2 * (p.srcEnd - p.srcStart)) / (p.rate + p.rateEnd);
 
 /**
  * Source time into a range at `tau` of output time into it. A changing pace covers
@@ -115,7 +130,10 @@ const rangeLength = (r: KeptRange) => (r.rate === 0 ? (r.still ?? 0) : outLength
  * as given, and the frame there stays up for `ms` before the video goes on. Holds at one moment
  * add up. A hold at or past the end holds the last frame.
  */
-export function holdStill(ranges: KeptRange[], holds: { at: number; ms: number }[]): { ranges: KeptRange[]; added: number } {
+export function holdStill(
+  ranges: KeptRange[],
+  holds: { at: number; ms: number }[],
+): { ranges: KeptRange[]; added: number } {
   const queue = holds.filter((h) => h.ms > 0).sort((a, b) => a.at - b.at);
   if (!queue.length || !ranges.length) return { ranges, added: 0 };
   const out: KeptRange[] = [];
@@ -126,20 +144,35 @@ export function holdStill(ranges: KeptRange[], holds: { at: number; ms: number }
     let piece = { ...r };
     while (q < queue.length && queue[q].at < end) {
       const at = Math.max(queue[q].at, piece.outStart);
-      const src = piece.rate === 0 ? piece.srcStart : Math.min(piece.srcEnd, piece.srcStart + srcInto(piece, at - piece.outStart));
+      const src =
+        piece.rate === 0
+          ? piece.srcStart
+          : Math.min(piece.srcEnd, piece.srcStart + srcInto(piece, at - piece.outStart));
       // Each part keeps the pace the whole range has there, so a hold inside a ramp doesn't change it.
-      if (at > piece.outStart) out.push({ ...piece, ...clipPiece(piece, piece.srcStart, src), outStart: piece.outStart + shift });
+      if (at > piece.outStart)
+        out.push({
+          ...piece,
+          ...clipPiece(piece, piece.srcStart, src),
+          outStart: piece.outStart + shift,
+        });
       out.push({ srcStart: src, srcEnd: src, outStart: at + shift, rate: 0, still: queue[q].ms });
       shift += queue[q].ms;
       piece = { ...piece, ...clipPiece(piece, src, piece.srcEnd), outStart: at };
       q++;
     }
-    if (end > piece.outStart || piece.rate === 0) out.push({ ...piece, outStart: piece.outStart + shift });
+    if (end > piece.outStart || piece.rate === 0)
+      out.push({ ...piece, outStart: piece.outStart + shift });
   }
   const last = ranges[ranges.length - 1];
   const total = last.outStart + rangeLength(last);
   for (; q < queue.length; q++) {
-    out.push({ srcStart: last.srcEnd, srcEnd: last.srcEnd, outStart: total + shift, rate: 0, still: queue[q].ms });
+    out.push({
+      srcStart: last.srcEnd,
+      srcEnd: last.srcEnd,
+      outStart: total + shift,
+      rate: 0,
+      still: queue[q].ms,
+    });
     shift += queue[q].ms;
   }
   return { ranges: out, added: shift };
@@ -153,11 +186,17 @@ function editMode(ev: Extract<RecordedEvent, { type: "idle" }>): WaitEdit {
   const edit: unknown = ev.edit ?? "keep";
   if (typeof edit === "number") return edit > 1 ? edit : "keep";
   if (edit === "keep" || edit === "trim") return edit;
-  throw new Error(`Idle event at t=${ev.t} (${ev.reason}) has an unknown edit ${JSON.stringify(edit)}. Use "keep", "trim" or a time-lapse factor such as 8.`);
+  throw new Error(
+    `Idle event at t=${ev.t} (${ev.reason}) has an unknown edit ${JSON.stringify(edit)}. Use "keep", "trim" or a time-lapse factor such as 8.`,
+  );
 }
 
 /** Source time an idle stretch keeps, and how fast it plays, given its edit mode. */
-function editIdle(ev: Extract<RecordedEvent, { type: "idle" }>, cfg: ScenarioConfig, protect: [number, number][]): Piece[] {
+function editIdle(
+  ev: Extract<RecordedEvent, { type: "idle" }>,
+  cfg: ScenarioConfig,
+  protect: [number, number][],
+): Piece[] {
   // Waiting is the default: a wait is shown in real time unless it asks otherwise.
   const mode = editMode(ev);
   const len = ev.end - ev.t;
@@ -176,7 +215,8 @@ function editIdle(ev: Extract<RecordedEvent, { type: "idle" }>, cfg: ScenarioCon
   if (len <= cfg.idleTrim.threshold) return [{ srcStart: ev.t, srcEnd: ev.end, rate: 1 }];
 
   // Spans that must survive: the opening build-up, plus every camera move in the wait.
-  const opening: [number, number][] = cfg.idleTrim.keep > 0 ? [[ev.t, ev.t + cfg.idleTrim.keep]] : [];
+  const opening: [number, number][] =
+    cfg.idleTrim.keep > 0 ? [[ev.t, ev.t + cfg.idleTrim.keep]] : [];
   return realTimeSpans(ev, [...opening, ...protect], Infinity);
 }
 
@@ -184,7 +224,11 @@ function editIdle(ev: Extract<RecordedEvent, { type: "idle" }>, cfg: ScenarioCon
  * Split a wait into pieces: the parts inside `spans` play in real time, and the rest plays
  * at `rate`. An infinite rate drops the rest.
  */
-function realTimeSpans(ev: { t: number; end: number }, spans: [number, number][], rate: number): Piece[] {
+function realTimeSpans(
+  ev: { t: number; end: number },
+  spans: [number, number][],
+  rate: number,
+): Piece[] {
   const keepSpans: [number, number][] = [];
   for (const [w0, w1] of spans) {
     const a = Math.max(w0, ev.t);
@@ -249,14 +293,22 @@ function rampPieces(a: number, b: number, speed: number, ramp: number): Piece[] 
   if (ramp <= 0) return [{ srcStart: a, srcEnd: b, rate: speed }];
   const rise = (ramp * (1 + speed)) / 2;
   if (2 * rise <= len) {
-    const middle: Piece[] = len - 2 * rise > 1e-6 ? [{ srcStart: a + rise, srcEnd: b - rise, rate: speed }] : [];
-    return [{ srcStart: a, srcEnd: a + rise, rate: 1, rateEnd: speed }, ...middle, { srcStart: b - rise, srcEnd: b, rate: speed, rateEnd: 1 }];
+    const middle: Piece[] =
+      len - 2 * rise > 1e-6 ? [{ srcStart: a + rise, srcEnd: b - rise, rate: speed }] : [];
+    return [
+      { srcStart: a, srcEnd: a + rise, rate: 1, rateEnd: speed },
+      ...middle,
+      { srcStart: b - rise, srcEnd: b, rate: speed, rateEnd: 1 },
+    ];
   }
   // Up for `ramp` and straight back down: the two halves cover `ramp * (1 + peak)` of source time.
   const peak = len / ramp - 1;
   if (peak <= 1.01) return [];
   const mid = a + len / 2;
-  return [{ srcStart: a, srcEnd: mid, rate: 1, rateEnd: peak }, { srcStart: mid, srcEnd: b, rate: peak, rateEnd: 1 }];
+  return [
+    { srcStart: a, srcEnd: mid, rate: 1, rateEnd: peak },
+    { srcStart: mid, srcEnd: b, rate: peak, rateEnd: 1 },
+  ];
 }
 
 /** A loading span the render plays faster, in source time, and how long it plays in the video. */
@@ -282,10 +334,14 @@ export function planLoading(
   protect: [number, number][] = [],
 ): { pieces: Piece[]; spans: LoadingSpeedUp[] } {
   const look = cfg.loading;
-  const logged = events.filter((ev): ev is Extract<RecordedEvent, { type: "loading" }> => ev.type === "loading");
+  const logged = events.filter(
+    (ev): ev is Extract<RecordedEvent, { type: "loading" }> => ev.type === "loading",
+  );
   if (!look || !(look.speed > 1) || !logged.length) return { pieces: [], spans: [] };
   const segments = recordingSegments(events, duration);
-  const claimed = events.flatMap((ev): [number, number][] => (ev.type === "idle" && ev.edit !== undefined ? [[ev.t, ev.end]] : []));
+  const claimed = events.flatMap((ev): [number, number][] =>
+    ev.type === "idle" && ev.edit !== undefined ? [[ev.t, ev.end]] : [],
+  );
   // The page logs one span at a time; a hand-edited manifest may not, so overlapping spans join.
   const spans: { t: number; end: number; what: string }[] = [];
   for (const ev of [...logged].sort((x, y) => x.t - y.t)) {
@@ -302,11 +358,18 @@ export function planLoading(
     const onCamera = without(whole, without(whole, segments));
     const shown = onCamera.reduce((n, [a, b]) => n + b - a, 0);
     if (shown < look.minDuration) continue;
-    const mine = without(onCamera, [...claimed, ...protect]).flatMap(([a, b]) => rampPieces(a, b, look.speed, look.ramp));
+    const mine = without(onCamera, [...claimed, ...protect]).flatMap(([a, b]) =>
+      rampPieces(a, b, look.speed, look.ramp),
+    );
     if (!mine.length) continue;
     const sped = mine.reduce((n, p) => n + p.srcEnd - p.srcStart, 0);
     pieces.push(...mine);
-    out.push({ ...span, speed: look.speed, shown, out: shown - sped + mine.reduce((n, p) => n + outLength(p), 0) });
+    out.push({
+      ...span,
+      speed: look.speed,
+      shown,
+      out: shown - sped + mine.reduce((n, p) => n + outLength(p), 0),
+    });
   }
   return { pieces, spans: out };
 }
@@ -366,8 +429,15 @@ export function buildTimeline(
       const from = Math.max(cursor, next.srcStart);
       const to = Math.min(next.srcEnd, segEnd);
       if (Number.isFinite(next.rate)) {
-        const piece = from === next.srcStart && to === next.srcEnd ? next : clipPiece(next, from, to);
-        ranges.push({ srcStart: from, srcEnd: to, outStart: out, rate: piece.rate, ...(piece.rateEnd === undefined ? {} : { rateEnd: piece.rateEnd }) });
+        const piece =
+          from === next.srcStart && to === next.srcEnd ? next : clipPiece(next, from, to);
+        ranges.push({
+          srcStart: from,
+          srcEnd: to,
+          outStart: out,
+          rate: piece.rate,
+          ...(piece.rateEnd === undefined ? {} : { rateEnd: piece.rateEnd }),
+        });
         out += outLength(piece);
       }
       // Infinite rate (a trimmed tail) contributes no output and is simply skipped.
@@ -379,10 +449,12 @@ export function buildTimeline(
 }
 
 export function outToSource(ranges: KeptRange[], tOut: number): number {
-  let lo = 0, hi = ranges.length - 1;
+  let lo = 0,
+    hi = ranges.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (ranges[mid].outStart <= tOut) lo = mid; else hi = mid - 1;
+    if (ranges[mid].outStart <= tOut) lo = mid;
+    else hi = mid - 1;
   }
   const r = ranges[lo];
   // Advance source time at the range's own pace, clamped to the end of the range.
@@ -469,7 +541,10 @@ export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): Ca
 }
 
 /** {@link planCamera}, with the zooms the keyframes make. */
-export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { keys: CameraKeyframe[]; zooms: ZoomSpan[] } {
+export function planZooms(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+): { keys: CameraKeyframe[]; zooms: ZoomSpan[] } {
   const { width: vw, height: vh } = manifest.viewport;
   const z = cfg.zoom;
   const keys: CameraKeyframe[] = [];
@@ -493,7 +568,13 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
 
   const closeAuto = () => {
     if (!autoActive) return;
-    pendingOut = { t: autoActive.lastInteraction + z.autoHold, target: FULL(vw, vh), duration: z.duration, easing: z.easing, follow: false };
+    pendingOut = {
+      t: autoActive.lastInteraction + z.autoHold,
+      target: FULL(vw, vh),
+      duration: z.duration,
+      easing: z.easing,
+      follow: false,
+    };
     keys.push(pendingOut);
     end(pendingOut.t);
     autoActive = null;
@@ -513,8 +594,15 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
   };
 
   for (const ev of events) {
-    if (ev.type === "autoZoomOn") { autoOn = true; continue; }
-    if (ev.type === "autoZoomOff") { autoOn = false; closeAuto(); continue; }
+    if (ev.type === "autoZoomOn") {
+      autoOn = true;
+      continue;
+    }
+    if (ev.type === "autoZoomOff") {
+      autoOn = false;
+      closeAuto();
+      continue;
+    }
     if (ev.type === "zoom") {
       if (autoActive) {
         // If the auto hold already expired, ease out first; otherwise the manual zoom takes over directly.
@@ -523,12 +611,28 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
       }
       manualActive = true;
       // A manual zoom framed its target, so it follows the cursor only when it says so.
-      zoomTo({ t: ev.t, target: ev.target, duration: ev.duration, easing: ev.easing, follow: ev.follow ?? false, framed: true }, { kind: "manual", event: ev });
+      zoomTo(
+        {
+          t: ev.t,
+          target: ev.target,
+          duration: ev.duration,
+          easing: ev.easing,
+          follow: ev.follow ?? false,
+          framed: true,
+        },
+        { kind: "manual", event: ev },
+      );
       continue;
     }
     if (ev.type === "zoomOut") {
       manualActive = false;
-      keys.push({ t: ev.t, target: FULL(vw, vh), duration: ev.duration, easing: ev.easing, follow: false });
+      keys.push({
+        t: ev.t,
+        target: FULL(vw, vh),
+        duration: ev.duration,
+        easing: ev.easing,
+        follow: false,
+      });
       if (open?.kind === "manual") open.endEvent = ev;
       end(ev.t);
       continue;
@@ -538,7 +642,13 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
         segmentStart = ev.t;
         // Interactions from setup must not leave the camera zoomed at the first frame.
         if (autoActive) {
-          keys.push({ t: ev.t - 1, target: FULL(vw, vh), duration: 1, easing: "linear", follow: false });
+          keys.push({
+            t: ev.t - 1,
+            target: FULL(vw, vh),
+            duration: 1,
+            easing: "linear",
+            follow: false,
+          });
           // Over before the recording starts, so never seen, and not a zoom to edit.
           if (open?.kind === "auto") zooms.pop();
           open = null;
@@ -547,11 +657,23 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
       } else if (autoActive) {
         // Don't let an auto zoom straddle a cut; ease out normally if the hold already expired.
         if (ev.t > autoActive.lastInteraction + z.autoHold) closeAuto();
-        else { keys.push({ t: ev.t, target: FULL(vw, vh), duration: 1, easing: "linear", follow: false }); end(ev.t); autoActive = null; }
+        else {
+          keys.push({
+            t: ev.t,
+            target: FULL(vw, vh),
+            duration: 1,
+            easing: "linear",
+            follow: false,
+          });
+          end(ev.t);
+          autoActive = null;
+        }
       }
       continue;
     }
-    const isInteraction = ev.type === "mousedown" || (ev.type === "key" && ev.x !== undefined && ev.key !== "insertText");
+    const isInteraction =
+      ev.type === "mousedown" ||
+      (ev.type === "key" && ev.x !== undefined && ev.key !== "insertText");
     if (!isInteraction || !autoOn || manualActive) continue;
     const p: Point = { x: ev.x!, y: ev.y! };
     if (autoActive) {
@@ -561,10 +683,17 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
       } else {
         // Re-centre only if the new point is outside the inner 60% of the current view.
         const view = { w: vw / autoActive.target.scale, h: vh / autoActive.target.scale };
-        const dx = Math.abs(p.x - autoActive.target.cx), dy = Math.abs(p.y - autoActive.target.cy);
+        const dx = Math.abs(p.x - autoActive.target.cx),
+          dy = Math.abs(p.y - autoActive.target.cy);
         if (dx > view.w * 0.3 || dy > view.h * 0.3) {
           autoActive.target = { cx: p.x, cy: p.y, scale: z.autoScale };
-          keys.push({ t: ev.t - LEAD / 2, target: autoActive.target, duration: z.duration * 0.8, easing: z.easing, follow: z.followCursor });
+          keys.push({
+            t: ev.t - LEAD / 2,
+            target: autoActive.target,
+            duration: z.duration * 0.8,
+            easing: z.easing,
+            follow: z.followCursor,
+          });
         }
         autoActive.lastInteraction = ev.t;
         if (open?.kind === "auto") open.last = ev.t;
@@ -572,7 +701,16 @@ export function planZooms(manifest: RecordingManifest, cfg: ScenarioConfig): { k
       }
     }
     autoActive = { target: { cx: p.x, cy: p.y, scale: z.autoScale }, lastInteraction: ev.t };
-    zoomTo({ t: Math.max(segmentStart, ev.t - LEAD), target: autoActive.target, duration: z.duration, easing: z.easing, follow: z.followCursor }, { kind: "auto", first: ev.t, last: ev.t });
+    zoomTo(
+      {
+        t: Math.max(segmentStart, ev.t - LEAD),
+        target: autoActive.target,
+        duration: z.duration,
+        easing: z.easing,
+        follow: z.followCursor,
+      },
+      { kind: "auto", first: ev.t, last: ev.t },
+    );
   }
   closeAuto();
   end(manifest.duration);
@@ -598,7 +736,13 @@ export function makeCameraEvaluator(keys: CameraKeyframe[], vw: number, vh: numb
       const e = resolveEasing(k.easing)(p);
       // Interpolate in "log scale" so zoom feels linear.
       const scale = Math.exp(lerp(Math.log(from.scale), Math.log(k.target.scale), e));
-      state = { cx: lerp(from.cx, k.target.cx, e), cy: lerp(from.cy, k.target.cy, e), scale, follow: k.follow, framed: k.framed ?? false };
+      state = {
+        cx: lerp(from.cx, k.target.cx, e),
+        cy: lerp(from.cy, k.target.cy, e),
+        scale,
+        follow: k.follow,
+        framed: k.framed ?? false,
+      };
     }
     return state;
   };
@@ -613,11 +757,15 @@ export interface CursorSample extends Point {
   t: number;
 }
 
-export function extractCursor(events: RecordedEvent[]): { samples: CursorSample[]; downs: { t: number; up: number; x: number; y: number }[] } {
+export function extractCursor(events: RecordedEvent[]): {
+  samples: CursorSample[];
+  downs: { t: number; up: number; x: number; y: number }[];
+} {
   const samples: CursorSample[] = [];
   const downs: { t: number; up: number; x: number; y: number }[] = [];
   for (const ev of events) {
-    if (ev.type === "mouse" || ev.type === "mousedown" || ev.type === "mouseup") samples.push({ t: ev.t, x: ev.x, y: ev.y });
+    if (ev.type === "mouse" || ev.type === "mousedown" || ev.type === "mouseup")
+      samples.push({ t: ev.t, x: ev.x, y: ev.y });
     if (ev.type === "mousedown") downs.push({ t: ev.t, up: Infinity, x: ev.x, y: ev.y });
     if (ev.type === "mouseup") {
       const last = [...downs].reverse().find((d) => d.up === Infinity);
@@ -632,12 +780,15 @@ export function cursorAt(samples: CursorSample[], t: number): Point {
   if (!samples.length) return { x: 0, y: 0 };
   if (t <= samples[0].t) return samples[0];
   if (t >= samples[samples.length - 1].t) return samples[samples.length - 1];
-  let lo = 0, hi = samples.length - 1;
+  let lo = 0,
+    hi = samples.length - 1;
   while (lo < hi - 1) {
     const mid = (lo + hi) >> 1;
-    if (samples[mid].t <= t) lo = mid; else hi = mid;
+    if (samples[mid].t <= t) lo = mid;
+    else hi = mid;
   }
-  const a = samples[lo], b = samples[hi];
+  const a = samples[lo],
+    b = samples[hi];
   const span = b.t - a.t;
   // A long gap between samples means the cursor was parked; hold rather than drift.
   if (span > 400) return t - a.t < span / 2 ? a : b;
@@ -646,7 +797,8 @@ export function cursorAt(samples: CursorSample[], t: number): Point {
 }
 
 /** How long a touch indicator takes to appear before a tap lands, and to fade after it lifts, ms. */
-const TOUCH_IN = 100, TOUCH_OUT = 320;
+const TOUCH_IN = 100,
+  TOUCH_OUT = 320;
 
 /**
  * Where a finger is at `t`, and how far its indicator has faded in, or null between taps. It
@@ -674,11 +826,13 @@ export function touchAt(
 /** Index of the last frame whose timestamp is <= t. */
 export function frameIndexAt(frames: { t: number }[], t: number): number {
   if (!frames.length) return -1;
-  let lo = 0, hi = frames.length - 1;
+  let lo = 0,
+    hi = frames.length - 1;
   if (t < frames[0].t) return 0;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (frames[mid].t <= t) lo = mid; else hi = mid - 1;
+    if (frames[mid].t <= t) lo = mid;
+    else hi = mid - 1;
   }
   return lo;
 }
@@ -695,7 +849,11 @@ const TILE_AFTER = 150;
  * pause or stop is shown as the video leaves it: an unredact() off camera, a moment later, would
  * otherwise uncover the last frame, which still holds what was redacted.
  */
-export function stepTile(manifest: Pick<RecordingManifest, "frames" | "events" | "duration">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
+export function stepTile(
+  manifest: Pick<RecordingManifest, "frames" | "events" | "duration">,
+  hidden: RedactPlan,
+  t: number,
+): { frame: FrameIndexEntry; rects: RedactRect[] } {
   const segments = recordingSegments(manifest.events, manifest.duration);
   // The segment the step is in, or the last before it: an off-camera step shows what the video last did.
   const segment = segments.filter(([a]) => a <= t).at(-1) ?? segments[0];
@@ -709,23 +867,53 @@ export function stepTile(manifest: Pick<RecordingManifest, "frames" | "events" |
 // ---------------------------------------------------------------------------
 
 export type KeyToast =
-  | { kind: "shortcut"; start: number; end: number; groups: string[][]; }
+  | { kind: "shortcut"; start: number; end: number; groups: string[][] }
   | { kind: "text"; start: number; end: number; chars: { t: number; ch: string }[] };
 
 const macGlyphs: Record<string, string> = {
-  Meta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧", Enter: "↩", Escape: "esc", Backspace: "⌫", Tab: "⇥",
-  ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Space: "␣", Delete: "⌦", " ": "␣",
+  Meta: "⌘",
+  Control: "⌃",
+  Alt: "⌥",
+  Shift: "⇧",
+  Enter: "↩",
+  Escape: "esc",
+  Backspace: "⌫",
+  Tab: "⇥",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Space: "␣",
+  Delete: "⌦",
+  " ": "␣",
 };
 const winGlyphs: Record<string, string> = {
-  Meta: "Win", Control: "Ctrl", Alt: "Alt", Shift: "Shift", Enter: "Enter", Escape: "Esc", Backspace: "⌫", Tab: "Tab",
-  ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Space: "Space", Delete: "Del", " ": "Space",
+  Meta: "Win",
+  Control: "Ctrl",
+  Alt: "Alt",
+  Shift: "Shift",
+  Enter: "Enter",
+  Escape: "Esc",
+  Backspace: "⌫",
+  Tab: "Tab",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Space: "Space",
+  Delete: "Del",
+  " ": "Space",
 };
 
 /** Turn a Playwright key string like "Control+Shift+K" into display labels. */
 export function keyLabels(key: string, platform: "mac" | "windows"): string[] {
   const g = platform === "mac" ? macGlyphs : winGlyphs;
-  const parts = key.split("+").map((p) => (p === "ControlOrMeta" ? (platform === "mac" ? "Meta" : "Control") : p));
-  return parts.map((p) => g[p] ?? (p.length === 1 ? p.toUpperCase() : p.replace(/^Key/, "").replace(/^Digit/, "")));
+  const parts = key
+    .split("+")
+    .map((p) => (p === "ControlOrMeta" ? (platform === "mac" ? "Meta" : "Control") : p));
+  return parts.map(
+    (p) => g[p] ?? (p.length === 1 ? p.toUpperCase() : p.replace(/^Key/, "").replace(/^Digit/, "")),
+  );
 }
 
 const isSpecial = (key: string) => key.includes("+") || key.length > 1;
@@ -735,7 +923,11 @@ const isSpecial = (key: string) => key.includes("+") || key.length > 1;
  * redact.ts): a character typed then is left out, and so is a key pressed that types one, such
  * as "KeyS", as a take recorded before the session hid it logged it as pressed.
  */
-export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidden: (t: number) => boolean = () => false): KeyToast[] {
+export function planKeyToasts(
+  events: RecordedEvent[],
+  cfg: ScenarioConfig,
+  hidden: (t: number) => boolean = () => false,
+): KeyToast[] {
   const k = cfg.keys;
   if (k.mode === "off") return [];
   const toasts: KeyToast[] = [];
@@ -793,13 +985,19 @@ export interface KeyHud {
   groups: string[][];
 }
 
-const FADE_IN = 120, FADE_OUT = 260;
+const FADE_IN = 120,
+  FADE_OUT = 260;
 
 export function keyHudAt(toasts: KeyToast[], t: number): KeyHud | null {
   for (let i = toasts.length - 1; i >= 0; i--) {
     const toast = toasts[i];
     if (t < toast.start || t > toast.end + FADE_OUT) continue;
-    const alpha = t < toast.start + FADE_IN ? (t - toast.start) / FADE_IN : t > toast.end ? 1 - (t - toast.end) / FADE_OUT : 1;
+    const alpha =
+      t < toast.start + FADE_IN
+        ? (t - toast.start) / FADE_IN
+        : t > toast.end
+          ? 1 - (t - toast.end) / FADE_OUT
+          : 1;
     if (toast.kind === "shortcut") return { kind: "shortcut", alpha, groups: toast.groups };
     let s = "";
     for (const c of toast.chars) {

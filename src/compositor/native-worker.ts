@@ -56,7 +56,13 @@ export interface DrawStats {
   drawn: number;
 }
 
-export const emptyStats = (): DrawStats => ({ decodeMs: 0, drawMs: 0, pixelsMs: 0, decoded: 0, drawn: 0 });
+export const emptyStats = (): DrawStats => ({
+  decodeMs: 0,
+  drawMs: 0,
+  pixelsMs: 0,
+  decoded: 0,
+  drawn: 0,
+});
 
 export const addStats = (into: DrawStats, s: DrawStats) => {
   into.decodeMs += s.decodeMs;
@@ -67,7 +73,9 @@ export const addStats = (into: DrawStats, s: DrawStats) => {
 };
 
 /** A batch drawn, its frames in order and what they cost, or why it could not be. */
-export type NativeReply = { batch: number; frames: ArrayBuffer[]; stats: DrawStats } | { batch: number; error: string };
+export type NativeReply =
+  | { batch: number; frames: ArrayBuffer[]; stats: DrawStats }
+  | { batch: number; error: string };
 
 /**
  * RGBA to planar YUV 4:2:0, BT.709 limited range: what H.264 players assume for HD video.
@@ -80,22 +88,43 @@ export type NativeReply = { batch: number; frames: ArrayBuffer[]; stats: DrawSta
  */
 export function rgbaToI420(src: Uint8Array, W: number, H: number, out: Uint8Array) {
   // A word view needs a 4-byte aligned start. The canvas's pixels have one; anything else is copied.
-  const px = src.byteOffset % 4 ? new Uint32Array(src.slice(0, W * H * 4).buffer) : new Uint32Array(src.buffer, src.byteOffset, W * H);
-  const cw = W >> 1, ch = H >> 1, uAt = W * H, vAt = uAt + cw * ch;
+  const px =
+    src.byteOffset % 4
+      ? new Uint32Array(src.slice(0, W * H * 4).buffer)
+      : new Uint32Array(src.buffer, src.byteOffset, W * H);
+  const cw = W >> 1,
+    ch = H >> 1,
+    uAt = W * H,
+    vAt = uAt + cw * ch;
   for (let y = 0; y < ch; y++) {
-    let i0 = 2 * y * W, i1 = i0 + W, o = y * cw;
+    let i0 = 2 * y * W,
+      i1 = i0 + W,
+      o = y * cw;
     for (let x = 0; x < cw; x++, i0 += 2, i1 += 2, o++) {
-      const a = px[i0], b = px[i0 + 1], c = px[i1], d = px[i1 + 1];
-      const ra = a & 255, ga = (a >>> 8) & 255, ba = (a >>> 16) & 255;
-      const rb = b & 255, gb = (b >>> 8) & 255, bb = (b >>> 16) & 255;
-      const rc = c & 255, gc = (c >>> 8) & 255, bc = (c >>> 16) & 255;
-      const rd = d & 255, gd = (d >>> 8) & 255, bd = (d >>> 16) & 255;
+      const a = px[i0],
+        b = px[i0 + 1],
+        c = px[i1],
+        d = px[i1 + 1];
+      const ra = a & 255,
+        ga = (a >>> 8) & 255,
+        ba = (a >>> 16) & 255;
+      const rb = b & 255,
+        gb = (b >>> 8) & 255,
+        bb = (b >>> 16) & 255;
+      const rc = c & 255,
+        gc = (c >>> 8) & 255,
+        bc = (c >>> 16) & 255;
+      const rd = d & 255,
+        gd = (d >>> 8) & 255,
+        bd = (d >>> 16) & 255;
       // Y = 16 + 0.183 R + 0.614 G + 0.062 B, in 1024ths and rounded.
       out[i0] = (16 * 1024 + 512 + 187 * ra + 629 * ga + 63 * ba) >> 10;
       out[i0 + 1] = (16 * 1024 + 512 + 187 * rb + 629 * gb + 63 * bb) >> 10;
       out[i1] = (16 * 1024 + 512 + 187 * rc + 629 * gc + 63 * bc) >> 10;
       out[i1 + 1] = (16 * 1024 + 512 + 187 * rd + 629 * gd + 63 * bd) >> 10;
-      const r = ra + rb + rc + rd, g = ga + gb + gc + gd, bl = ba + bb + bc + bd;
+      const r = ra + rb + rc + rd,
+        g = ga + gb + gc + gd,
+        bl = ba + bb + bc + bd;
       out[uAt + o] = (128 * 4096 + 2048 - 103 * r - 346 * g + 449 * bl) >> 12;
       out[vAt + o] = (128 * 4096 + 2048 + 449 * r - 408 * g - 41 * bl) >> 12;
     }
@@ -103,7 +132,9 @@ export function rgbaToI420(src: Uint8Array, W: number, H: number, out: Uint8Arra
 }
 
 /** Set up the canvas and background for a look, and return what draws one batch of it. */
-function start(init: NativeLook): (instructions: FrameInstruction[]) => { frames: ArrayBuffer[]; stats: DrawStats } {
+function start(
+  init: NativeLook,
+): (instructions: FrameInstruction[]) => { frames: ArrayBuffer[]; stats: DrawStats } {
   const { width: W, height: H } = init.setup;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");
@@ -111,7 +142,8 @@ function start(init: NativeLook): (instructions: FrameInstruction[]) => { frames
   const bg = createCanvas(W, H);
   const bctx = bg.getContext("2d");
   if ("css" in init.background) {
-    if (!paintBackground(bctx, init.background.css, W, H)) throw new Error(`Cannot draw background ${init.background.css}`);
+    if (!paintBackground(bctx, init.background.css, W, H))
+      throw new Error(`Cannot draw background ${init.background.css}`);
   } else {
     const im = new Image();
     im.src = readFileSync(init.background.image);
@@ -119,7 +151,11 @@ function start(init: NativeLook): (instructions: FrameInstruction[]) => { frames
   }
 
   const env: DrawEnv = {
-    ctx, canvas, setup: init.setup, img: null, bg,
+    ctx,
+    canvas,
+    setup: init.setup,
+    img: null,
+    bg,
     makeCanvas: (w, h) => createCanvas(w, h),
     makePath: (d) => new Path2D(d),
     cache: {},
@@ -177,7 +213,8 @@ function start(init: NativeLook): (instructions: FrameInstruction[]) => { frames
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 if (parentPort && workerData) {
-  for (const f of (workerData as NativeWorkerData).fonts) GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
+  for (const f of (workerData as NativeWorkerData).fonts)
+    GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
   // A look whose setup fails (a background it cannot draw) answers each of its batches with why, so
   // the render stops with that message rather than with a worker that died.
   let draw: ReturnType<typeof start> | undefined;

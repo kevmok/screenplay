@@ -44,13 +44,29 @@ export interface LayoutLog {
   snapshots: LayoutSnapshot[];
 }
 
-
 /** `[role, name, nth, x, y, width, height]`, then the drawn box's four numbers when it has one. */
 const Entry = Schema.Union([
-  Schema.Tuple([Schema.String, Schema.String, Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite]),
   Schema.Tuple([
-    Schema.String, Schema.String, Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite,
-    Schema.Finite, Schema.Finite, Schema.Finite, Schema.Finite,
+    Schema.String,
+    Schema.String,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+  ]),
+  Schema.Tuple([
+    Schema.String,
+    Schema.String,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
+    Schema.Finite,
   ]),
 ]);
 export type LayoutEntry = typeof Entry.Type;
@@ -70,16 +86,25 @@ export const LayoutLine = Schema.Struct({
 export type LayoutLine = typeof LayoutLine.Type;
 
 /** The key an element is diffed by. */
-export const entryKey = (role: string, name: string, nth: number) => `${role}\u0000${name}\u0000${nth}`;
+export const entryKey = (role: string, name: string, nth: number) =>
+  `${role}\u0000${name}\u0000${nth}`;
 
 export function toEntry(e: LayoutElement): LayoutEntry {
   const box = [e.box.x, e.box.y, e.box.width, e.box.height] as const;
-  return e.ink ? [e.role, e.name, e.nth, ...box, e.ink.x, e.ink.y, e.ink.width, e.ink.height] : [e.role, e.name, e.nth, ...box];
+  return e.ink
+    ? [e.role, e.name, e.nth, ...box, e.ink.x, e.ink.y, e.ink.width, e.ink.height]
+    : [e.role, e.name, e.nth, ...box];
 }
 
 function fromEntry(e: LayoutEntry): LayoutElement {
   const [role, name, nth, x, y, width, height] = e;
-  return { role, name, nth, box: { x, y, width, height }, ...(e.length === 11 ? { ink: { x: e[7], y: e[8], width: e[9], height: e[10] } } : {}) };
+  return {
+    role,
+    name,
+    nth,
+    box: { x, y, width, height },
+    ...(e.length === 11 ? { ink: { x: e[7], y: e[8], width: e[9], height: e[10] } } : {}),
+  };
 }
 
 const decodeHeader = Schema.decodeUnknownEffect(Schema.fromJsonString(LayoutHeader));
@@ -89,16 +114,25 @@ const decodeLine = Schema.decodeUnknownEffect(Schema.fromJsonString(LayoutLine))
  * The take's layout log, or null when the take has none: one recorded before the log existed. A
  * log that does not decode fails with a `RenderError` naming the line.
  */
-export const readLayoutLog = Effect.fnUntraced(function* (recordingDir: string): Effect.fn.Return<LayoutLog | null, RenderError> {
+export const readLayoutLog = Effect.fnUntraced(function* (
+  recordingDir: string,
+): Effect.fn.Return<LayoutLog | null, RenderError> {
   const file = join(recordingDir, LAYOUT_FILE);
   if (!existsSync(file)) return null;
-  const lines = readFileSync(file, "utf8").split("\n").filter((l) => l.trim());
+  const lines = readFileSync(file, "utf8")
+    .split("\n")
+    .filter((l) => l.trim());
   const bad = (n: number) => (e: { issue: Parameters<typeof describeIssue>[0] }) =>
-    new RenderError({ message: `${file} line ${n} is not valid: ${describeIssue(e.issue).text}.`, recording: recordingDir });
-  if (!lines.length) return yield* new RenderError({ message: `${file} is empty.`, recording: recordingDir });
+    new RenderError({
+      message: `${file} line ${n} is not valid: ${describeIssue(e.issue).text}.`,
+      recording: recordingDir,
+    });
+  if (!lines.length)
+    return yield* new RenderError({ message: `${file} is empty.`, recording: recordingDir });
   const header = yield* decodeHeader(lines[0]).pipe(Effect.mapError(bad(1)));
   const decoded: LayoutLine[] = [];
-  for (const [i, line] of lines.slice(1).entries()) decoded.push(yield* decodeLine(line).pipe(Effect.mapError(bad(i + 2))));
+  for (const [i, line] of lines.slice(1).entries())
+    decoded.push(yield* decodeLine(line).pipe(Effect.mapError(bad(i + 2))));
   return replay(header.viewport, decoded);
 });
 
@@ -113,7 +147,9 @@ export function replay(viewport: LayoutLog["viewport"], lines: readonly LayoutLi
       now.set(entryKey(el.role, el.name, el.nth), el);
     }
     // In reading order, as they were read.
-    const elements = [...now.values()].sort((a, b) => (Math.abs(a.box.y - b.box.y) > 8 ? a.box.y - b.box.y : a.box.x - b.box.x));
+    const elements = [...now.values()].sort((a, b) =>
+      Math.abs(a.box.y - b.box.y) > 8 ? a.box.y - b.box.y : a.box.x - b.box.x,
+    );
     snapshots.push({ t: line.t, why: line.why, elements });
   }
   return { viewport, snapshots };
@@ -148,7 +184,9 @@ const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 export function findIn(snapshot: LayoutSnapshot, target: NamedElement): LayoutElement | null {
   const want = norm(target.name);
   const ofRole = snapshot.elements.filter((e) => e.role === target.role);
-  const exact = ofRole.filter((e) => norm(e.name) === want || (e.name.length >= 80 && want.startsWith(norm(e.name))));
+  const exact = ofRole.filter(
+    (e) => norm(e.name) === want || (e.name.length >= 80 && want.startsWith(norm(e.name))),
+  );
   const matches = exact.length ? exact : ofRole.filter((e) => norm(e.name).includes(want));
   if (target.nth !== undefined) return matches[target.nth - 1] ?? null;
   return matches.length === 1 ? matches[0] : null;
@@ -191,15 +229,24 @@ function distance(a: string, b: string): number {
 export function closestNames(snapshot: LayoutSnapshot, target: NamedElement, limit = 5): string[] {
   const want = norm(target.name);
   const counts = new Map<string, number>();
-  for (const e of snapshot.elements) counts.set(`${e.role}|${norm(e.name)}`, (counts.get(`${e.role}|${norm(e.name)}`) ?? 0) + 1);
+  for (const e of snapshot.elements)
+    counts.set(`${e.role}|${norm(e.name)}`, (counts.get(`${e.role}|${norm(e.name)}`) ?? 0) + 1);
   const score = (e: LayoutElement) => {
     const name = norm(e.name);
-    const near = name.includes(want) || want.includes(name) ? 0 : distance(want, name.slice(0, want.length + 20)) / Math.max(want.length, 1);
+    const near =
+      name.includes(want) || want.includes(name)
+        ? 0
+        : distance(want, name.slice(0, want.length + 20)) / Math.max(want.length, 1);
     return near + (e.role === target.role ? 0 : 1);
   };
   return snapshot.elements
     .map((e) => ({ e, s: score(e) }))
     .sort((a, b) => a.s - b.s)
     .slice(0, limit)
-    .map(({ e }) => describeElement({ ...e, nth: (counts.get(`${e.role}|${norm(e.name)}`) ?? 1) > 1 ? e.nth : undefined }));
+    .map(({ e }) =>
+      describeElement({
+        ...e,
+        nth: (counts.get(`${e.role}|${norm(e.name)}`) ?? 1) > 1 ? e.nth : undefined,
+      }),
+    );
 }

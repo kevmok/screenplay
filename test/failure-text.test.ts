@@ -22,7 +22,11 @@ const thrown = () => {
 };
 
 test("a failure prints its message, then where it came from without Effect's run loop", () => {
-  const failed = new StepError({ step: "scenario", message: "No element matched getByRole(button, /Nope/i).", cause: thrown() });
+  const failed = new StepError({
+    step: "scenario",
+    message: "No element matched getByRole(button, /Nope/i).",
+    cause: thrown(),
+  });
   assert.equal(
     failureText(failed),
     [
@@ -35,7 +39,10 @@ test("a failure prints its message, then where it came from without Effect's run
 });
 
 test("screenplay's own sentence prints alone, and anything else as it was thrown", () => {
-  assert.equal(failureText(new StepError({ step: "click", message: "Nothing on the page matches." })), "Nothing on the page matches.");
+  assert.equal(
+    failureText(new StepError({ step: "click", message: "Nothing on the page matches." })),
+    "Nothing on the page matches.",
+  );
   assert.equal(failureText(thrown()), thrown().stack);
   assert.equal(failureText("plain"), "plain");
 });
@@ -51,5 +58,8 @@ test("a scenario that fails to load prints no frames from Node's or tsx's loader
     "    at Object.<anonymous> (/work/demo.ts:2:1)",
   ].join("\n");
   const failed = new StepError({ step: "load", message: "Cannot find module 'left-pad'", cause });
-  assert.equal(failureText(failed), ["Cannot find module 'left-pad'", "    at Object.<anonymous> (/work/demo.ts:2:1)"].join("\n"));
+  assert.equal(
+    failureText(failed),
+    ["Cannot find module 'left-pad'", "    at Object.<anonymous> (/work/demo.ts:2:1)"].join("\n"),
+  );
 });

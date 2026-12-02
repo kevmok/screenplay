@@ -10,14 +10,15 @@ screenplay is moving to Effect 4 (`effect` and `@effect/platform-node`, both pin
 - **Handling errors.** Catch a specific tag (`Effect.catchTag`, or `Effect.catchReason("SessionError", "SessionTimeout", ...)`), and add a comment saying why that error is fine to handle there. Never swallow an error without a word.
 - **Untrusted data.** Parse it with `Schema`. Never write `JSON.parse(...) as T`. The decoders already exist:
 
-  | Input | Decoder | Fails with |
-  |---|---|---|
-  | `--config` JSON, a daemon's `--config` argument, a scenario's `config` | `decodeUserConfig` in `src/schema/config.ts` | `ConfigError` |
-  | `manifest.json` | `decodeManifest` in `src/schema/manifest.ts` | `RenderError` |
-  | `.screenplay/session.json` | `decodeSessionInfo` in `src/schema/session.ts` | `SessionError` (`SessionFileInvalid`) |
-  | the inventory `screenplay explore` writes | `decodeIndex` and `readIndex` in `src/resolver.ts` | `InventoryError` |
+  | Input                                                                  | Decoder                                            | Fails with                            |
+  | ---------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------- |
+  | `--config` JSON, a daemon's `--config` argument, a scenario's `config` | `decodeUserConfig` in `src/schema/config.ts`       | `ConfigError`                         |
+  | `manifest.json`                                                        | `decodeManifest` in `src/schema/manifest.ts`       | `RenderError`                         |
+  | `.screenplay/session.json`                                             | `decodeSessionInfo` in `src/schema/session.ts`     | `SessionError` (`SessionFileInvalid`) |
+  | the inventory `screenplay explore` writes                              | `decodeIndex` and `readIndex` in `src/resolver.ts` | `InventoryError`                      |
 
   The first three also have a `…Sync` form for code that is not in Effect yet, and an optional last argument that names the input in the message (`"--config"`, the file path). Daemon messages and MCP inputs get schemas next to the code that owns them.
+
 - **Types.** The config, manifest and session types are derived from the schemas (`Types.DeepMutable<typeof X.Type>`), and `src/types.ts` re-exports them under their old names. To add a field, add it to the schema. Use `Schema.optional` for an optional key, and `Schema.mutable(Schema.Array(...))` for an array, so a decoded value can be assigned to the exported type without a cast.
 - **Type guards.** Use `Predicate` (`Predicate.isObject`, `Predicate.isString`, …) instead of writing your own.
 - **Resources.** Acquire them with `Effect.acquireRelease` inside a `Scope`: browsers, tabs, screencasts, ffmpeg, workers. A finalizer does the saving and closing that a signal handler or `finally` does today. It runs on success, on failure and on interruption.
@@ -27,9 +28,10 @@ screenplay is moving to Effect 4 (`effect` and `@effect/platform-node`, both pin
 
 ## Checks
 
-`bun run validate` runs all four checks: `lint`, `typecheck`, `test` and `build`.
+`bun run validate` runs all five checks, cheapest first: `format:check`, `lint`, `typecheck`, `build` and `test`.
 
-- **Typecheck** is `effect-tsgo tsrs`, the Effect-patched checker from `@effect/tsgo`. It reports the Effect language service's diagnostics too, and any of them fails it, a suggestion included. `tsconfig.json` allows the unstable Effect modules screenplay uses on purpose (`effect/cli`, `effect/rpc`, `effect/workers` and the rest). Add a module there only when the code needs it. When a suggestion is wrong for a line, turn it off for that line alone with `// @effect-diagnostics-next-line <rule>:off` and a comment saying why.
+- **Formatting** is oxfmt with its default settings: `.oxfmtrc.json` holds only the schema. Run `bun run format` before you commit, and `format:check` fails on any file it would change. It formats TypeScript, JavaScript, JSON, Markdown, YAML, HTML and CSS. Don't hand-tune the layout or fence code off with an ignore comment: the formatter decides, so a diff shows only what changed. The one-time reformat that adopted it is listed in `.git-blame-ignore-revs`, so `git blame` skips it once you run `git config blame.ignoreRevsFile .git-blame-ignore-revs`. GitHub's blame view reads the file without that.
+- **Typecheck** is `effect-tsgo tsrs`, the Effect-patched checker from `@effect/tsgo`. It reports the Effect language service's diagnostics too, and any of them fails it, a suggestion included. `tsconfig.json` allows the unstable Effect modules screenplay uses on purpose (`effect/cli`, `effect/rpc`, `effect/workers` and the rest). Add a module there only when the code needs it. When a suggestion is wrong for a line, turn it off for that line alone with `// @effect-diagnostics-next-line <rule>:off` and a comment saying why. Put the directive right above the expression the diagnostic points at, not above its statement: the formatter can break a statement across lines and leave the expression below the line the directive covers.
 - **Lint** is oxlint with the [`@interfere/landmines`](https://github.com/interfere-inc/landmines) recommended rules: no test doubles, fixed sleeps, raised timeouts or retries, silent catches, or processes and browsers started inside a test body. When a rule fires, fix the code: no disable comments, `allow` entries or raised timeouts. Vitest's default 5s test timeout applies, so a test that starts the CLI, a session or a browser does that work in `beforeAll` with a timeout of its own, keeps what came out, and only asserts in its body. The one override in `.oxlintrc.json` turns `no-fixed-sleep` off in `src/`, where waiting on a page is the product.
 - **Tests** that launch Chromium or start the CLI go in a file named `*.e2e.test.ts`. CI runs every other file (`bun run test:ci`, with no browser installed), and the e2e files run only on your machine, in `bun run validate`, so run it before merging into main. [`docs/ci.md`](ci.md) has why.
 
@@ -47,7 +49,14 @@ const ready = Effect.never.pipe(
   Effect.timeoutOrElse({
     duration: "90 seconds",
     orElse: () =>
-      Effect.fail(new SessionError({ reason: new SessionTimeout({ message: "Session did not become ready within 90s.", timeoutMs: 90_000 }) })),
+      Effect.fail(
+        new SessionError({
+          reason: new SessionTimeout({
+            message: "Session did not become ready within 90s.",
+            timeoutMs: 90_000,
+          }),
+        }),
+      ),
   }),
 );
 
@@ -57,7 +66,8 @@ it.effect("gives up on a session that never gets ready", () =>
     yield* TestClock.adjust("90 seconds");
     const error = yield* Fiber.join(fiber);
     assert.strictEqual(error.reason._tag, "SessionTimeout");
-  }));
+  }),
+);
 ```
 
 - `Effect.flip` turns the expected failure into the value, so you can assert on its fields and message.

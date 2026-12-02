@@ -21,7 +21,10 @@ export interface Collapsed {
  * later one is drawn as the earlier. Only files of the same size are read and compared: a JPEG of
  * other pixels almost always has another size, so few files are read.
  */
-export function sameSourceFiles(framesDir: string, files: ReadonlyArray<string>): Map<string, string> {
+export function sameSourceFiles(
+  framesDir: string,
+  files: ReadonlyArray<string>,
+): Map<string, string> {
   const same = new Map<string, string>();
   const sizes = new Map<string, number>();
   const sizeOf = (file: string) => {
@@ -38,7 +41,8 @@ export function sameSourceFiles(framesDir: string, files: ReadonlyArray<string>)
     return last.bytes;
   };
   for (let i = 1; i < files.length; i++) {
-    const a = files[i - 1], b = files[i];
+    const a = files[i - 1],
+      b = files[i];
     if (a === b || same.has(b) || sizeOf(a) !== sizeOf(b)) continue;
     const bytesA = bytesOf(a);
     if (bytesA.equals(bytesOf(b))) same.set(b, same.get(a) ?? a);
@@ -52,8 +56,14 @@ export function sameSourceFiles(framesDir: string, files: ReadonlyArray<string>)
  * ripple, a key or caption fading, a spotlight or card moving, or motion blur, differs from its
  * neighbours and is drawn.
  */
-export function collapseRepeats(instructions: ReadonlyArray<FrameInstruction>, framesDir: string): Collapsed {
-  const same = sameSourceFiles(framesDir, instructions.map((f) => f.file));
+export function collapseRepeats(
+  instructions: ReadonlyArray<FrameInstruction>,
+  framesDir: string,
+): Collapsed {
+  const same = sameSourceFiles(
+    framesDir,
+    instructions.map((f) => f.file),
+  );
   const drawn: FrameInstruction[] = [];
   const repeats: number[] = [];
   let previous = "";

@@ -8,11 +8,21 @@
  * Which option of a select: its value or its label as a string (a native select tries the value
  * first, as Playwright's selectOption does), or by label, by value, or by place from 0.
  */
-export type SelectOption = string | { readonly label: string } | { readonly value: string } | { readonly index: number };
+export type SelectOption =
+  | string
+  | { readonly label: string }
+  | { readonly value: string }
+  | { readonly index: number };
 
 /** The option as a reader of a step sees it: "Europe", label "Europe", index 2. */
 export const describeOption = (o: SelectOption): string =>
-  typeof o === "string" ? JSON.stringify(o) : "label" in o ? `label ${JSON.stringify(o.label)}` : "value" in o ? `value ${JSON.stringify(o.value)}` : `index ${o.index}`;
+  typeof o === "string"
+    ? JSON.stringify(o)
+    : "label" in o
+      ? `label ${JSON.stringify(o.label)}`
+      : "value" in o
+        ? `value ${JSON.stringify(o.value)}`
+        : `index ${o.index}`;
 
 /**
  * Runs inside the page. What a select target is: a native `<select>`, a listbox whose options
@@ -25,7 +35,8 @@ export const selectKind = (el: Element): "native" | "listbox" | "popup" | null =
   if (role === "listbox") return "listbox";
   if (role === "combobox" || el.getAttribute("aria-haspopup") === "listbox") return "popup";
   // A label or wrapper around a native select, as a { text } target finds it.
-  const inner = el.tagName === "LABEL" ? (el as HTMLLabelElement).control : el.querySelector("select");
+  const inner =
+    el.tagName === "LABEL" ? (el as HTMLLabelElement).control : el.querySelector("select");
   return inner?.tagName === "SELECT" ? "native" : null;
 };
 
@@ -34,15 +45,32 @@ export const selectKind = (el: Element): "native" | "listbox" | "popup" | null =
  * `selectOption` takes, or the options there are when none matches: a choice that matches nothing
  * would otherwise wait out the whole timeout.
  */
-export const nativeOptionIndex = (el: Element, o: SelectOption): { index: number } | { options: string[] } => {
-  const select = (el.tagName === "SELECT" ? el : el.tagName === "LABEL" ? (el as HTMLLabelElement).control : el.querySelector("select")) as HTMLSelectElement;
+export const nativeOptionIndex = (
+  el: Element,
+  o: SelectOption,
+): { index: number } | { options: string[] } => {
+  const select = (
+    el.tagName === "SELECT"
+      ? el
+      : el.tagName === "LABEL"
+        ? (el as HTMLLabelElement).control
+        : el.querySelector("select")
+  ) as HTMLSelectElement;
   const options = Array.from(select.options);
   const label = (opt: HTMLOptionElement) => opt.label || (opt.textContent ?? "").trim();
   const index =
-    typeof o === "string" ? [options.findIndex((opt) => opt.value === o), options.findIndex((opt) => label(opt) === o)].find((i) => i >= 0) ?? -1
-    : "label" in o ? options.findIndex((opt) => label(opt) === o.label)
-    : "value" in o ? options.findIndex((opt) => opt.value === o.value)
-    : o.index < options.length ? o.index : -1;
+    typeof o === "string"
+      ? ([
+          options.findIndex((opt) => opt.value === o),
+          options.findIndex((opt) => label(opt) === o),
+        ].find((i) => i >= 0) ?? -1)
+      : "label" in o
+        ? options.findIndex((opt) => label(opt) === o.label)
+        : "value" in o
+          ? options.findIndex((opt) => opt.value === o.value)
+          : o.index < options.length
+            ? o.index
+            : -1;
   return index >= 0 ? { index } : { options: options.map(label) };
 };
 
@@ -62,7 +90,8 @@ export const openedListbox = (el: Element): Element | null => {
   for (const attr of ["aria-controls", "aria-owns"]) {
     for (const id of (el.getAttribute(attr) ?? "").split(/\s+/).filter(Boolean)) {
       const named = document.getElementById(id);
-      const box = named?.getAttribute("role") === "listbox" ? named : named?.querySelector("[role=listbox]");
+      const box =
+        named?.getAttribute("role") === "listbox" ? named : named?.querySelector("[role=listbox]");
       if (shows(box ?? null)) return box!;
     }
   }
@@ -77,20 +106,36 @@ export const openedListbox = (el: Element): Element | null => {
  * that starts with it, then one that contains it, in any case. Or the options there are, when
  * none matches. A value matches an option's data-value or value attribute.
  */
-export const listboxOptionIndex = (listbox: Element, o: SelectOption): { index: number } | { options: string[] } => {
+export const listboxOptionIndex = (
+  listbox: Element,
+  o: SelectOption,
+): { index: number } | { options: string[] } => {
   const options = Array.from(listbox.querySelectorAll("[role=option]"));
-  const name = (e: Element) => (e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, " ").trim();
+  const name = (e: Element) =>
+    (e.getAttribute("aria-label") ?? e.textContent ?? "").replace(/\s+/g, " ").trim();
   const byName = (want: string) => {
     const w = want.trim().toLowerCase();
     const names = options.map((e) => name(e).toLowerCase());
-    return [names.indexOf(w), names.findIndex((n) => n.startsWith(w)), names.findIndex((n) => n.includes(w))].find((i) => i >= 0) ?? -1;
+    return (
+      [
+        names.indexOf(w),
+        names.findIndex((n) => n.startsWith(w)),
+        names.findIndex((n) => n.includes(w)),
+      ].find((i) => i >= 0) ?? -1
+    );
   };
-  const byValue = (want: string) => options.findIndex((e) => (e.getAttribute("data-value") ?? e.getAttribute("value")) === want);
+  const byValue = (want: string) =>
+    options.findIndex((e) => (e.getAttribute("data-value") ?? e.getAttribute("value")) === want);
   const index =
-    typeof o === "string" ? [byName(o), byValue(o)].find((i) => i >= 0) ?? -1
-    : "label" in o ? byName(o.label)
-    : "value" in o ? byValue(o.value)
-    : o.index < options.length ? o.index : -1;
+    typeof o === "string"
+      ? ([byName(o), byValue(o)].find((i) => i >= 0) ?? -1)
+      : "label" in o
+        ? byName(o.label)
+        : "value" in o
+          ? byValue(o.value)
+          : o.index < options.length
+            ? o.index
+            : -1;
   return index >= 0 ? { index } : { options: options.map(name) };
 };
 
@@ -100,9 +145,11 @@ export const listboxOptionIndex = (listbox: Element, o: SelectOption): { index: 
  * Null when the target owns none, as a button that opens a file chooser from script does.
  */
 export const fileInputOf = (el: Element): HTMLInputElement | null => {
-  const isFile = (e: Element | null | undefined): e is HTMLInputElement => !!e && e.tagName === "INPUT" && (e as HTMLInputElement).type === "file";
+  const isFile = (e: Element | null | undefined): e is HTMLInputElement =>
+    !!e && e.tagName === "INPUT" && (e as HTMLInputElement).type === "file";
   if (isFile(el)) return el;
-  if (el.tagName === "LABEL" && isFile((el as HTMLLabelElement).control)) return (el as HTMLLabelElement).control as HTMLInputElement;
+  if (el.tagName === "LABEL" && isFile((el as HTMLLabelElement).control))
+    return (el as HTMLLabelElement).control as HTMLInputElement;
   for (const id of (el.getAttribute("aria-controls") ?? "").split(/\s+/).filter(Boolean)) {
     const named = document.getElementById(id);
     if (isFile(named)) return named;
@@ -118,11 +165,23 @@ export const fileInputOf = (el: Element): HTMLInputElement | null => {
  * target itself when it shows; for a hidden input, its label, found by its id when it has one, or
  * else the nearest ancestor that shows, as a count of levels up. Null when nothing shows.
  */
-export const uploadControl = (el: Element): { readonly via: "self" } | { readonly via: "label"; readonly id?: string } | { readonly via: "ancestor"; readonly up: number } | null => {
+export const uploadControl = (
+  el: Element,
+):
+  | { readonly via: "self" }
+  | { readonly via: "label"; readonly id?: string }
+  | { readonly via: "ancestor"; readonly up: number }
+  | null => {
   const shows = (e: Element) => {
     const r = e.getBoundingClientRect();
     const cs = getComputedStyle(e);
-    return r.width >= 4 && r.height >= 4 && cs.visibility !== "hidden" && cs.display !== "none" && Number(cs.opacity) !== 0;
+    return (
+      r.width >= 4 &&
+      r.height >= 4 &&
+      cs.visibility !== "hidden" &&
+      cs.display !== "none" &&
+      Number(cs.opacity) !== 0
+    );
   };
   if (shows(el)) return { via: "self" };
   const input = el.tagName === "INPUT" ? (el as HTMLInputElement) : null;

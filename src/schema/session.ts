@@ -65,4 +65,5 @@ export const decodeSessionInfo = Effect.fnUntraced(function* (
 });
 
 /** {@link decodeSessionInfo} for code outside Effect. Throws the `SessionError`. */
-export const decodeSessionInfoSync = (input: unknown, file?: string): SessionInfo => Effect.runSync(decodeSessionInfo(input, file));
+export const decodeSessionInfoSync = (input: unknown, file?: string): SessionInfo =>
+  Effect.runSync(decodeSessionInfo(input, file));

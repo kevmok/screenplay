@@ -17,17 +17,53 @@ import { NodeRuntime } from "@effect/platform-node";
 import { Context, Effect, Layer, Result, Schema } from "effect";
 import { absurd } from "effect/Function";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright";
-import { resolveExecutablePath, ensureChromium, captureArgs, tabOfTarget, SAME_TAB_SCRIPT, NAME_HELPER_SCRIPT, type PlaywrightStorageState } from "../browser.js";
+import {
+  resolveExecutablePath,
+  ensureChromium,
+  captureArgs,
+  tabOfTarget,
+  SAME_TAB_SCRIPT,
+  NAME_HELPER_SCRIPT,
+  type PlaywrightStorageState,
+} from "../browser.js";
 import { resolveConfig } from "../config.js";
 import { BrowserError, ConfigError, StepError } from "../errors.js";
-import { DEFAULT_BUDGET_MS, DO_VERBS, isDoVerb, SessionRpcs, type DoRequest, type ExportReply, type ExportRequest, type ElementRef, type JournalReply, type JournalRequest, type LookReply, type LookRequest, type Reply } from "../protocol.js";
+import {
+  DEFAULT_BUDGET_MS,
+  DO_VERBS,
+  isDoVerb,
+  SessionRpcs,
+  type DoRequest,
+  type ExportReply,
+  type ExportRequest,
+  type ElementRef,
+  type JournalReply,
+  type JournalRequest,
+  type LookReply,
+  type LookRequest,
+  type Reply,
+} from "../protocol.js";
 import { CommandQueue, layerHttp, layerServe, serverPort } from "../protocol-server.js";
 import { decodeUserConfig } from "../schema/config.js";
 import type { ScenarioConfig } from "../types.js";
-import { clearSession, daemonBuild, loadSessionSetup, readSessionInfo, writeSession } from "./session-store.js";
+import {
+  clearSession,
+  daemonBuild,
+  loadSessionSetup,
+  readSessionInfo,
+  writeSession,
+} from "./session-store.js";
 import { Session } from "./session.js";
 import { pageData, refind, refindElement } from "../page-data.js";
-import { observe, diffObservations, formatObservation, formatGist, fmtLabeled, pathOf, type Observation } from "../observe.js";
+import {
+  observe,
+  diffObservations,
+  formatObservation,
+  formatGist,
+  fmtLabeled,
+  pathOf,
+  type Observation,
+} from "../observe.js";
 import type { InventoryElement } from "../inventory.js";
 import type { SelectOption } from "./forms.js";
 import { Views } from "./view.js";
@@ -85,7 +121,8 @@ const startedAt = new Date().toISOString();
 const readConfig = Effect.gen(function* () {
   const json = yield* Effect.try({
     try: () => JSON.parse(arg("config") ?? "{}") as unknown,
-    catch: (cause) => new ConfigError({ message: `--config is not valid: it is not JSON (${messageOf(cause)}).` }),
+    catch: (cause) =>
+      new ConfigError({ message: `--config is not valid: it is not JSON (${messageOf(cause)}).` }),
   });
   return resolveConfig(yield* decodeUserConfig(json, "--config"));
 });
@@ -119,10 +156,13 @@ const LOST_LOGIN = "a login kept in a session cookie is gone, so log in again if
  */
 class DaemonBrowser extends Context.Service<
   DaemonBrowser,
-  { readonly cfg: ScenarioConfig; readonly context: BrowserContext; readonly page: Page; readonly warnings: ReadonlyArray<string> }
->()(
-  "screenplay/runner/session-daemon/DaemonBrowser",
-) {
+  {
+    readonly cfg: ScenarioConfig;
+    readonly context: BrowserContext;
+    readonly page: Page;
+    readonly warnings: ReadonlyArray<string>;
+  }
+>()("screenplay/runner/session-daemon/DaemonBrowser") {
   static readonly layer = Layer.effect(
     DaemonBrowser,
     Effect.gen(function* () {
@@ -140,7 +180,10 @@ class DaemonBrowser extends Context.Service<
           Effect.orDie,
         ),
       );
-      yield* Effect.try({ try: () => ensureChromium(cfg.browser), catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) });
+      yield* Effect.try({
+        try: () => ensureChromium(cfg.browser),
+        catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
+      });
       const context = yield* Effect.acquireRelease(
         browserCall(() =>
           chromium.launchPersistentContext(userDataDir, {
@@ -172,7 +215,17 @@ class DaemonBrowser extends Context.Service<
               // Nobody sees this process's output, so the command waiting for the session reads the
               // reason from the session file. A profile another browser has open is the usual one.
               const reason = e.message.split("\n")[0].replace(/^[\w.]+: /, "");
-              writeSession({ pid: process.pid, port, cdpUrl: `http://127.0.0.1:${port}`, userDataDir, startedAt, startError: reason }, sessionPath);
+              writeSession(
+                {
+                  pid: process.pid,
+                  port,
+                  cdpUrl: `http://127.0.0.1:${port}`,
+                  userDataDir,
+                  startedAt,
+                  startError: reason,
+                },
+                sessionPath,
+              );
             }),
           ),
         ),
@@ -182,8 +235,17 @@ class DaemonBrowser extends Context.Service<
           Effect.gen(function* () {
             const cookies = yield* browserCall(() => context.cookies());
             yield* Effect.try({
-              try: () => writeFileSync(sessionCookies, JSON.stringify(cookies.filter((c) => c.expires === -1)), { mode: 0o600 }),
-              catch: (cause) => new BrowserError({ message: `could not write ${sessionCookies}: ${messageOf(cause)}`, cause }),
+              try: () =>
+                writeFileSync(
+                  sessionCookies,
+                  JSON.stringify(cookies.filter((c) => c.expires === -1)),
+                  { mode: 0o600 },
+                ),
+              catch: (cause) =>
+                new BrowserError({
+                  message: `could not write ${sessionCookies}: ${messageOf(cause)}`,
+                  cause,
+                }),
             });
           }).pipe(
             // A browser that died on its own has no cookies left to read; the profile keeps the ones
@@ -194,7 +256,8 @@ class DaemonBrowser extends Context.Service<
                 Effect.andThen(
                   Effect.try({
                     try: () => writeFileSync(cookiesNotSaved, e.message.split("\n")[0]),
-                    catch: (cause) => `could not leave the reason in ${cookiesNotSaved}: ${messageOf(cause)}`,
+                    catch: (cause) =>
+                      `could not leave the reason in ${cookiesNotSaved}: ${messageOf(cause)}`,
                   }),
                 ),
                 // Exiting, the daemon has nowhere else to say it.
@@ -212,7 +275,8 @@ class DaemonBrowser extends Context.Service<
       );
       context.setDefaultTimeout(cfg.browser.timeout);
       yield* browserCall(() => context.addInitScript(NAME_HELPER_SCRIPT));
-      if (cfg.browser.sameTabLinks) yield* browserCall(() => context.addInitScript(SAME_TAB_SCRIPT));
+      if (cfg.browser.sameTabLinks)
+        yield* browserCall(() => context.addInitScript(SAME_TAB_SCRIPT));
       const warnings: string[] = [];
       if (existsSync(cookiesNotSaved)) {
         const why = yield* Effect.try({
@@ -226,14 +290,26 @@ class DaemonBrowser extends Context.Service<
           // The warning matters more than its reason; the session starts either way.
           Effect.catch((unread) => Effect.succeed(unread)),
         );
-        warnings.push(`the last session on this profile could not save its session cookies (${why}); ${LOST_LOGIN}.`);
+        warnings.push(
+          `the last session on this profile could not save its session cookies (${why}); ${LOST_LOGIN}.`,
+        );
       }
       if (existsSync(sessionCookies)) {
         const notRestored = (message: string) =>
           Effect.logWarning(`could not restore the session cookies: ${message}`).pipe(
-            Effect.andThen(Effect.sync(() => void warnings.push(`the saved session cookies did not load (${message.split("\n")[0]}); ${LOST_LOGIN}.`))),
+            Effect.andThen(
+              Effect.sync(
+                () =>
+                  void warnings.push(
+                    `the saved session cookies did not load (${message.split("\n")[0]}); ${LOST_LOGIN}.`,
+                  ),
+              ),
+            ),
           );
-        yield* Effect.try({ try: () => JSON.parse(readFileSync(sessionCookies, "utf8")) as unknown, catch: (cause) => new BrowserError({ message: messageOf(cause), cause }) }).pipe(
+        yield* Effect.try({
+          try: () => JSON.parse(readFileSync(sessionCookies, "utf8")) as unknown,
+          catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
+        }).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(SavedCookies)),
           Effect.flatMap((cookies) => browserCall(() => context.addCookies([...cookies]))),
           // Saved cookies that do not load only lose the saved login: the session starts logged out,
@@ -282,20 +358,25 @@ class PageHealth extends Context.Service<
         if (p === page) {
           // Streams and long polls never finish; a request older than this is treated as one.
           const LONG_LIVED = /^(websocket|eventsource|media|manifest|other)$/;
-          p.on("request", (r) => { if (!LONG_LIVED.test(r.resourceType())) inflight.set(r, Date.now()); });
+          p.on("request", (r) => {
+            if (!LONG_LIVED.test(r.resourceType())) inflight.set(r, Date.now());
+          });
           p.on("requestfinished", (r) => inflight.delete(r));
           p.on("requestfailed", (r) => inflight.delete(r));
         }
         p.on("pageerror", (e) => problems.push(`pageerror: ${e.message.split("\n")[0]}`));
         p.on("console", (m) => {
-          if (m.type() === "error") problems.push(`console.error: ${m.text().split("\n")[0].slice(0, 200)}`);
+          if (m.type() === "error")
+            problems.push(`console.error: ${m.text().split("\n")[0].slice(0, 200)}`);
         });
         p.on("response", (r) => {
           const type = r.request().resourceType();
-          if (r.status() >= 400 && (type === "document" || type === "xhr" || type === "fetch")) problems.push(`HTTP ${r.status()} ${r.request().method()} ${pathOf(r.url())}`);
+          if (r.status() >= 400 && (type === "document" || type === "xhr" || type === "fetch"))
+            problems.push(`HTTP ${r.status()} ${r.request().method()} ${pathOf(r.url())}`);
         });
         p.on("requestfailed", (r) => {
-          if (r.resourceType() === "document") problems.push(`request failed: ${pathOf(r.url())} ${r.failure()?.errorText ?? ""}`);
+          if (r.resourceType() === "document")
+            problems.push(`request failed: ${pathOf(r.url())} ${r.failure()?.errorText ?? ""}`);
         });
         p.on("crash", () => {
           crashed = true;
@@ -337,9 +418,10 @@ interface Readiness {
   setupError?: string;
 }
 
-class SessionFile extends Context.Service<SessionFile, { readonly publish: (readiness?: Readiness) => Effect.Effect<void> }>()(
-  "screenplay/runner/session-daemon/SessionFile",
-) {
+class SessionFile extends Context.Service<
+  SessionFile,
+  { readonly publish: (readiness?: Readiness) => Effect.Effect<void> }
+>()("screenplay/runner/session-daemon/SessionFile") {
   static readonly layer = Layer.effect(
     SessionFile,
     Effect.gen(function* () {
@@ -354,14 +436,28 @@ class SessionFile extends Context.Service<SessionFile, { readonly publish: (read
           if (next) readiness = next;
           writeSession(
             {
-              pid: process.pid, port, controlPort, cdpUrl: `http://127.0.0.1:${port}`, userDataDir,
-              startedAt, scenario: setupFile, url: readiness.ready ? page.url() : undefined, build,
+              pid: process.pid,
+              port,
+              controlPort,
+              cdpUrl: `http://127.0.0.1:${port}`,
+              userDataDir,
+              startedAt,
+              scenario: setupFile,
+              url: readiness.ready ? page.url() : undefined,
+              build,
               ...(warnings.length ? { warnings: [...warnings] } : {}),
               browser: {
-                executablePath: resolveExecutablePath(cfg.browser), headless: cfg.browser.headless, args: cfg.browser.args ?? [],
+                executablePath: resolveExecutablePath(cfg.browser),
+                headless: cfg.browser.headless,
+                args: cfg.browser.args ?? [],
                 deviceScaleFactor: cfg.viewport.deviceScaleFactor,
-                locale: cfg.browser.locale, timezoneId: cfg.browser.timezoneId, colorScheme: cfg.browser.colorScheme,
-                storageState: typeof cfg.browser.storageState === "string" ? cfg.browser.storageState : undefined,
+                locale: cfg.browser.locale,
+                timezoneId: cfg.browser.timezoneId,
+                colorScheme: cfg.browser.colorScheme,
+                storageState:
+                  typeof cfg.browser.storageState === "string"
+                    ? cfg.browser.storageState
+                    : undefined,
               },
               ...readiness,
             },
@@ -383,7 +479,10 @@ const QueueLive = Layer.unwrap(
     const { page } = yield* DaemonBrowser;
     const health = yield* PageHealth;
     return CommandQueue.layer((what, budgetMs) =>
-      [`✗ ${what} ran out of time after ${Math.round(budgetMs / 1000)}s and was stopped. The page may not be responding (now at ${pathOf(page.url())}).`, ...health.drain()].join("\n"),
+      [
+        `✗ ${what} ran out of time after ${Math.round(budgetMs / 1000)}s and was stopped. The page may not be responding (now at ${pathOf(page.url())}).`,
+        ...health.drain(),
+      ].join("\n"),
     );
   }),
 );
@@ -392,7 +491,9 @@ const QueueLive = Layer.unwrap(
 const pageQuiet = ({ quiet, max }: { quiet: number; max: number }) =>
   new Promise<boolean>((resolve) => {
     let last = performance.now();
-    const mo = new MutationObserver(() => { last = performance.now(); });
+    const mo = new MutationObserver(() => {
+      last = performance.now();
+    });
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     const start = performance.now();
     const animating = () =>
@@ -404,9 +505,13 @@ const pageQuiet = ({ quiet, max }: { quiet: number; max: number }) =>
       });
     const tick = () => {
       const now = performance.now();
-      if (now - last >= quiet && !animating()) { mo.disconnect(); resolve(true); }
-      else if (now - start >= max) { mo.disconnect(); resolve(false); }
-      else setTimeout(tick, 25);
+      if (now - last >= quiet && !animating()) {
+        mo.disconnect();
+        resolve(true);
+      } else if (now - start >= max) {
+        mo.disconnect();
+        resolve(false);
+      } else setTimeout(tick, 25);
     };
     setTimeout(tick, 25);
   });
@@ -419,7 +524,8 @@ const optionOf = (arg: string): SelectOption => {
   return m[1] === "label" ? { label: m[2] } : { value: m[2] };
 };
 
-const budgetOf = (req: { timeout?: number; budget?: number }) => (req.timeout ?? 0) + (req.budget ?? DEFAULT_BUDGET_MS);
+const budgetOf = (req: { timeout?: number; budget?: number }) =>
+  (req.timeout ?? 0) + (req.budget ?? DEFAULT_BUDGET_MS);
 
 const CommandsLive = SessionRpcs.toLayer(
   Effect.gen(function* () {
@@ -453,7 +559,9 @@ const CommandsLive = SessionRpcs.toLayer(
     const showView = (obs: Observation, name: string) => {
       lastView = obs;
       // What the session redacts is hidden in its views too: they are images an agent may pass on.
-      const hidden = live.redacting ? live.redactedRectsEffect().pipe(Effect.map((rects) => stillRects(rects, cfg))) : Effect.succeed([]);
+      const hidden = live.redacting
+        ? live.redactedRectsEffect().pipe(Effect.map((rects) => stillRects(rects, cfg)))
+        : Effect.succeed([]);
       return Effect.flatMap(hidden, (rects) => views.write(context, page, obs, name, rects)).pipe(
         // A view that could not be drawn (the page navigated mid-screenshot) only costs the
         // screenshot; the reply's lines still say what changed.
@@ -473,22 +581,45 @@ const CommandsLive = SessionRpcs.toLayer(
      * The element a number from the last view refers to. When the page has changed since, the
      * same element is found again by what it is and where it was.
      */
-    const byNumber = Effect.fnUntraced(function* (obs: Observation, n: number, notes: string[]): Effect.fn.Return<InventoryElement, StepError> {
-      if (!lastView) return yield* misstep(String(n), `There is no view yet for number ${n} to refer to. Run \`screenplay look\` first.`);
+    const byNumber = Effect.fnUntraced(function* (
+      obs: Observation,
+      n: number,
+      notes: string[],
+    ): Effect.fn.Return<InventoryElement, StepError> {
+      if (!lastView)
+        return yield* misstep(
+          String(n),
+          `There is no view yet for number ${n} to refer to. Run \`screenplay look\` first.`,
+        );
       const was = lastView.elements.find((e) => e.label === n);
-      if (!was) return yield* misstep(String(n), `The last view has no number ${n} (it runs 1-${lastView.elements.length}). Run \`screenplay look\` for the current numbers.`);
-      if (obs.fingerprint === lastView.fingerprint) return obs.elements.find((e) => e.label === n) ?? was;
+      if (!was)
+        return yield* misstep(
+          String(n),
+          `The last view has no number ${n} (it runs 1-${lastView.elements.length}). Run \`screenplay look\` for the current numbers.`,
+        );
+      if (obs.fingerprint === lastView.fingerprint)
+        return obs.elements.find((e) => e.label === n) ?? was;
       const same = refind(obs, was);
-      if (!same.length) return yield* misstep(String(n), `${n} was ${fmtLabeled(was, { number: false })} in the last view, and it is not on the page now. Run \`screenplay look\` for the current numbers.`);
+      if (!same.length)
+        return yield* misstep(
+          String(n),
+          `${n} was ${fmtLabeled(was, { number: false })} in the last view, and it is not on the page now. Run \`screenplay look\` for the current numbers.`,
+        );
       notes.push(`the page changed since the last view; found ${n} again by its name`);
       return same[0];
     });
 
-    const live = new Session(page, cfg, () => Date.now() - started, { dry: true, fast: true, rehearsal: true });
+    const live = new Session(page, cfg, () => Date.now() - started, {
+      dry: true,
+      fast: true,
+      rehearsal: true,
+    });
 
     /** Load state, up to `ms`. A page still loading then is what settle goes on to check. */
     const loaded = (ms: number) =>
-      browserCall(() => page.waitForLoadState("domcontentloaded", { timeout: ms })).pipe(Effect.catchTag("BrowserError", () => Effect.void));
+      browserCall(() => page.waitForLoadState("domcontentloaded", { timeout: ms })).pipe(
+        Effect.catchTag("BrowserError", () => Effect.void),
+      );
 
     /**
      * Wait for the page to stop changing after an action, without guessing a fixed sleep: no DOM
@@ -499,7 +630,9 @@ const CommandsLive = SessionRpcs.toLayer(
       const deadline = Date.now() + maxMs;
       yield* loaded(maxMs);
       while (Date.now() < deadline) {
-        const quiet = yield* browserCall(() => page.evaluate(pageQuiet, { quiet: 150, max: Math.max(50, deadline - Date.now()) })).pipe(
+        const quiet = yield* browserCall(() =>
+          page.evaluate(pageQuiet, { quiet: 150, max: Math.max(50, deadline - Date.now()) }),
+        ).pipe(
           // A navigation tears the page down mid-wait; the next round waits on the new one.
           Effect.catchTag("BrowserError", () => Effect.succeed(false)),
         );
@@ -517,37 +650,60 @@ const CommandsLive = SessionRpcs.toLayer(
      * An element a script took from a look, found again on the page now. Like a number, it is
      * journaled by the address it resolves to, never by where it was.
      */
-    const byElement = Effect.fnUntraced(function* (obs: Observation, ref: ElementRef, verb: string, notes: string[]): Effect.fn.Return<InventoryElement, StepError> {
+    const byElement = Effect.fnUntraced(function* (
+      obs: Observation,
+      ref: ElementRef,
+      verb: string,
+      notes: string[],
+    ): Effect.fn.Return<InventoryElement, StepError> {
       const now = refindElement(obs, ref);
       if ("missing" in now) return yield* misstep(verb, now.missing);
-      if (now.moved) notes.push("the element moved since the script found it; found it again by its name");
+      if (now.moved)
+        notes.push("the element moved since the script found it; found it again by its name");
       return now.found;
     });
 
-    const resolveQuery = Effect.fnUntraced(function* (obs: Observation, query: string, verb: Step["verb"], req: DoRequest, notes: string[]) {
+    const resolveQuery = Effect.fnUntraced(function* (
+      obs: Observation,
+      query: string,
+      verb: Step["verb"],
+      req: DoRequest,
+      notes: string[],
+    ) {
       // A scenario's own target from a script is the address itself. The step finds it as the
       // recording will, so the journal keeps it as written.
       if (req.target) return { ...req.target } satisfies PlainTarget;
       // A script's element, or a bare number (a label from the last view), is one element
       // already chosen; it is not searched for by words.
       if (req.element || /^\d+$/.test(query.trim())) {
-        const el = req.element ? yield* byElement(obs, req.element, req.verb, notes) : yield* byNumber(obs, Number(query), notes);
+        const el = req.element
+          ? yield* byElement(obs, req.element, req.verb, notes)
+          : yield* byNumber(obs, Number(query), notes);
         const target = yield* addressFor(page, el);
         notes.unshift(`matched ${fmtLabeled(el)}`);
         if (el.disabled) notes.push("warning: this element is disabled");
-        if (verb === "click" && el.covered) notes.push(`note: ${el.covered} sits on top of it and receives the click`);
+        if (verb === "click" && el.covered)
+          notes.push(`note: ${el.covered} sits on top of it and receives the click`);
         return target;
       }
       const explicit = parseExplicit(query);
       if (explicit.target) return explicit.target;
-      const pick = pickElement(obs, explicit.phrase, verb, { role: req.role ?? explicit.role, nth: req.nth });
+      const pick = pickElement(obs, explicit.phrase, verb, {
+        role: req.role ?? explicit.role,
+        nth: req.nth,
+      });
       if (!pick) {
         const near = nearest(obs, explicit.phrase);
         return yield* misstep(
           req.verb,
           [
-            `Nothing on the page matches ${JSON.stringify(query)}${req.role ?? explicit.role ? ` with role ${req.role ?? explicit.role}` : ""}.`,
-            ...(near.length ? ["  Closest:", ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`)] : []),
+            `Nothing on the page matches ${JSON.stringify(query)}${(req.role ?? explicit.role) ? ` with role ${req.role ?? explicit.role}` : ""}.`,
+            ...(near.length
+              ? [
+                  "  Closest:",
+                  ...near.map((e) => `    ${e.role} ${JSON.stringify(e.name.slice(0, 56))}`),
+                ]
+              : []),
             formatGist(obs.url, obs),
             "  `screenplay look`, or `s.look()` in a script, lists everything on the page.",
           ]
@@ -556,39 +712,65 @@ const CommandsLive = SessionRpcs.toLayer(
         );
       }
       const target = yield* addressFor(page, pick.el);
-      notes.push(`matched ${pick.el.role} ${JSON.stringify(pick.el.name.slice(0, 56))} at ${pick.el.x + Math.round(pick.el.width / 2)},${pick.el.y + Math.round(pick.el.height / 2)}`);
+      notes.push(
+        `matched ${pick.el.role} ${JSON.stringify(pick.el.name.slice(0, 56))} at ${pick.el.x + Math.round(pick.el.width / 2)},${pick.el.y + Math.round(pick.el.height / 2)}`,
+      );
       if (typeof target === "object" && "near" in target && target.near)
-        notes.push(`several elements share this name; addressed by the text next to it (${JSON.stringify(target.near)}), which holds even if their order changes`);
+        notes.push(
+          `several elements share this name; addressed by the text next to it (${JSON.stringify(target.near)}), which holds even if their order changes`,
+        );
       if (pick.alternatives.length)
-        notes.push(`also matching (pick with --nth): ${pick.alternatives.slice(0, 4).map((e, i) => `${i + 2}: ${e.role} ${JSON.stringify(e.name.slice(0, 36))}`).join("  ")}`);
+        notes.push(
+          `also matching (pick with --nth): ${pick.alternatives
+            .slice(0, 4)
+            .map((e, i) => `${i + 2}: ${e.role} ${JSON.stringify(e.name.slice(0, 36))}`)
+            .join("  ")}`,
+        );
       if (pick.el.disabled) notes.push("warning: this element is disabled");
       if (verb === "click") {
         const cover = yield* coveredBy(page, pick.el);
-        if (cover) notes.push(`note: ${cover} sits on top of it and receives the click, as it would for a person`);
+        if (cover)
+          notes.push(
+            `note: ${cover} sits on top of it and receives the click, as it would for a person`,
+          );
       }
       return target;
     });
 
-    const buildStep = Effect.fnUntraced(function* (req: DoRequest, obs: Observation, notes: string[]): Effect.fn.Return<Step, StepError | BrowserError> {
+    const buildStep = Effect.fnUntraced(function* (
+      req: DoRequest,
+      obs: Observation,
+      notes: string[],
+    ): Effect.fn.Return<Step, StepError | BrowserError> {
       const [a, b] = req.args ?? [];
       const need = (v: string | undefined, what: string) =>
-        v === undefined || v === "" ? Effect.fail(misstep(req.verb, `screenplay do ${req.verb} needs ${what}.`)) : Effect.succeed(v);
+        v === undefined || v === ""
+          ? Effect.fail(misstep(req.verb, `screenplay do ${req.verb} needs ${what}.`))
+          : Effect.succeed(v);
       const verb = req.verb;
       // Kept a String in the schema, so an unknown verb gets this sentence and not a decode error.
-      if (!isDoVerb(verb)) return yield* misstep(verb, `Unknown verb "${verb}". Verbs: ${DO_VERBS.join(" ")}.`);
+      if (!isDoVerb(verb))
+        return yield* misstep(verb, `Unknown verb "${verb}". Verbs: ${DO_VERBS.join(" ")}.`);
       switch (verb) {
         case "goto": {
           const url = yield* need(a, "a URL or path");
           if (/^https?:/.test(url)) return { verb: "goto", url };
-          if (!/^https?:/.test(page.url())) return yield* misstep(req.verb, "Pass a full URL: the session is not on a page yet.");
+          if (!/^https?:/.test(page.url()))
+            return yield* misstep(req.verb, "Pass a full URL: the session is not on a page yet.");
           return { verb: "goto", url: new URL(url, page.url()).href };
         }
         case "click":
         case "hover":
         case "zoom":
-          return { verb, target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes) };
+          return {
+            verb,
+            target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes),
+          };
         case "scroll-to":
-          return { verb: "scrollTo", target: yield* resolveQuery(obs, yield* need(a, "a target"), "scrollTo", req, notes) };
+          return {
+            verb: "scrollTo",
+            target: yield* resolveQuery(obs, yield* need(a, "a target"), "scrollTo", req, notes),
+          };
         case "type":
           if (b === undefined) return { verb: "type", target: null, text: yield* need(a, "text") };
           return { verb: "type", target: yield* resolveQuery(obs, a, "type", req, notes), text: b };
@@ -601,19 +783,35 @@ const CommandsLive = SessionRpcs.toLayer(
         case "zoom-out":
           return { verb: "zoomOut" };
         case "spotlight":
-          return { verb: "spotlight", target: yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes) };
+          return {
+            verb: "spotlight",
+            target: yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes),
+          };
         case "spotlight-off":
           return { verb: "spotlightOff" };
         case "redact":
-          return { verb: "redact", target: yield* resolveQuery(obs, yield* need(a, "a target, e.g. css=.customer-name or text=Acme"), "zoom", req, notes) };
+          return {
+            verb: "redact",
+            target: yield* resolveQuery(
+              obs,
+              yield* need(a, "a target, e.g. css=.customer-name or text=Acme"),
+              "zoom",
+              req,
+              notes,
+            ),
+          };
         case "unredact":
-          return a === undefined || a === "" ? { verb: "unredact" } : { verb: "unredact", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
+          return a === undefined || a === ""
+            ? { verb: "unredact" }
+            : { verb: "unredact", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
         case "callout": {
           const target = yield* resolveQuery(obs, yield* need(a, "a target"), "zoom", req, notes);
           return { verb: "callout", target, text: yield* need(b, "the label's text") };
         }
         case "callout-off":
-          return a === undefined || a === "" ? { verb: "calloutOff" } : { verb: "calloutOff", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
+          return a === undefined || a === ""
+            ? { verb: "calloutOff" }
+            : { verb: "calloutOff", target: yield* resolveQuery(obs, a, "zoom", req, notes) };
         case "caption":
           // No text clears the caption on screen.
           return { verb: "caption", text: a === undefined || a === "" ? null : a };
@@ -624,36 +822,87 @@ const CommandsLive = SessionRpcs.toLayer(
         case "mark": {
           const name = yield* need(a, "a name");
           // The recording's bounds inside a time-lapse would split it between two phases.
-          if (openGroup && /^(setup|start)$/i.test(name)) return yield* misstep(verb, `mark ${name} cannot go inside #${openGroup.id} ${openGroup.code}. \`screenplay do end\` closes it first.`);
+          if (openGroup && /^(setup|start)$/i.test(name))
+            return yield* misstep(
+              verb,
+              `mark ${name} cannot go inside #${openGroup.id} ${openGroup.code}. \`screenplay do end\` closes it first.`,
+            );
           return { verb: "mark", name };
         }
         case "wait-url":
-          return { verb: "waitUrl", pattern: yield* need(a, "a URL pattern (regular expression)"), timeout: req.timeout };
+          return {
+            verb: "waitUrl",
+            pattern: yield* need(a, "a URL pattern (regular expression)"),
+            timeout: req.timeout,
+          };
         case "dblclick":
-          return { verb, target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes) };
+          return {
+            verb,
+            target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes),
+          };
         case "drag": {
-          const from = yield* resolveQuery(obs, yield* need(a, "where the drag starts"), "drag", req, notes);
-          const end = { ...req, element: req.toElement, target: req.toTarget, role: undefined, nth: undefined };
-          return { verb: "drag", from, to: yield* resolveQuery(obs, yield* need(b, "where the drag ends"), "drag", end, notes) };
+          const from = yield* resolveQuery(
+            obs,
+            yield* need(a, "where the drag starts"),
+            "drag",
+            req,
+            notes,
+          );
+          const end = {
+            ...req,
+            element: req.toElement,
+            target: req.toTarget,
+            role: undefined,
+            nth: undefined,
+          };
+          return {
+            verb: "drag",
+            from,
+            to: yield* resolveQuery(obs, yield* need(b, "where the drag ends"), "drag", end, notes),
+          };
         }
         case "select": {
           const target = yield* resolveQuery(obs, yield* need(a, "a select"), "select", req, notes);
-          return { verb: "select", target, option: req.option ?? optionOf(yield* need(b, "the option: its value or label, or label=…, value=…, index=N")) };
+          return {
+            verb: "select",
+            target,
+            option:
+              req.option ??
+              optionOf(
+                yield* need(b, "the option: its value or label, or label=…, value=…, index=N"),
+              ),
+          };
         }
         case "upload": {
           // The client sends absolute paths; one that is not is read from where the session started.
           const files = (req.args ?? []).slice(1).map((f) => resolve(f));
-          if (!files.length) return yield* misstep(verb, "screenplay do upload needs a target, then one or more files.");
+          if (!files.length)
+            return yield* misstep(
+              verb,
+              "screenplay do upload needs a target, then one or more files.",
+            );
           const missing = files.filter((f) => !existsSync(f));
           if (missing.length) return yield* misstep(verb, `No file at ${missing.join(", ")}.`);
-          return { verb: "upload", target: yield* resolveQuery(obs, yield* need(a, "a target"), "upload", req, notes), files };
+          return {
+            verb: "upload",
+            target: yield* resolveQuery(obs, yield* need(a, "a target"), "upload", req, notes),
+            files,
+          };
         }
         case "lapse":
         case "trim": {
-          if (openGroup) return yield* misstep(verb, `#${openGroup.id} ${openGroup.code} is still open, and groups do not nest. \`screenplay do end\` closes it.`);
+          if (openGroup)
+            return yield* misstep(
+              verb,
+              `#${openGroup.id} ${openGroup.code} is still open, and groups do not nest. \`screenplay do end\` closes it.`,
+            );
           if (verb === "trim") return { verb: "trim" };
           const factor = Number(yield* need(a, "how many times faster, e.g. 8"));
-          if (!Number.isFinite(factor) || factor <= 1) return yield* misstep(verb, `lapse takes a factor above 1, such as 8: the waits inside play that many times faster. Not ${JSON.stringify(a)}.`);
+          if (!Number.isFinite(factor) || factor <= 1)
+            return yield* misstep(
+              verb,
+              `lapse takes a factor above 1, such as 8: the waits inside play that many times faster. Not ${JSON.stringify(a)}.`,
+            );
           return { verb: "lapse", factor };
         }
         case "end":
@@ -664,7 +913,12 @@ const CommandsLive = SessionRpcs.toLayer(
           // from the current elements. Treat a bare phrase as visible text.
           const q = yield* need(a, "text or a target");
           const explicit = parseExplicit(q);
-          const target: PlainTarget = req.target ? { ...req.target } : (explicit.target ?? (explicit.role ? { role: explicit.role, name: explicit.phrase, exact: false } : { text: q, exact: false }));
+          const target: PlainTarget = req.target
+            ? { ...req.target }
+            : (explicit.target ??
+              (explicit.role
+                ? { role: explicit.role, name: explicit.phrase, exact: false }
+                : { text: q, exact: false }));
           return { verb: "waitFor", target, gone: req.gone, timeout: req.timeout };
         }
         default:
@@ -676,15 +930,25 @@ const CommandsLive = SessionRpcs.toLayer(
     // A command that runs out of time is interrupted where it is, so it acts no further: it does
     // not write the journal or replace the view the next command's numbers refer to.
     const doCommand = Effect.fn("SessionDaemon.do")(function* (req: DoRequest) {
-      if (health.crashed()) return { ok: false, lines: ["The page crashed earlier. Run `screenplay session stop` and start again."] } satisfies Reply;
+      if (health.crashed())
+        return {
+          ok: false,
+          lines: ["The page crashed earlier. Run `screenplay session stop` and start again."],
+        } satisfies Reply;
       if (req.verb === "end") return endGroup();
       const notes: string[] = [];
       const before = yield* look(page);
       const step = yield* buildStep(req, before, notes);
       const code = stepToCode(step);
       const entry: JournalEntry = {
-        id: (journal.at(-1)?.id ?? 0) + 1, step, code,
-        urlBefore: before.url, urlAfter: before.url, stateBefore: before.fingerprint, stateAfter: before.fingerprint, ok: false,
+        id: (journal.at(-1)?.id ?? 0) + 1,
+        step,
+        code,
+        urlBefore: before.url,
+        urlAfter: before.url,
+        stateBefore: before.fingerprint,
+        stateAfter: before.fingerprint,
+        ok: false,
       };
 
       // A page the session loads starts at the time a take's does, however long the session has run.
@@ -693,8 +957,14 @@ const CommandsLive = SessionRpcs.toLayer(
       const ran = yield* Effect.result(runStep(live, step));
       const failure = Result.isFailure(ran) ? ran.failure.message : undefined;
       for (const n of live.drainNotes()) notes.push(`warning: ${n}`);
-      const zoomed = step.verb === "zoom" && !failure ? [...live.events].reverse().find((e) => e.type === "zoom") : undefined;
-      if (zoomed?.type === "zoom") notes.push(`camera: x${zoomed.target.scale.toFixed(2)} centred on ${Math.round(zoomed.target.cx)},${Math.round(zoomed.target.cy)}`);
+      const zoomed =
+        step.verb === "zoom" && !failure
+          ? [...live.events].reverse().find((e) => e.type === "zoom")
+          : undefined;
+      if (zoomed?.type === "zoom")
+        notes.push(
+          `camera: x${zoomed.target.scale.toFixed(2)} centred on ${Math.round(zoomed.target.cx)},${Math.round(zoomed.target.cy)}`,
+        );
       const camera = isCameraStep(step);
       let settled = camera ? true : yield* settle();
       let after = yield* look(page);
@@ -702,7 +972,8 @@ const CommandsLive = SessionRpcs.toLayer(
       // happened. Give it a moment before saying so.
       // Focus moving to the clicked button changes the fingerprint but nothing the viewer sees, so
       // this asks whether anything visible changed.
-      const unchanged = () => after.fingerprint === before.fingerprint || !diffObservations(before, after).length;
+      const unchanged = () =>
+        after.fingerprint === before.fingerprint || !diffObservations(before, after).length;
       if (!failure && (step.verb === "click" || step.verb === "press") && unchanged()) {
         const until = Date.now() + 3000;
         while (Date.now() < until && unchanged()) {
@@ -719,11 +990,18 @@ const CommandsLive = SessionRpcs.toLayer(
       entry.stateAfter = after.fingerprint;
       if (opensGroup(step)) {
         if (!failure) openGroup = entry;
-        notes.push(`the steps that follow go inside it until \`screenplay do end\`. In the video their waits ${step.verb === "lapse" ? `play ${step.factor}x faster` : "are shortened to idleTrim.keep"}`);
+        notes.push(
+          `the steps that follow go inside it until \`screenplay do end\`. In the video their waits ${step.verb === "lapse" ? `play ${step.factor}x faster` : "are shortened to idleTrim.keep"}`,
+        );
       } else if (openGroup) {
         // A step joins the group, and takes the decision made on it so far.
         entry.group = { id: openGroup.id, open: openGroup.code };
-        if (openGroup.drop || openGroup.keep || openGroup.setup) Object.assign(entry, { drop: openGroup.drop, keep: openGroup.keep, setup: openGroup.setup });
+        if (openGroup.drop || openGroup.keep || openGroup.setup)
+          Object.assign(entry, {
+            drop: openGroup.drop,
+            keep: openGroup.keep,
+            setup: openGroup.setup,
+          });
       }
       journal.push(entry);
       saveJournal();
@@ -746,24 +1024,46 @@ const CommandsLive = SessionRpcs.toLayer(
         } else {
           const diff = diffObservations(before, after);
           if (diff.length) lines.push(...diff);
-          else if (!failure && !waited) lines.push(step.verb === "click" || step.verb === "press" ? "no visible change: the page is in the same state as before (wrong element, or nothing to do?)" : "no visible change");
+          else if (!failure && !waited)
+            lines.push(
+              step.verb === "click" || step.verb === "press"
+                ? "no visible change: the page is in the same state as before (wrong element, or nothing to do?)"
+                : "no visible change",
+            );
         }
-        if (!settled) lines.push("the page was still changing after 5s; `screenplay look` again, or `screenplay do wait-for <text>`");
+        if (!settled)
+          lines.push(
+            "the page was still changing after 5s; `screenplay look` again, or `screenplay do wait-for <text>`",
+          );
         view = yield* showView(after, `step${entry.id}`);
         if (view) lines.push(viewLine(view));
       }
-      if (entry.detour && !failure && !camera && journal.length > 1) lines.push("(journal: back at an earlier state, so the steps since then are marked as a detour)");
+      if (entry.detour && !failure && !camera && journal.length > 1)
+        lines.push(
+          "(journal: back at an earlier state, so the steps since then are marked as a detour)",
+        );
       lines.push(...health.drain());
       return { ok: !failure, lines, view } satisfies Reply;
     });
 
     /** `end`: the steps from here on are outside the open lapse or trim. */
     const endGroup = (): Reply => {
-      if (!openGroup) return { ok: false, lines: ["✗ No lapse or trim is open. `screenplay do lapse 8` or `screenplay do trim` opens one."] };
+      if (!openGroup)
+        return {
+          ok: false,
+          lines: [
+            "✗ No lapse or trim is open. `screenplay do lapse 8` or `screenplay do trim` opens one.",
+          ],
+        };
       const group = openGroup;
       openGroup = undefined;
       const inside = journal.filter((e) => e.group?.id === group.id && e.ok).length;
-      return { ok: true, lines: [`✓ }); ends #${group.id} ${group.code.replace(/async \(\) => \{$/, "…)")}, with ${inside} step${inside === 1 ? "" : "s"} inside`] };
+      return {
+        ok: true,
+        lines: [
+          `✓ }); ends #${group.id} ${group.code.replace(/async \(\) => \{$/, "…)")}, with ${inside} step${inside === 1 ? "" : "s"} inside`,
+        ],
+      };
     };
 
     const lookCommand = Effect.fn("SessionDaemon.look")(function* (req: LookRequest) {
@@ -771,43 +1071,69 @@ const CommandsLive = SessionRpcs.toLayer(
       if (req.view === false) {
         // The numbers the caller now holds are this observation's, drawn or not.
         lastView = obs;
-        return { ok: true, lines: formatObservation(obs, req), page: pageData(obs, req) } satisfies LookReply;
+        return {
+          ok: true,
+          lines: formatObservation(obs, req),
+          page: pageData(obs, req),
+        } satisfies LookReply;
       }
       const view = yield* showView(obs, "look");
-      return { ok: true, lines: [...formatObservation(obs, req), ...(view ? [viewLine(view)] : []), ...health.drain()], view, page: pageData(obs, req) } satisfies LookReply;
+      return {
+        ok: true,
+        lines: [
+          ...formatObservation(obs, req),
+          ...(view ? [viewLine(view)] : []),
+          ...health.drain(),
+        ],
+        view,
+        page: pageData(obs, req),
+      } satisfies LookReply;
     });
 
-    const journalCommand = (req: JournalRequest) => Effect.sync(() => {
-      if (req.action === "clear") {
-        journal = [];
-        openGroup = undefined;
-      } else if (req.action) {
-        const ids = new Set(req.ids ?? []);
-        // A decision on a lapse or trim is a decision on every step inside it. One on a step inside
-        // is that step's alone, and the group is still written around the others.
-        for (const e of journal) if (e.group && ids.has(e.group.id)) ids.add(e.id);
-        const missing = [...ids].filter((id) => !journal.some((e) => e.id === id));
-        if (missing.length) return { ok: false, lines: [`No journal step ${missing.map((m) => `#${m}`).join(", ")}.`] } satisfies Reply;
-        for (const e of journal) {
-          if (!ids.has(e.id)) continue;
-          e.keep = req.action === "keep";
-          e.drop = req.action === "drop";
-          e.setup = req.action === "setup";
+    const journalCommand = (req: JournalRequest) =>
+      Effect.sync(() => {
+        if (req.action === "clear") {
+          journal = [];
+          openGroup = undefined;
+        } else if (req.action) {
+          const ids = new Set(req.ids ?? []);
+          // A decision on a lapse or trim is a decision on every step inside it. One on a step inside
+          // is that step's alone, and the group is still written around the others.
+          for (const e of journal) if (e.group && ids.has(e.group.id)) ids.add(e.id);
+          const missing = [...ids].filter((id) => !journal.some((e) => e.id === id));
+          if (missing.length)
+            return {
+              ok: false,
+              lines: [`No journal step ${missing.map((m) => `#${m}`).join(", ")}.`],
+            } satisfies Reply;
+          for (const e of journal) {
+            if (!ids.has(e.id)) continue;
+            e.keep = req.action === "keep";
+            e.drop = req.action === "drop";
+            e.setup = req.action === "setup";
+          }
         }
-      }
-      saveJournal();
-      const lines = formatJournal(journal);
-      return { ok: true, lines: lines.length ? lines : ["The journal is empty. Steps taken with `screenplay do` land here."], entries: journalLines(journal) } satisfies JournalReply;
-    }).pipe(Effect.withSpan("SessionDaemon.journal"));
+        saveJournal();
+        const lines = formatJournal(journal);
+        return {
+          ok: true,
+          lines: lines.length
+            ? lines
+            : ["The journal is empty. Steps taken with `screenplay do` land here."],
+          entries: journalLines(journal),
+        } satisfies JournalReply;
+      }).pipe(Effect.withSpan("SessionDaemon.journal"));
 
     /** Replay the kept steps in a fresh tab of the same logged-in browser. */
     const verify = Effect.fnUntraced(function* (startAt: string, entries: JournalEntry[]) {
       // The tab closes however the replay ends, including when it runs out of time.
-      const tab = yield* Effect.acquireRelease(browserCall(() => context.newPage()), (tab) =>
-        browserCall(() => tab.close()).pipe(
-          // A replay tab that will not close went with its browser.
-          Effect.catchTag("BrowserError", () => Effect.void),
-        ),
+      const tab = yield* Effect.acquireRelease(
+        browserCall(() => context.newPage()),
+        (tab) =>
+          browserCall(() => tab.close()).pipe(
+            // A replay tab that will not close went with its browser.
+            Effect.catchTag("BrowserError", () => Effect.void),
+          ),
       );
       health.watch(tab);
       yield* applyClean(tab, cfg);
@@ -839,7 +1165,9 @@ const CommandsLive = SessionRpcs.toLayer(
           else yield* Effect.sleep(250);
         }
       }
-      return [`✓ verified: ${entries.length} steps replay cleanly from ${pathOf(startAt)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`];
+      return [
+        `✓ verified: ${entries.length} steps replay cleanly from ${pathOf(startAt)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
+      ];
     }, Effect.scoped);
 
     const exportCommand = Effect.fn("SessionDaemon.export")(function* (req: ExportRequest) {
@@ -847,7 +1175,13 @@ const CommandsLive = SessionRpcs.toLayer(
       const kept = keptEntries(journal);
       // A take can be only captions, spotlights and waits over the page it starts on. A beat's
       // mark on its own is only a comment in the file.
-      if (!kept.record.some((e) => e.step.verb !== "mark")) return { ok: false, lines: ["Nothing to export: no recorded steps. `screenplay journal` shows where each step landed."] } satisfies Reply;
+      if (!kept.record.some((e) => e.step.verb !== "mark"))
+        return {
+          ok: false,
+          lines: [
+            "Nothing to export: no recorded steps. `screenplay journal` shows where each step landed.",
+          ],
+        } satisfies Reply;
       const all = [...kept.setup, ...kept.record];
       // With no step that acts on the page, the take starts where its first overlay was drawn.
       const first = all.find((e) => !isCameraStep(e.step)) ?? all[0];
@@ -872,11 +1206,22 @@ const CommandsLive = SessionRpcs.toLayer(
         hasSetup = /setup\s*:/.test(readFileSync(from, "utf8"));
       }
       if (req.force && from && resolve(from) === file)
-        return { ok: false, lines: [...lines, `✗ ${relative(process.cwd(), file)} holds the login this session uses; --force would delete it. Add the two steps markers to it instead, or export to a new file.`] } satisfies Reply;
+        return {
+          ok: false,
+          lines: [
+            ...lines,
+            `✗ ${relative(process.cwd(), file)} holds the login this session uses; --force would delete it. Add the two steps markers to it instead, or export to a new file.`,
+          ],
+        } satisfies Reply;
       // An upload's files are written relative to the scenario, which reads them from its own folder.
-      const relocated = (entries: JournalEntry[]) => entries.map((e) => (e.step.verb === "upload" ? { ...e, code: stepToCode(e.step, { dir: dirname(file) }) } : e));
+      const relocated = (entries: JournalEntry[]) =>
+        entries.map((e) =>
+          e.step.verb === "upload" ? { ...e, code: stepToCode(e.step, { dir: dirname(file) }) } : e,
+        );
       const block = stepsBlock(setupSteps.at(-1)?.urlAfter ?? startAt, relocated(body));
-      const setupBlock = setupSteps.length ? stepsBlock(startAt, relocated(setupSteps), "setup") : undefined;
+      const setupBlock = setupSteps.length
+        ? stepsBlock(startAt, relocated(setupSteps), "setup")
+        : undefined;
       const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
       let updated = false;
       let out: string;
@@ -897,27 +1242,61 @@ const CommandsLive = SessionRpcs.toLayer(
         if (setupBlock) {
           const withSetup = replaceStepsBlock(out, setupBlock, "setup");
           if (!withSetup.source)
-            return { ok: false, lines: [...lines, `✗ Did not write ${relative(process.cwd(), file)}: ${withSetup.refused}.`] } satisfies Reply;
+            return {
+              ok: false,
+              lines: [
+                ...lines,
+                `✗ Did not write ${relative(process.cwd(), file)}: ${withSetup.refused}.`,
+              ],
+            } satisfies Reply;
           out = withSetup.source;
         }
         updated = true;
-        if (!existing.includes(JSON.stringify(startAt))) lines.push(`note: the path now starts at ${pathOf(startAt)}, but the file's own goto was left as it is. Check it.`);
+        if (!existing.includes(JSON.stringify(startAt)))
+          lines.push(
+            `note: the path now starts at ${pathOf(startAt)}, but the file's own goto was left as it is. Check it.`,
+          );
       } else {
-        out = exportScenario({ name: req.name ?? "recording", startUrl: startAt, block, setupBlock, importFrom, hasSetup, pkg: req.pkg, viewport: cfg.viewport });
+        out = exportScenario({
+          name: req.name ?? "recording",
+          startUrl: startAt,
+          block,
+          setupBlock,
+          importFrom,
+          hasSetup,
+          pkg: req.pkg,
+          viewport: cfg.viewport,
+        });
       }
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, out);
-      lines.push(`${updated ? "Updated the steps block in" : ok ? "Wrote" : "Wrote (unverified path)"} ${relative(process.cwd(), file)}: ${setupSteps.length ? `${setupSteps.length} setup + ` : ""}${body.length} recorded steps from ${pathOf(startAt)}`);
+      lines.push(
+        `${updated ? "Updated the steps block in" : ok ? "Wrote" : "Wrote (unverified path)"} ${relative(process.cwd(), file)}: ${setupSteps.length ? `${setupSteps.length} setup + ` : ""}${body.length} recorded steps from ${pathOf(startAt)}`,
+      );
       lines.push(`Next: screenplay record ${relative(process.cwd(), file)}`);
-      return { ok, lines, written: { file, setup: setupSteps.length, steps: body.length, verified: ok && req.verify !== false } } satisfies ExportReply;
+      return {
+        ok,
+        lines,
+        written: {
+          file,
+          setup: setupSteps.length,
+          steps: body.length,
+          verified: ok && req.verify !== false,
+        },
+      } satisfies ExportReply;
     });
 
     /**
      * One at a time, within its budget. Whatever else stops it short is its reply, as `✗` and the
      * reason. Running out of time interrupts it, and the queue answers that.
      */
-    const queued = (what: string, budgetMs: number, command: Effect.Effect<Reply, BrowserError | StepError>) => {
-      const failed = (message: string) => Effect.succeed<Reply>({ ok: false, lines: [`✗ ${message}`, ...health.drain()] });
+    const queued = (
+      what: string,
+      budgetMs: number,
+      command: Effect.Effect<Reply, BrowserError | StepError>,
+    ) => {
+      const failed = (message: string) =>
+        Effect.succeed<Reply>({ ok: false, lines: [`✗ ${message}`, ...health.drain()] });
       return queue.run(
         what,
         budgetMs,
@@ -947,12 +1326,19 @@ const CommandsLive = SessionRpcs.toLayer(
 
     const captureOf = (id: string) => {
       const cap = captures.get(id);
-      return cap ? Effect.succeed(cap) : Effect.fail(new BrowserError({ message: `No capture ${id}.` }));
+      return cap
+        ? Effect.succeed(cap)
+        : Effect.fail(new BrowserError({ message: `No capture ${id}.` }));
     };
 
     return SessionRpcs.of({
       Do: (req) => queued(req.verb, budgetOf(req), doCommand(req)),
-      Mark: (req) => queued("mark", budgetOf(req), doCommand({ verb: "mark", args: [req.name], budget: req.budget })),
+      Mark: (req) =>
+        queued(
+          "mark",
+          budgetOf(req),
+          doCommand({ verb: "mark", args: [req.name], budget: req.budget }),
+        ),
       Look: (req) => queued("look", budgetOf(req), lookCommand(req)),
       Journal: (req) => queued("journal", budgetOf(req), journalCommand(req)),
       Export: (req) => queued("export", budgetOf(req), exportCommand(req)),
@@ -960,7 +1346,10 @@ const CommandsLive = SessionRpcs.toLayer(
       CaptureStart: Effect.fnUntraced(function* (req) {
         // The take made the tab over its own connection, so this one may not have listed it yet.
         const tab = yield* tabOfTarget(context, req.target);
-        if (!tab) return yield* new BrowserError({ message: `No tab ${req.target} in the session browser.` });
+        if (!tab)
+          return yield* new BrowserError({
+            message: `No tab ${req.target} in the session browser.`,
+          });
         const cap = new FrameCapture(tab, req.dir, req.cfg ?? cfg.capture);
         yield* browserCall(() => cap.start());
         const id = String(++captureIds);
@@ -1011,7 +1400,12 @@ const SetupLive = Layer.effectDiscard(
         if (setup)
           yield* Effect.tryPromise({
             try: () => setup(page),
-            catch: (cause) => new StepError({ step: "explore.setup", message: `explore.setup in ${relative(process.cwd(), setupFile)} threw: ${messageOf(cause)}`, cause }),
+            catch: (cause) =>
+              new StepError({
+                step: "explore.setup",
+                message: `explore.setup in ${relative(process.cwd(), setupFile)} threw: ${messageOf(cause)}`,
+                cause,
+              }),
           });
       }
     }).pipe(

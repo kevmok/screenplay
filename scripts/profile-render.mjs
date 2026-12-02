@@ -33,7 +33,9 @@ const { values, positionals } = parseArgs({
   },
 });
 if (!positionals.length) {
-  console.error("Usage: node scripts/profile-render.mjs <take>... [--formats mp4,gif] [--runs 3] [--draft] [--out dir]");
+  console.error(
+    "Usage: node scripts/profile-render.mjs <take>... [--formats mp4,gif] [--runs 3] [--draft] [--out dir]",
+  );
   process.exit(2);
 }
 const runs = Number(values.runs);
@@ -51,12 +53,20 @@ async function drawOnly(take, format, stats) {
   const chosen = resolveConfig(manifest.config, manifest.renderConfig, { output: { format } });
   const cfg = values.draft ? draftDrawing(chosen) : format === "gif" ? gifDrawing(chosen) : chosen;
   const bg = cfg.frame.background;
-  const background = typeof bg === "object" ? { image: resolve(bg.image), fit: bg.fit } : { css: bg };
+  const background =
+    typeof bg === "object" ? { image: resolve(bg.image), fit: bg.fit } : { css: bg };
   const plan = planRender(manifest, cfg);
   const workers = cfg.output.workers ?? Math.min(6, cpus().length - 2);
   const pixels = format === "gif" ? "rgba" : "yuv420p";
-  const stream = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: join(take, "frames"), background, pixels }, workers, stats);
-  await Effect.runPromise(Stream.runDrain(stream).pipe(Effect.provide(NodeWorkerPlatform.layerPlatform)));
+  const stream = nativeFrames(
+    plan.instructions,
+    { setup: plan.setup, framesDir: join(take, "frames"), background, pixels },
+    workers,
+    stats,
+  );
+  await Effect.runPromise(
+    Stream.runDrain(stream).pipe(Effect.provide(NodeWorkerPlatform.layerPlatform)),
+  );
   return plan.instructions.length;
 }
 
@@ -64,8 +74,12 @@ const rows = [];
 for (const takeArg of positionals) {
   const take = resolve(takeArg);
   for (const format of formats) {
-    const full = [], bare = [], split = [];
-    let frames = 0, drawn = 0, decoded = 0;
+    const full = [],
+      bare = [],
+      split = [];
+    let frames = 0,
+      drawn = 0,
+      decoded = 0;
     for (let run = 0; run < runs; run++) {
       const profile = emptyStats();
       const t = performance.now();
@@ -103,9 +117,15 @@ for (const takeArg of positionals) {
   }
 }
 
-const load = loadavg().map((l) => l.toFixed(2)).join(" ");
-console.log(`\nMedian of ${runs} runs. Load averages after: ${load}. Worker ms are per output frame, summed over the workers.\n`);
-console.log("| take | format | frames (drawn, decoded) | wall s | fps | decode ms | draw ms | pixels ms | draw-only wall s | encode wait s |");
+const load = loadavg()
+  .map((l) => l.toFixed(2))
+  .join(" ");
+console.log(
+  `\nMedian of ${runs} runs. Load averages after: ${load}. Worker ms are per output frame, summed over the workers.\n`,
+);
+console.log(
+  "| take | format | frames (drawn, decoded) | wall s | fps | decode ms | draw ms | pixels ms | draw-only wall s | encode wait s |",
+);
 console.log("|---|---|---|---|---|---|---|---|---|---|");
 for (const r of rows) {
   console.log(

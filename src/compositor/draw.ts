@@ -65,7 +65,14 @@ export interface FrameInstruction {
    * Boxes of the page to hide, in composition px, worked out from the source frame and drawn with
    * the page under the camera. `amount` is in composition px.
    */
-  redact?: { x: number; y: number; w: number; h: number; style: "blur" | "pixelate" | "solid"; amount: number }[];
+  redact?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    style: "blur" | "pixelate" | "solid";
+    amount: number;
+  }[];
   /** Labels pointing at elements, their boxes in output px. */
   callouts?: CalloutDraw[];
   /** A title card over the frame: alpha 1 hides the composition entirely. */
@@ -95,17 +102,23 @@ export interface DrawEnv {
 export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const { ctx, setup: cfg, img } = env;
   const label = cfg.label ?? {};
-  const W = cfg.width, H = cfg.height;
-  const C = cfg.content, Wn = cfg.window;
+  const W = cfg.width,
+    H = cfg.height;
+  const C = cfg.content,
+    Wn = cfg.window;
 
   const roundRect = (c: any, x: number, y: number, w: number, h: number, r: number | number[]) => {
     const [tl, tr, br, bl] = typeof r === "number" ? [r, r, r, r] : r;
     c.beginPath();
     c.moveTo(x + tl, y);
-    c.lineTo(x + w - tr, y); c.quadraticCurveTo(x + w, y, x + w, y + tr);
-    c.lineTo(x + w, y + h - br); c.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
-    c.lineTo(x + bl, y + h); c.quadraticCurveTo(x, y + h, x, y + h - bl);
-    c.lineTo(x, y + tl); c.quadraticCurveTo(x, y, x + tl, y);
+    c.lineTo(x + w - tr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + tr);
+    c.lineTo(x + w, y + h - br);
+    c.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
+    c.lineTo(x + bl, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - bl);
+    c.lineTo(x, y + tl);
+    c.quadraticCurveTo(x, y, x + tl, y);
     c.closePath();
   };
 
@@ -113,20 +126,24 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   if (cfg.shadow && !env.cache.shadow) {
     const layer = env.makeCanvas(W, H);
     const sc = layer.getContext("2d");
-    sc.shadowBlur = cfg.shadow.blur; sc.shadowOffsetY = cfg.shadow.offsetY; sc.shadowColor = cfg.shadow.color;
+    sc.shadowBlur = cfg.shadow.blur;
+    sc.shadowOffsetY = cfg.shadow.offsetY;
+    sc.shadowColor = cfg.shadow.color;
     sc.fillStyle = "#000";
     roundRect(sc, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
     sc.fill();
     env.cache.shadow = layer;
   }
-  if (!env.cache.arrow) env.cache.arrow = env.makePath("M0 0 L0 17 L4.5 13 L7.5 19.5 L10 18.5 L7 12.5 L12.5 12.5 Z");
+  if (!env.cache.arrow)
+    env.cache.arrow = env.makePath("M0 0 L0 17 L4.5 13 L7.5 19.5 L10 18.5 L7 12.5 L12.5 12.5 Z");
   const arrow = env.cache.arrow;
   const ARROW_H = 19.5;
 
   const drawCursor = (cur: CursorDraw, alpha: number) => {
     // The configured size is the cursor's height at camera scale 1; zooming grows it a little.
     const grow = f.uiScale / cfg.uiBase;
-    const s = (cfg.cursor.size / ARROW_H) * grow * (cur.pressed && cfg.cursor.clickScale ? 0.86 : 1);
+    const s =
+      (cfg.cursor.size / ARROW_H) * grow * (cur.pressed && cfg.cursor.clickScale ? 0.86 : 1);
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cur.x, cur.y);
@@ -134,21 +151,39 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       // A fingertip: grey enough to show on a white page, ringed in white to show on a dark one.
       const r = cfg.cursor.size * 0.62 * grow * (cur.pressed && cfg.cursor.clickScale ? 0.9 : 1);
       ctx.globalAlpha = alpha * (cur.alpha ?? 1);
-      ctx.shadowBlur = r * 0.35; ctx.shadowOffsetY = r * 0.08; ctx.shadowColor = "rgba(0,0,0,0.28)";
-      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(120,120,128,0.42)"; ctx.fill();
-      ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-      ctx.lineWidth = Math.max(1.5, r * 0.09); ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.stroke();
+      ctx.shadowBlur = r * 0.35;
+      ctx.shadowOffsetY = r * 0.08;
+      ctx.shadowColor = "rgba(0,0,0,0.28)";
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(120,120,128,0.42)";
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.lineWidth = Math.max(1.5, r * 0.09);
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.stroke();
     } else if (cfg.cursor.style === "dot") {
-      ctx.shadowBlur = 6; ctx.shadowColor = "rgba(0,0,0,0.5)";
-      ctx.beginPath(); ctx.arc(0, 0, cfg.cursor.size * 0.35 * grow, 0, Math.PI * 2);
-      ctx.fillStyle = cfg.cursor.color; ctx.globalAlpha = 0.9 * alpha; ctx.fill();
+      ctx.shadowBlur = 6;
+      ctx.shadowColor = "rgba(0,0,0,0.5)";
+      ctx.beginPath();
+      ctx.arc(0, 0, cfg.cursor.size * 0.35 * grow, 0, Math.PI * 2);
+      ctx.fillStyle = cfg.cursor.color;
+      ctx.globalAlpha = 0.9 * alpha;
+      ctx.fill();
     } else {
       ctx.scale(s, s);
-      ctx.shadowBlur = 4 / s; ctx.shadowOffsetY = 2 / s; ctx.shadowColor = "rgba(0,0,0,0.55)";
-      ctx.fillStyle = "#000"; ctx.fill(arrow);
-      ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-      ctx.lineWidth = 1.4; ctx.strokeStyle = "#fff"; ctx.lineJoin = "round"; ctx.stroke(arrow);
+      ctx.shadowBlur = 4 / s;
+      ctx.shadowOffsetY = 2 / s;
+      ctx.shadowColor = "rgba(0,0,0,0.55)";
+      ctx.fillStyle = "#000";
+      ctx.fill(arrow);
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "#fff";
+      ctx.lineJoin = "round";
+      ctx.stroke(arrow);
     }
     ctx.restore();
   };
@@ -164,7 +199,8 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.fillStyle = bar.dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.1)";
     ctx.fillRect(Wn.x, Wn.y + bh - 1, Wn.w, 1);
     if (bar.style === "macos") {
-      const lr = bh * 0.14, gap = bh * 0.42;
+      const lr = bh * 0.14,
+        gap = bh * 0.42;
       const colors = ["#ff5f57", "#febc2e", "#28c840"];
       for (let i = 0; i < 3; i++) {
         ctx.beginPath();
@@ -174,8 +210,10 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       }
     }
     if (bar.url && f.url) {
-      const pw = Math.min(Wn.w * 0.46, Wn.w - bh * 5), ph = bh * 0.62;
-      const px = Wn.x + (Wn.w - pw) / 2, py = Wn.y + (bh - ph) / 2;
+      const pw = Math.min(Wn.w * 0.46, Wn.w - bh * 5),
+        ph = bh * 0.62;
+      const px = Wn.x + (Wn.w - pw) / 2,
+        py = Wn.y + (bh - ph) / 2;
       roundRect(ctx, px, py, pw, ph, ph * 0.3);
       ctx.fillStyle = bar.dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)";
       ctx.fill();
@@ -186,7 +224,8 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       let text = f.url;
       const maxW = pw - ph;
       if (ctx.measureText(text).width > maxW) {
-        while (text.length > 4 && ctx.measureText(text + "…").width > maxW) text = text.slice(0, -1);
+        while (text.length > 4 && ctx.measureText(text + "…").width > maxW)
+          text = text.slice(0, -1);
         text += "…";
       }
       ctx.fillText(text, px + pw / 2, py + ph / 2 + 1);
@@ -198,12 +237,24 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   // What the frame hides, worked out once from the source frame: motion blur draws the scene many times.
   const hidden: { patch: Patch; x: number; y: number; w: number; h: number }[] = [];
   if (img && f.redact?.length) {
-    const fx = img.width / C.w, fy = img.height / C.h;
+    const fx = img.width / C.w,
+      fy = img.height / C.h;
     for (const r of f.redact) {
-      const src = clip({ x: (r.x - C.x) * fx, y: (r.y - C.y) * fy, w: r.w * fx, h: r.h * fy }, img.width, img.height);
+      const src = clip(
+        { x: (r.x - C.x) * fx, y: (r.y - C.y) * fy, w: r.w * fx, h: r.h * fy },
+        img.width,
+        img.height,
+      );
       if (!src) continue;
       const patch = makePatch(img, src, r.style, r.amount * fx, env.makeCanvas);
-      if (patch) hidden.push({ patch, x: C.x + src.x / fx, y: C.y + src.y / fy, w: src.w / fx, h: src.h / fy });
+      if (patch)
+        hidden.push({
+          patch,
+          x: C.x + src.x / fx,
+          y: C.y + src.y / fy,
+          w: src.w / fx,
+          h: src.h / fy,
+        });
     }
   }
 
@@ -215,22 +266,42 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, W, H);
-    const toView = () => ctx.setTransform(s, 0, 0, s, V.x + V.w / 2 - cam.px * s, V.y + V.h / 2 - cam.py * s);
+    const toView = () =>
+      ctx.setTransform(s, 0, 0, s, V.x + V.w / 2 - cam.px * s, V.y + V.h / 2 - cam.py * s);
     const drawPage = () => {
       if (!img) return;
-      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
       // Only the visible part of the source is drawn, to keep the raster cost bounded.
-      const visX0 = cam.px - V.w / (2 * s), visY0 = cam.py - V.h / (2 * s);
-      const x0 = Math.max(C.x, visX0), y0 = Math.max(C.y, visY0);
-      const x1 = Math.min(C.x + C.w, visX0 + V.w / s), y1 = Math.min(C.y + C.h, visY0 + V.h / s);
+      const visX0 = cam.px - V.w / (2 * s),
+        visY0 = cam.py - V.h / (2 * s);
+      const x0 = Math.max(C.x, visX0),
+        y0 = Math.max(C.y, visY0);
+      const x1 = Math.min(C.x + C.w, visX0 + V.w / s),
+        y1 = Math.min(C.y + C.h, visY0 + V.h / s);
       if (x1 > x0 && y1 > y0) {
-        const fx = img.width / C.w, fy = img.height / C.h;
-        ctx.drawImage(img, (x0 - C.x) * fx, (y0 - C.y) * fy, (x1 - x0) * fx, (y1 - y0) * fy, x0, y0, x1 - x0, y1 - y0);
+        const fx = img.width / C.w,
+          fy = img.height / C.h;
+        ctx.drawImage(
+          img,
+          (x0 - C.x) * fx,
+          (y0 - C.y) * fy,
+          (x1 - x0) * fx,
+          (y1 - y0) * fy,
+          x0,
+          y0,
+          x1 - x0,
+          y1 - y0,
+        );
       }
       for (const h of hidden) drawPatch(ctx, h.patch, h, 4 * cfg.uiBase);
     };
     if (cfg.device) {
-      drawDevice(env, f, cfg.device, () => { toView(); drawPage(); drawSpotlight(); });
+      drawDevice(env, f, cfg.device, () => {
+        toView();
+        drawPage();
+        drawSpotlight();
+      });
       return;
     }
     toView();
@@ -249,17 +320,25 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const drawSpotlight = () => {
     const sp = f.spotlight;
     if (sp && sp.alpha > 0.001) {
-      const pad = 10 * cfg.uiBase, r = 12 * cfg.uiBase;
+      const pad = 10 * cfg.uiBase,
+        r = 12 * cfg.uiBase;
       ctx.save();
       ctx.beginPath();
       ctx.rect(-W, -H, W * 3, H * 3);
       // Cut the hole as a separate sub-path; even-odd leaves it undimmed.
-      const x = sp.x - pad, y = sp.y - pad, w = sp.w + 2 * pad, h = sp.h + 2 * pad;
+      const x = sp.x - pad,
+        y = sp.y - pad,
+        w = sp.w + 2 * pad,
+        h = sp.h + 2 * pad;
       ctx.moveTo(x + r, y);
-      ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-      ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-      ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-      ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
       ctx.closePath();
       ctx.fillStyle = `rgba(0,0,0,${0.55 * sp.alpha})`;
       ctx.fill("evenodd");
@@ -273,7 +352,10 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       let line = "";
       for (const word of para.split(/\s+/)) {
         const next = line ? line + " " + word : word;
-        if (line && ctx.measureText(next).width > maxW) { lines.push(line); line = word; } else line = next;
+        if (line && ctx.measureText(next).width > maxW) {
+          lines.push(line);
+          line = word;
+        } else line = next;
       }
       lines.push(line);
     }
@@ -284,7 +366,10 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const drawCaption = (): number | null => {
     const cap = f.caption;
     if (!cap || cap.alpha <= 0.001 || !cap.text) return null;
-    const fs = cfg.captions.fontSize, padX = fs * 0.8, padY = fs * 0.5, lh = fs * 1.3;
+    const fs = cfg.captions.fontSize,
+      padX = fs * 0.8,
+      padY = fs * 0.5,
+      lh = fs * 1.3;
     ctx.save();
     ctx.globalAlpha = Math.min(1, cap.alpha);
     ctx.font = `600 ${fs}px ${cfg.font}`;
@@ -293,12 +378,16 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 2 * padX;
     const bh = lines.length * lh + 2 * padY;
     const x = (W - bw) / 2;
-    const y = cfg.captions.position === "top" ? H * cfg.captions.offset : H - H * cfg.captions.offset - bh;
-    ctx.shadowBlur = fs * 0.8; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowOffsetY = fs * 0.15;
+    const y =
+      cfg.captions.position === "top" ? H * cfg.captions.offset : H - H * cfg.captions.offset - bh;
+    ctx.shadowBlur = fs * 0.8;
+    ctx.shadowColor = "rgba(0,0,0,0.35)";
+    ctx.shadowOffsetY = fs * 0.15;
     roundRect(ctx, x, y, bw, bh, Math.min(bh / 2, label.radius ?? fs * 0.6));
     ctx.fillStyle = label.surface ?? "rgba(14,14,18,0.82)";
     ctx.fill();
-    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
     ctx.fillStyle = label.text ?? "#fff";
     ctx.textAlign = "center";
     lines.forEach((l, i) => ctx.fillText(l, W / 2, y + padY + lh * (i + 0.5) + fs * 0.05));
@@ -309,23 +398,40 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   // Screen Studio style key pill, fixed on screen (not affected by the camera).
   const drawHud = (above: number | null) => {
     const h = f.hud!;
-    const fs = cfg.keys.fontSize, pad = fs * 0.8, capPad = fs * 0.65, gapKeys = fs * 0.3, gapGroups = fs * 0.8, r = fs * 0.4;
+    const fs = cfg.keys.fontSize,
+      pad = fs * 0.8,
+      capPad = fs * 0.65,
+      gapKeys = fs * 0.3,
+      gapGroups = fs * 0.8,
+      r = fs * 0.4;
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, h.alpha));
     ctx.font = `600 ${fs}px ${cfg.font}`;
     ctx.textBaseline = "middle";
     const capH = fs * 1.7;
-    const groups = h.groups.map((g) => g.map((label) => ({ label, w: ctx.measureText(label).width + capPad * 2 })));
+    const groups = h.groups.map((g) =>
+      g.map((label) => ({ label, w: ctx.measureText(label).width + capPad * 2 })),
+    );
     let total = 0;
-    groups.forEach((g, gi) => { g.forEach((k, ki) => { total += k.w + (ki ? gapKeys : 0); }); if (gi) total += gapGroups; });
-    const pillW = total + pad * 2, pillH = capH + pad * 2;
+    groups.forEach((g, gi) => {
+      g.forEach((k, ki) => {
+        total += k.w + (ki ? gapKeys : 0);
+      });
+      if (gi) total += gapGroups;
+    });
+    const pillW = total + pad * 2,
+      pillH = capH + pad * 2;
     const x = (W - pillW) / 2;
     let y = cfg.keys.position === "top" ? H * cfg.keys.offset : H - H * cfg.keys.offset - pillH;
     if (above !== null && cfg.keys.position === "bottom") y = Math.min(y, above - pillH - fs * 0.5);
-    ctx.shadowBlur = fs * 0.8; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowOffsetY = fs * 0.15;
+    ctx.shadowBlur = fs * 0.8;
+    ctx.shadowColor = "rgba(0,0,0,0.35)";
+    ctx.shadowOffsetY = fs * 0.15;
     ctx.fillStyle = label.surface ?? "rgba(18,18,22,0.82)";
-    roundRect(ctx, x, y, pillW, pillH, Math.min(pillH / 2, label.radius ?? pillH / 2)); ctx.fill();
-    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    roundRect(ctx, x, y, pillW, pillH, Math.min(pillH / 2, label.radius ?? pillH / 2));
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
     const alpha = ctx.globalAlpha;
     let cx = x + pad;
     for (const g of groups) {
@@ -335,12 +441,20 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
           // A cap is a wash of the text's colour, so it shows on a light surface as on a dark one.
           roundRect(ctx, cx, y + pad, k.w, capH, Math.min(r, label.radius ?? r));
           if (label.text) {
-            ctx.fillStyle = label.text; ctx.globalAlpha = alpha * 0.14; ctx.fill();
-            ctx.strokeStyle = label.text; ctx.globalAlpha = alpha * 0.18; ctx.lineWidth = 1; ctx.stroke();
+            ctx.fillStyle = label.text;
+            ctx.globalAlpha = alpha * 0.14;
+            ctx.fill();
+            ctx.strokeStyle = label.text;
+            ctx.globalAlpha = alpha * 0.18;
+            ctx.lineWidth = 1;
+            ctx.stroke();
             ctx.globalAlpha = alpha;
           } else {
-            ctx.fillStyle = "rgba(255,255,255,0.14)"; ctx.fill();
-            ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.lineWidth = 1; ctx.stroke();
+            ctx.fillStyle = "rgba(255,255,255,0.14)";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.18)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
           }
         }
         ctx.fillStyle = label.text ?? "#fff";
@@ -357,23 +471,37 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.save();
     ctx.globalAlpha = Math.min(1, card.alpha);
     if (env.bg) ctx.drawImage(env.bg, 0, 0, W, H);
-    else { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); }
-    const ts = Math.round(H * 0.07), ss = Math.round(H * 0.032);
+    else {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, W, H);
+    }
+    const ts = Math.round(H * 0.07),
+      ss = Math.round(H * 0.032);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#fff";
     ctx.font = `700 ${ts}px ${cfg.font}`;
     const titleLines = wrap(card.title, W * 0.8);
-    const subLines = card.subtitle ? (ctx.font = `500 ${ss}px ${cfg.font}`, wrap(card.subtitle, W * 0.7)) : [];
-    const total = titleLines.length * ts * 1.15 + (subLines.length ? ss * 0.9 + subLines.length * ss * 1.35 : 0);
+    const subLines = card.subtitle
+      ? ((ctx.font = `500 ${ss}px ${cfg.font}`), wrap(card.subtitle, W * 0.7))
+      : [];
+    const total =
+      titleLines.length * ts * 1.15 +
+      (subLines.length ? ss * 0.9 + subLines.length * ss * 1.35 : 0);
     let y = H / 2 - total / 2;
     ctx.font = `700 ${ts}px ${cfg.font}`;
-    for (const l of titleLines) { ctx.fillText(l, W / 2, y + ts * 0.575); y += ts * 1.15; }
+    for (const l of titleLines) {
+      ctx.fillText(l, W / 2, y + ts * 0.575);
+      y += ts * 1.15;
+    }
     if (subLines.length) {
       y += ss * 0.9;
       ctx.font = `500 ${ss}px ${cfg.font}`;
       ctx.fillStyle = "rgba(255,255,255,0.78)";
-      for (const l of subLines) { ctx.fillText(l, W / 2, y + ss * 0.675); y += ss * 1.35; }
+      for (const l of subLines) {
+        ctx.fillText(l, W / 2, y + ss * 0.675);
+        y += ss * 1.35;
+      }
     }
     ctx.restore();
   };
@@ -399,18 +527,23 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       drawScene(f.cam);
       if (f.cursor && f.cursor.visible) {
         const trail = f.cursor.trail ?? [];
-        for (const p of trail) drawCursor({ ...f.cursor, x: p.x, y: p.y }, 0.6 / (trail.length + 1));
+        for (const p of trail)
+          drawCursor({ ...f.cursor, x: p.x, y: p.y }, 0.6 / (trail.length + 1));
       }
     }
     for (const r of f.ripples || []) {
       const p = r.p;
       const radius = (10 + 34 * p) * f.uiScale;
-      ctx.beginPath(); ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(255,255,255,${0.85 * (1 - p)})`;
-      ctx.lineWidth = 3 * f.uiScale * (1 - p * 0.6); ctx.stroke();
-      ctx.fillStyle = `rgba(255,255,255,${0.25 * (1 - p)})`; ctx.fill();
+      ctx.lineWidth = 3 * f.uiScale * (1 - p * 0.6);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(255,255,255,${0.25 * (1 - p)})`;
+      ctx.fill();
     }
-    if (f.callouts?.length && cfg.callouts) drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);
+    if (f.callouts?.length && cfg.callouts)
+      drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);
     // Cursor on top, unclipped, so it can sit on the frame edge. Blurred frames drew theirs per sample.
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
     const capTop = drawCaption();

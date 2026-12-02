@@ -8,7 +8,11 @@ import { recordScenario } from "../../src/runner/index.js";
 import { endlessTake } from "./endless-take.js";
 
 const [outDir, marker, url] = process.argv.slice(2);
-const take = recordScenario(endlessTake(url, marker), { outDir, session: false, log: (m) => console.error(m) });
+const take = recordScenario(endlessTake(url, marker), {
+  outDir,
+  session: false,
+  log: (m) => console.error(m),
+});
 // Added after the take's own listener, so by the time this prints the take has the signal.
 process.on("SIGINT", () => console.error("SIGINT taken"));
 await take;

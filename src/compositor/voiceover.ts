@@ -26,7 +26,9 @@ import { sourceToOut, type KeptRange } from "./plan.js";
 export type Voiceover = NonNullable<ReturnType<typeof resolveVoiceover>>;
 
 /** An event the voiceover speaks. */
-export type SpokenEvent = Extract<RecordedEvent, { type: "caption" }> | Extract<RecordedEvent, { type: "say" }>;
+export type SpokenEvent =
+  | Extract<RecordedEvent, { type: "caption" }>
+  | Extract<RecordedEvent, { type: "say" }>;
 
 /** One spoken line on disk. */
 export interface VoiceClip {
@@ -42,10 +44,15 @@ export type VoiceClips = ReadonlyMap<string, VoiceClip>;
 export const SPEECH_GAP = 250;
 
 /** The music under speech: this share of its own volume, reached as the line starts, back after it ends. */
-export const DUCK = 0.3, DUCK_DOWN = 0.15, DUCK_UP = 0.4;
+export const DUCK = 0.3,
+  DUCK_DOWN = 0.15,
+  DUCK_UP = 0.4;
 
 /** What a voiceover speaks, in the order it comes: every `s.say()`, and each caption's words unless `captions` is false. */
-export function spokenLines(events: RecordedEvent[], vo: Voiceover): { event: SpokenEvent; text: string }[] {
+export function spokenLines(
+  events: RecordedEvent[],
+  vo: Voiceover,
+): { event: SpokenEvent; text: string }[] {
   return [...events]
     .sort((a, b) => a.t - b.t)
     .flatMap((e) => {
@@ -58,9 +65,14 @@ export function spokenLines(events: RecordedEvent[], vo: Voiceover): { event: Sp
 }
 
 /** Every distinct line the plans of `manifests` speak, for the voiceover to make before planning. */
-export const linesToSpeak = (manifests: { events: RecordedEvent[] }[], cfg: ScenarioConfig): string[] => {
+export const linesToSpeak = (
+  manifests: { events: RecordedEvent[] }[],
+  cfg: ScenarioConfig,
+): string[] => {
   const vo = resolveVoiceover(cfg.voiceover);
-  return vo ? [...new Set(manifests.flatMap((m) => spokenLines(m.events, vo).map((l) => l.text)))] : [];
+  return vo
+    ? [...new Set(manifests.flatMap((m) => spokenLines(m.events, vo).map((l) => l.text)))]
+    : [];
 };
 
 /** A line, placed in ms of the body of the video once it holds for speech. */
@@ -89,17 +101,26 @@ export interface SpeechPlan {
  * instead, the line starting with it if the move began first. Only when that would put it before
  * the line ahead does the hold wait for the move to end.
  */
-export function planSpeech(events: RecordedEvent[], ranges: KeptRange[], body: number, vo: Voiceover, clips: VoiceClips, busy: [number, number][] = []): SpeechPlan {
+export function planSpeech(
+  events: RecordedEvent[],
+  ranges: KeptRange[],
+  body: number,
+  vo: Voiceover,
+  clips: VoiceClips,
+  busy: [number, number][] = [],
+): SpeechPlan {
   const sorted = [...events].sort((a, b) => a.t - b.t);
   // One set before the recording starts is spoken with its first frame; one after it ends never is.
-  const outAt = (e: RecordedEvent) => (ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t));
+  const outAt = (e: RecordedEvent) =>
+    ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t);
   const actions = actionTimes(sorted, outAt);
   const wanted = new Set(spokenLines(sorted, vo).map((l) => l.event));
   const lines: { event: SpokenEvent; text: string; at: number; index: number }[] = [];
   for (const [index, e] of sorted.entries()) {
     if (!wanted.has(e as SpokenEvent)) continue;
     const at = outAt(e);
-    if (at !== null) lines.push({ event: e as SpokenEvent, text: (e as SpokenEvent).text!.trim(), at, index });
+    if (at !== null)
+      lines.push({ event: e as SpokenEvent, text: (e as SpokenEvent).text!.trim(), at, index });
   }
 
   const moves = cameraMoves(busy, ranges, body);
@@ -116,7 +137,11 @@ export function planSpeech(events: RecordedEvent[], ranges: KeptRange[], body: n
     const action = actions.find((a) => a.index > line.index);
     const next = Math.min(lines[i + 1]?.at ?? body, action?.at ?? body, body);
     const move = moves.find(([a, b]) => a < next && next < b);
-    const at = !move ? next : move[0] >= floor ? move[0] : Math.min(move[1], lines[i + 1]?.at ?? body);
+    const at = !move
+      ? next
+      : move[0] >= floor
+        ? move[0]
+        : Math.min(move[1], lines[i + 1]?.at ?? body);
     const from = Math.min(line.at, at);
     const start = from + shift;
     const end = start + clip.ms;
@@ -132,9 +157,14 @@ export function planSpeech(events: RecordedEvent[], ranges: KeptRange[], body: n
 }
 
 /** Camera moves in ms of the body without holds, overlapping ones joined. */
-function cameraMoves(busy: [number, number][], ranges: KeptRange[], body: number): [number, number][] {
+function cameraMoves(
+  busy: [number, number][],
+  ranges: KeptRange[],
+  body: number,
+): [number, number][] {
   const out: [number, number][] = [];
-  const at = (t: number, fallback: number) => (ranges.length && t < ranges[0].srcStart ? 0 : (sourceToOut(ranges, t) ?? fallback));
+  const at = (t: number, fallback: number) =>
+    ranges.length && t < ranges[0].srcStart ? 0 : (sourceToOut(ranges, t) ?? fallback);
   for (const [a, b] of [...busy].sort((x, y) => x[0] - y[0])) {
     const span: [number, number] = [at(a, body), at(b, body)];
     const last = out.at(-1);
@@ -149,7 +179,10 @@ function cameraMoves(busy: [number, number][], ranges: KeptRange[], body: number
  * A cursor sample where the cursor already was is not one: recording logs it as it starts and
  * resumes. Nor is the address logged again as recording starts.
  */
-function actionTimes(sorted: RecordedEvent[], outAt: (e: RecordedEvent) => number | null): { index: number; at: number }[] {
+function actionTimes(
+  sorted: RecordedEvent[],
+  outAt: (e: RecordedEvent) => number | null,
+): { index: number; at: number }[] {
   const out: { index: number; at: number }[] = [];
   let cursor: { x: number; y: number } | undefined;
   let url: string | undefined;
@@ -161,7 +194,12 @@ function actionTimes(sorted: RecordedEvent[], outAt: (e: RecordedEvent) => numbe
     } else if (e.type === "url") {
       acts = url !== undefined && url !== e.url;
       url = e.url;
-    } else if (e.type === "mousedown" || e.type === "mouseup" || e.type === "key" || e.type === "scroll") {
+    } else if (
+      e.type === "mousedown" ||
+      e.type === "mouseup" ||
+      e.type === "key" ||
+      e.type === "scroll"
+    ) {
       acts = true;
     }
     const at = acts ? outAt(e) : null;
@@ -180,7 +218,8 @@ export function duckedVolume(base: number, speech: { at: number; ms: number }[])
   const f = (n: number) => n.toFixed(3);
   // A trapezoid per line: 0 well before it, 1 while it speaks. Lines never overlap, so they add.
   const windows = speech.map(({ at, ms }) => {
-    const a = at / 1000, b = (at + ms) / 1000;
+    const a = at / 1000,
+      b = (at + ms) / 1000;
     return `clip(min((t-${f(a - DUCK_DOWN)})/${f(DUCK_DOWN)},(${f(b + DUCK_UP)}-t)/${f(DUCK_UP)}),0,1)`;
   });
   return `volume='${base}*(1-${f(1 - DUCK)}*clip(${windows.join("+")},0,1))':eval=frame`;
@@ -207,11 +246,19 @@ export type Engine = { kind: "say" } | { kind: "command"; words: string[] };
  * The engine for `vo`: its command when it names one, else macOS `say`. With neither, the error
  * names both, so the fix is one step away.
  */
-export function speechEngine(vo: Voiceover, platform: NodeJS.Platform = process.platform, hasSay = existsSync(SAY)): Engine | { error: string } {
+export function speechEngine(
+  vo: Voiceover,
+  platform: NodeJS.Platform = process.platform,
+  hasSay = existsSync(SAY),
+): Engine | { error: string } {
   if (vo.command !== undefined) {
     const words = typeof vo.command === "string" ? splitWords(vo.command) : vo.command;
     if ("error" in words) return words;
-    if (!words.length || !words[0]) return { error: "voiceover.command is empty. Give the speech program and its arguments, with {out} for the file it writes." };
+    if (!words.length || !words[0])
+      return {
+        error:
+          "voiceover.command is empty. Give the speech program and its arguments, with {out} for the file it writes.",
+      };
     return { kind: "command", words: words.map(expandHome) };
   }
   if (platform === "darwin" && hasSay) return { kind: "say" };
@@ -227,24 +274,48 @@ export function speechEngine(vo: Voiceover, platform: NodeJS.Platform = process.
  * so the line is always one argument, or stdin when the command has no `{text}`, and never
  * reaches a shell: quotes, `$(…)`, `;` and backticks in it are only words.
  */
-export function speechCommand(engine: Engine, vo: Voiceover, text: string, out: string): SpeechCommand | { error: string } {
+export function speechCommand(
+  engine: Engine,
+  vo: Voiceover,
+  text: string,
+  out: string,
+): SpeechCommand | { error: string } {
   if (engine.kind === "say") {
     // `-f -` reads the line from stdin, so a line starting with "-" is never taken for a flag.
-    return { bin: SAY, args: ["-o", out, ...(vo.voice ? ["-v", vo.voice] : []), ...(vo.rate ? ["-r", String(vo.rate)] : []), "-f", "-"], stdin: text };
+    return {
+      bin: SAY,
+      args: [
+        "-o",
+        out,
+        ...(vo.voice ? ["-v", vo.voice] : []),
+        ...(vo.rate ? ["-r", String(vo.rate)] : []),
+        "-f",
+        "-",
+      ],
+      stdin: text,
+    };
   }
-  const values: Record<string, string | undefined> = { out, text, voice: vo.voice, rate: vo.rate === undefined ? undefined : String(vo.rate) };
+  const values: Record<string, string | undefined> = {
+    out,
+    text,
+    voice: vo.voice,
+    rate: vo.rate === undefined ? undefined : String(vo.rate),
+  };
   for (const key of ["voice", "rate"] as const) {
     if (values[key] === undefined && engine.words.some((w) => w.includes(`{${key}}`))) {
       return { error: `voiceover.command uses {${key}}, so set voiceover.${key} too.` };
     }
   }
-  const [bin, ...args] = engine.words.map((w) => w.replace(/\{(out|text|voice|rate)\}/g, (_, key: string) => values[key]!));
+  const [bin, ...args] = engine.words.map((w) =>
+    w.replace(/\{(out|text|voice|rate)\}/g, (_, key: string) => values[key]!),
+  );
   const piped = !engine.words.some((w) => w.includes("{text}"));
   return { bin, args, ...(piped ? { stdin: text } : {}) };
 }
 
 /** `~/x` in a command is the home folder's x, as a shell would read it. */
-const expandHome = (word: string) => (word === "~" ? homedir() : word.startsWith("~/") ? join(homedir(), word.slice(2)) : word);
+const expandHome = (word: string) =>
+  word === "~" ? homedir() : word.startsWith("~/") ? join(homedir(), word.slice(2)) : word;
 
 /**
  * A command line split into words the way a POSIX shell splits one, with '…', "…" and \ quoting,
@@ -291,8 +362,19 @@ export function splitWords(line: string): string[] | { error: string } {
 const CLIP_FORMAT = 1;
 
 /** The cache name of a line's clip: a hash of everything that changes how it sounds. Volume does not; the mix sets it. */
-export function clipKey(engine: Engine, vo: Pick<VoiceoverConfig, "voice" | "rate">, text: string): string {
-  const what = { format: CLIP_FORMAT, engine: engine.kind, command: engine.kind === "command" ? engine.words : null, voice: vo.voice ?? null, rate: vo.rate ?? null, text };
+export function clipKey(
+  engine: Engine,
+  vo: Pick<VoiceoverConfig, "voice" | "rate">,
+  text: string,
+): string {
+  const what = {
+    format: CLIP_FORMAT,
+    engine: engine.kind,
+    command: engine.kind === "command" ? engine.words : null,
+    voice: vo.voice ?? null,
+    rate: vo.rate ?? null,
+    text,
+  };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 32);
 }
 
@@ -302,11 +384,12 @@ export function wavLength(bytes: Uint8Array): number | undefined {
   const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
   if (bytes.length < 12 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return undefined;
   let byteRate: number | undefined;
-  for (let at = 12; at + 8 <= bytes.length; ) {
+  for (let at = 12; at + 8 <= bytes.length;) {
     const size = view.getUint32(at + 4, true);
     if (tag(at) === "fmt " && at + 20 <= bytes.length) byteRate = view.getUint32(at + 16, true);
     // ffmpeg writing to a pipe leaves the size unknown; a file it can seek in gets the real one.
-    if (tag(at) === "data") return byteRate ? (Math.min(size, bytes.length - at - 8) / byteRate) * 1000 : undefined;
+    if (tag(at) === "data")
+      return byteRate ? (Math.min(size, bytes.length - at - 8) / byteRate) * 1000 : undefined;
     at += 8 + size + (size % 2);
   }
   return undefined;
@@ -316,28 +399,56 @@ export function wavLength(bytes: Uint8Array): number | undefined {
 const STDERR_TAIL = 2000;
 
 /** Run one speech command to its end, failing with what it said on stderr. */
-const runSpeech = (cmd: SpeechCommand, what: string, dir: string): Effect.Effect<void, RenderError, ChildProcessSpawner.ChildProcessSpawner> =>
+const runSpeech = (
+  cmd: SpeechCommand,
+  what: string,
+  dir: string,
+): Effect.Effect<void, RenderError, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const handle = yield* spawner
       .spawn(
         ChildProcess.make(cmd.bin, cmd.args, {
-          stdin: cmd.stdin === undefined ? "ignore" : Stream.make(new TextEncoder().encode(cmd.stdin)),
+          stdin:
+            cmd.stdin === undefined ? "ignore" : Stream.make(new TextEncoder().encode(cmd.stdin)),
           stdout: "ignore",
           stderr: "pipe",
           forceKillAfter: "3 seconds",
         }),
       )
-      .pipe(Effect.mapError((cause) => new RenderError({ message: `Could not start ${what} (${cmd.bin}): ${cause.message}`, recording: dir, cause })));
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new RenderError({
+              message: `Could not start ${what} (${cmd.bin}): ${cause.message}`,
+              recording: dir,
+              cause,
+            }),
+        ),
+      );
     const stderr = yield* handle.stderr.pipe(
       Stream.decodeText(),
-      Stream.runFold(() => "", (acc, s) => (acc + s).slice(-STDERR_TAIL)),
+      Stream.runFold(
+        () => "",
+        (acc, s) => (acc + s).slice(-STDERR_TAIL),
+      ),
       Effect.forkScoped,
     );
-    const code = yield* handle.exitCode.pipe(Effect.mapError((cause) => new RenderError({ message: `${what} stopped: ${cause.message}`, recording: dir, cause })));
+    const code = yield* handle.exitCode.pipe(
+      Effect.mapError(
+        (cause) =>
+          new RenderError({ message: `${what} stopped: ${cause.message}`, recording: dir, cause }),
+      ),
+    );
     // The exit code is the verdict; stderr only explains it, so a broken pipe there leaves it empty.
-    const said = yield* Fiber.join(stderr).pipe(Effect.catchIf(isPlatformError, () => Effect.succeed("")));
-    if (code !== 0) return yield* new RenderError({ message: `${what} exited with ${code}${said.trim() ? `: ${said.trim()}` : ""}`, recording: dir });
+    const said = yield* Fiber.join(stderr).pipe(
+      Effect.catchIf(isPlatformError, () => Effect.succeed("")),
+    );
+    if (code !== 0)
+      return yield* new RenderError({
+        message: `${what} exited with ${code}${said.trim() ? `: ${said.trim()}` : ""}`,
+        recording: dir,
+      });
   }).pipe(Effect.scoped);
 
 /** How long one line may take to speak before the render gives up on the engine. */
@@ -353,11 +464,16 @@ export const speakLines = Effect.fn("voiceover.speakLines")(function* (
   vo: Voiceover,
   cacheDir: string,
   log: (m: string) => void,
-): Effect.fn.Return<VoiceClips, RenderError | FfmpegError, Ffmpeg | ChildProcessSpawner.ChildProcessSpawner> {
+): Effect.fn.Return<
+  VoiceClips,
+  RenderError | FfmpegError,
+  Ffmpeg | ChildProcessSpawner.ChildProcessSpawner
+> {
   const clips = new Map<string, VoiceClip>();
   if (!texts.length) return clips;
   const engine = speechEngine(vo);
-  if ("error" in engine) return yield* new RenderError({ message: engine.error, recording: cacheDir });
+  if ("error" in engine)
+    return yield* new RenderError({ message: engine.error, recording: cacheDir });
   const what = engine.kind === "say" ? "say" : `voiceover.command ${engine.words[0]}`;
   const ffmpeg = yield* Ffmpeg;
   mkdirSync(cacheDir, { recursive: true });
@@ -376,28 +492,68 @@ export const speakLines = Effect.fn("voiceover.speakLines")(function* (
         const raw = join(cacheDir, `${key}.${engine.kind === "say" ? "aiff" : "out.wav"}`);
         const part = join(cacheDir, `${key}.part.wav`);
         const cmd = speechCommand(engine, vo, text, raw);
-        if ("error" in cmd) return yield* new RenderError({ message: cmd.error, recording: cacheDir });
+        if ("error" in cmd)
+          return yield* new RenderError({ message: cmd.error, recording: cacheDir });
         rmSync(raw, { force: true });
         yield* runSpeech(cmd, what, cacheDir).pipe(
           Effect.timeoutOrElse({
             duration: LINE_TIMEOUT,
-            orElse: () => Effect.fail(new RenderError({ message: `${what} took over ${LINE_TIMEOUT} to speak ${JSON.stringify(text.slice(0, 60))}, so the render stopped waiting.`, recording: cacheDir })),
+            orElse: () =>
+              Effect.fail(
+                new RenderError({
+                  message: `${what} took over ${LINE_TIMEOUT} to speak ${JSON.stringify(text.slice(0, 60))}, so the render stopped waiting.`,
+                  recording: cacheDir,
+                }),
+              ),
           }),
         );
         if (!existsSync(raw) || statSync(raw).size === 0) {
-          return yield* new RenderError({ message: `${what} finished without writing ${raw}. Its command must write the line's audio to {out}.`, recording: cacheDir });
+          return yield* new RenderError({
+            message: `${what} finished without writing ${raw}. Its command must write the line's audio to {out}.`,
+            recording: cacheDir,
+          });
         }
-        yield* ffmpeg.run(["-i", raw, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", part]);
+        yield* ffmpeg.run([
+          "-i",
+          raw,
+          "-ac",
+          "1",
+          "-ar",
+          "48000",
+          "-c:a",
+          "pcm_s16le",
+          "-f",
+          "wav",
+          part,
+        ]);
         rmSync(raw, { force: true });
         const ms = wavLength(readFileSync(part));
-        if (ms === undefined) return yield* new RenderError({ message: `${what} wrote audio ffmpeg could not turn into a WAV: ${raw}`, recording: cacheDir });
+        if (ms === undefined)
+          return yield* new RenderError({
+            message: `${what} wrote audio ffmpeg could not turn into a WAV: ${raw}`,
+            recording: cacheDir,
+          });
         renameSync(part, file);
         made++;
         clips.set(text, { file, ms });
-      }).pipe(Effect.mapError((e) => (e._tag === "RenderError" ? e : new RenderError({ message: `The voiceover could not convert a line: ${messageOf(e)}`, recording: cacheDir, cause: e })))),
+      }).pipe(
+        Effect.mapError((e) =>
+          e._tag === "RenderError"
+            ? e
+            : new RenderError({
+                message: `The voiceover could not convert a line: ${messageOf(e)}`,
+                recording: cacheDir,
+                cause: e,
+              }),
+        ),
+      ),
     { concurrency: 4, discard: true },
   );
-  const voice = [vo.voice && `voice ${vo.voice}`, vo.rate && `${vo.rate} wpm`].filter(Boolean).join(", ");
-  log(`Voiceover: ${texts.length} line${texts.length > 1 ? "s" : ""} with ${what}${voice ? ` (${voice})` : ""}, ${made} spoken now and ${texts.length - made} from the cache in ${cacheDir}`);
+  const voice = [vo.voice && `voice ${vo.voice}`, vo.rate && `${vo.rate} wpm`]
+    .filter(Boolean)
+    .join(", ");
+  log(
+    `Voiceover: ${texts.length} line${texts.length > 1 ? "s" : ""} with ${what}${voice ? ` (${voice})` : ""}, ${made} spoken now and ${texts.length - made} from the cache in ${cacheDir}`,
+  );
   return clips;
 });
