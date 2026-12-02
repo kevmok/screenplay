@@ -10,7 +10,9 @@
 |---|---|---|
 | `bun run validate` | lint, typecheck, every test file, build | your machine |
 | `bun run validate:ci` | lint, typecheck, `bun run test:ci`, build | CI on Linux and macOS, the release workflow, your machine |
-| `bun run test:ci` | every test file but `*.e2e.test.ts` | |
+| `bun run test:ci` | every test file but `*.e2e.test.ts`, with no browser | |
+
+`bun run test:ci` points `PLAYWRIGHT_BROWSERS_PATH` at `/dev/null/no-browser`, a path that can never exist, and clears `SCREENPLAY_CHROMIUM_PATH`, so on your machine too it has no browser and cannot download one. A file that breaks the rule fails there, and `scripts/ci-e2e-rule.mjs`, a vitest reporter, says which rule it broke instead of leaving you with Playwright's advice to install a browser.
 
 So CI never starts a browser or the CLI: **run `bun run validate` and see it pass before anything merges into `main`**, and before a release ([releasing.md](releasing.md)). A merge that CI passed has not run the e2e files.
 
