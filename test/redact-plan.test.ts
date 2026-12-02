@@ -140,6 +140,24 @@ test("the key overlay leaves out what a take typed while anything was redacted, 
   assert.equal(planKeyToasts(m.events, cfg).flatMap((t) => (t.kind === "text" ? t.chars : [])).length, 10);
 });
 
+test("the key overlay leaves out a key pressed by its code while anything was redacted, when it types a character", () => {
+  const cfg = resolveConfig({ keys: { mode: "all" } });
+  const press = (t: number, k: string): RecordedEvent => ({ type: "key", t, key: k, x: 0, y: 0, source: "press" });
+  // As a take recorded before the session hid them logged them.
+  const m = manifest([
+    { type: "redact", t: 1000, id: "r1", target: "#secret" },
+    ...["KeyS", "KeyE", "KeyC", "KeyR", "KeyE", "KeyT", "Shift+Digit1", "Space", "Numpad4", "Shift++"].map((k, i) => press(1100 + 40 * i, k)),
+    press(1600, "Control+KeyA"), press(1650, "Enter"),
+    { type: "unredact", t: 2000, id: "r1" },
+    press(3000, "KeyO"),
+  ], { config: cfg });
+  const toasts = planKeyToasts(m.events, cfg, typingHidden(m, cfg));
+  assert.deepEqual(toasts.flatMap((t) => (t.kind === "text" ? t.chars : [])), []);
+  // A shortcut or a named key is no secret typed, and a code pressed once nothing is redacted shows.
+  const keys = toasts.flatMap((t) => (t.kind === "shortcut" ? t.groups : []));
+  assert.deepEqual(keys, ["Control+KeyA", "Enter", "KeyO"].map((k) => keyLabels(k, cfg.keys.platform)));
+});
+
 test("the frames to draw carry the redaction in composition px", () => {
   const cfg = resolveConfig({ redact: { style: "pixelate", amount: 20 } });
   const m = manifest([{ type: "redact", t: 0, id: "r1", target: "h1" }, { type: "track", t: 0, id: "r1", rects: [row(50)] }], { config: cfg });

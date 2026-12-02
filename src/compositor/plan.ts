@@ -1,6 +1,7 @@
 import type { CameraTarget, Easing, FrameIndexEntry, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
 import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
+import { typesCharacter } from "../keys.js";
 
 /**
  * Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never
@@ -731,8 +732,8 @@ const isSpecial = (key: string) => key.includes("+") || key.length > 1;
 
 /**
  * The key overlay's pills. `hidden` says when typing stays off it (see `typingHidden` in
- * redact.ts): a character typed or pressed then is left out, as a take recorded before the
- * session hid it logged it as typed.
+ * redact.ts): a character typed then is left out, and so is a key pressed that types one, such
+ * as "KeyS", as a take recorded before the session hid it logged it as pressed.
  */
 export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidden: (t: number) => boolean = () => false): KeyToast[] {
   const k = cfg.keys;
@@ -748,7 +749,7 @@ export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidd
   for (const ev of events) {
     if (ev.type !== "key" || ev.key === "insertText") continue;
     const fromPress = ev.source !== "type";
-    if ((!fromPress || !isSpecial(ev.key)) && hidden(ev.t)) continue;
+    if ((!fromPress || typesCharacter(ev.key)) && hidden(ev.t)) continue;
     let show: boolean;
     if (ev.show !== undefined) show = ev.show;
     else if (k.mode === "manual") show = false;
