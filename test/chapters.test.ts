@@ -6,7 +6,7 @@ import {
 } from "../src/compositor/chapters.js";
 import { planRender } from "../src/compositor/render.js";
 import { planRedactions } from "../src/compositor/redact.js";
-import { redactionsOn } from "../src/runner/chapters.js";
+import { loadingIn, redactionsOn } from "../src/runner/chapters.js";
 import { resolveConfig } from "../src/config.js";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import { decodeTake, findChapter } from "../src/schema/take.js";
@@ -217,5 +217,24 @@ describe("redactions across chapters", () => {
     // Frames from the chapter's start on hide where the element was when the chapter began.
     assert.deepEqual(planRedactions(chapter2, cfg).at(0, 0).map((r) => r.y), [297]);
     assert.deepEqual(planRedactions(chapter2, cfg).at(2000, 2000).map((r) => r.y), [297]);
+  });
+});
+
+describe("loading spans across chapters", () => {
+  test("each chapter gets the spans on screen during it, cut to it, and its plan speeds them up", () => {
+    const run: RecordedEvent[] = [
+      { type: "mouse", t: 100, x: 0, y: 0 },
+      // Logged after the session's events, as a take logs them: one inside chapter 1, one across the cut.
+      { type: "loading", t: 1000, end: 3000, what: ".spinner" },
+      { type: "loading", t: 4500, end: 7000, what: "aria-busy" },
+    ];
+    assert.deepEqual(loadingIn(run, 0, 5000).map((e) => e.type === "loading" && [e.t, e.end]), [[1000, 3000], [4500, 5000]]);
+    assert.deepEqual(loadingIn(run, 5000, 9000).map((e) => e.type === "loading" && [e.t, e.end]), [[5000, 7000]]);
+
+    const a = manifest([at(100, 100), { type: "loading", t: 500, end: 2500, what: ".spinner" }], { duration: 3000 });
+    const b = manifest([at(100, 100)], { duration: 2000 });
+    const plan = planChapters(take([{ name: "Intro", manifest: a }, { name: "Deploy", manifest: b }]), look(), planRender);
+    assert.equal(plan.loading.length, 1);
+    assert.ok(plan.outDuration < 5000, `${plan.outDuration} ms, shorter than the 5000 recorded`);
   });
 });
