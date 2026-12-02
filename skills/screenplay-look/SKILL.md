@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
@@ -13,7 +13,7 @@ GIFs, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay 
 
 ```
 What do you want to change?
-├── Background, padding, corners, shadow, browser window, fit
+├── Background, padding, corners, shadow, browser window, device frame, fit
 │   cursor, key overlay, caption and callout style, title cards, music
 │   output size, fps, aspect ratio, format (MP4, WebM, GIF), size limit,
 │   quality, lossless, motion blur, automatic zoom settings, how trimmed waits are cut
@@ -45,7 +45,8 @@ Where will it be watched?
 │   → --preset github: an MP4, 1920x1080 at 30 fps, under the 10 MB a free plan attaches
 ├── YouTube, X, a website, a slide
 │   → the default MP4, or --preset landscape when the take's saved look is another shape
-├── Shorts, Reels, TikTok, Stories → --preset vertical (9:16). Walk "Which vertical?" first
+├── Shorts, Reels, TikTok, Stories → a take recorded at a phone size: --preset phone (9:16 on a
+│   phone's screen); any other take: --preset vertical (9:16). Walk "Which vertical?" first
 ├── Instagram or LinkedIn feeds → --preset portrait (4:5), because both are watched on phones
 ├── A feed that shows squares → --preset square (1:1)
 └── An editor, for a voiceover or cuts → a lossless master (Masters, below)
@@ -100,6 +101,29 @@ Which vertical?
 ```
 
 A fill cut shows only a column around the cursor, so text wider than the column is cut off, and its first frame shows the viewport's centre, where the cursor starts. Check its keyframe sheet for both.
+
+## Browser window, device frame or fill crop
+
+```
+What size was the take recorded at? (manifest.json "viewport")
+├── A phone's (short side 600 CSS px or less, as --viewport phone records)
+│   ├── 9:16 → --preset phone: the phone fills a 1080x1920 frame
+│   └── 16:9 → frame.device "phone" at 1920x1080: the phone stands in the middle
+├── A tablet's (--viewport tablet) → frame.device "tablet", 1080x1920 for an upright page,
+│   1920x1080 for one on its side
+└── A desktop's
+    ├── 16:9 → window "macos" when the video visits more than one page, else the bare page
+    └── 9:16, 1:1, 4:5 → the fill crop of Vertical, square and portrait cuts. Never a device
+```
+
+- **Never put a device on a desktop take.** Its screen shows the desktop layout shrunk until the text is unreadable, and the render warns with the take's viewport. The viewport is capture: record again with `--viewport phone` (the screenplay-scenarios skill).
+- **`fit: "fill"` draws no device**, as it draws no window, and the render says so. A preset that sets fill (`vertical`, `square`, `portrait`) drops the device for its file; use `--preset phone` for a phone take's 9:16 file.
+- **A device replaces the window** and ignores `borderRadius`. `padding` is the gap between the body and the frame's edge, and `shadow` falls behind the body.
+- **The camera zooms on the screen and the body stays still**, so a zoom never pushes the phone out of the frame. The status bar, camera cutout and home indicator stay too.
+- **Dark body by default**, because the black bezel outlines the screen against a white page. `{ "color": "light" }` (silver rim, white bezel) only to match a brand or a light background, where the dark body is the heaviest thing in the frame.
+- **Keep the status bar** (`statusBar: true`). It sits above the page in the colour of the page's top edge, and holds the camera cutout, so without it the cutout covers the page's header. Turn it off only for a page that leaves room for a status bar itself (an installed web app with `env(safe-area-inset-top)` padding). A phone on its side has none.
+- **Leave `cursor.style` at `auto`**: a take recorded with touch gets a touch indicator that shows only while a tap is down. An arrow on a phone's screen tells the viewer it is a desktop browser pretending.
+- **A phone take's GIF is 9:16**: at the default `gif.size` 960 it is 540x960. In a README, show it 320 px wide with `<img src="…" width="320">`, because a full-width 9:16 GIF fills two screens.
 
 ## Fix a zoom, caption or spotlight
 
