@@ -54,6 +54,7 @@
 - A tile in `steps.jpg` for a step just before `stopRecording()`, `pauseRecording()` or the end of the take shows the moment the video leaves off on. It used to be read 150 ms later, off camera, so an `s.unredact()` there uncovered the last frame, which still showed what was redacted.
 - A key pressed by its code while anything is redacted, such as `s.press("KeyS")`, `"Shift+Digit1"` or `"Space"`, is hidden as a typed character is: logged as `•`, off the key overlay and out of the sheets' labels, and a render leaves it off an older take's overlay. Only a single character was hidden, so pressing `KeyS`, `KeyE`, `KeyC`, `KeyR`, `KeyE`, `KeyT` showed "secret". A chord with Control, Alt or Meta and a named key such as Enter or Tab still show.
 - A deterministic take with `clean`'s clock hides a moving redacted element on every frame. The page's report of where it was could be stamped from a fraction of a millisecond to half a frame after the frame it was measured for, so that frame hid where the element had been a frame before.
+- A `text=…` or `{ text }` redaction covers a text split across elements, such as `<span>Jane</span> Smith`, or in a shadow root, from the frame it appears in, as `getByText` finds it. The page matched each text node alone, so such a text that appeared after `s.redact()` showed until a later step found it, if one did.
 
 ## 0.3.0
 
