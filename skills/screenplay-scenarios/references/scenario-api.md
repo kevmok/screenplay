@@ -1,6 +1,6 @@
 # screenplay scenario API
 
-Every method, target form and config key a scenario file can use in screenplay 0.3.0, checked against `src/runner/session.ts`, `src/resolver.ts` and `src/config.ts`. A rehearsal script's `s` is a smaller interface; this file is about scenario files.
+Every method, target form and config key a scenario file can use, checked against `src/runner/session.ts`, `src/resolver.ts` and `src/config.ts`. A rehearsal script's `s` is a smaller interface; this file is about scenario files.
 
 ## Contents
 
@@ -10,6 +10,7 @@ Every method, target form and config key a scenario file can use in screenplay 0
 - [How waits appear in the video](#how-waits-appear-in-the-video)
 - [Config](#config)
 - [record and dry-run flags](#record-and-dry-run-flags)
+- [Recording from code](#recording-from-code)
 
 ## Scenario file
 
@@ -128,8 +129,10 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
 {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2,          // capture: 2x records 3840x2160 frames
               isMobile: false, hasTouch: false },                       // viewports.phone, viewports.tablet: see Mobile takes
-  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm", "gif" */, crf: 18,
-              lossless: false, gif: { size: 960, fps: 20, colors: 256, loop: true },
+  output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm", "gif", "webp" */, crf: 18,
+              lossless: false, gif: { size: 960, fps: 20, colors: 256, loop: true, encoder: "ffmpeg" /* or "gifski" */ },
+              webp: { size: 960, fps: 20, quality: 85, lossless: false, loop: true },
+              subtitles /* "vtt", "srt" or both */,
               maxBytes /* "10MB", "800KB", bytes, or false; a GIF has "10MB" unless set */,
               workers: /* CPU count - 2, at most 6 */ undefined,
               motionBlur: { enabled: true, samples: 16, shutter: 0.35 } },
@@ -157,7 +160,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   audio:    { music /* "bed.mp3" */, musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun:   { scale: 0.5, contactSheet: true, columns: 3 },
   explore:  { index: ".screenplay/inventory.json", max: 250, scroll: true },
-  outputs:  [{ preset /* readme | github | landscape | vertical | square | portrait | phone */, file }],
+  outputs:  [{ preset /* readme | webp | github | landscape | vertical | square | portrait | phone */, file }],
   redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
   callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
@@ -201,3 +204,19 @@ In a scenario with chapters, `record --chapter <name|n>`, repeatable, records on
 `dry-run` also takes `--scale 0.35` (a cheaper contact sheet), `--columns n`, `--no-contact-sheet`, and `--fast`, which skips pacing: quicker, but not the run the recording will be.
 
 A number flag given a non-number is refused, with the flag and the value. `--state` and `browser.storageState` load before any setup runs. A relative path is read from the folder screenplay runs in. With `--profile`, the file replaces the profile's cookies and the storage of each site in the file.
+
+## Recording from code
+
+```ts
+import { recordScenario, renderRecording, dryRunScenario } from "screenplay-video";
+import scenario from "./demo.js";
+
+const dry = await dryRunScenario(scenario, { outDir: "out/demo-dry" });           // { steps, contactSheet, error, warnings }
+const rec = await recordScenario(scenario, { outDir: "out/demo" });               // { outDir, warnings, stepSheet, manifest }
+const out = await renderRecording({ recordingDir: rec.outDir, config: { frame: { background: "#0b0b0f" } } });
+```
+
+- `recordScenario` and `dryRunScenario` take `{ outDir, config, log, session }` (`session: false` launches a fresh browser), and a dry run takes `fast`.
+- `recordScenario` also takes `chapters: { only: [3, "Roll back"], from: 3 }`, which records those chapters into the take in `outDir` and keeps the rest, and then returns `chapters`, one entry per chapter recorded with its `stepSheet` and `warnings`. A failed step rejects it, but the take up to it is saved.
+- `renderRecording` takes `{ recordingDir, outFile, outputs, config, resetLook, draft, contactSheet, log, onProgress }`, where `outputs` is `[{ preset?, file? }]`, one entry per file. It returns `{ outFile, contactSheet, durationMs, frames, outputs, warnings }`, with `outputs` listing each file's `file`, `format`, `width`, `height`, `fps` and `bytes`.
+- Plain Node can't import a `.ts` scenario: write the scenario as `.js`, or run the script with a TypeScript loader such as `tsx`. The CLI loads `.ts` itself.

@@ -14,7 +14,7 @@ Read the section that matches what you see. Each fix says why, so you can apply 
 
 ## Take warnings
 
-`record` lists these in `warnings` (and as `!` lines in its log). A take with warnings still renders. These are the 0.3.0 texts:
+`record` lists these in `warnings` (and as `!` lines in its log). A take with warnings still renders. These are their texts; where 0.3.0 says something else, the row says so:
 
 | Warning starts with | What happened | Fix |
 |---|---|---|
@@ -68,11 +68,12 @@ Does the error say "This looks like a login page"?
 - **A second Ctrl-C** exits at once. The take is then saved from the frames already on disk, and any still being written are left out.
 - **An interrupted dry run** writes `steps.json` and the contact sheet for the steps that ran.
 - **A step that fails mid-take** keeps the frames captured before it, and the error ends with the same `render` line.
+- **Ctrl-C on a take that ran in a session tab** closes only that tab. The session keeps running.
 - **A take recorded in chapters, stopped** keeps every chapter recorded to its end. The one it stopped in is listed as failed, and the log ends with the `record … --from N -o <take>` that records it and the rest.
 
 ## A chapter failed
 
-The record fails, keeps the chapters recorded, and ends with the command that records the rest into the same take. Run that command; a plain `record` starts a new take and records every chapter again.
+The record keeps the chapters recorded and ends with the command that records the rest into the same take. What to do for the four common errors is the screenplay-scenarios skill's "When a chapter fails"; this table has every message.
 
 | The error says | What happened | Fix |
 |---|---|---|
@@ -84,7 +85,6 @@ The record fails, keeps the chapters recorded, and ends with the command that re
 | `<take> has no chapters recorded yet` | `--chapter` or `--from` needs a take recorded in chapters | Record every chapter first, without `--chapter` |
 | `chapter N "…" is left out of the video` (a render warning) | That chapter failed or was never recorded | Run the command in the warning, then render |
 | `No chapters.txt: …` | YouTube shows a chapter list only with 3 chapters or more, each 10 s or longer | Merge a short chapter into its neighbour, or lengthen it. The video is fine either way |
-- Ctrl-C on a take that ran in a session tab closes only that tab. The session keeps running.
 
 ## Setup and doctor
 

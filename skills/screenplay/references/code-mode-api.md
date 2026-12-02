@@ -2,7 +2,7 @@
 
 What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, or a file (or stdin) given to `npx screenplay run`. This is the interface `apiInterface()` in `src/code-mode/api.ts` prints, the same text the `screenplay_run` tool description shows. 0.3.0's takes no `{ role, name }` or `{ text }` target and refuses `caption(null)`: pass it an element from `s.find`, and clear a caption with `s.caption()`.
 
-Read it when a script needs a method or option the skill does not show. Two things trip scripts up:
+Read it when a script needs a method or option the skill does not show, or the CLI command for an MCP call ([MCP and CLI](#mcp-and-cli)). Two things trip scripts up:
 
 - This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.keep` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
 - A target written as in a scenario, `{ role, name }` or `{ text }`, is acted on and journaled as written, so its name is a string. For a RegExp, find the element with `s.find(role, /…/)` and pass that. `s.waitFor` takes text or such a target, and `{ gone: true }` waits for it to disappear.
@@ -157,3 +157,20 @@ declare function sleep(ms: number): Promise<void>;
 | `drop` | Left out by `journal.drop` |
 | `failed` | Left out: the step failed |
 | `mark` | The `start` or `setup` mark, or a named beat |
+
+## MCP and CLI
+
+| Step | MCP | CLI |
+|---|---|---|
+| Show the page | `screenplay_run {}` (no code) | `npx screenplay look` (`--filter <text>`, `--all`) |
+| Act, one step or many | `screenplay_run {code}` | `npx screenplay run script.ts`, or `run -` with the script on stdin |
+| One step | in a script | `npx screenplay do <verb> <target> [text]` |
+| Mark | `await s.mark("start")` in a script | `npx screenplay mark start` |
+| Journal | `journal.entries()`, `drop`, `keep`, `setup`, `clear` in a script | `npx screenplay journal [drop\|keep\|setup\|clear] 3-5` |
+| Export | `return journal.export("demo.ts")` in a script | `npx screenplay session export demo.ts` |
+| Record | `screenplay_record {file, presets, chapter, from, take, draft}` | `npx screenplay record demo.ts` (`--preset`, `--chapter`, `--from`, `-o`, `--draft`) |
+| Dry run | `screenplay_dry_run {file, fast, scale}` | `npx screenplay dry-run demo.ts` |
+| Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}` | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts` |
+| Stop | `screenplay_stop` | `npx screenplay session stop` |
+
+CLI scripts have `journal` too, so either path can tidy and export from a script.
