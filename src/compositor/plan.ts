@@ -562,3 +562,9 @@ export function keyHudAt(toasts: KeyToast[], t: number): KeyHud | null {
   }
   return null;
 }
+
+/** How long a caption stays up when the scenario does not say: long enough to read it. */
+export function readingTime(text: string): number {
+  const words = text.trim().split(/\s+/).length;
+  return clamp(900 + words * 320, 1800, 8000);
+}

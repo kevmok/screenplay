@@ -26,8 +26,10 @@ import { paintBackground } from "./background.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
-  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, type KeptRange,
+  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, readingTime, type KeptRange,
 } from "./plan.js";
+
+export { readingTime };
 
 export { nativeRendererError } from "./canvas.js";
 
@@ -120,11 +122,6 @@ export function layout(cfg: ScenarioConfig, vw: number, vh: number): { content: 
   return { content, window, bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null };
 }
 
-/** How long a caption stays up when the scenario does not say: long enough to read it. */
-export function readingTime(text: string): number {
-  const words = text.trim().split(/\s+/).length;
-  return clamp(900 + words * 320, 1800, 8000);
-}
 
 /** "https://app.acme.dev/projects?x=1" -> "app.acme.dev/projects" */
 export function displayUrl(url: string): string {
