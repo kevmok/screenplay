@@ -242,7 +242,9 @@ return journal.export("demo.ts");`,
 
     gate["code, rehearsal"] = { ...server.tally };
     dry = await server.call("screenplay_dry_run", { file: "demo.ts", fast: true });
-    take = await server.call("screenplay_record", { file: "demo.ts" });
+    // A draft, at half size and without motion blur: this checks that the tool records what the
+    // export wrote, and a full render, which the render tests draw, took most of the file's time.
+    take = await server.call("screenplay_record", { file: "demo.ts", draft: true });
     await server.call("screenplay_stop", {});
     gate["code, in all"] = { ...server.tally };
     strays = server.strays();
@@ -330,7 +332,7 @@ describe.skipIf(!hasChromium || !built)("with --tools all, the same flow over th
     if (existsSync(join(dir, "demo.ts"))) scenario = readFileSync(join(dir, "demo.ts"), "utf8");
     gate["classic, rehearsal"] = { ...server.tally };
     await call("screenplay_dry_run", { file: "demo.ts", fast: true });
-    await call("screenplay_record", { file: "demo.ts" });
+    await call("screenplay_record", { file: "demo.ts", draft: true });
     await call("screenplay_stop", {});
     gate["classic, in all"] = { ...server.tally };
     console.log(`gate: ${JSON.stringify(gate)}`);
