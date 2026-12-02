@@ -2,6 +2,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import * as Worker from "effect/workers/Worker";
 import { compact, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, Rehearsal, REPLY_CAP, runBudget, runCode, TRUNCATED } from "../src/code-mode/run.js";
 import { VERBS, type Request } from "../src/code-mode/api.js";
 import type { CommandReply } from "../src/runner/session-store.js";
@@ -16,6 +17,8 @@ const VIEW: CommandReply = { ok: true, lines: ['/app.html  "Acme"', '  1 button 
 const SLOW_MS = 2000;
 function daemon(onHang: Effect.Effect<void> = Effect.void) {
   const sent: Request[] = [];
+  /** When each request reached the daemon. */
+  const sentAt: number[] = [];
   let id = 0;
   let busy: Effect.Effect<void> = Effect.void;
   const layer = Layer.succeed(
@@ -23,6 +26,7 @@ function daemon(onHang: Effect.Effect<void> = Effect.void) {
     Rehearsal.of({
       send: (request) => {
         sent.push(request);
+        sentAt.push(Date.now());
         if (request.path === "/look") return busy.pipe(Effect.as(VIEW));
         const [target] = request.body.args as string[];
         if (target === "hang") return onHang.pipe(Effect.andThen(Effect.never));
@@ -40,8 +44,28 @@ function daemon(onHang: Effect.Effect<void> = Effect.void) {
       },
     }),
   ).pipe(Layer.merge(NodeWorkerPlatform.layerPlatform));
-  return { sent, layer };
+  return { sent, sentAt, layer };
 }
+
+/**
+ * Node's worker platform, with the run told that the script's thread is up only once `late` is
+ * done, as a run sees a thread that boots tsx on a busy machine. The script gets as far as its
+ * first step, whose answer waits for the start.
+ */
+const startingLate = (late: Effect.Effect<void>) =>
+  Layer.effect(
+    Worker.WorkerPlatform,
+    Effect.gen(function* () {
+      const node = yield* Worker.WorkerPlatform;
+      return Worker.WorkerPlatform.of({
+        spawn: <O, I>(id: number) =>
+          Effect.map(node.spawn<O, I>(id), (worker): Worker.Worker<O, I> => ({
+            send: worker.send,
+            run: (handler, options) => worker.run(handler, { onSpawn: Effect.andThen(late, options?.onSpawn ?? Effect.void) }),
+          })),
+      });
+    }),
+  ).pipe(Layer.provide(NodeWorkerPlatform.layerPlatform));
 
 describe("code mode", () => {
   it.effect("runs each call as one daemon step and ends with the view", () =>
@@ -109,6 +133,19 @@ describe("code mode", () => {
       assert.isFalse(reply.ok);
       assert.include(reply.lines, '✗ the run went past its 120s budget and was stopped at line 2: await s.click("hang");');
       assert.notInclude(sent.map((r) => r.body.args).flat(), "after");
+      assert.strictEqual(reply.view, VIEW.view);
+    }));
+
+  it.effect("a thread that never starts is given up on, and the reply says the script did not run", () =>
+    Effect.gen(function* () {
+      const { layer } = daemon();
+      const ready = yield* Deferred.make<void>();
+      const fiber = yield* runCode("await sleep(60000);").pipe(Effect.provide(startingLate(Effect.andThen(Deferred.succeed(ready, undefined), Effect.never))), Effect.provide(layer), Effect.forkChild);
+      yield* Deferred.await(ready);
+      yield* TestClock.adjust("15 seconds");
+      const reply = yield* Fiber.join(fiber);
+      assert.isFalse(reply.ok);
+      assert.include(reply.lines, "✗ the script's thread did not start within 15s, so the script did not run.");
       assert.strictEqual(reply.view, VIEW.view);
     }));
 });
@@ -187,13 +224,13 @@ const until = (ready: () => boolean) =>
 describe("the script's own thread", () => {
   it.live("a loop after an await is stopped at the budget, and the main thread runs on meanwhile", () =>
     Effect.gen(function* () {
-      const { layer } = daemon();
+      const { sentAt, layer } = daemon();
       let ticks = 0;
       const ticking = yield* Effect.forkChild(Effect.forever(Effect.sleep(20).pipe(Effect.andThen(Effect.sync(() => ticks++)))));
-      const started = Date.now();
       const reply = yield* runCode('await s.click("ok");\nwhile (true) {}', { timeoutMs: 600 }).pipe(Effect.provide(layer));
-      // The budget, the moment it takes to see the script is busy, and the view: not a wait for the thread to close.
-      assert.isBelow(Date.now() - started, 2500);
+      // From the script's first step: the budget, the moment it takes to see the script is busy,
+      // and the view. Not a wait for the thread to close.
+      assert.isBelow(Date.now() - sentAt[0], 2500);
       yield* Fiber.interrupt(ticking);
       assert.isFalse(reply.ok);
       assert.deepStrictEqual(reply.lines.slice(0, 3), [
@@ -222,6 +259,14 @@ describe("the script's own thread", () => {
       assert.include(waiting.lines, "✗ the run went past its 0.3s budget and was stopped while the script waited on something that is not a step: a promise that never settles?");
     }));
 
+  it.live("the budget starts with the script, however long its thread takes to start", () =>
+    Effect.gen(function* () {
+      const { layer } = daemon();
+      const sleeping = yield* runCode('await s.click("ok");\nawait sleep(60000);', { timeoutMs: 300 }).pipe(Effect.provide(startingLate(Effect.sleep(800))), Effect.provide(layer));
+      assert.include(sleeping.lines, "✗ the run went past its 0.3s budget and was stopped at line 2: await sleep(60000);");
+      assert.include(sleeping.lines, "1 step ran, and it stays in the journal. Raise timeout if the script needs that long.");
+    }));
+
   it.live("interrupting the run (Ctrl-C) stops the script where it is, busy or not", () =>
     Effect.gen(function* () {
       const { sent, layer } = daemon();
@@ -245,7 +290,7 @@ describe("the script's own thread", () => {
   it.live("a step that answers after the run reported is left out of the reply", () =>
     Effect.gen(function* () {
       const { layer } = daemon();
-      // The budget leaves the script's thread time to start on a busy machine, and ends before the step answers.
+      // The budget ends before the step answers.
       const reply = yield* runCode('await s.click("slow");', { timeoutMs: SLOW_MS / 2 }).pipe(Effect.provide(layer));
       assert.include(reply.lines, `✗ the run went past its ${SLOW_MS / 2000}s budget and was stopped at line 1: await s.click("slow");`);
       assert.notInclude(reply.lines, "✓ #1 click slow");
