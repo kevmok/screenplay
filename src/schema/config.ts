@@ -455,6 +455,26 @@ export const IdleTrimConfig = Schema.Struct({
 });
 export interface IdleTrimConfig extends Types.DeepMutable<typeof IdleTrimConfig.Type> {}
 
+/**
+ * How the render plays a loading indicator the take logged: a spinner, a skeleton, `aria-busy`, a
+ * progress bar with no value. A viewer reads one as "the app is working" in a fraction of a second,
+ * so seconds of it on screen read as the video stalling.
+ */
+export const LoadingConfig = Schema.Struct({
+  /** How many times faster a loading span plays. 1 or less plays it in real time. Default 4. */
+  speed: Schema.Finite,
+  /** Spans shorter than this, in ms of the take, play in real time. Default 1000. */
+  minDuration: Schema.Finite,
+  /**
+   * How long, in ms of the video, the pace takes to rise from real time to `speed` as the span
+   * starts, and to fall back as it ends, so the change of pace never jumps. 0 jumps. Default 250.
+   */
+  ramp: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export interface LoadingConfig extends Types.DeepMutable<typeof LoadingConfig.Type> {}
+
+const Loading = Schema.Union([LoadingConfig, Schema.Literal(false)]);
+
 export const ColorScheme = Schema.Literals(["light", "dark"]);
 
 /**
@@ -635,6 +655,12 @@ export const ScenarioConfig = Schema.Struct({
   zoom: ZoomConfig,
   motion: MotionConfig,
   idleTrim: IdleTrimConfig,
+  /**
+   * Play the take's loading spans faster, easing into and out of the faster pace. `false` plays
+   * them in real time. A wait the scenario edits itself (`s.lapse`, `s.trim`, `s.keep`, an `edit`)
+   * keeps its own edit.
+   */
+  loading: Loading,
   browser: BrowserConfig,
   capture: CaptureConfig,
   keys: KeysConfig,
@@ -701,6 +727,7 @@ type PartialFields<F extends Schema.Struct.Fields> = {
  */
 const mergedUnions = new Map<Schema.Constraint, Schema.Constraint>([
   [FrameShadow, Schema.Union([ShadowConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
+  [Loading, Schema.Union([LoadingConfig.mapFields(Struct.map(Schema.optional)), Schema.Literal(false)])],
 ]);
 
 const isStruct = (s: Schema.Constraint): s is Schema.Struct<Schema.Struct.Fields> =>

@@ -28,12 +28,18 @@ export function recordingSegments(events: RecordingManifest["events"], duration:
  * A stretch of source time that is kept in the output. `rate` is how fast source time
  * advances relative to output time: 1 is real time, 8 means the stretch plays 8x faster
  * (time-lapse), so it occupies `(srcEnd - srcStart) / rate` of output time.
+ *
+ * A range with `rateEnd` changes pace as it plays: its rate moves in a straight line, over output
+ * time, from `rate` at its start to `rateEnd` at its end. That is how a sped-up loading span eases
+ * into and out of its faster pace without a jump. It occupies its source time over the average of
+ * the two rates.
  */
 export interface KeptRange {
   srcStart: number;
   srcEnd: number;
   outStart: number;
   rate: number;
+  rateEnd?: number;
 }
 
 /**
@@ -55,6 +61,43 @@ interface Piece {
   srcStart: number;
   srcEnd: number;
   rate: number;
+  /** The rate at the piece's end, when its pace changes as it plays. See {@link KeptRange}. */
+  rateEnd?: number;
+}
+
+type Paced = Pick<Piece, "srcStart" | "srcEnd" | "rate" | "rateEnd">;
+
+/** How long a range or piece plays in the video: its source time over its average rate. */
+const outLength = (p: Paced) => (p.rateEnd === undefined ? (p.srcEnd - p.srcStart) / p.rate : (2 * (p.srcEnd - p.srcStart)) / (p.rate + p.rateEnd));
+
+/**
+ * Source time into a range at `tau` of output time into it. A changing pace covers
+ * `rate * tau + (rateEnd - rate) * tau² / (2 * length)`.
+ */
+function srcInto(p: Paced, tau: number): number {
+  if (p.rateEnd === undefined) return tau * p.rate;
+  const len = outLength(p);
+  const t = clamp(tau, 0, len);
+  return p.rate * t + ((p.rateEnd - p.rate) * t * t) / (2 * len);
+}
+
+/**
+ * Output time into a range at which source time `d` into it plays: {@link srcInto} solved for
+ * tau. Written as `2d / (rate + √…)` so a pace that barely changes loses no precision.
+ */
+function outInto(p: Paced, d: number): number {
+  if (p.rateEnd === undefined) return d / p.rate;
+  const a = (p.rateEnd - p.rate) / (2 * outLength(p));
+  return (2 * d) / (p.rate + Math.sqrt(Math.max(0, p.rate * p.rate + 4 * a * d)));
+}
+
+/** Part of a piece, from source time `from` to `to`, playing at the pace the whole piece has there. */
+function clipPiece(p: Piece, from: number, to: number): Piece {
+  if (p.rateEnd === undefined) return { srcStart: from, srcEnd: to, rate: p.rate };
+  const { rate, rateEnd } = p;
+  const len = outLength(p);
+  const rateAt = (src: number) => rate + ((rateEnd - rate) * outInto(p, src - p.srcStart)) / len;
+  return { srcStart: from, srcEnd: to, rate: rateAt(from), rateEnd: rateAt(to) };
 }
 
 /**
@@ -123,27 +166,131 @@ function realTimeSpans(ev: { t: number; end: number }, spans: [number, number][]
   return pieces;
 }
 
+/** Stretches of time, sorted, with any that touch or overlap joined. */
+function joined(spans: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else if (b > a) out.push([a, b]);
+  }
+  return out;
+}
+
+/** What is left of `spans` once every stretch in `cuts` is taken out. */
+function without(spans: [number, number][], cuts: [number, number][]): [number, number][] {
+  const holes = joined(cuts);
+  return spans.flatMap(([a, b]) => {
+    const left: [number, number][] = [];
+    let cursor = a;
+    for (const [c0, c1] of holes) {
+      if (c1 <= cursor || c0 >= b) continue;
+      if (c0 > cursor) left.push([cursor, c0]);
+      cursor = Math.max(cursor, c1);
+    }
+    if (cursor < b) left.push([cursor, b]);
+    return left;
+  });
+}
+
+/**
+ * Play a stretch at `speed`, rising to it from real time over `ramp` ms of output and falling back
+ * the same way, so the viewer sees the pace pick up rather than jump. A rise covers
+ * `ramp * (1 + speed) / 2` of source time. A stretch too short for both at full speed peaks lower,
+ * still taking `ramp` each way, and one too short to get past real time is left as it is.
+ */
+function rampPieces(a: number, b: number, speed: number, ramp: number): Piece[] {
+  const len = b - a;
+  if (ramp <= 0) return [{ srcStart: a, srcEnd: b, rate: speed }];
+  const rise = (ramp * (1 + speed)) / 2;
+  if (2 * rise <= len) {
+    const middle: Piece[] = len - 2 * rise > 1e-6 ? [{ srcStart: a + rise, srcEnd: b - rise, rate: speed }] : [];
+    return [{ srcStart: a, srcEnd: a + rise, rate: 1, rateEnd: speed }, ...middle, { srcStart: b - rise, srcEnd: b, rate: speed, rateEnd: 1 }];
+  }
+  // Up for `ramp` and straight back down: the two halves cover `ramp * (1 + peak)` of source time.
+  const peak = len / ramp - 1;
+  if (peak <= 1.01) return [];
+  const mid = a + len / 2;
+  return [{ srcStart: a, srcEnd: mid, rate: 1, rateEnd: peak }, { srcStart: mid, srcEnd: b, rate: peak, rateEnd: 1 }];
+}
+
+/** A loading span the render plays faster, in source time, and how long it plays in the video. */
+export interface LoadingSpeedUp {
+  t: number;
+  end: number;
+  what: string;
+  speed: number;
+  /** Source ms of it on camera, and the ms of video they play in. */
+  shown: number;
+  out: number;
+}
+
+/**
+ * The loading spans the look speeds up, as pieces of the timeline. A span plays faster only where
+ * it is on camera and the scenario has not edited the time itself: a wait with an edit of its own
+ * (`s.lapse`, `s.trim`, `s.keep`, `edit:`) keeps that edit, so nothing is sped up twice, and a
+ * camera move inside a span plays in real time, as it does in a time-lapse.
+ */
+export function planLoading(
+  { events, duration }: Pick<RecordingManifest, "events" | "duration">,
+  cfg: ScenarioConfig,
+  protect: [number, number][] = [],
+): { pieces: Piece[]; spans: LoadingSpeedUp[] } {
+  const look = cfg.loading;
+  const logged = events.filter((ev): ev is Extract<RecordedEvent, { type: "loading" }> => ev.type === "loading");
+  if (!look || !(look.speed > 1) || !logged.length) return { pieces: [], spans: [] };
+  const segments = recordingSegments(events, duration);
+  const claimed = events.flatMap((ev): [number, number][] => (ev.type === "idle" && ev.edit !== undefined ? [[ev.t, ev.end]] : []));
+  // The page logs one span at a time; a hand-edited manifest may not, so overlapping spans join.
+  const spans: { t: number; end: number; what: string }[] = [];
+  for (const ev of [...logged].sort((x, y) => x.t - y.t)) {
+    const last = spans[spans.length - 1];
+    if (last && ev.t <= last.end) last.end = Math.max(last.end, ev.end);
+    else if (ev.end > ev.t) spans.push({ t: ev.t, end: ev.end, what: ev.what });
+  }
+
+  const pieces: Piece[] = [];
+  const out: LoadingSpeedUp[] = [];
+  for (const span of spans) {
+    const whole: [number, number][] = [[span.t, span.end]];
+    // The span less its time off camera: before recording starts, while paused, after it stops.
+    const onCamera = without(whole, without(whole, segments));
+    const shown = onCamera.reduce((n, [a, b]) => n + b - a, 0);
+    if (shown < look.minDuration) continue;
+    const mine = without(onCamera, [...claimed, ...protect]).flatMap(([a, b]) => rampPieces(a, b, look.speed, look.ramp));
+    if (!mine.length) continue;
+    const sped = mine.reduce((n, p) => n + p.srcEnd - p.srcStart, 0);
+    pieces.push(...mine);
+    out.push({ ...span, speed: look.speed, shown, out: shown - sped + mine.reduce((n, p) => n + outLength(p), 0) });
+  }
+  return { pieces, spans: out };
+}
+
 /**
  * Build the mapping from output time to source time.
  *
  * Recording segments are split by every wait's edit mode. Cuts never begin inside a camera
  * animation: when a wait and a zoom overlap, the wait plays through the zoom whole and only
  * the remainder is trimmed. Time-lapse waits replay at their own rate instead of jumping,
- * and slow down to real time for any zoom inside them.
+ * and slow down to real time for any zoom inside them. Loading spans play faster too, where the
+ * look asks, easing in and out of their pace.
  */
 export function buildTimeline(
   manifest: RecordingManifest,
   cfg: ScenarioConfig,
   busy: [number, number][] = [],
-): { ranges: KeptRange[]; outDuration: number } {
+): { ranges: KeptRange[]; outDuration: number; loading: LoadingSpeedUp[] } {
   const segments = recordingSegments(manifest.events, manifest.duration);
   const protect = cfg.idleTrim.protectCamera ? busy : [];
 
-  // Every wait becomes explicit pieces covering exactly its own span.
+  // Every wait becomes pieces covering its own span. Those in real time are left out: real time
+  // is what fills the gaps between pieces anyway, and a loading span may speed up a plain wait.
+  const loading = planLoading(manifest, cfg, protect);
   const edits = manifest.events
     .filter((ev): ev is Extract<RecordedEvent, { type: "idle" }> => ev.type === "idle")
     .flatMap((ev) => editIdle(ev, cfg, protect))
-    .filter((p) => p.srcEnd > p.srcStart)
+    .filter((p) => p.srcEnd > p.srcStart && p.rate !== 1)
+    .concat(loading.pieces)
     .sort((a, b) => a.srcStart - b.srcStart);
 
   const ranges: KeptRange[] = [];
@@ -174,15 +321,16 @@ export function buildTimeline(
       const from = Math.max(cursor, next.srcStart);
       const to = Math.min(next.srcEnd, segEnd);
       if (Number.isFinite(next.rate)) {
-        ranges.push({ srcStart: from, srcEnd: to, outStart: out, rate: next.rate });
-        out += (to - from) / next.rate;
+        const piece = from === next.srcStart && to === next.srcEnd ? next : clipPiece(next, from, to);
+        ranges.push({ srcStart: from, srcEnd: to, outStart: out, rate: piece.rate, ...(piece.rateEnd === undefined ? {} : { rateEnd: piece.rateEnd }) });
+        out += outLength(piece);
       }
       // Infinite rate (a trimmed tail) contributes no output and is simply skipped.
       cursor = to;
       ei++;
     }
   }
-  return { ranges, outDuration: out };
+  return { ranges, outDuration: out, loading: loading.spans };
 }
 
 export function outToSource(ranges: KeptRange[], tOut: number): number {
@@ -192,8 +340,8 @@ export function outToSource(ranges: KeptRange[], tOut: number): number {
     if (ranges[mid].outStart <= tOut) lo = mid; else hi = mid - 1;
   }
   const r = ranges[lo];
-  // Advance source time at the range's own rate, clamped to the end of the range.
-  return Math.min(r.srcEnd, r.srcStart + (tOut - r.outStart) * r.rate);
+  // Advance source time at the range's own pace, clamped to the end of the range.
+  return Math.min(r.srcEnd, r.srcStart + srcInto(r, tOut - r.outStart));
 }
 
 /**
@@ -204,7 +352,7 @@ export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
   if (!ranges.length || tSrc < ranges[0].srcStart) return null;
   for (const r of ranges) {
     if (tSrc < r.srcStart) return r.outStart;
-    if (tSrc <= r.srcEnd) return r.outStart + (tSrc - r.srcStart) / r.rate;
+    if (tSrc <= r.srcEnd) return r.outStart + outInto(r, tSrc - r.srcStart);
   }
   return null;
 }

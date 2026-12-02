@@ -59,6 +59,11 @@ export const RecordedEvent = Schema.Union([
   event("autoZoomOff", {}),
   event("autoZoomOn", {}),
   event("idle", { end: Schema.Finite, reason: Schema.String, edit: Schema.optional(WaitEdit) }),
+  /**
+   * A loading indicator was on screen from `t` to `end`, as the page saw it frame by frame. `what`
+   * is the first one found: `.spinner`, `role=progressbar`, `aria-busy`, `<progress>`.
+   */
+  event("loading", { end: Schema.Finite, what: Schema.String }),
   event("step", { name: Schema.String, detail: Schema.optional(Schema.String) }),
   event("recording", { state: Schema.Literals(["start", "pause", "resume", "stop"]) }),
   /** The page's address changed. */
