@@ -91,6 +91,7 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `redact(target, { style, amount })` | Hides the target in every video, GIF and sheet from now on, following it frame by frame. A selector or `{ text }` covers every match, including ones that appear later; a `{ role, name }` every element with that role and name. A rect hides that box of the viewport. `style` and `amount` override the look's `redact` |
 | `unredact(target?)` | Shows `target` again from now on, or everything `redact()` hid. The config's `redact` targets stay hidden |
 | `caption(text, { hold })` | Text over the video until the next caption, `hold` ms, or its reading time: 900 ms plus 320 ms a word, from 1800 to 8000 ms. Both count time in the video, so a lapse or trim under the caption doesn't cut it short. `caption(null)` clears it. Does not wait |
+| `say(text)` | A line the look's `voiceover` speaks from this moment, with no caption on screen. Silent with the voiceover off. Does not wait; at render time the video holds still if the line needs longer than the steps after it leave |
 | `sound(file, { volume })` | Plays an audio file from this moment. A relative path is read from the folder screenplay runs in |
 | `keep(fn)`, `lapse(n, fn)`, `trim(fn)`, `hold(edit, fn)` | How the waits inside `fn` play in the video. `hold` takes `"keep"`, `"trim"` or a speed-up number |
 | `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()` | The video's boundaries. Without `startRecording()`, the whole run is recorded. In a scenario with chapters, `startRecording()` does nothing inside a chapter and fails outside one |
@@ -121,7 +122,7 @@ A wait that times out or throws is edited the same way as one that passes. When 
 
 ## Config
 
-Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `loading`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`, `chapters`) can also change at render time without recording again: the screenplay-look skill covers them.
+Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `loading`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`, `chapters`, `voiceover`) can also change at render time without recording again: the screenplay-look skill covers them.
 
 ```ts
 {
@@ -162,6 +163,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
   chapters: { transition: "cut" /* or "card", "fade" */, duration /* ms: a card 2400, a fade 500 */ },
   clean:    false /* or true, or { devTools, cookieBanners, caret, clock: true | "2026-03-14T09:30:00" | false } */,
+  voiceover: false, // or true, or { voice, rate /* wpm */, command /* "piper … --output_file {out}" */, volume: 1, captions: true }
 }
 ```
 

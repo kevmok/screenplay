@@ -93,6 +93,8 @@ interface S {
   calloutOff(target?: Target, opts?: Which): Promise<string>;
   /** Put text over the video. null, or no text, clears it. */
   caption(text?: string | null): Promise<string>;
+  /** A line the voiceover speaks from here, with no caption. Silent unless the look turns voiceover on. */
+  say(text: string): Promise<string>;
   /** Play a sound file at this point. */
   sound(file: string): Promise<string>;
   /** Double-click an element. */
