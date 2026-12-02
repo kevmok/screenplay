@@ -1,5 +1,6 @@
-import { resolve as resolvePath } from "node:path";
-import { errors as playwrightErrors, type Locator, type Page } from "playwright";
+import { existsSync } from "node:fs";
+import { basename, resolve as resolvePath } from "node:path";
+import { errors as playwrightErrors, type ElementHandle, type Locator, type Page } from "playwright";
 import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effect";
 import type { CameraTarget, Easing, Point, Rect, RecordedEvent, ScenarioConfig, WaitEdit } from "../types.js";
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
@@ -29,6 +30,9 @@ import {
   type TextTarget,
   type RoleTarget,
 } from "../resolver.js";
+import { describeOption, fileInputOf, listboxOptionIndex, nativeOptionIndex, openedListbox, selectKind, uploadControl, type SelectOption } from "./forms.js";
+
+export type { SelectOption };
 
 /**
  * Anything that can be pointed at, in order of how durable the address is:
@@ -121,6 +125,8 @@ export interface SessionMode {
    * something that is not a text field) fails, so it never reaches the exported scenario.
    */
   rehearsal?: boolean;
+  /** The folder a relative upload path is read from: the scenario file's. The working directory when unset. */
+  baseDir?: string;
 }
 
 type GotoOptions = { waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit"; edit?: WaitEdit };
@@ -756,12 +762,13 @@ export class Session {
       yield* this.moveToPointFor(target, opts);
       const button = opts.button ?? "left";
       const count = opts.clickCount ?? 1;
+      // Each press says which click it is: the page sees a double-click only when the second one says 2.
       for (let i = 0; i < count; i++) {
-        yield* tryPage(() => this.page.mouse.down({ button }));
+        yield* tryPage(() => this.page.mouse.down({ button, clickCount: i + 1 }));
         this.pressed = true;
         this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
         if (!this.mode.fast) yield* pause(opts.hold ?? this.config.motion.clickHold);
-        yield* tryPage(() => this.page.mouse.up({ button }));
+        yield* tryPage(() => this.page.mouse.up({ button, clickCount: i + 1 }));
         this.pressed = false;
         this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
         if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
@@ -805,6 +812,161 @@ export class Session {
   /** Press and hold the mouse, drag to a target, release. */
   async drag(from: Target, to: Target, opts: MoveOptions = {}) {
     return this.runtime.runPromise(this.dragEffect(from, to, opts));
+  }
+
+  // ----------------------------------------------------------------------
+  // Forms: select and upload
+  // ----------------------------------------------------------------------
+
+  /**
+   * A click the viewer sees and the page does not get, where the cursor is. A native select and
+   * a file input are set directly instead: the popup or file dialog a real click opens is not
+   * drawn in a headless capture, and would hold the keyboard.
+   */
+  private readonly shownClick = Effect.fnUntraced({ self: this }, function* () {
+    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
+    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+  });
+
+  /** A real click where the cursor is, as click() makes one. */
+  private readonly pressHere = Effect.fnUntraced({ self: this }, function* () {
+    yield* tryPage(() => this.page.mouse.down());
+    this.pressed = true;
+    this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+    if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
+    yield* tryPage(() => this.page.mouse.up());
+    this.pressed = false;
+    this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button: "left" });
+  });
+
+  /** The listbox a control opened, once it shows, up to the browser timeout. */
+  private readonly listboxOf = Effect.fnUntraced({ self: this }, function* (loc: Locator, what: string): Effect.fn.Return<ElementHandle, Failure> {
+    const deadline = Date.now() + this.config.browser.timeout;
+    for (;;) {
+      const box = (yield* tryPage(() => loc.evaluateHandle(openedListbox))).asElement();
+      if (box) return box;
+      if (Date.now() >= deadline)
+        return yield* new TargetNotFound({ message: `${what} opened no listbox: no element with role=listbox showed within ${this.config.browser.timeout}ms of the click.` });
+      yield* Effect.sleep(50);
+    }
+  });
+
+  readonly selectEffect = Effect.fn("Session.select")(
+    { self: this },
+    function* (target: Target, option: SelectOption, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      const what = describe(target);
+      const loc = yield* this.toLocator(target);
+      yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
+      const kind = yield* tryPage(() => loc.evaluate(selectKind));
+      const noOption = (options: string[]) =>
+        new StepError({
+          step: `select ${what}`,
+          message: `${what} has no option ${describeOption(option)}. Its options: ${options.slice(0, 12).map((o) => JSON.stringify(o)).join(", ")}${options.length > 12 ? `, and ${options.length - 12} more` : ""}.`,
+        });
+      if (!kind)
+        return yield* new StepError({
+          step: `select ${what}`,
+          message: `${what} is not a select: it is no <select>, listbox, combobox, or button with aria-haspopup="listbox". Click it, then click the option.`,
+        });
+      if (kind === "native") {
+        const found = yield* tryPage(() => loc.evaluate(nativeOptionIndex, option));
+        if ("options" in found) return yield* noOption(found.options);
+        yield* this.moveToPointFor(loc, opts);
+        yield* this.shownClick();
+        // A label passes the choice on to its select; a wrapper is asked for the select inside it.
+        const tag = yield* tryPage(() => loc.evaluate((el) => el.tagName));
+        const field = tag === "SELECT" || tag === "LABEL" ? loc : loc.locator("select").first();
+        yield* tryPage(() => field.selectOption({ index: found.index }));
+      } else {
+        // A listbox the viewer can see: a control opens it with a click, and the option is clicked in it.
+        if (kind === "popup") {
+          yield* this.moveToPointFor(loc, opts);
+          yield* this.pressHere();
+        }
+        const listbox = yield* this.listboxOf(loc, what);
+        const found = yield* tryPage(() => listbox.evaluate(listboxOptionIndex, option));
+        if ("options" in found) return yield* noOption(found.options);
+        const item = (yield* tryPage(() => listbox.$$("[role=option]")))[found.index];
+        yield* tryPage(() => item.scrollIntoViewIfNeeded());
+        const r = yield* tryPage(() => item.boundingBox());
+        if (!r) return yield* new TargetNotFound({ message: `The option ${describeOption(option)} of ${what} does not show.` });
+        yield* this.moveToPoint({ x: r.x + r.width / 2, y: r.y + r.height / 2 }, opts);
+        yield* this.pressHere();
+      }
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step("select", `${what} = ${describeOption(option)}`);
+    },
+    (effect, ...[target]) => asStep(effect, `select ${describe(target)}`),
+  );
+
+  /**
+   * Pick an option. A native `<select>` is set directly, with the cursor moving to it and a click
+   * shown. A listbox, a combobox, or a button with aria-haspopup="listbox" is opened with a click
+   * and the option clicked, so the viewer sees the list. `option` is a value or a label, or
+   * `{ label }`, `{ value }` or `{ index }` (from 0).
+   */
+  async select(target: Target, option: SelectOption, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.selectEffect(target, option, opts));
+  }
+
+  readonly uploadEffect = Effect.fn("Session.upload")(
+    { self: this },
+    function* (target: Target, files: string | ReadonlyArray<string>, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      const what = describe(target);
+      const paths = (typeof files === "string" ? [files] : [...files]).map((f) => resolvePath(this.mode.baseDir ?? "", f));
+      if (!paths.length) return yield* new StepError({ step: `upload ${what}`, message: "upload needs a file, or a list of files." });
+      const missing = paths.filter((p) => !existsSync(p));
+      if (missing.length) return yield* new StepError({ step: `upload ${what}`, message: `No file at ${missing.join(", ")}.` });
+      const loc = yield* this.toLocator(target);
+      // A file input is often hidden behind the control that shows, so it only has to be there.
+      yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
+      const input = (yield* tryPage(() => loc.evaluateHandle(fileInputOf))).asElement();
+      if (input) {
+        const control = yield* tryPage(() => loc.evaluate(uploadControl));
+        const shown =
+          control?.via === "self" ? loc
+          : control?.via === "label" ? (control.id ? this.page.locator(`label[for=${JSON.stringify(control.id)}]`).first() : loc.locator("xpath=ancestor::label[1]"))
+          : control ? loc.locator(`xpath=ancestor::*[${control.up}]`)
+          : undefined;
+        if (shown) {
+          yield* this.moveToPointFor(shown, opts);
+          yield* this.shownClick();
+        }
+        yield* tryPage(() => input.setInputFiles(paths));
+      } else {
+        // A control that opens a file chooser from script: it is clicked for real, and the chooser answered.
+        yield* this.moveToPointFor(loc, opts);
+        const chooser = tryPage(() => this.page.waitForEvent("filechooser", { timeout: this.config.browser.timeout })).pipe(
+          Effect.catchTag("BrowserError", (e): Effect.Effect<never, StepError | BrowserError> =>
+            e.cause instanceof playwrightErrors.TimeoutError
+              ? Effect.fail(
+                  new StepError({
+                    step: `upload ${what}`,
+                    message: `${what} has no file input (inside it, its label's, or one its aria-controls names), and clicking it opened no file chooser within ${this.config.browser.timeout}ms.`,
+                  }),
+                )
+              : Effect.fail(e),
+          ),
+        );
+        // The wait starts listening as it starts, before the click it waits for reaches the page.
+        const [opened] = yield* Effect.all([chooser, this.pressHere()], { concurrency: 2 });
+        yield* tryPage(() => opened.setFiles(paths));
+      }
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step("upload", `${what} <- ${paths.map((p) => basename(p)).join(", ")}`);
+    },
+    (effect, ...[target]) => asStep(effect, `upload ${describe(target)}`),
+  );
+
+  /**
+   * Set the files of a file input. The target is the input, or the control that shows for it: its
+   * label, a dropzone with the input inside, a control whose aria-controls names it, or a button
+   * that opens a file chooser. The cursor moves to what shows, and a click is shown. A relative
+   * path is read from the scenario file's folder.
+   */
+  async upload(target: Target, files: string | ReadonlyArray<string>, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.uploadEffect(target, files, opts));
   }
 
   // ----------------------------------------------------------------------

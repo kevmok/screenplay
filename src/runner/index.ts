@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
 import { Cause, Effect, Exit, Scope } from "effect";
 import type { FrameIndexEntry, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
@@ -217,7 +217,7 @@ const shootTake = Effect.fnUntraced(function* (
   });
   // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
   const services = yield* Effect.context();
-  const session: Session = new Session(page, config, () => capture.now(), { dry: false }, {
+  const session: Session = new Session(page, config, () => capture.now(), { dry: false, baseDir: scenario.file && dirname(scenario.file) }, {
     onStep: (name, detail) =>
       Effect.runPromiseWith(services)(
         Effect.gen(function* () {
@@ -559,7 +559,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
       const services = yield* Effect.context();
 
-      const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast }, {
+      const session = new Session(page, { ...config, viewport }, () => Date.now() - start, { dry: true, fast: opts.fast, baseDir: scenario.file && dirname(scenario.file) }, {
         onStep: (name, detail) =>
           Effect.runPromiseWith(services)(
             Effect.gen(function* () {
