@@ -381,3 +381,39 @@ fieldset.field { border: 0; margin: 0; padding: 0; }
 /* The log scrolls under its newest line and never sets the panel's height. */
 .deploy .log { position: relative; height: 0; min-height: 100%; }
 .deploy .log::before { content: ""; position: absolute; inset: 0 0 auto; height: 40px; background: linear-gradient(oklch(21% 0.012 255) 8px, transparent); }
+
+/* A phone layout, for examples/phone.ts at 390 px. Wider screens never see it, so the desktop
+   takes look as they always have. The sidebar becomes a row of tabs, and every two-column panel stacks. */
+@media (max-width: 640px) {
+  .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .sidebar { flex-direction: row; align-items: center; gap: 4px; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .brand { padding: 0 6px 0 2px; }
+  .brand span, .team, .sidebar-foot, .nav-link svg { display: none; }
+  nav { flex-direction: row; gap: 2px; }
+  .nav-link { padding: 6px 9px; font-size: 14px; }
+  .main { min-height: 0; }
+  .topbar { height: 46px; padding: 0 16px; }
+  .search { display: none; }
+  #view { padding: 18px 16px 28px; }
+  .page-head { flex-wrap: wrap; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+  .page-head h1 { font-size: 23px; }
+  .page-head .actions { margin-left: 0; }
+  .grid { grid-template-columns: 1fr; gap: 12px; }
+  .a-who, .a-when { display: none; }
+  .activity td { padding: 11px 12px; }
+  .a-msg { white-space: normal; }
+  .deploy { grid-template-columns: 1fr; }
+  .deploy-main { padding: 16px; }
+  .deploy .log { height: 150px; min-height: 0; }
+  .live-text a { font-size: 13px; }
+  .steps { gap: 4px; }
+  .step { flex-direction: column; align-items: flex-start; gap: 5px; font-size: 12.5px; }
+  .lower { grid-template-columns: 1fr; }
+  .preview-msg { display: none; }
+  .preview-action { margin-left: auto; }
+  .dialog { width: calc(100% - 24px); }
+  .dialog header { padding: 20px 18px 4px; }
+  .dialog form, .dialog-actions { padding-left: 18px; padding-right: 18px; }
+  .segmented { grid-template-columns: repeat(2, 1fr); }
+  .menu { min-width: 200px; }
+}

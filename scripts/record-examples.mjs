@@ -83,6 +83,8 @@ const MEDIA = {
   spotlight: [gif("spotlight.gif", { fps: 18, colors: 128 })],
   "long-wait": [gif("long-wait.gif", { fps: 24, colors: 128 })],
   restyle: [restyleGrid("restyle.gif")],
+  // 9:16, so 720 px tall is all a README needs.
+  phone: [gif("phone.gif", { fps: 18, colors: 128, size: 720 })],
 };
 
 // ---------------------------------------------------------------------------

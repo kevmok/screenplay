@@ -43,6 +43,11 @@ export const presets: Record<PresetName, Preset> = {
     description: "4:5 at 1080x1350, cropped to follow the action, large cursor: Instagram and LinkedIn feeds",
     config: cropped(1080, 1350),
   },
+  phone: {
+    description: "9:16 at 1080x1920 with the page on a phone's screen, for a take recorded with a phone viewport: Shorts, Reels, TikTok, Stories",
+    // An object, so it merges into a device the look already tunes (a light body) instead of replacing it.
+    config: { output: { width: 1080, height: 1920 }, frame: { fit: "contain", device: { kind: "phone" } } },
+  },
 };
 
 export const presetNames = Object.keys(presets) as PresetName[];

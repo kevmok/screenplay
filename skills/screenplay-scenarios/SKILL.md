@@ -1,6 +1,6 @@
 ---
 name: screenplay-scenarios
-description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, callouts, captions, redacting private data, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight, callout or pause, hiding customer data, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
+description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, mobile takes at a phone or tablet size with touch, zoom and auto zoom, spotlight, callouts, captions, redacting private data, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight, callout or pause, hiding customer data, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
 ---
 
 # screenplay scenarios
@@ -141,6 +141,35 @@ an account number, a balance, a P&L figure? A staging copy of production data co
 - **Use `redact: { style: "solid" }` for figures whose size is private** (balances, P&L), because a blur keeps the width of the digits, which shows the order of magnitude. The default blur suits names and emails.
 - **Check `steps.jpg` after every take** for a name or figure left showing; each tile is redacted as the video is. Add its selector to `redact` and record again.
 - **Never share the take folder**: `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted. Share the video, the GIF or the sheets, which are redacted.
+
+## Mobile takes
+
+```
+Is the app's phone or tablet layout what the viewer should see?
+├── Phone → viewport: viewports.phone (390x844 at 3x, isMobile, hasTouch),
+│   output: { width: 1080, height: 1920 }, frame: { device: "phone" }
+├── Tablet → viewport: viewports.tablet (820x1180 at 2x), frame: { device: "tablet" },
+│   output 1080x1920 for the upright page, or a 1180x820 viewport and 1920x1080 for one on its side
+└── No, the desktop layout → keep a desktop viewport. A 9:16 cut of it is a fill crop
+    (the screenplay-look skill), never a device frame
+```
+
+```ts
+import { defineScenario, viewports } from "screenplay-video";
+
+export default defineScenario(
+  { name: "phone", viewport: viewports.phone, output: { width: 1080, height: 1920 }, frame: { device: "phone" }, zoom: { auto: false } },
+  async (s) => { /* … */ },
+);
+```
+
+- **390x844 because it is a common phone size in CSS px**, below the phone breakpoint of every app that has one (most switch at 640 or 768), so the app shows the layout its users see. Capture at 3x, because the phone's screen in a 1080x1920 video is about 2 output px per CSS px, and a 1.5x zoom needs 3.
+- **The page needs `<meta name="viewport" content="width=device-width, initial-scale=1">`.** With `isMobile` on, a page without it lays out 980 px wide and shrinks to fit. Check the first frame of the dry-run sheet: text the size of a desktop page's means the tag is missing.
+- **Taps are clicks.** `s.click()` sends the mouse events a phone browser sends after a tap, so `click` and pointer handlers run. A page that listens only for `touchstart` gets nothing: drive that control with `s.run(page => page.tap(selector))`.
+- **The drawn cursor is a touch**, shown only while a tap is down and fading after it, because a phone has no pointer. The cursor's travel between taps is invisible, so the `s.wait(800)` between steps reads as a pause between taps. Leave it at 800 ms.
+- **Zoom with `{ scale: 1.5 }` and `zoom: { auto: false }`.** Most targets on a phone page are the full width of the page, which a zoom can't fit, so a zoom without a scale lands at `zoom.autoScale` and the take warns. The zoom happens on the phone's screen; the phone stays still.
+- **Scroll to the next beat with `s.scrollTo(target, { block: "start" })`** before a wait whose progress shows above the fold. A phone page is a column three or four screens long, and a tap leaves the page scrolled to where it landed.
+- A phone take at 3x runs in a fresh browser when the session started at 2x, because a session tab keeps its browser's device scale. Its size, mobile layout and touch are set per tab.
 
 ## Logged-in apps
 
