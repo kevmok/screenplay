@@ -152,6 +152,8 @@ export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
   const contextOptions = {
     viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: viewport.deviceScaleFactor,
+    isMobile: viewport.isMobile ?? false,
+    hasTouch: viewport.hasTouch ?? false,
     locale: cfg.locale,
     timezoneId: cfg.timezoneId,
     colorScheme: cfg.colorScheme,
@@ -218,9 +220,11 @@ export const acquireSessionTab = Effect.fn("Browser.acquireSessionTab")(function
     // The tab starts at the session's size; viewport and device scale are per tab, so set this one's.
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor, mobile: false,
+      width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor, mobile: viewport.isMobile ?? false,
       screenWidth: viewport.width, screenHeight: viewport.height,
     });
+    // Touch, too, is per tab: a phone take in a desktop session's tab still gets a touch screen.
+    if (viewport.hasTouch) await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     page.setDefaultTimeout(cfg.timeout);
     page.setDefaultNavigationTimeout(cfg.timeout);
     await page.addInitScript(NAME_HELPER_SCRIPT);

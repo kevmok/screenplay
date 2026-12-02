@@ -7,7 +7,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Cause, Console, Effect, Layer, Option, Predicate, Result, Runtime, Schema, SchemaTransformation } from "effect";
 import { Argument, CliConfig, CliOutput, Command, Flag, GlobalFlag, TerminalCapabilities } from "effect/cli";
 import type { CliError, HelpDoc } from "effect/cli";
-import { resolveConfig } from "./config.js";
+import { resolveConfig, viewports } from "./config.js";
 import { BrowserError, ConfigError, ScenarioLoadError, StepError, UsageError, failureText, messageOf } from "./errors.js";
 import { Ffmpeg } from "./ffmpeg.js";
 import { exportRequest, packageImport } from "./package-import.js";
@@ -16,7 +16,7 @@ import { JournalRequest } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { LastWords, PlaywrightSignals, StoppedBy, secondSignal, signalExitCode, type LastWord } from "./signals.js";
-import type { OutputSpec, UserScenarioConfig } from "./types.js";
+import type { OutputSpec, UserScenarioConfig, ViewportConfig } from "./types.js";
 import type { RenderResult } from "./compositor/render.js";
 import { isPresetName, presetNames, presets } from "./presets.js";
 
@@ -43,7 +43,7 @@ const parseConfigFlag = Effect.fnUntraced(function* (json: string): Effect.fn.Re
 });
 
 const parseOverrides = Effect.fnUntraced(function* (o: {
-  config?: string; width?: number; height?: number; fps?: number; viewport?: { width: number; height: number }; dpr?: number; chromium?: string; headed?: boolean; state?: string; profile?: string;
+  config?: string; width?: number; height?: number; fps?: number; viewport?: Partial<ViewportConfig> & { width: number; height: number }; dpr?: number; chromium?: string; headed?: boolean; state?: string; profile?: string;
 }): Effect.fn.Return<UserScenarioConfig, ConfigError> {
   const c: UserScenarioConfig = o.config ? yield* parseConfigFlag(o.config) : {};
   c.output ??= {};
@@ -52,10 +52,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   if (o.width) c.output.width = o.width;
   if (o.height) c.output.height = o.height;
   if (o.fps) c.output.fps = o.fps;
-  if (o.viewport) {
-    c.viewport.width = o.viewport.width;
-    c.viewport.height = o.viewport.height;
-  }
+  if (o.viewport) Object.assign(c.viewport, o.viewport);
   if (o.dpr) c.viewport.deviceScaleFactor = o.dpr;
   if (o.chromium) c.browser.executablePath = o.chromium;
   if (o.headed) c.browser.headless = false;
@@ -109,13 +106,16 @@ const Port: Numeric = { schema: Numeral.check(Schema.isInt(), Schema.isBetween({
 const numeric = (name: string, metavar: string, description: string, kind: Numeric) =>
   Flag.String(name).pipe(Flag.withMetavar(metavar), Flag.withDescription(description), Flag.filterMap(Schema.decodeUnknownOption(kind.schema), () => kind.expected));
 
-/** `--viewport 1920x1080`, as a width and a height. */
+/** `--viewport 1920x1080`, as a width and a height, or `phone` or `tablet` for a mobile take. */
 const viewport = Flag.String("viewport").pipe(
   Flag.withMetavar("WxH"),
-  Flag.withDescription("browser viewport, e.g. 1920x1080"),
+  Flag.withDescription("browser viewport, e.g. 1920x1080, or phone (390x844 at 3x, mobile, touch) or tablet (820x1180 at 2x)"),
   Flag.filterMap(
-    (wxh) => Option.map(Schema.decodeUnknownOption(Schema.Tuple([Count.schema, Count.schema]))(wxh.split("x")), ([width, height]) => ({ width, height })),
-    () => "a width and a height in pixels, e.g. 1920x1080",
+    (wxh): Option.Option<Partial<ViewportConfig> & { width: number; height: number }> =>
+      Object.hasOwn(viewports, wxh)
+        ? Option.some({ ...viewports[wxh as keyof typeof viewports] })
+        : Option.map(Schema.decodeUnknownOption(Schema.Tuple([Count.schema, Count.schema]))(wxh.split("x")), ([width, height]) => ({ width, height })),
+    () => "a width and a height in pixels, e.g. 1920x1080, or phone or tablet",
   ),
   Flag.optional,
 );

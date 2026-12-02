@@ -147,6 +147,8 @@ class DaemonBrowser extends Context.Service<
             executablePath: resolveExecutablePath(cfg.browser),
             viewport: { width: cfg.viewport.width, height: cfg.viewport.height },
             deviceScaleFactor: cfg.viewport.deviceScaleFactor,
+            isMobile: cfg.viewport.isMobile ?? false,
+            hasTouch: cfg.viewport.hasTouch ?? false,
             locale: cfg.browser.locale,
             timezoneId: cfg.browser.timezoneId,
             colorScheme: cfg.browser.colorScheme,
