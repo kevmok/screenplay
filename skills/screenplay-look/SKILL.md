@@ -31,7 +31,7 @@ Is what should change read while recording?
 ```
 What is this render for?
 ├── Trying a look the user hasn't settled: background, padding, window, cursor, keys,
-│   caption style, cards, a camera edit, a vertical or square crop
+│   caption style, cards, a camera edit, a loading speed, a vertical or square crop
 │   → --draft, with the look in --config. One draft per change; read draft-keyframes.jpg
 ├── The look is settled, or the file will be watched, attached or shipped
 │   → the full render, with the --config of the draft the user chose
@@ -180,7 +180,8 @@ npx screenplay render <take> --draft --config '{"camera":[{"zoom":2,"remove":tru
 - **Name an element, never a box, when `frame` lists `elements`.** A named zoom is fitted as `s.zoom()` fits one, and a named spotlight follows its element; a box is a measurement you can get wrong. Copy the role and name exactly, with `nth` when it has one. A box is for a take without `layout.jsonl` (0.3.0 and earlier) or for part of an element; read it from `frame`, edge to edge within 10 px.
 - **Start at a `step` when the moment is a step** (its number, a mark's name, or words of it), because the step's time is exact. Use `at` for a moment inside a wait.
 - **`hold` and times are seconds of video**, unlike `s.caption()`'s ms. A zoom the user wants for N seconds gets `until` = `at` + 0.7 + N, because the camera takes 0.7 s to move in, and never less than 1.5 s after `at`.
-- **Read times from the JSON, never from an edited or voiced video's keyframe sheet**, because times are on the take's own clock and edits and a voiceover can lengthen the video.
+- **Read times from the JSON, never from an edited or voiced video's keyframe sheet.** Times are seconds into the video as it renders without camera edits or a voiceover, the clock the JSON lists and `frame --at` use; edits and a voiceover can lengthen the video itself.
+- **Settle `loading`, `idleTrim` and `zoom.auto` before writing camera edits.** A new loading speed moves every later moment of the video, and automatic zoom settings renumber the automatic zooms, while an edit keeps its `at` and its number.
 - **Pass every edit the take should keep in each render**, because `camera` replaces the whole saved list. `"camera": []` drops them all.
 - **In a take recorded in chapters, name the chapter in every edit**: `{ "chapter": 2, "zoom": 1, "remove": true }`, with times within the chapter, and `frame --chapter 2 --at 4.5`.
 - **An element the render can't find fails it**, with the closest names on screen then and when the element is on screen: take a name from that list, or move the edit there. Record again only when the element is never on screen.

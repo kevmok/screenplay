@@ -7,7 +7,7 @@ description: Write and edit screenplay scenario files, the defineScenario TypeSc
 
 A scenario is a TypeScript module that screenplay replays to record a take. This skill covers everything that happens on the page while it records. Every method, option and config key is in `references/scenario-api.md`.
 
-Before you edit, walk "After the review" in the screenplay skill. A change to which elements are used, or their order, is a rehearsal, because the export's replay proves a rehearsed target and a typed one is a guess. A change to how a recorded take looks, or to its zooms, captions and spotlights, is a render (screenplay-look), because the take keeps its raw frames and a render takes seconds. Write a scenario from scratch only when you already know every target as a role and name, as for CI or a page you control.
+Before you edit, sort the change. A new target, or a new order of targets, is a rehearsal (the screenplay skill), because the export's replay proves a rehearsed target and a typed one is a guess. A change to how a recorded take looks, or to its zooms, captions and spotlights, is a render (screenplay-look), because the take keeps its raw frames and a render takes seconds. Everything else that happens on the page while it records is an edit here, including a restructure that keeps every target in its order (chapters, wrappers, waits, overlays). Write a scenario from scratch only when you already know every target as a role and name, as for CI or a page you control.
 
 ## The exported file
 
@@ -136,13 +136,14 @@ an account number, a balance, a P&L figure? A staging copy of production data co
 ├── No (seeded demo data you made up) → nothing to do
 └── Yes → redact it, always, before the first take, because a video gets copied
     where no one can take it back.
-    ├── For the whole take → the config: redact: [".customer-name", { text: "Acme Corp" }]
+    ├── For the whole take → the config: redact: [".customer-name", ".amount"]
     ├── Only until the video reveals it → s.redact(target) … s.unredact(target)
     └── On a take already recorded → redact.boxes at render time (screenplay-look,
         "Hide private data"), or add the target here and record again
 ```
 
-- **Redact by CSS selector or `{ text }`; use `{ role, name }` only when neither fits.** A selector or text is matched on every frame, so an element that appears is hidden from its first frame. A role target is found again only after each step and page load, so a row that loads between two steps shows until the next step.
+- **Redact by CSS selector.** A selector is matched on every frame, so an element that appears is hidden from its first frame, and it names no customer. Use `{ text }` only for text that is not itself private (a label beside the value), because the scenario file holds the target and gets committed. Use `{ role, name }` last: it is found again only after each step and page load, so a row that loads between two steps shows until the next step.
+- **Read the selector from the app's source, or ask the user**, because the view lists roles and names, not classes.
 - **Redact the column, not the value**: `.amount`, not `{ text: "$12,400" }`, because a selector covers every row, the ones that load later included.
 - **Use `redact: { style: "solid" }` for figures whose size is private** (balances, P&L), because a blur keeps the width of the digits. The default blur suits names and emails.
 - **Check `steps.jpg` after every take** for a name or figure left showing; each tile is redacted as the video is.
@@ -235,6 +236,7 @@ await s.chapter("Check the deployment", async () => { … });   // no setup: con
 - **Give every chapter after the first a setup when navigation alone reaches its start.** A chapter with a setup records alone in seconds; one without replays every chapter before it, back to the last with a setup.
 - **Leave the setup out only when the chapter needs what the chapter before made on camera** (the project it created, the deploy it started). It then continues from that chapter, so a failure in either records both. Never add a setup that doesn't rebuild that state, because the chapter would start elsewhere and the cut would jump.
 - **A setup reaches the same state whether the chapters before it ran or not.** Go to `about:blank` before the URL, because a goto that only changes the hash keeps the app's state, and reset server data through the app's API. A chapter recorded alone sits next to chapters from a full run, and two start states show as a jump at the cut.
+- **Wait in a chapter for text only this run makes** (the new build's id, "Build 104 passed"), never for text an earlier take may have left on the page, because a chapter recorded again starts on a page where "Build passed" may already show.
 - **End a setup with `s.ready()` or a `waitFor` of what the body's first step needs**, so a wrong start fails as "did not reach its start state" instead of on camera.
 - **Outside the chapters, put only what every take needs**: the login and the first goto.
 - **End every chapter zoomed out, with the spotlight off**, because the next chapter starts on the full frame.
@@ -297,7 +299,7 @@ Which run?
     proof: it skips waits and types instantly, so a timing problem passes.
 ```
 
-`npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `dry-run/contact-sheet.jpg`, one screenshot per step, redacted. Zooms, spotlights, callouts and captions show only on a recorded take's keyframe sheet, so check overlays there. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
+`npx screenplay record demo.ts` (or `screenplay_record {file}`) records and reviews the take, as the screenplay skill's "Record and review the take" describes. `npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `dry-run/contact-sheet.jpg`, one screenshot per step, redacted. Zooms, spotlights, callouts and captions show only on a recorded take's keyframe sheet, so check overlays there. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
 
 ## Reference
 
