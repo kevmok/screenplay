@@ -4,7 +4,7 @@ What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, 
 
 Read it when a script needs a method or option the skill does not show. Two things trip scripts up:
 
-- This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.lapse` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
+- This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.keep` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
 - A target written as in a scenario, `{ role, name }` or `{ text }`, is acted on and journaled as written, so its name is a string. For a RegExp, find the element with `s.find(role, /…/)` and pass that. `s.waitFor` takes text or such a target, and `{ gone: true }` waits for it to disappear.
 
 ```ts
@@ -40,6 +40,10 @@ interface PageElement {
   covered?: string;
   /** Scrolled out of view; scrollTo(element) brings it back. */
   offscreen?: "above" | "below" | "left" | "right";
+  /** How many options a native select has. value is the one chosen. */
+  options?: number;
+  /** A file input, or the control that shows for one: s.upload(element, file) takes it. */
+  upload?: boolean;
 }
 /** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */
 interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }
@@ -47,6 +51,8 @@ interface Look { url: string; title: string; dialog?: string; elements: PageElem
 type Which = { role?: string; nth?: number };
 /** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */
 type Within = { region?: string | RegExp; within?: PageElement };
+/** A value or a label; or by label, by value, or by place from 0. */
+type SelectOption = string | { label: string } | { value: string } | { index: number };
 /** Each step resolves to what it reported. look, find and findAll only read the page. */
 interface S {
   /** Open a URL, or a path on the current site. */
@@ -81,6 +87,18 @@ interface S {
   caption(text?: string | null): Promise<string>;
   /** Play a sound file at this point. */
   sound(file: string): Promise<string>;
+  /** Double-click an element. */
+  dblclick(target: Target, opts?: Which): Promise<string>;
+  /** Press on one element, drag to another, and release there. */
+  drag(from: Target, to: Target): Promise<string>;
+  /** Pick an option of a <select>, a listbox, or a control that opens one: its value or label, { label }, { value } or { index } (from 0). A listbox that is not native is opened with a click and the option clicked. */
+  select(target: Target, option: SelectOption): Promise<string>;
+  /** Set the files of a file input. target: the input, or the control that shows for it: its label, a dropzone, a button that opens a file chooser. A relative path is from the working directory; the export writes it relative to the scenario. */
+  upload(target: Target, files: string | string[]): Promise<string>;
+  /** Run the steps inside as one group, whose waits play factor times faster in the video. Journaled and exported as s.lapse(factor, async () => { … }). Resolves to what steps returns. */
+  lapse<T>(factor: number, steps: () => Promise<T>): Promise<T>;
+  /** Run the steps inside as one group, whose waits are shortened to idleTrim.keep in the video. Journaled and exported as s.trim(async () => { … }). Resolves to what steps returns. */
+  trim<T>(steps: () => Promise<T>): Promise<T>;
   /** "start": the recording begins here. "setup": unrecorded preparation begins. Any other name is a beat. */
   mark(name: string): Promise<string>;
   /** The page: its numbered elements as data, and the view as text. Prints as the text. Not journaled. */
@@ -90,8 +108,8 @@ interface S {
   /** Every element with this role, and this name if given, in the order of their numbers, off screen too. Reads the page now; not journaled. */
   findAll(role: string, name?: string | RegExp, opts?: Within): Promise<PageElement[]>;
 }
-/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. */
-interface JournalEntry { id: number; code: string; lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark" }
+/** A journaled step: its id (the #N of its line), its scenario line, and where the export puts it. group: for a step inside s.lapse or s.trim, the id of the step that opened it. */
+interface JournalEntry { id: number; code: string; lands: "explore" | "setup" | "record" | "detour" | "drop" | "failed" | "mark"; group?: number }
 /** The file written, its setup and recorded step counts, whether the replay proved it, and what the export said. */
 interface Exported { file: string; setup: number; steps: number; verified: boolean; notes: string[] }
 /** The journal and its export. These calls are not steps and are not journaled. */

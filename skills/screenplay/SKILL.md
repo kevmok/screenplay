@@ -134,6 +134,24 @@ Where does the target come from?
 
 Numbers refer to the latest view only. The export never writes them: each becomes a role and name, or text, address.
 
+## Selects and file uploads
+
+```
+What does the view say about the control?
+├── combobox "Plan" [= "Free"] (3 options): a native <select>
+│   → s.select(n, "Pro"). It is set directly, with the cursor moving there and a click
+│     shown, because a native dropdown never shows in a headless capture.
+├── (opens listbox), or a combobox with no option count: a list the app draws
+│   → s.select(n, "Singapore"). It opens with a click and the option is clicked, so the
+│     viewer sees the list.
+└── (file upload), or a button that says Upload or Attach
+    → s.upload(n, "fixtures/logo.png"), or a list of paths for several files.
+```
+
+- **Never click a list open and then click its option as two steps.** `s.select` is one step, and one line in the scenario, that fails at once with the options the list has. Two clicks are two lines, and a missing option fails the second with only the elements near its name. The option is a value or a label, or `{ label }`, `{ value }`, `{ index }` (from 0).
+- **Keep upload files in a folder next to the scenario, such as `fixtures/`.** A relative path in a script is read from where `screenplay run` or the MCP server runs; the export writes it relative to the scenario file, and the take reads it from the scenario's folder. A file outside that folder breaks the take on another machine.
+- **Upload a file whose name looks real** (`acme-logo.png`, never `test.png`), because most apps show the file name on screen.
+
 ## Write scripts
 
 A script is the body of an async function, in TypeScript or JavaScript, with `s`, `journal`, `state`, `console` and `sleep`. Each `await s.<verb>(…)` is one journaled step. The full interface is `references/code-mode-api.md`.
@@ -165,7 +183,36 @@ return (await s.findAll("row")).map((r) => r.name);
 - **Keep cross-run data on `state`:** ids you created, names you found. Element numbers change from view to view, and `state` does not. Over MCP it lasts until `screenplay_stop`. `npx screenplay run` starts each run with `{}`.
 - A run gives up after 120000 ms (raise it with `timeout`, or `--timeout` on the CLI). It stops wherever the script is, even in a loop, and the steps before it stay journaled. A misspelt method such as `s.clik` runs nothing, and the reply names the method you meant.
 
-This `s` is not a scenario file's `s`. It has no `s.page`, `s.ready`, `s.run` or `s.lapse`, and no step options such as `wpm` or `scale`, so a script that uses one runs nothing. Those belong in the exported file.
+This `s` is not a scenario file's `s`. It has no `s.page`, `s.ready` or `s.run`, and no step options such as `wpm` or `scale`, so a script that uses one runs nothing. Those belong in the exported file.
+
+## Wrap slow steps while you rehearse
+
+A wait plays in real time in the video unless it is wrapped. Wrap it in the rehearsal, so the export writes the wrapper and the scenario needs no edit afterwards.
+
+```
+How long did the waitFor take? Its reply says "met after N s".
+├── Under 4 s → no wrapper. A take warns at 4 s of nothing moving; below that it is pacing.
+└── 4 s or more
+    ├── The viewer watches it happen: a build log, a progress bar, stages ticking off
+    │   → s.lapse(factor, async () => { … }), factor = seconds ÷ 2.5, at least 2:
+    │     a 20 s build is 8, a 60 s one 24. That leaves 2 to 3 s on screen, enough to
+    │     see the progress and too short to read as frozen.
+    └── Only the end matters: a spinner, a blank page loading
+        → s.trim(async () => { … }). It is cut to 600 ms (idleTrim.keep), because a
+          spinner shows nothing worth watching.
+```
+
+```ts
+await s.lapse(8, async () => {
+  await s.click("redeploy");
+  await s.waitFor("Deployed in", { timeout: 60000 });
+});
+```
+
+- **Put the step that starts the wait and its `waitFor` in one wrapper.** Dropping the wrapper drops both, so the journal never keeps a click whose wait is gone. Only the waits play faster; the click plays at normal speed either way.
+- **Over the CLI, `npx screenplay do lapse 8` (or `do trim`), the steps, then `npx screenplay do end`.** Every step until `end` joins the group, so always send `end` before the next beat.
+- **Never nest a wrapper, and never `mark` start or setup inside one.** Both are refused: a scenario applies only the outer one, and a mark inside would split the time-lapse between setup and the recording.
+- **`journal.drop(id)` of the wrapper drops it and every step inside; a drop of one step inside keeps the wrapper around the rest.** A wrapper with no kept step is left out of the export. A script that stops inside one, by a failure or its timeout, closes it, so the next script's steps are outside it.
 
 ## Mark, tidy, export
 
