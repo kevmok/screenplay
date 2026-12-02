@@ -11,7 +11,28 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "types": ["node"],
-    "sourceMap": true
+    "sourceMap": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "includeSuggestionsInTsc": true,
+        "ignoreEffectSuggestionsInTscExitCode": false,
+        "allowedUnstableApis": [
+          "@effect/platform-node",
+          "@effect/platform-node-shared",
+          "effect/ai",
+          "effect/cli",
+          "effect/http",
+          "effect/process",
+          "effect/rpc",
+          "effect/workers",
+          "effect/PlatformError",
+          "effect/SemVer",
+          "effect/SemVerRange",
+          "effect/Stdio"
+        ]
+      }
+    ]
   },
   "include": ["src"]
 }

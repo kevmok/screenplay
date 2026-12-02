@@ -55,7 +55,7 @@ export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly 
  * and name, nearest where it was, so it holds when the page has changed since. Its number is not
  * sent: numbers change from view to view, and a step never journals one.
  */
-export const ElementRef = Schema.Struct({ role: Schema.String, name: Schema.String, x: Schema.Number, y: Schema.Number });
+export const ElementRef = Schema.Struct({ role: Schema.String, name: Schema.String, x: Schema.Finite, y: Schema.Finite });
 export type ElementRef = typeof ElementRef.Type;
 
 /** A scenario's `{ role, name }` target, as a code-mode script writes it. */
@@ -116,12 +116,12 @@ export type LookRequest = typeof LookRequest.Type;
 /** One numbered element of a look, as data. It is the line the view text prints for it, in fields. */
 export const PageElement = Schema.Struct({
   /** The number drawn on the view. It changes from view to view; role and name are what last. */
-  number: Schema.Number,
+  number: Schema.Finite,
   role: Schema.String,
   name: Schema.String,
   /** The landmark it sits in, as the view groups it: `nav "Project"`, `main`, `dialog "Create"`, or `page`. */
   region: Schema.String,
-  box: Schema.Struct({ x: Schema.Number, y: Schema.Number, width: Schema.Number, height: Schema.Number }),
+  box: Schema.Struct({ x: Schema.Finite, y: Schema.Finite, width: Schema.Finite, height: Schema.Finite }),
   disabled: Schema.Boolean,
   /** A field's value or a select's choice, cut to 30 characters as the view shows it. A password reads "••••". */
   value: Schema.optional(Schema.String),
@@ -153,7 +153,7 @@ export type LookReply = typeof LookReply.Type;
 
 export const JournalRequest = Schema.Struct({
   action: Schema.optional(Schema.Literals(["drop", "keep", "setup", "clear"])),
-  ids: Schema.optional(Schema.Array(Schema.Number)),
+  ids: Schema.optional(Schema.Array(Schema.Finite)),
   budget,
 });
 export type JournalRequest = typeof JournalRequest.Type;
@@ -162,7 +162,7 @@ export type JournalRequest = typeof JournalRequest.Type;
 export const JOURNAL_LANDS = ["explore", "setup", "record", "detour", "drop", "failed", "mark"] as const;
 
 /** One journaled step, as data: the line `screenplay journal` prints for it, in fields. */
-export const JournalLine = Schema.Struct({ id: Schema.Number, code: Schema.String, lands: Schema.Literals(JOURNAL_LANDS) });
+export const JournalLine = Schema.Struct({ id: Schema.Finite, code: Schema.String, lands: Schema.Literals(JOURNAL_LANDS) });
 export type JournalLine = typeof JournalLine.Type;
 
 /** The journal's reply: its lines, and the same steps as data, which older clients do not read. */
@@ -182,7 +182,7 @@ export const ExportRequest = Schema.Struct({
 export type ExportRequest = typeof ExportRequest.Type;
 
 /** The file an export wrote, and how many steps went into its setup and its recording. */
-export const ExportWritten = Schema.Struct({ file: Schema.String, setup: Schema.Number, steps: Schema.Number, verified: Schema.Boolean });
+export const ExportWritten = Schema.Struct({ file: Schema.String, setup: Schema.Finite, steps: Schema.Finite, verified: Schema.Boolean });
 
 /** An export's reply: its lines, and what it wrote, when it wrote a file. */
 export const ExportReply = Schema.Struct({ ...Reply.fields, written: Schema.optional(ExportWritten) });
@@ -202,14 +202,14 @@ export const CaptureStartRequest = Schema.Struct({
 export const CaptureStarted = Schema.Struct({
   id: Schema.String,
   /** The capture's clock origin, as Date.now() on this machine. */
-  origin: Schema.Number,
+  origin: Schema.Finite,
 });
 export const CaptureRequest = Schema.Struct({ id: Schema.String });
 const Frames = Schema.mutable(Schema.Array(FrameIndexEntry));
 export const CaptureWritten = Schema.Struct({ frames: Frames });
 export const CaptureStopped = Schema.Struct({
   frames: Frames,
-  frameSize: Schema.NullOr(Schema.Struct({ width: Schema.Number, height: Schema.Number })),
+  frameSize: Schema.NullOr(Schema.Struct({ width: Schema.Finite, height: Schema.Finite })),
 });
 
 // Commands share one page, so they fail only by running out of time; anything else that goes

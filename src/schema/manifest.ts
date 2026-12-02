@@ -9,17 +9,17 @@ import { RenderError } from "../errors.js";
 import { Easing, isEasing, ScenarioConfig, UserScenarioConfig, ViewportConfig, WaitEdit } from "./config.js";
 import { describeIssue } from "./issue.js";
 
-export const Point = Schema.Struct({ x: Schema.Number, y: Schema.Number });
+export const Point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
 export type Point = Types.DeepMutable<typeof Point.Type>;
 
-export const Rect = Schema.Struct({ x: Schema.Number, y: Schema.Number, width: Schema.Number, height: Schema.Number });
+export const Rect = Schema.Struct({ x: Schema.Finite, y: Schema.Finite, width: Schema.Finite, height: Schema.Finite });
 export type Rect = Types.DeepMutable<typeof Rect.Type>;
 
 export const CameraTarget = Schema.Struct({
   /** Centre of the camera in viewport CSS px. */
-  cx: Schema.Number,
-  cy: Schema.Number,
-  scale: Schema.Number,
+  cx: Schema.Finite,
+  cy: Schema.Finite,
+  scale: Schema.Finite,
 });
 export interface CameraTarget extends Types.DeepMutable<typeof CameraTarget.Type> {}
 
@@ -34,31 +34,31 @@ const RecordedEasing = Schema.Union([Easing, Schema.String]).pipe(
 );
 
 const event = <Type extends string, Fields extends Schema.Struct.Fields>(type: Type, fields: Fields) =>
-  Schema.Struct({ type: Schema.Literal(type), t: Schema.Number, ...fields });
+  Schema.Struct({ type: Schema.Literal(type), t: Schema.Finite, ...fields });
 
 export const RecordedEvent = Schema.Union([
-  event("mouse", { x: Schema.Number, y: Schema.Number }),
-  event("mousedown", { x: Schema.Number, y: Schema.Number, button: Schema.String }),
-  event("mouseup", { x: Schema.Number, y: Schema.Number, button: Schema.String }),
+  event("mouse", { x: Schema.Finite, y: Schema.Finite }),
+  event("mousedown", { x: Schema.Finite, y: Schema.Finite, button: Schema.String }),
+  event("mouseup", { x: Schema.Finite, y: Schema.Finite, button: Schema.String }),
   event("key", {
     key: Schema.String,
-    x: Schema.optional(Schema.Number),
-    y: Schema.optional(Schema.Number),
+    x: Schema.optional(Schema.Finite),
+    y: Schema.optional(Schema.Finite),
     source: Schema.optional(Schema.Literals(["press", "type"])),
     show: Schema.optional(Schema.Boolean),
   }),
-  event("scroll", { dx: Schema.Number, dy: Schema.Number }),
+  event("scroll", { dx: Schema.Finite, dy: Schema.Finite }),
   event("zoom", {
     target: CameraTarget,
-    duration: Schema.Number,
+    duration: Schema.Finite,
     easing: RecordedEasing,
     follow: Schema.optional(Schema.Boolean),
     source: ZoomSource,
   }),
-  event("zoomOut", { duration: Schema.Number, easing: RecordedEasing, source: ZoomSource }),
+  event("zoomOut", { duration: Schema.Finite, easing: RecordedEasing, source: ZoomSource }),
   event("autoZoomOff", {}),
   event("autoZoomOn", {}),
-  event("idle", { end: Schema.Number, reason: Schema.String, edit: Schema.optional(WaitEdit) }),
+  event("idle", { end: Schema.Finite, reason: Schema.String, edit: Schema.optional(WaitEdit) }),
   event("step", { name: Schema.String, detail: Schema.optional(Schema.String) }),
   event("recording", { state: Schema.Literals(["start", "pause", "resume", "stop"]) }),
   /** The page's address changed. */
@@ -66,9 +66,9 @@ export const RecordedEvent = Schema.Union([
   /** Dim everything but this viewport rectangle, or (rect null) stop dimming. */
   event("spotlight", { rect: Schema.NullOr(Rect) }),
   /** Show a caption, or (text null) clear it. Without a hold it stays until the next caption or its reading time passes. */
-  event("caption", { text: Schema.NullOr(Schema.String), hold: Schema.optional(Schema.Number) }),
+  event("caption", { text: Schema.NullOr(Schema.String), hold: Schema.optional(Schema.Finite) }),
   /** Play a sound file from this moment. */
-  event("sound", { file: Schema.String, volume: Schema.optional(Schema.Number) }),
+  event("sound", { file: Schema.String, volume: Schema.optional(Schema.Finite) }),
 ])
   // Without it, an unknown type is reported with the shape of every event.
   .annotate({ expected: "an event with a known type" })
@@ -77,7 +77,7 @@ export type RecordedEvent = Types.DeepMutable<typeof RecordedEvent.Type>;
 
 export const FrameIndexEntry = Schema.Struct({
   /** Time in ms relative to recording origin. */
-  t: Schema.Number,
+  t: Schema.Finite,
   /** File name inside the frames directory. */
   file: Schema.String,
 });
@@ -103,11 +103,11 @@ export const RecordingManifest = Schema.Struct({
   /** CSS viewport size the page was rendered at. */
   viewport: ViewportConfig,
   /** Actual pixel size of the captured frames. */
-  frameSize: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+  frameSize: Schema.Struct({ width: Schema.Finite, height: Schema.Finite }),
   frames: Schema.mutable(Schema.Array(FrameIndexEntry)),
   events: Schema.mutable(Schema.Array(RecordedEvent)),
   /** Total wall-clock duration of the capture, ms. */
-  duration: Schema.Number,
+  duration: Schema.Finite,
 });
 export interface RecordingManifest extends Types.DeepMutable<typeof RecordingManifest.Type> {}
 

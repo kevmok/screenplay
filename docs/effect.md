@@ -25,9 +25,16 @@ screenplay is moving to Effect 4 (`effect` and `@effect/platform-node`, both pin
 - **Plain code stays plain.** Code that runs inside a web page (`page.evaluate` arguments, `observe.ts`, the in-page parts of `inventory.ts`) is serialised, so it cannot close over Effect. Per-pixel and per-frame code (`compositor/draw.ts`, `background.ts`, `plan.ts`, `rgbaToI420`) stays as loops. Effect runs the worker that calls them.
 - **Comments** say why, not what, in the voice of the existing code.
 
+## Checks
+
+`bun run validate` runs all four checks: `lint`, `typecheck`, `test` and `build`.
+
+- **Typecheck** is `effect-tsgo tsrs`, the Effect-patched checker from `@effect/tsgo`. It reports the Effect language service's diagnostics too, and any of them fails it, a suggestion included. `tsconfig.json` allows the unstable Effect modules screenplay uses on purpose (`effect/cli`, `effect/rpc`, `effect/workers` and the rest). Add a module there only when the code needs it. When a suggestion is wrong for a line, turn it off for that line alone with `// @effect-diagnostics-next-line <rule>:off` and a comment saying why.
+- **Lint** is oxlint with the [`@interfere/landmines`](https://github.com/interfere-inc/landmines) recommended rules: no test doubles, fixed sleeps, raised timeouts or retries, silent catches, or processes and browsers started inside a test body. When a rule fires, fix the code: no disable comments, `allow` entries or raised timeouts. Vitest's default 5s test timeout applies, so a test that starts the CLI, a session or a browser does that work in `beforeAll` with a timeout of its own, keeps what came out, and only asserts in its body. The one override in `.oxlintrc.json` turns `no-fixed-sleep` off in `src/`, where waiting on a page is the product.
+
 ## Testing an Effect
 
-Tests run on vitest (`npm test`). Plain tests import `test` from `vitest` and keep using `node:assert/strict`. For Effect code, import from `@effect/vitest`. `it.effect` runs the generator with a `TestClock`, so a sleep or timeout resolves only when the test moves the clock:
+Tests run on vitest (`bun run test`; a bare `bun test` starts Bun's own runner, which these tests don't use). Plain tests import `test` from `vitest` and keep using `node:assert/strict`. For Effect code, import from `@effect/vitest`. `it.effect` runs the generator with a `TestClock`, so a sleep or timeout resolves only when the test moves the clock:
 
 ```ts
 import { assert, it } from "@effect/vitest";
@@ -109,6 +116,6 @@ To call the daemon, use `sessionCommand(info, (daemon) => daemon.Do(request))` f
 
 ## The bundled CLI
 
-`npm run build` runs `tsc`, then `scripts/bundle.mjs`. The bundle script uses esbuild to turn `src/cli.ts` into `dist/cli-main.js`, plus chunks that keep each command's lazy imports lazy. Loaded as hundreds of separate modules, Effect costs about 100ms on every start. `dist/cli.js` is a shim: it turns on Node's compile cache, then imports the bundle. Packages with native binaries or files of their own stay external, and so do tsx and esbuild. Everything else `tsc` writes runs unbundled from `dist`: the library (`index.js`), the session daemon and the render worker.
+`bun run build` runs `tsc`, then `scripts/bundle.mjs`. The bundle script uses esbuild to turn `src/cli.ts` into `dist/cli-main.js`, plus chunks that keep each command's lazy imports lazy. Loaded as hundreds of separate modules, Effect costs about 100ms on every start. `dist/cli.js` is a shim: it turns on Node's compile cache, then imports the bundle. Packages with native binaries or files of their own stay external, and so do tsx and esbuild. Everything else `tsc` writes runs unbundled from `dist`: the library (`index.js`), the session daemon and the render worker.
 
 Bundling moves a module's `import.meta.url` into a chunk. To find one of screenplay's own files (fonts, the daemon, the worker), use `packageRoot` and `distFile` from `src/paths.ts`, not `import.meta.url`.

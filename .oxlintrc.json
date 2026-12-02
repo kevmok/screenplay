@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": ["./node_modules/@interfere/landmines/configs/recommended.json"],
+  "overrides": [
+    {
+      // Waiting on a page is the product: a scenario's networkidle step, `--settle`, and the
+      // bounded idle waits before exploring or saving a login. The rule's Playwright check is for
+      // tests, which should wait on a signal instead.
+      "files": ["src/**"],
+      "rules": { "landmines/no-fixed-sleep": "off" }
+    }
+  ],
+  "ignorePatterns": ["dist/**", "recordings/**"]
+}

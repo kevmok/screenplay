@@ -209,7 +209,7 @@ function dataOf<A>(reply: CommandReply, method: string, field: string, schema: S
   const raw = (reply as unknown as Record<string, unknown>)[field];
   if (raw === undefined)
     throw new Error(`${method} got no ${field} data from the session, which a session started by an older screenplay does not send. Run \`screenplay session stop\` and start it again.`);
-  const decoded = SchemaParser.decodeUnknownResult(schema)(raw);
+  const decoded = SchemaParser.decodeResult(schema)(raw);
   if (Result.isFailure(decoded)) throw new Error(`${method} got ${field} data it cannot read: ${describeIssue(decoded.failure).text}.`);
   return decoded.success;
 }
@@ -437,7 +437,7 @@ function meantWrong(verb: Verb, args: unknown[]): string | undefined {
   for (const [i, x] of verb.params.entries()) {
     const meant = x.kind.meant?.(args[i]);
     if (!meant) continue;
-    const checked = SchemaParser.decodeUnknownResult(Schema.Struct({ [x.name]: meant }))({ [x.name]: args[i] });
+    const checked = SchemaParser.decodeResult(Schema.Struct({ [x.name]: meant }))({ [x.name]: args[i] });
     if (Result.isFailure(checked)) return describeIssue(checked.failure).text;
   }
   return undefined;

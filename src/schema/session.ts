@@ -13,7 +13,7 @@ export const SessionBrowser = Schema.Struct({
   headless: Schema.Boolean,
   args: Schema.mutable(Schema.Array(Schema.String)),
   /** Forced on the whole browser, so frames come at device pixels; a tab cannot change it. */
-  deviceScaleFactor: Schema.Number,
+  deviceScaleFactor: Schema.Finite,
   locale: Schema.optional(Schema.String),
   timezoneId: Schema.optional(Schema.String),
   colorScheme: Schema.optional(ColorScheme),
@@ -23,8 +23,8 @@ export const SessionBrowser = Schema.Struct({
 export interface SessionBrowser extends Types.DeepMutable<typeof SessionBrowser.Type> {}
 
 export const SessionInfo = Schema.Struct({
-  pid: Schema.Number,
-  port: Schema.Number,
+  pid: Schema.Finite,
+  port: Schema.Finite,
   cdpUrl: Schema.String,
   userDataDir: Schema.String,
   startedAt: Schema.String,
@@ -32,7 +32,7 @@ export const SessionInfo = Schema.Struct({
   url: Schema.optional(Schema.String),
   note: Schema.optional(Schema.String),
   /** Port of the daemon's command server (`screenplay do`, `look`, journal). */
-  controlPort: Schema.optional(Schema.Number),
+  controlPort: Schema.optional(Schema.Finite),
   /** Scenario file the session took its login setup from. */
   scenario: Schema.optional(Schema.String),
   /** False while login setup is still running. */

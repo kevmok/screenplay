@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -126,50 +126,65 @@ test("a scenario's { role, name } or { text } target goes to the session as itse
   assert.match(refused("click", { role: "button", name: "Delete" }, { nth: 2 }), /^s\.click was called wrong: role and nth pick among plain-word matches; a \{ role, name \} or \{ text \} target takes its own nth\./);
 });
 
-test("TypeScript and the runtime check accept and refuse the same calls", () => {
+/**
+ * The calls as TypeScript sees them, against the generated interface: each good call must compile
+ * and each bad one must not.
+ */
+const typedCalls = () => {
   const good: string[] = [];
   const bad: string[] = [];
   for (const verb of VERBS) {
-    for (const args of CALLS[verb.name].good) {
-      const checked = requestFor(verb, Function(`return [${args}]`)() as unknown[]);
-      assert.ok("request" in checked, `s.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
-      good.push(`void s.${verb.name}(${args});`);
-    }
-    for (const args of CALLS[verb.name].bad) {
-      const checked = requestFor(verb, args ? (Function(`return [${args}]`)() as unknown[]) : []);
-      assert.ok("error" in checked, `s.${verb.name}(${args}) should be refused`);
-      // The runtime check is stricter in two places TypeScript has no word for: an nth of 0 is a
-      // number all the same, and Which is typed for every target, though it only picks among words.
-      if (!/nth: 0\b|\}, \{ nth/.test(args)) bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
-    }
+    for (const args of CALLS[verb.name].good) good.push(`void s.${verb.name}(${args});`);
+    // The runtime check is stricter in two places TypeScript has no word for: an nth of 0 is a
+    // number all the same, and Which is typed for every target, though it only picks among words.
+    for (const args of CALLS[verb.name].bad) if (!/nth: 0\b|\}, \{ nth/.test(args)) bad.push(`// @ts-expect-error\nvoid s.${verb.name}(${args});`);
   }
   for (const verb of JOURNAL) {
-    for (const args of JOURNAL_CALLS[verb.name].good) {
-      const checked = requestFor(verb, args ? (Function(`return [${args}]`)() as unknown[]) : []);
-      assert.ok("request" in checked, `journal.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
-      good.push(`void journal.${verb.name}(${args});`);
-    }
-    for (const args of JOURNAL_CALLS[verb.name].bad) {
-      const checked = requestFor(verb, args ? (Function(`return [${args}]`)() as unknown[]) : []);
-      assert.ok("error" in checked, `journal.${verb.name}(${args}) should be refused`);
-      // A whole number is a type TypeScript has no word for; the runtime check is stricter there.
-      if (args !== "[1.5]") bad.push(`// @ts-expect-error\nvoid journal.${verb.name}(${args});`);
-    }
+    for (const args of JOURNAL_CALLS[verb.name].good) good.push(`void journal.${verb.name}(${args});`);
+    // A whole number is a type TypeScript has no word for; the runtime check is stricter there.
+    for (const args of JOURNAL_CALLS[verb.name].bad) if (args !== "[1.5]") bad.push(`// @ts-expect-error\nvoid journal.${verb.name}(${args});`);
   }
   good.push("state.anything = 1;", "state = {};");
-  const dir = mkdtempSync(join(tmpdir(), "screenplay-api-"));
-  try {
-    writeFileSync(join(dir, "s.d.ts"), apiInterface());
-    // An object literal with a field the interface lacks does not compile, so neither can drift.
-    const real = `const real: PageElement[] = ${JSON.stringify(REAL_ELEMENTS)};\nvoid s.click(real[0]);`;
-    writeFileSync(join(dir, "calls.ts"), [...good, ...bad, real].join("\n"));
-    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "ES2022", lib: ["ES2022"], types: [] }, files: ["s.d.ts", "calls.ts"] }));
+  // An object literal with a field the interface lacks does not compile, so neither can drift.
+  const real = `const real: PageElement[] = ${JSON.stringify(REAL_ELEMENTS)};\nvoid s.click(real[0]);`;
+  return [...good, ...bad, real].join("\n");
+};
+
+describe("the generated interface", () => {
+  // tsc takes longer to start than a test should, so it runs here. This is what it printed if the calls did not compile.
+  let tscOutput: string | undefined;
+  beforeAll(() => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-api-"));
     try {
-      execFileSync(process.execPath, [join("node_modules", "typescript", "bin", "tsc"), "-p", dir], { encoding: "utf8" });
-    } catch (e) {
-      assert.fail(`The generated interface does not match the calls: ${(e as { stdout?: string }).stdout}`);
+      writeFileSync(join(dir, "s.d.ts"), apiInterface());
+      writeFileSync(join(dir, "calls.ts"), typedCalls());
+      writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: "ES2022", lib: ["ES2022"], types: [] }, files: ["s.d.ts", "calls.ts"] }));
+      try {
+        execFileSync(process.execPath, [join("node_modules", "typescript", "bin", "tsc"), "-p", dir], { encoding: "utf8" });
+      } catch (e) {
+        tscOutput = String((e as { stdout?: string }).stdout);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  }, 30_000);
+
+  test("TypeScript and the runtime check accept and refuse the same calls", () => {
+    const parse = (args: string) => (args ? (Function(`return [${args}]`)() as unknown[]) : []);
+    for (const verb of VERBS) {
+      for (const args of CALLS[verb.name].good) {
+        const checked = requestFor(verb, parse(args));
+        assert.ok("request" in checked, `s.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
+      }
+      for (const args of CALLS[verb.name].bad) assert.ok("error" in requestFor(verb, parse(args)), `s.${verb.name}(${args}) should be refused`);
+    }
+    for (const verb of JOURNAL) {
+      for (const args of JOURNAL_CALLS[verb.name].good) {
+        const checked = requestFor(verb, parse(args));
+        assert.ok("request" in checked, `journal.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
+      }
+      for (const args of JOURNAL_CALLS[verb.name].bad) assert.ok("error" in requestFor(verb, parse(args)), `journal.${verb.name}(${args}) should be refused`);
+    }
+    if (tscOutput !== undefined) assert.fail(`The generated interface does not match the calls: ${tscOutput}`);
+  });
 });

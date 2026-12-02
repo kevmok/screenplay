@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, test } from "vitest";
+import { afterAll, beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync as realpath, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server as HttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
@@ -94,7 +94,7 @@ function mcpServer(cwd: string, opts: { args?: string[]; env?: Record<string, st
 }
 
 /** The fixtures over HTTP, as an app would be: a session only opens a full URL. */
-let fixtures: Server;
+let fixtures: HttpServer;
 let base = "";
 beforeAll(async () => {
   fixtures = createServer((req, res) => {
@@ -129,15 +129,29 @@ const stopSession = (dir: string) => execFileSync(process.execPath, [resolve("di
  */
 const gate: Record<string, { calls: number; bytes: number }> = {};
 
-test.skipIf(!hasChromium)("over stdio, a scenario's output stays off stdout and comes back in the reply, and the next call runs its edited helper", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "screenplay-mcp-"));
-  writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
-  const scenario = join(dir, "scenario.js");
-  const write = (version: string, helper: string) => {
-    writeFileSync(join(dir, "helper.js"), `export const helper = ${JSON.stringify(helper)};\n`);
-    writeFileSync(
-      scenario,
-      `import { helper } from "./helper.js";
+type Server = ReturnType<typeof mcpServer>;
+type Called = Awaited<ReturnType<Server["call"]>>;
+type Schema = Record<string, unknown>;
+const initialize = (server: Server) => server.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+/** A screenplay_run reply holds to the output schema the tool lists. */
+const fits = (schema: Schema, r: Called) => assert.deepEqual(mismatches(schema, r.structured), [], JSON.stringify(r.structured));
+
+describe.skipIf(!hasChromium)("over stdio, a scenario's output stays off stdout and comes back in the reply, and the next call runs its edited helper", () => {
+  let server: Server;
+  let first: Called;
+  let second: Called;
+  let straysAfterFirst: string[];
+  let straysAfterSecond: string[];
+  let stderrAfterFirst: string;
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-mcp-"));
+    writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
+    const scenario = join(dir, "scenario.js");
+    const write = (version: string, helper: string) => {
+      writeFileSync(join(dir, "helper.js"), `export const helper = ${JSON.stringify(helper)};\n`);
+      writeFileSync(
+        scenario,
+        `import { helper } from "./helper.js";
 export default {
   config: { name: "logs", viewport: { width: 320, height: 200, deviceScaleFactor: 1 } },
   run: async () => {
@@ -149,45 +163,56 @@ export default {
   },
 };
 `,
-    );
-  };
-  const server = mcpServer(dir);
-  try {
-    await server.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+      );
+    };
+    server = mcpServer(dir);
+    await initialize(server);
     write("first", "h1");
-    const first = await server.call("screenplay_dry_run", { file: scenario, fast: true });
-    assert.deepEqual(server.strays(), []);
+    first = await server.call("screenplay_dry_run", { file: scenario, fast: true });
+    straysAfterFirst = server.strays();
+    stderrAfterFirst = server.stderr();
+    // The agent edits the scenario and the helper it imports; the server is the same process.
+    write("second", "h2");
+    second = await server.call("screenplay_dry_run", { file: scenario, fast: true });
+    straysAfterSecond = server.strays();
+  }, 60_000);
+  afterAll(() => server?.close());
+
+  test("the scenario's output comes back in the reply, and stays off stdout", () => {
+    assert.deepEqual(straysAfterFirst, []);
     assert.match(first.text, /^✗ failed: ran first\/h1$/m, first.text);
     // Printed among the run's own log, where the agent reads it, a line left open included.
     for (const line of ["hello from the scenario", "info line", "debug line", "no newline yet"]) assert.match(first.text, new RegExp(`^${line}$`, "m"), first.text);
-    assert.match(server.stderr(), /hello from the scenario/);
+    assert.match(stderrAfterFirst, /hello from the scenario/);
+  });
 
-    // The agent edits the scenario and the helper it imports; the server is the same process.
-    write("second", "h2");
-    const second = await server.call("screenplay_dry_run", { file: scenario, fast: true });
+  test("the next call runs its edited helper", () => {
     assert.match(second.text, /^✗ failed: ran second\/h2$/m, second.text);
-    assert.deepEqual(server.strays(), []);
-  } finally {
-    await server.close();
-  }
+    assert.deepEqual(straysAfterSecond, []);
+  });
 });
 
-test.skipIf(!hasChromium || !built)("over stdio, the default five tools rehearse, clean up the journal, export, dry-run and record", async () => {
-  const dir = project();
-  const server = mcpServer(dir, { env: SESSION, built: true });
-  try {
-    await server.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+describe.skipIf(!hasChromium || !built)("over stdio, the default five tools rehearse, clean up the journal, export, dry-run and record", () => {
+  let dir = "";
+  let server: Server;
+  let tools: string[];
+  let schema: Schema;
+  let rehearsed: Called;
+  let exported: Called;
+  let scenario: string | undefined;
+  let dry: Called;
+  let take: Called;
+  let strays: string[];
+  beforeAll(async () => {
+    dir = project();
+    server = mcpServer(dir, { env: SESSION, built: true });
+    await initialize(server);
     const { result } = await server.request("tools/list", {});
-    assert.deepEqual(result!.tools!.map((t) => t.name), ["screenplay_run", "screenplay_dry_run", "screenplay_record", "screenplay_start", "screenplay_stop"]);
-    const schema = result!.tools!.find((t) => t.name === "screenplay_run")!.outputSchema!;
-    const run = async (args: unknown) => {
-      const r = await server.call("screenplay_run", args);
-      assert.deepEqual(mismatches(schema, r.structured), [], JSON.stringify(r.structured));
-      return r;
-    };
+    tools = result!.tools!.map((t) => t.name);
+    schema = result!.tools!.find((t) => t.name === "screenplay_run")!.outputSchema!;
 
     // Rehearse: look around, then the take, with a slip at the end.
-    const rehearsed = await run({
+    rehearsed = await server.call("screenplay_run", {
       code: `await s.goto("${base}/builds.html");
 await s.click("Settings");
 await s.click("Builds");
@@ -199,124 +224,183 @@ await s.click(await s.find("button", "Retry", { within: await s.find("row", /104
 state.failed = row.name;
 return (await s.findAll("row")).map((r) => r.name);`,
     });
-    assert.equal(rehearsed.isError, false, rehearsed.text);
-    assert.equal(rehearsed.images, 1);
-    assert.equal(rehearsed.structured!.steps.length, 7);
-    assert.match(rehearsed.text, /^returned \["Build 101 Passed Retry","Build 102 Passed Retry",/m);
 
     // Clean up from a script: the slip goes, and the export proves the rest.
-    const exported = await run({
+    exported = await server.call("screenplay_run", {
       code: `const slip = (await journal.entries()).filter((e) => e.code.includes("Build 104"));
 const left = await journal.drop(slip.map((e) => e.id));
 console.log(left.filter((e) => e.lands === "record").length, "recorded,", state.failed);
 return journal.export("demo.ts");`,
       screenshot: false,
     });
+    if (existsSync(join(dir, "demo.ts"))) scenario = readFileSync(join(dir, "demo.ts"), "utf8");
+
+    gate["code, rehearsal"] = { ...server.tally };
+    dry = await server.call("screenplay_dry_run", { file: "demo.ts", fast: true });
+    take = await server.call("screenplay_record", { file: "demo.ts" });
+    await server.call("screenplay_stop", {});
+    gate["code, in all"] = { ...server.tally };
+    strays = server.strays();
+  }, 240_000);
+  afterAll(async () => {
+    await server?.close();
+    if (dir) stopSession(dir);
+  });
+
+  test("tools/list names the five", () => {
+    assert.deepEqual(tools, ["screenplay_run", "screenplay_dry_run", "screenplay_record", "screenplay_start", "screenplay_stop"]);
+  });
+
+  test("the rehearsal runs every step, the slip included", () => {
+    fits(schema, rehearsed);
+    assert.equal(rehearsed.isError, false, rehearsed.text);
+    assert.equal(rehearsed.images, 1);
+    assert.equal(rehearsed.structured!.steps.length, 7);
+    assert.match(rehearsed.text, /^returned \["Build 101 Passed Retry","Build 102 Passed Retry",/m);
+  });
+
+  test("a script drops the slip from the journal and exports the rest", () => {
+    fits(schema, exported);
     assert.equal(exported.isError, false, exported.text);
     assert.deepEqual(exported.structured!.output, ["2 recorded, Build 102 Failed Retry"]);
     assert.equal(exported.structured!.returned.file, join(realpath(dir), "demo.ts"));
     assert.deepEqual([exported.structured!.returned.steps, exported.structured!.returned.verified], [2, true]);
     assert.equal(exported.images, 0);
-    const scenario = readFileSync(join(dir, "demo.ts"), "utf8");
+    assert.ok(scenario, "the export wrote demo.ts");
     assert.match(scenario, /near: "Build 102"/);
     assert.doesNotMatch(scenario, /Build 104/);
+  });
 
-    gate["code, rehearsal"] = { ...server.tally };
-    const dry = await server.call("screenplay_dry_run", { file: "demo.ts", fast: true });
+  test("the export dry-runs and records", () => {
     assert.equal(dry.isError, false, dry.text);
     assert.match(dry.text, /^✓ \d+ steps ran$/m);
-    const take = await server.call("screenplay_record", { file: "demo.ts" });
     assert.equal(take.isError, undefined, take.text);
     assert.match(take.text, /"video": ".*\.mp4"/);
-    await server.call("screenplay_stop", {});
-    gate["code, in all"] = { ...server.tally };
-    assert.deepEqual(server.strays(), []);
-  } finally {
-    await server.close();
-    stopSession(dir);
-  }
-}, 240_000);
+  });
 
-test.skipIf(!hasChromium || !built)("with --tools all, the same flow over the classic per-step tools", async () => {
-  const dir = project();
-  const server = mcpServer(dir, { args: ["--tools", "all"], env: SESSION, built: true });
-  try {
-    await server.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+  test("nothing but JSON-RPC reaches stdout", () => {
+    assert.deepEqual(strays, []);
+  });
+});
+
+describe.skipIf(!hasChromium || !built)("with --tools all, the same flow over the classic per-step tools", () => {
+  let dir = "";
+  let server: Server;
+  let toolCount: number;
+  const calls: Array<{ name: string; reply: Called }> = [];
+  let scenario: string | undefined;
+  beforeAll(async () => {
+    dir = project();
+    server = mcpServer(dir, { args: ["--tools", "all"], env: SESSION, built: true });
+    await initialize(server);
     const { result } = await server.request("tools/list", {});
-    assert.equal(result!.tools!.length, 10);
+    toolCount = result!.tools!.length;
     /** The number of the Retry button in a row, as a model reads it off the view: the line after the row's. */
     const retryIn = (view: string, build: number) => {
       const lines = view.split("\n");
       const at = lines.findIndex((l) => new RegExp(`row "Build ${build} `).test(l));
-      return /^\s*(\d+) button "Retry"/.exec(lines[at + 1])![1];
+      const retry = /^\s*(\d+) button "Retry"/.exec(lines[at + 1] ?? "");
+      if (!retry) throw new Error(`No Retry button under Build ${build} in the view:\n${view}`);
+      return retry[1];
     };
-    const ok = async (name: string, args: unknown) => {
-      const r = await server.call(name, args);
-      assert.notEqual(r.isError, true, `${name}: ${r.text}`);
-      return r;
+    const call = async (name: string, args: unknown) => {
+      const reply = await server.call(name, args);
+      calls.push({ name, reply });
+      return reply;
     };
-    await ok("screenplay_do", { verb: "goto", target: `${base}/builds.html` });
-    await ok("screenplay_do", { verb: "click", target: "Settings" });
-    await ok("screenplay_do", { verb: "click", target: "Builds" });
-    await ok("screenplay_mark", { name: "start" });
+    await call("screenplay_do", { verb: "goto", target: `${base}/builds.html` });
+    await call("screenplay_do", { verb: "click", target: "Settings" });
+    await call("screenplay_do", { verb: "click", target: "Builds" });
+    await call("screenplay_mark", { name: "start" });
     // The diff after a step lists only what changed; the numbers come from a fresh look.
-    const view = await ok("screenplay_look", {});
-    await ok("screenplay_do", { verb: "click", target: retryIn(view.text, 102) });
-    await ok("screenplay_do", { verb: "wait-for", target: "passed on retry" });
-    await ok("screenplay_do", { verb: "click", target: retryIn(view.text, 104) });
-    const journal = await ok("screenplay_journal", {});
-    const slip = /^#(\d+)\s+\S+\s+.*Build 104/m.exec(journal.text)![1];
-    await ok("screenplay_journal", { action: "drop", ids: [Number(slip)] });
-    await ok("screenplay_export", { file: "demo.ts" });
-    assert.doesNotMatch(readFileSync(join(dir, "demo.ts"), "utf8"), /Build 104/);
+    const view = await call("screenplay_look", {});
+    await call("screenplay_do", { verb: "click", target: retryIn(view.text, 102) });
+    await call("screenplay_do", { verb: "wait-for", target: "passed on retry" });
+    await call("screenplay_do", { verb: "click", target: retryIn(view.text, 104) });
+    const journal = await call("screenplay_journal", {});
+    const slip = /^#(\d+)\s+\S+\s+.*Build 104/m.exec(journal.text);
+    if (!slip) throw new Error(`No Build 104 entry in the journal:\n${journal.text}`);
+    await call("screenplay_journal", { action: "drop", ids: [Number(slip[1])] });
+    await call("screenplay_export", { file: "demo.ts" });
+    if (existsSync(join(dir, "demo.ts"))) scenario = readFileSync(join(dir, "demo.ts"), "utf8");
     gate["classic, rehearsal"] = { ...server.tally };
-    await ok("screenplay_dry_run", { file: "demo.ts", fast: true });
-    await ok("screenplay_record", { file: "demo.ts" });
-    await ok("screenplay_stop", {});
+    await call("screenplay_dry_run", { file: "demo.ts", fast: true });
+    await call("screenplay_record", { file: "demo.ts" });
+    await call("screenplay_stop", {});
     gate["classic, in all"] = { ...server.tally };
     console.log(`gate: ${JSON.stringify(gate)}`);
-  } finally {
-    await server.close();
-    stopSession(dir);
-  }
-}, 240_000);
+  }, 240_000);
+  afterAll(async () => {
+    await server?.close();
+    if (dir) stopSession(dir);
+  });
 
-test.skipIf(!hasChromium || !built)("over stdio, a failed step names its line, a misspelt name runs nothing, and state lasts until screenplay_stop", async () => {
-  const dir = project();
-  const server = mcpServer(dir, { env: SESSION, built: true });
-  try {
-    await server.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+  test("lists ten tools, and every call in the flow succeeds", () => {
+    assert.equal(toolCount, 10);
+    for (const { name, reply } of calls) assert.notEqual(reply.isError, true, `${name}: ${reply.text}`);
+  });
+
+  test("the export leaves out the slip", () => {
+    assert.ok(scenario, "the export wrote demo.ts");
+    assert.doesNotMatch(scenario, /Build 104/);
+  });
+});
+
+describe.skipIf(!hasChromium || !built)("over stdio, a failed step names its line, a misspelt name runs nothing, and state lasts until screenplay_stop", () => {
+  let dir = "";
+  let server: Server;
+  let schema: Schema;
+  let look: Called;
+  let failed: Called;
+  let refused: Called;
+  let after: Called;
+  let cleared: Called;
+  beforeAll(async () => {
+    dir = project();
+    server = mcpServer(dir, { env: SESSION, built: true });
+    await initialize(server);
     const { result } = await server.request("tools/list", {});
-    const schema = result!.tools!.find((t) => t.name === "screenplay_run")!.outputSchema!;
-    const run = async (args: unknown) => {
-      const r = await server.call("screenplay_run", args);
-      assert.deepEqual(mismatches(schema, r.structured), [], JSON.stringify(r.structured));
-      return r;
-    };
-    const look = await run({});
+    schema = result!.tools!.find((t) => t.name === "screenplay_run")!.outputSchema!;
+    look = await server.call("screenplay_run", {});
+    failed = await server.call("screenplay_run", { code: `await s.goto("${base}/builds.html");\nstate.seen = (await s.find("heading", "Builds"))!.name;\nawait s.click("Nothing like this");\nawait s.click("Settings");`, screenshot: false });
+    refused = await server.call("screenplay_run", { code: 'await s.click("Settings");\nawait s.clik("Builds");' });
+    after = await server.call("screenplay_run", { code: "return [(await journal.entries()).length, state.seen];", screenshot: false });
+    await server.call("screenplay_stop", {});
+    cleared = await server.call("screenplay_run", { code: "return state;", screenshot: false });
+    await server.call("screenplay_stop", {});
+  }, 120_000);
+  afterAll(async () => {
+    await server?.close();
+    if (dir) stopSession(dir);
+  });
+
+  test("a run with no code looks at the page", () => {
+    fits(schema, look);
     assert.equal(look.images, 1);
     assert.deepEqual(look.structured, { ok: true, steps: [], output: [], view: { url: "about:blank", title: "" } });
+  });
 
-    const failed = await run({ code: `await s.goto("${base}/builds.html");\nstate.seen = (await s.find("heading", "Builds"))!.name;\nawait s.click("Nothing like this");\nawait s.click("Settings");`, screenshot: false });
+  test("a failed step names its line", () => {
+    fits(schema, failed);
     assert.equal(failed.isError, true);
     assert.match(failed.text, /^✗ stopped at line 3: await s\.click\("Nothing like this"\);$/m);
     assert.deepEqual(failed.structured!.steps.map((st: { ok: boolean }) => st.ok), [true, false]);
     assert.equal(failed.structured!.error.line, 3);
     assert.match(failed.structured!.error.message, /^Nothing on the page matches "Nothing like this"\./);
+  });
 
-    const refused = await run({ code: 'await s.click("Settings");\nawait s.clik("Builds");' });
+  test("a misspelt name runs nothing", () => {
+    fits(schema, refused);
     assert.equal(refused.isError, true);
     assert.equal(refused.text, '✗ line 2 uses s.clik, which s does not have: did you mean s.click?\n  await s.clik("Builds");\nNothing ran.');
-    const after = await run({ code: "return [(await journal.entries()).length, state.seen];", screenshot: false });
+    fits(schema, after);
     // The refused script took no step, and the step that failed found nothing to journal.
     assert.deepEqual(after.structured!.returned, [1, "Builds"]);
+  });
 
-    await server.call("screenplay_stop", {});
-    const cleared = await run({ code: "return state;", screenshot: false });
+  test("state lasts until screenplay_stop", () => {
+    assert.equal(after.structured!.returned[1], "Builds");
+    fits(schema, cleared);
     assert.deepEqual(cleared.structured!.returned, {});
-    await server.call("screenplay_stop", {});
-  } finally {
-    await server.close();
-    stopSession(dir);
-  }
-}, 120_000);
+  });
+});
