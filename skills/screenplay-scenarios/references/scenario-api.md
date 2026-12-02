@@ -122,7 +122,8 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
 
 ```ts
 {
-  viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },        // capture: 2x records 3840x2160 frames
+  viewport: { width: 1920, height: 1080, deviceScaleFactor: 2,          // capture: 2x records 3840x2160 frames
+              isMobile: false, hasTouch: false },                       // viewports.phone, viewports.tablet: see Mobile takes
   output:   { width: 1920, height: 1080, fps: 60, format: "mp4" /* or "webm", "gif" */, crf: 18,
               lossless: false, gif: { size: 960, fps: 20, colors: 256, loop: true },
               maxBytes /* "10MB", "800KB", bytes, or false; a GIF has "10MB" unless set */,
@@ -130,9 +131,10 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
               motionBlur: { enabled: true, samples: 16, shutter: 0.35 } },
   frame:    { padding: 96, background: "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)",
               borderRadius: 16, shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" } /* or false */,
-              window: false /* "macos" | "minimal" | { style, dark, url } */, fit: "contain" /* or "fill" */ },
+              window: false /* "macos" | "minimal" | { style, dark, url } */, fit: "contain" /* or "fill" */,
+              device: false /* "phone" | "tablet" | { kind, color, statusBar, time, camera, homeIndicator } */ },
   cursor:   { enabled: true, size: "default" /* small 24 | default 36 | large 48 | xl 64, or px */,
-              style: "arrow" /* or "dot" */, clickRipple: true, clickScale: true, color: "#ffffff" },
+              style: "auto" /* touch on a hasTouch take, else arrow; or "arrow" | "dot" | "touch" */, clickRipple: true, clickScale: true, color: "#ffffff" },
   zoom:     { auto: true, autoScale: 1.6, autoHold: 1500, autoLead: 600, duration: 700, easing: "smooth",
               maxScale: 3, margin: 0.12, followCursor: true },
   motion:   { cursorSpeed: "normal" /* slow | normal | fast, or px per ms */, minMoveDuration: 350,
@@ -150,7 +152,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   audio:    { music /* "bed.mp3" */, musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun:   { scale: 0.5, contactSheet: true, columns: 3 },
   explore:  { index: ".screenplay/inventory.json", max: 250, scroll: true },
-  outputs:  [{ preset /* readme | github | landscape | vertical | square | portrait */, file }],
+  outputs:  [{ preset /* readme | github | landscape | vertical | square | portrait | phone */, file }],
   redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
   callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
@@ -168,6 +170,7 @@ Notes on the keys a scenario author changes most:
 - `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.
 - `outputs` lists the files `record` and a plain `render` write, one entry each: `[{}, { preset: "readme", file: "docs/media/demo.gif" }]`, where `{}` is the default `output.<format>`. It is not a look key, so a render never saves it. The presets are in the screenplay-look skill.
 - `redact` hides its targets for the whole take, as `s.redact()` would from the first step. Its targets add up across layers: a `--config` with `redact: { style: "solid" }` keeps the scenario's targets. `amount` is the blur radius or block size in CSS px, never less than a third of the hidden box's height.
+- `viewport.isMobile` honours the page's `<meta name="viewport">`, as a phone browser does; `viewport.hasTouch` gives the page a touch screen and a coarse pointer, and makes the drawn cursor a touch. `import { viewports } from "screenplay-video"` has `phone` (390x844 at 3x) and `tablet` (820x1180 at 2x), both mobile and touch.
 - Unknown keys are dropped, and a wrong type fails with the key's path.
 
 ## record and dry-run flags
@@ -175,7 +178,7 @@ Notes on the keys a scenario author changes most:
 Both take:
 
 - `--config '{"frame":{"padding":64}}'`, `-c`
-- `--viewport 1920x1080`, `--dpr 2`
+- `--viewport 1920x1080`, `--dpr 2`. `--viewport phone` or `--viewport tablet` sets the size, scale, `isMobile` and `hasTouch` of `viewports.phone` or `viewports.tablet`; a later `--dpr` still wins
 - `--width 1920 --height 1080`, `--fps 60`
 - `--state state.json`, `--profile <dir>`, `--chromium <path>`, `--headed`
 - `--out <dir>`, `-o`: the take folder, instead of `recordings/<name>-<time>`. Never a video file: `render -o` takes the file

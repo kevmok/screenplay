@@ -29,6 +29,10 @@ Every clip on this page is a real take of the demo app in [`examples/demo-app`](
 
 ![The same take playing three times at once: on a purple gradient, in a dark macOS window on orange, and cropped to a vertical frame](docs/media/restyle.gif)
 
+**On a phone.** The hero's story recorded at a phone's size with `--viewport phone`, so the demo app lays itself out for a phone, and drawn on a phone's screen. Taps show as touches, and the zoom happens on the screen while the phone stays still. [`examples/phone.ts`](examples/phone.ts)
+
+<img src="docs/media/phone.gif" width="320" alt="On a phone, the dashboard project opens, a preview is promoted to production from a dialog, the build runs as a time-lapse, and the camera zooms on the live deployment inside the phone's screen">
+
 **What the agent sees.** Every `screenplay do` step prints the page as a numbered list and saves a screenshot with the same numbers drawn on it. The agent acts by number.
 
 ![The dashboard behind a dialog asking to promote dark-mode to production, with a numbered box around each control in the dialog and dashed boxes around what it covers](docs/media/view.jpg)
@@ -277,6 +281,7 @@ On top of that:
 
 - **Motion blur.** Fast zooms and cursor moves blur the way a camera's shutter would. It's on by default; `output.motionBlur` tunes or disables it.
 - **A browser window.** `frame: { window: "macos" }` draws the page in a window with traffic lights and the page's address in its bar. `"minimal"` drops the traffic lights, and `{ dark: true }` darkens the bar.
+- **A phone or tablet.** Record with `--viewport phone` (390x844 at 3x, laid out and touched as a phone) and render with `frame: { device: "phone" }` to put the page on a phone's screen, with a status bar, a camera cutout and a home indicator, and taps drawn as touches. `"tablet"` draws a tablet, `{ color: "light" }` a silver body. The phone stands in a 16:9 frame or fills a 1080x1920 one (`--preset phone`), and zooms happen on its screen.
 - **Spotlight.** `s.spotlight(target)` dims everything but the target until `s.spotlightOff()`. A second spotlight glides to the new target.
 - **Captions.** `s.caption("Deploys in seconds")` puts a line of text over the video, for as long as it takes to read.
 - **Callouts.** `s.callout(target, "Your balance")` puts a label on the side of an element that has room, with an arrow pointing at it, or `{ style: "box" }` draws round it. It follows the element as the page scrolls, until `s.calloutOff()`. Several can be on at once; their labels move apart so they never overlap. `callouts: { color, fontSize, style }` sets how every one looks.
@@ -308,6 +313,7 @@ npx screenplay render recordings/demo-<time> -o demo.mp4 --preset readme --prese
 | `vertical` | 9:16 at 1080x1920, cropped to follow the action, for Shorts, Reels and TikTok |
 | `square` | 1:1 at 1080x1080, cropped the same way |
 | `portrait` | 4:5 at 1080x1350, for Instagram and LinkedIn feeds |
+| `phone` | 9:16 at 1080x1920 with the page on a phone's screen, for a take recorded with `--viewport phone` |
 
 `record` takes `--preset` too, and a scenario's `outputs: [{ preset: "readme", file: "docs/media/demo.gif" }]` makes every take write those files. A preset shapes only its own file and is never saved as the take's look.
 
@@ -377,7 +383,7 @@ npm install                     # also builds dist/
 node dist/cli.js record examples/hero.ts
 ```
 
-The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.localhost` name to your own machine, so the window bar reads `harbor.localhost`. A build takes 20 seconds; `?build=5` in the URL makes it 5 while you rehearse. All the examples share one browser size, set in [`examples/harbor.ts`](examples/harbor.ts): a 1280x720 page at 2x, so the text stays readable in a small GIF.
+The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.localhost` name to your own machine, so the window bar reads `harbor.localhost`. A build takes 20 seconds; `?build=5` in the URL makes it 5 while you rehearse. The examples share one browser size, set in [`examples/harbor.ts`](examples/harbor.ts): a 1280x720 page at 2x, so the text stays readable in a small GIF, except [`examples/phone.ts`](examples/phone.ts), which records a phone's page.
 
 `bun run examples:record` records every example and renders the README's files in [`docs/media`](docs/media) from the takes, serving the demo app itself. It writes a summary of each take and its warnings to `recordings/examples/summary.md`, and exits 1 when a take fails, with that take's `steps.jpg` showing the failing step. A workflow runs it after each release and opens a pull request with the new media: see [docs/releasing.md](docs/releasing.md).
 
