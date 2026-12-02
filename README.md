@@ -79,7 +79,7 @@ Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]
 | Tool | What it does |
 |---|---|
 | `screenplay_run {code, timeout, screenshot}` | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
-| `screenplay_record {file, render, presets, chapter, from}` | Records, renders and reviews a take. `presets` adds one file per preset, such as a README GIF. `chapter` and `from` record only some [chapters](#chapters) and keep the others. |
+| `screenplay_record {file, render, presets, chapter, from, draft}` | Records, renders and reviews a take. `presets` adds one file per preset, such as a README GIF. `chapter` and `from` record only some [chapters](#chapters) and keep the others. `draft` renders a quick `draft.mp4` instead of the video. |
 | `screenplay_dry_run {file, fast, scale}` | Runs a scenario at recording pace without capturing. Only worth it when a take creates data that is slow to reset. |
 | `screenplay_start {scenario, url, headed, viewport}` | Starts the session with a login, a start URL, a visible window or a browser size. Optional. |
 | `screenplay_stop` | Closes the session and clears `state`. |
@@ -321,6 +321,12 @@ npx screenplay render recordings/restyle-<time> --reset-look --config '{"frame":
 npx screenplay render recordings/restyle-<time> --reset-look --width 1080 --height 1920 --config '{"frame":{"fit":"fill"}}'
 ```
 
+To try a look, render a draft first. `--draft` writes `draft.mp4` and its keyframe sheet at half the video's size, at most 30 fps and without motion blur, in a sixth of the time: 0.6 s against 3.7 s for the 10 s hero example. A draft never writes over the take's video and never saves the look, so once a look is settled, render it again without `--draft` to keep it. `--draft --preset vertical` drafts a preset's look, and `record --draft` renders a draft of a new take instead of its video.
+
+```bash
+npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"padding":40,"background":"#0f172a"}}'
+```
+
 One render can write every file a launch needs. Each `-o` is one more file, and each `--preset` one more file shaped for where it goes. Files that draw the same frames, like an MP4 and a WebM of one look, are drawn once:
 
 ```bash
@@ -431,7 +437,7 @@ The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.loca
 
 Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
-The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to ffmpeg, one encoder per file when a render writes several. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
+The compositor plans every output frame from that log, then draws the frames with Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) in worker threads and streams them to ffmpeg, one encoder per file when a render writes several. A run of frames where nothing moves is drawn once and sent to the encoder for each frame of it. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Rendering needs the native canvas: where its binary can't load, `render` fails and says so, and `screenplay doctor` reports it.
 
 The output is H.264 MP4 by default, VP9 WebM, a GIF or an animated WebP. The videos are tagged BT.709. A GIF or WebP is drawn in RGB at its own size, so its colours never pass through video's YUV; libwebp makes its own YUV from the RGB frames. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
 

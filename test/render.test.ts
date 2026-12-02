@@ -295,6 +295,51 @@ describe("several outputs", () => {
     }).pipe(Effect.provide(RenderLayer)));
 });
 
+describe("a draft", () => {
+  /** A draft of a take that already has its video, and what it left behind. */
+  let draft: { dir: string; res: RenderResult; lines: string[]; video: { before: Buffer; after: Buffer }; manifest: { before: string; after: string }; decoded: string };
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        const dir = recording("draft", 2);
+        const full = yield* render({ recordingDir: dir, contactSheet: false, log: () => {} });
+        const video = readFileSync(full.outFile);
+        const manifest = readFileSync(join(dir, "manifest.json"), "utf8");
+        const lines: string[] = [];
+        const res = yield* render({ recordingDir: dir, draft: true, config: { output: { fps: 60 }, frame: { padding: 10 } }, log: (m) => void lines.push(m) });
+        const decoded = execFileSync(resolveFfmpeg(), ["-v", "error", "-i", res.outFile, "-f", "framemd5", "-"], { encoding: "utf8" });
+        draft = { dir, res, lines, video: { before: video, after: readFileSync(full.outFile) }, manifest: { before: manifest, after: readFileSync(join(dir, "manifest.json"), "utf8") }, decoded };
+      }).pipe(Effect.provide(RenderLayer)),
+    30_000,
+  );
+
+  it("is half the size at 30 fps, in draft.mp4, and leaves the take's video and look alone", () => {
+    const { dir, res, lines, video, manifest, decoded } = draft;
+    assert.strictEqual(res.outFile, join(dir, "draft.mp4"));
+    assert.deepStrictEqual(res.outputs.map((o) => [o.format, `${o.width}x${o.height}`, o.fps]), [["mp4", "160x90", 30]]);
+    // 2 s at 30 fps, though the look asks for 60.
+    assert.include(decoded, "#dimensions 0: 160x90");
+    assert.strictEqual(decoded.split("\n").filter((l) => l && !l.startsWith("#")).length, 60);
+    assert.strictEqual(basename(res.contactSheet ?? ""), "draft-keyframes.jpg");
+    assert.ok(video.after.equals(video.before), "the take's video is untouched");
+    assert.strictEqual(manifest.after, manifest.before, "no look is saved");
+    assert.ok(lines.some((l) => l.includes("A draft does not save the look")));
+  });
+
+  it.live("may be named, drafts one preset's look, and is one MP4", () =>
+    Effect.gen(function* () {
+      const dir = recording("draft-named", 1);
+      const named = yield* render({ recordingDir: dir, draft: true, outFile: join(dir, "look-a.mp4"), contactSheet: false, log: () => {} });
+      assert.strictEqual(named.outFile, join(dir, "look-a.mp4"));
+      const vertical = yield* render({ recordingDir: dir, draft: true, outputs: [{ preset: "vertical" }], contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(vertical.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`, o.fps]), [["draft.mp4", "540x960", 30]]);
+      const gif = yield* Effect.flip(render({ recordingDir: dir, draft: true, outFile: join(dir, "a.gif"), log: () => {} }));
+      assert.include(gif.message, "A draft is an MP4");
+      const two = yield* Effect.flip(render({ recordingDir: dir, draft: true, outputs: [{ preset: "readme" }, { preset: "vertical" }], log: () => {} }));
+      assert.include(two.message, "A draft is one file");
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
 describe("output.maxBytes", () => {
   it.live("caps a video's bitrate so the file fits", () =>
     Effect.gen(function* () {

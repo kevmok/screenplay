@@ -53,8 +53,16 @@ describe("the CLI's arguments", () => {
       viaHelp: ["help", "do"],
       bare: [],
       bareSession: ["session"],
+      draftWithPreset: ["record", "test/fixtures/endless-take.ts", "--draft", "--preset", "readme", "--no-session"],
     });
   }, 60_000);
+
+  test("record --draft refuses a preset before it records anything", () => {
+    assert.equal(r.draftWithPreset.code, 1);
+    assert.equal(r.draftWithPreset.stdout, "");
+    assert.match(r.draftWithPreset.stderr, /A draft is one file, so --draft takes no --preset/);
+    assert.doesNotMatch(r.draftWithPreset.stderr, /Launching Chromium/);
+  });
 
   test("an unknown flag is one line on stderr, then where to read the usage", () =>
     usage(r.unknownFlag, "Unrecognized flag: --frobnicate in command screenplay do", "screenplay do"));
