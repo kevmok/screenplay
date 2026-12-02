@@ -30,10 +30,12 @@ jobs:
           persist-credentials: false
 
       # The test files that launch Chromium or start the CLI (*.e2e.test.ts) run only on a
-      # developer's machine, so CI installs no browser. docs/ci.md has why.
+      # developer's machine, so CI installs no browser. docs/ci.md has why. dist/ is built by the
+      # last check, after the tests, which must not need it.
       - uses: ./.github/actions/setup
         with:
           chromium: "false"
+          build: "false"
 
       - name: Lint, typecheck, test and build
         env:

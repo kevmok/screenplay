@@ -18,11 +18,17 @@ So CI never starts a browser or the CLI: **run `bun run validate` and see it pas
 
 The e2e files are the slow ones (an e2e file takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others), and run side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
+## Setup and caches
+
+`.github/actions/setup` restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
+
+A cache entry belongs to the branch whose run saved it. A pull request reads its own entries and `main`'s, never another pull request's, so the runs on `main` are the ones that seed every new pull request. A pull request that changes `bun.lock` saves its own entry on its first green run.
+
 ## Where the time goes
 
 `node scripts/ci-audit.mjs [count]` splits each job of the last runs into **waiting** (from the job being queued to a runner picking it up), **setup** (the runner's own preparation, checkout, `.github/actions/setup`), **running** (the checks) and **post** (cache saves and cleanup). The last column is the time from the run being created to that job ending, which is what a pull request waits for.
 
-These are the runs before the pipeline was split up, when one `validate` job per OS ran `bun run validate` with test files one at a time:
+These are the runs before this pipeline, when each OS's `validate` job installed Chromium and ran `bun run validate`, every test file included:
 
 | run | commit | job | result | waiting | setup | running | post | job | run start to job end |
 |---|---|---|---|--:|--:|--:|--:|--:|--:|
