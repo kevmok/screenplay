@@ -37,6 +37,8 @@ Once per project. Every step is safe to repeat.
 
 To update: `npm i -D screenplay-video@latest`, then stop the session (below).
 
+Run `npx screenplay --version` before planning. Phone viewports, `clean`, redaction, callouts, chapters, `select`, `upload`, `lapse` and `trim` in a rehearsal, presets and drafts need the release after 0.3.0, and on 0.3.0 a session started with a scenario that has no `explore.setup` fails as a login. On 0.3.0, tell the user which of these the video needs and suggest the update.
+
 ## MCP or CLI
 
 ```
@@ -77,7 +79,8 @@ Where will it be watched?
 ├── A phone feed (Shorts, Reels, TikTok, Stories) or a phone video → 20 to 60 s, and one
 │   9:16 file serves every one of those feeds
 │   ├── The app has a phone layout → record at a phone size, and start the session with
-│   │   the same scenario so you rehearse the phone layout (below). Render --preset phone.
+│   │   the same scenario so you rehearse the phone layout (below). Record or render it
+│   │   with --preset phone: 1080x1920, the page on a phone's screen.
 │   └── It doesn't → record the desktop page as usual; --preset vertical crops it.
 ├── A walkthrough or training video longer than 60 s → chapters (screenplay-scenarios,
 │   "Chapters"). A failure then records one chapter again, not the whole video.
@@ -92,7 +95,7 @@ A phone take starts from a scenario that only sets the browser. Write it before 
 ```ts
 // phone.ts
 import { defineScenario, viewports } from "screenplay-video";
-export default defineScenario({ name: "settings-phone", viewport: viewports.phone }, async () => {});
+export default defineScenario({ name: "settings-phone", viewport: viewports.phone /* , clean: true */ }, async () => {});
 ```
 
 ```bash
@@ -101,8 +104,8 @@ npx screenplay session start --scenario phone.ts     # or screenplay_start {scen
 
 - **Decide on `clean` before the first goto.** An app served by a dev server (next dev, vite, astro dev, nuxt dev), or one with a cookie banner or relative dates, gets `clean` in the scenario the session starts with (screenplay-scenarios, "A clean page"). If the first view shows one you didn't expect, add `clean`, stop the session and start it again, because a session keeps the settings it started with.
 - **Start on a settled page.** Navigation and loading go before `mark start`, so the first frame isn't a spinner.
-- **Create the data the video needs before rehearsing**, in setup steps or through the app's API. Create it on camera only when creating it is the point.
-- **Use names that can't collide with an earlier take** ("acme-prod-2"), or reset the app between takes, because rehearsals change real data and a second run fails on "name already taken".
+- **Create the data the video needs before rehearsing**, in setup steps or through the app's API, because the viewer waits through every form you fill on camera. Create it on camera only when creating it is the point.
+- **Rehearsals change real data, so make every take start from the state the rehearsal started from.** Use names that can't collide with an earlier take ("acme-prod-2"), and restore what the path changes (a saved setting, a deleted row) in setup steps after `s.mark("setup")` or through the app's API. Otherwise the second run fails on "name already taken", or finds the setting already saved and shows nothing changing.
 - **Type what the viewer should read**: realistic names and values, never "test123", because they end up on screen.
 
 ## Reading the page

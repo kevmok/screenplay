@@ -70,7 +70,7 @@ await s.run(async (page) => {
 
 - **Between steps:** leave the export's `s.wait(800)`, and `s.wait(600)` after typing. Raise one to 1500 ms after a step whose result the viewer must read (a status, a new row), because at 800 ms the result is on screen for under a second before the cursor moves on. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
 - **After navigation:** `s.ready()`, never a fixed wait. It waits for the network to go quiet and the element count to settle, which a single-page app needs after `load`.
-- **Typing:** `motion.wpm` is 220. Slow text the viewer must read with `{ wpm: 120 }`. Type long filler text with `{ instant: true }`.
+- **Typing:** `motion.wpm` is 220. Slow text the viewer must read with `{ wpm: 120 }`, because at 220 it is gone before it is read. Type long filler text with `{ instant: true }`, because watching it type out is dead time.
 - **Waiting for the app:** `waitFor` the text that appears when it is done, and always pass a `timeout` above the slowest real run. Without one a scenario waits `browser.timeout` (15000 ms), half a rehearsal's 30000, so a wait that passed in the rehearsal can fail the take.
 
 ## How a wait plays
@@ -238,7 +238,7 @@ await s.chapter("Check the deployment", async () => { … });   // no setup: con
 - **A setup reaches the same state whether the chapters before it ran or not.** Go to `about:blank` before the URL, because a goto that only changes the hash keeps the app's state, and reset server data through the app's API. A chapter recorded alone sits next to chapters from a full run, and two start states show as a jump at the cut.
 - **Wait in a chapter for text only this run makes** (the new build's id, "Build 104 passed"), never for text an earlier take may have left on the page, because a chapter recorded again starts on a page where "Build passed" may already show.
 - **End a setup with `s.ready()` or a `waitFor` of what the body's first step needs**, so a wrong start fails as "did not reach its start state" instead of on camera.
-- **Outside the chapters, put only what every take needs**: the login and the first goto.
+- **Outside the chapters, put only what every take needs**: the login and the first goto. It runs off camera before every take, so anything else there slows every chapter recorded again.
 - **End every chapter zoomed out, with the spotlight off**, because the next chapter starts on the full frame.
 - **Give each chapter a unique name, and keep it.** A chapter is recorded again by name or number, and a renamed chapter is a new one.
 - How chapters join (a cut, a title card or a fade) is a look key: screenplay-look, "Title cards, music and chapter transitions".
