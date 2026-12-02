@@ -99,6 +99,8 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
     unknown: Exit.Exit<RecordResult, unknown>;
     dry: DryRunResult;
     stray: Exit.Exit<RecordResult, unknown>;
+    badSetup: Exit.Exit<RecordResult, unknown>;
+    badSetupTake: TakeManifest;
   };
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "screenplay-chapters-"));
@@ -144,6 +146,14 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
       await s.startRecording();
     });
     runs.stray = await Effect.runPromiseExit(record(stray, { outDir: join(dir, "stray"), session: false }));
+    // A chapter whose setup can't find what the chapter starts from.
+    const wrongStart = defineScenario({ name: "wrong-start", viewport: { width: 640, height: 400, deviceScaleFactor: 1 } }, async (s) => {
+      await s.goto(url);
+      await s.chapter("One", async () => void (await s.click(button("Add"))));
+      await s.chapter("Two", { setup: () => s.waitFor({ text: "Count: 9" }, { timeout: 500 }) }, async () => void (await s.click(button("Add"))));
+    });
+    runs.badSetup = await Effect.runPromiseExit(record(wrongStart, { outDir: join(dir, "wrong-start"), session: false, scenarioFile: "wrong-start.ts" }));
+    runs.badSetupTake = JSON.parse(readFileSync(join(dir, "wrong-start", "take.json"), "utf8"));
   }, 180_000);
 
   test("a failed chapter fails the record, keeps the others, and says how to record it and the chapter that needs it", () => {
@@ -205,6 +215,14 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
   test("a dry run plays every chapter in line and marks each on the sheet", () => {
     assert.equal(runs.dry.error, undefined);
     assert.deepEqual(runs.dry.steps.filter((s) => s.name === "chapter").map((s) => s.detail), ["One", "Two", "Three", "Four"]);
+  });
+
+  test("a chapter whose setup fails says it did not reach its start state, and keeps nothing for it", () => {
+    assert.ok(Exit.isFailure(runs.badSetup));
+    const { message } = Cause.squash(runs.badSetup.cause) as StepError;
+    assert.match(message, /^Chapter 2 "Two" did not reach its start state: its setup failed: waitFor text="Count: 9"/);
+    assert.match(message, /Record it again: screenplay record wrong-start\.ts --chapter 2 -o /);
+    assert.deepEqual(runs.badSetupTake.chapters.map((c) => [c.status, c.dir]), [["recorded", "chapters/01-one"], ["failed", undefined]]);
   });
 
   test("recording outside a chapter, once a scenario has one, fails", () => {
