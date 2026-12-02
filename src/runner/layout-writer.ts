@@ -55,7 +55,7 @@ export function layoutReader(page: Page): () => Promise<{ elements: LayoutElemen
 }
 
 /** Steps that only draw over the video or move its camera, after which the page is as it was. */
-export const leavesPageAsItWas = (step: string) => /^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|mark)$/.test(step);
+export const leavesPageAsItWas = (step: string) => /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|mark)$/.test(step);
 
 export interface LayoutWriter {
   /** Queue a snapshot of the page as it is now, read after the step named `why`. */

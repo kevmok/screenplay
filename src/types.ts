@@ -50,6 +50,8 @@ export type {
   RedactBox,
   RedactConfig,
   CalloutsConfig,
+  VoiceCommand,
+  VoiceoverConfig,
 } from "./schema/config.js";
 
 export type { Point, Rect, CameraTarget, RecordedEvent, FrameIndexEntry, RecordingManifest } from "./schema/manifest.js";

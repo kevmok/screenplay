@@ -617,6 +617,8 @@ const CommandsLive = SessionRpcs.toLayer(
         case "caption":
           // No text clears the caption on screen.
           return { verb: "caption", text: a === undefined || a === "" ? null : a };
+        case "say":
+          return { verb: "say", text: yield* need(a, "the words to speak") };
         case "sound":
           return { verb: "sound", file: yield* need(a, "a sound file") };
         case "mark": {

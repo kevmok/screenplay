@@ -322,7 +322,7 @@ function printReply(reply: { ok: boolean; lines: string[] }) {
 
 const doCmd = command(
   "do",
-  "Act in the live session and see what changed: goto, click, dblclick, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps",
+  "Act in the live session and see what changed: goto, click, dblclick, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, say, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps",
   {
     verb: Argument.String("verb").pipe(Argument.withDescription("what to do")),
     args: Argument.String("args").pipe(Argument.withDescription('the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y'), Argument.variadic()),
