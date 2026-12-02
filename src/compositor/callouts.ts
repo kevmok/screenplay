@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { Point, RecordedEvent, Rect, ScenarioConfig } from "../types.js";
 import type { LayoutSnapshot } from "../layout-log.js";
 import { clamp, resolveEasing } from "../motion.js";
+import type { LabelLook } from "./theme.js";
 
 export type Side = "top" | "bottom" | "left" | "right";
 
@@ -401,9 +402,10 @@ export interface CalloutLook {
 
 /**
  * Draw the frame's callouts in output px, over the page and under the cursor. The label is the
- * caption's dark pill and white semibold text, smaller; the arrow or box carries the colour.
+ * caption's dark pill and white semibold text, smaller; the arrow or box carries the colour. A
+ * theme's `label` replaces the pill's colour, its text's and its corners.
  */
-export function drawCallouts(ctx: any, list: CalloutDraw[], look: CalloutLook, W: number, H: number, font: string) {
+export function drawCallouts(ctx: any, list: CalloutDraw[], look: CalloutLook, W: number, H: number, font: string, label: LabelLook = {}) {
   const fs = look.fontSize, padX = fs * 0.7, padY = fs * 0.42, lh = fs * 1.3, m = fs * EDGE;
   for (const c of list) {
     if (c.alpha <= 0.001) continue;
@@ -432,7 +434,7 @@ export function drawCallouts(ctx: any, list: CalloutDraw[], look: CalloutLook, W
     if (c.style === "box") {
       ctx.lineWidth = fs * 0.12;
       ctx.beginPath();
-      ctx.roundRect(ring.x, ring.y, ring.w, ring.h, Math.min(fs * 0.35, ring.w / 2, ring.h / 2));
+      ctx.roundRect(ring.x, ring.y, ring.w, ring.h, Math.min(label.radius ?? fs * 0.35, ring.w / 2, ring.h / 2));
       ctx.stroke();
     } else drawArrow(ctx, c.side, b, el, fs);
 
@@ -440,12 +442,12 @@ export function drawCallouts(ctx: any, list: CalloutDraw[], look: CalloutLook, W
     ctx.shadowBlur = fs * 0.8;
     ctx.shadowOffsetY = fs * 0.15;
     ctx.beginPath();
-    ctx.roundRect(b.x, b.y, b.w, b.h, Math.min(b.h / 2, fs * 0.6));
-    ctx.fillStyle = "rgba(14,14,18,0.86)";
+    ctx.roundRect(b.x, b.y, b.w, b.h, Math.min(b.h / 2, label.radius ?? fs * 0.6));
+    ctx.fillStyle = label.surface ?? "rgba(14,14,18,0.86)";
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = label.text ?? "#fff";
     ctx.textAlign = "center";
     lines.forEach((l, i) => ctx.fillText(l, b.x + b.w / 2, b.y + padY + lh * (i + 0.5) + fs * 0.05));
     ctx.restore();

@@ -2,6 +2,7 @@
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
 import { drawDevice, type DeviceSetup } from "./device.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
+import type { LabelLook } from "./theme.js";
 
 export interface Box {
   x: number;
@@ -33,6 +34,8 @@ export interface CompositorSetup {
   callouts?: { fontSize: number; color: string; maxWidth: number };
   /** CSS font family list for every overlay. */
   font: string;
+  /** The theme's look for callout, caption and key labels. What it leaves out stays each overlay's own. */
+  label?: LabelLook;
 }
 
 export interface CursorDraw {
@@ -91,6 +94,7 @@ export interface DrawEnv {
 
 export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const { ctx, setup: cfg, img } = env;
+  const label = cfg.label ?? {};
   const W = cfg.width, H = cfg.height;
   const C = cfg.content, Wn = cfg.window;
 
@@ -291,11 +295,11 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     const x = (W - bw) / 2;
     const y = cfg.captions.position === "top" ? H * cfg.captions.offset : H - H * cfg.captions.offset - bh;
     ctx.shadowBlur = fs * 0.8; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowOffsetY = fs * 0.15;
-    roundRect(ctx, x, y, bw, bh, Math.min(bh / 2, fs * 0.6));
-    ctx.fillStyle = "rgba(14,14,18,0.82)";
+    roundRect(ctx, x, y, bw, bh, Math.min(bh / 2, label.radius ?? fs * 0.6));
+    ctx.fillStyle = label.surface ?? "rgba(14,14,18,0.82)";
     ctx.fill();
     ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = label.text ?? "#fff";
     ctx.textAlign = "center";
     lines.forEach((l, i) => ctx.fillText(l, W / 2, y + padY + lh * (i + 0.5) + fs * 0.05));
     ctx.restore();
@@ -319,19 +323,27 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     let y = cfg.keys.position === "top" ? H * cfg.keys.offset : H - H * cfg.keys.offset - pillH;
     if (above !== null && cfg.keys.position === "bottom") y = Math.min(y, above - pillH - fs * 0.5);
     ctx.shadowBlur = fs * 0.8; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowOffsetY = fs * 0.15;
-    ctx.fillStyle = "rgba(18,18,22,0.82)";
-    roundRect(ctx, x, y, pillW, pillH, pillH / 2); ctx.fill();
+    ctx.fillStyle = label.surface ?? "rgba(18,18,22,0.82)";
+    roundRect(ctx, x, y, pillW, pillH, Math.min(pillH / 2, label.radius ?? pillH / 2)); ctx.fill();
     ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    const alpha = ctx.globalAlpha;
     let cx = x + pad;
     for (const g of groups) {
       for (let ki = 0; ki < g.length; ki++) {
         const k = g[ki];
         if (h.kind === "shortcut") {
-          ctx.fillStyle = "rgba(255,255,255,0.14)";
-          roundRect(ctx, cx, y + pad, k.w, capH, r); ctx.fill();
-          ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.lineWidth = 1; ctx.stroke();
+          // A cap is a wash of the text's colour, so it shows on a light surface as on a dark one.
+          roundRect(ctx, cx, y + pad, k.w, capH, Math.min(r, label.radius ?? r));
+          if (label.text) {
+            ctx.fillStyle = label.text; ctx.globalAlpha = alpha * 0.14; ctx.fill();
+            ctx.strokeStyle = label.text; ctx.globalAlpha = alpha * 0.18; ctx.lineWidth = 1; ctx.stroke();
+            ctx.globalAlpha = alpha;
+          } else {
+            ctx.fillStyle = "rgba(255,255,255,0.14)"; ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.lineWidth = 1; ctx.stroke();
+          }
         }
-        ctx.fillStyle = "#fff";
+        ctx.fillStyle = label.text ?? "#fff";
         ctx.fillText(k.label, cx + capPad, y + pad + capH / 2 + fs * 0.05);
         cx += k.w + gapKeys;
       }
@@ -398,7 +410,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.lineWidth = 3 * f.uiScale * (1 - p * 0.6); ctx.stroke();
       ctx.fillStyle = `rgba(255,255,255,${0.25 * (1 - p)})`; ctx.fill();
     }
-    if (f.callouts?.length && cfg.callouts) drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font);
+    if (f.callouts?.length && cfg.callouts) drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);
     // Cursor on top, unclipped, so it can sit on the frame edge. Blurred frames drew theirs per sample.
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
     const capTop = drawCaption();

@@ -14,14 +14,15 @@ import { readLayoutLog, snapshotAt, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
-import { deepMerge, defaultConfig, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow } from "../config.js";
+import { deepMerge, defaultConfig, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow, withThemeFontFrom } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
 import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
-import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
+import { overlayFont, overlayFontFiles, themeFace, type FontFace } from "./fonts.js";
+import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
 import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeLook, type NativeReply, type NativeWorkerData } from "./native-worker.js";
@@ -125,9 +126,6 @@ export interface SubtitleFile {
   /** Captions in it. */
   cues: number;
 }
-
-/** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
-const OVERLAY_FONT = `"${OVERLAY_FAMILY}", "Inter", "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
 
 /** Fade lengths for overlays, ms. */
 const CAPTION_IN = 180, CAPTION_OUT = 240, SPOT_FADE = 280, CARD_FADE = 600;
@@ -356,8 +354,9 @@ export function planRender(
     cursor: { size: resolveCursorSize(cfg.cursor.size, H), style: cursorStyle, color: cfg.cursor.color, clickScale: cfg.cursor.clickScale },
     keys: overlayLook.keys,
     captions: overlayLook.captions,
-    callouts: { fontSize: calloutFont, color: calloutLook.color, maxWidth: calloutMaxW },
-    font: OVERLAY_FONT,
+    callouts: { fontSize: calloutFont, color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR, maxWidth: calloutMaxW },
+    font: overlayFont(cfg.theme.font),
+    ...labelLook(cfg.theme, H),
   };
   return { setup, instructions, outDuration, sounds, loading };
 }
@@ -573,7 +572,8 @@ export const render = Effect.fn("render.render")(function* (
   const subtitleTargets: (Target & { format: SubtitleFormat })[] = [];
   const silentImages: string[] = [];
   for (const spec of specs) {
-    const resolved = resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config);
+    // A theme's font that is still relative was given outside a scenario, so it is found from here.
+    const resolved = withThemeFontFrom(resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config));
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
     const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
     const drawn = opts.draft ? draftDrawing(resolved) : drawingOf({ ...resolved, output: { ...resolved.output, format } });
@@ -657,7 +657,18 @@ export const render = Effect.fn("render.render")(function* (
   if (targets.some((t) => t.cfg.callouts === false) && recorded.some((e) => e.type === "callout"))
     log(`callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`);
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
-  if (plans.length) yield* nativeCanvas;
+  // A theme's colours and font are checked against the text each look draws, before any frame is.
+  const themeNotes: string[] = [];
+  const themeFonts: FontFace[] = [];
+  if (plans.length) {
+    const canvas = yield* nativeCanvas;
+    for (const { group, plan } of plans) {
+      const theme = group[0].cfg.theme;
+      if (!Object.keys(theme).length) continue;
+      themeNotes.push(...(yield* checkTheme(theme, overlayText(plan.instructions, !!plan.setup.bar?.url), canvas, dir)));
+      if (theme.font && !themeFonts.some((f) => f.path === theme.font)) themeFonts.push(themeFace(theme.font));
+    }
+  }
 
   const root = join(dir, ".segments");
   rmSync(root, { recursive: true, force: true });
@@ -667,13 +678,13 @@ export const render = Effect.fn("render.render")(function* (
   const report = () => opts.onProgress?.(done, totalFrames);
   const written = new Map<Target, RenderedOutput>();
   const deviceNotes = targets.flatMap((t) => deviceWarning(t.cfg, manifest.viewport) ?? []);
-  const warnings: string[] = [...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes])];
+  const warnings: string[] = [...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes, ...themeNotes])];
 
   const workersOf = (cfg: ScenarioConfig) => clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
   // As many workers as the busiest look can use.
   const poolSize = Math.max(0, ...plans.map(({ group, plan }) => workersFor(plan.instructions.length, workersOf(group[0].cfg))));
   yield* Effect.scoped(Effect.gen(function* () {
-    const pool = yield* renderPool(poolSize, opts.profile);
+    const pool = yield* renderPool(poolSize, opts.profile, themeFonts);
     for (const [g, { group, plan }] of plans.entries()) {
       const cfg = group[0].cfg;
       const { width: W, height: H, fps } = cfg.output;
@@ -950,12 +961,13 @@ export interface RenderPool {
 /**
  * `size` native workers, which stop with the scope, however it ends. Starting a worker costs more
  * than drawing a short look, so they draw every look of a render: each is sent a look with its
- * first batch of it. What the frames cost is added to `stats`.
+ * first batch of it. What the frames cost is added to `stats`. Each worker loads the bundled Inter
+ * and `themeFonts`, the font files of the render's themes, checked by `checkTheme` first.
  */
-export const renderPool = Effect.fnUntraced(function* (size: number, stats?: DrawStats) {
+export const renderPool = Effect.fnUntraced(function* (size: number, stats?: DrawStats, themeFonts: FontFace[] = []) {
   const platform = yield* Worker.WorkerPlatform;
   const exitCodes = new Map<number, number>();
-  const data: NativeWorkerData = { fonts: overlayFontFiles() };
+  const data: NativeWorkerData = { fonts: [...overlayFontFiles(), ...themeFonts] };
   const spawn = (id: number) => {
     const w = spawnWorker(data);
     w.on("exit", (code) => exitCodes.set(id, code));
@@ -1105,7 +1117,7 @@ export function loadingLine(spans: LoadingSpeedUp[]): string {
 }
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "edits", "redact", "callouts", "chapters", "voiceover"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "edits", "redact", "callouts", "theme", "chapters", "voiceover"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
@@ -1134,7 +1146,7 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const bg = look.frame?.background;
   if (typeof bg === "object" && bg.image && !isAbsolute(bg.image)) look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
   if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music)) look.audio = { ...look.audio, music: resolve(look.audio.music) };
-  return look;
+  return withThemeFontFrom(look);
 }
 
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */

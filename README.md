@@ -403,6 +403,24 @@ defineScenario({
 
 `frame.window` draws the page in a browser window with its address in the bar (`"macos"` or `"minimal"`, `{ dark: true }` for a dark bar). Fast zooms and cursor moves blur the way a camera's shutter would; `output.motionBlur` tunes or turns that off. Overlays use Inter, which ships with the package.
 
+### Your brand
+
+`theme` draws every overlay in your brand: callouts, captions, key pills, title cards and the window bar's address.
+
+```ts
+theme: {
+  font: "brand/Acme-Sans.woff2",  // a .ttf, .otf, .woff or .woff2 file
+  accent: "#2563eb",              // the callout's arrow or box
+  surface: "#fdf6e3",             // behind a label's text
+  text: "#1c1917",                // the label's text
+  radius: 8,                      // a label's corners, px at 1080p
+}
+```
+
+Every key is optional. Left out, an overlay keeps its own look: Inter, an amber callout, white text on dark glass and round ends. An overlay's own setting wins, so `callouts.color` beats `accent`. Title cards take the font but keep white text, because they sit on `frame.background`.
+
+A relative `font` in a scenario's config is found from the scenario's folder, and in `--config` from the folder you run screenplay in. The take saves the absolute path, so a later `render` from anywhere finds the file. The render checks the file before it draws a frame: it fails, naming `theme.font` and the path, if the file is missing, isn't a font, or lacks a letter or digit the overlays show. A symbol it lacks, such as `⌘`, comes from Inter, with a warning. A file with one weight draws every overlay in that weight, never a faked bold. A variable font draws captions, callouts and keys at 600, titles at 700, and subtitles and the address at 500. Label text that is hard to read on its surface adds a warning to the render.
+
 ### Restyle a take
 
 A take keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
