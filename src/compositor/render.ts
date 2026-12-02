@@ -601,8 +601,7 @@ export const render = Effect.fn("render.render")(function* (
   // drawn. An edit that names an element finds it in the take's layout log, and a callout's label
   // keeps off what it names.
   const all = [...targets, ...subtitleTargets];
-  const hasCallouts = (events: RecordedEvent[]) => events.some((e) => e.type === "callout");
-  const layoutLog = !chaptered && (all.some((t) => t.cfg.edits?.length) || hasCallouts(manifest.events)) ? yield* readLayoutLog(dir) : null;
+  const layoutLog = !chaptered && (all.some((t) => t.cfg.edits?.length) || manifest.events.some((e) => e.type === "callout")) ? yield* readLayoutLog(dir) : null;
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
@@ -632,8 +631,9 @@ export const render = Effect.fn("render.render")(function* (
     clips.set(key, yield* speakLines([...lines], resolveVoiceover(t.cfg.voiceover)!, join(dir, "voiceover"), log));
   }
   const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
-  // A label picks its side from the source frame too, so the frames are read where one may be.
-  const canvas = all.some((t) => t.cfg.callouts !== false) && (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
+  // A label picks its side from the source frame too, so the frames are read where one may be
+  // drawn. Subtitles alone draw nothing, and their timing doesn't depend on where a label goes.
+  const canvas = targets.some((t) => t.cfg.callouts !== false) && (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog) ? yield* nativeCanvas : null;
   const framesOf = (framesDir: string, m: RecordingManifest) => (canvas ? frameReader(canvas, framesDir, m.viewport.width, m.viewport.height) : null);
   const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
     chaptered
