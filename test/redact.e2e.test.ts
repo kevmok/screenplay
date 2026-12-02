@@ -141,6 +141,10 @@ test("a point cannot be redacted, and a rect is hidden where it is", async (t) =
   await assert.rejects(s.redact({ x: 10, y: 10 }), /is a point, which has nothing to hide/);
   await s.redact({ x: 10, y: 20, width: 300, height: 40 });
   assert.deepEqual(tracks(s, idOf(s, "redact")).at(-1)!.rects, [{ x: 10, y: 20, width: 300, height: 40 }]);
+  // A screenshot hides it too, until unredact().
+  assert.deepEqual(await Effect.runPromise(s.redactedRectsEffect()), [{ x: 10, y: 20, width: 300, height: 40 }]);
+  await s.unredact();
+  assert.deepEqual(await Effect.runPromise(s.redactedRectsEffect()), []);
   await page.close();
 });
 
