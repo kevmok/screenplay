@@ -1,13 +1,13 @@
 ---
 name: screenplay-look
-description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style, title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption or spotlight moved, reworded, removed or added (camera edits, screenplay frame); a name or figure hidden after the fact; loading spinners played faster or slower; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
+description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style, title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption or spotlight moved, reworded, removed or added (the look's edits, screenplay frame); a name or figure hidden after the fact; loading spinners played faster or slower; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
 ---
 
 # screenplay looks
 
 A take keeps its raw frames, an event log (`manifest.json`) and where each named element was (`layout.jsonl`). The cursor, camera, frame and overlays are drawn from them at render time, so a render changes them in seconds. Every look key with its default, the presets and the render flags are in `references/look-config.md`.
 
-Run `npx screenplay --version` first. GIFs, WebPs, subtitles, presets, several files per render, `output.maxBytes`, camera edits, `screenplay frame`, the voiceover and `--draft` need the release after 0.3.0, and a camera edit that names an element needs a take recorded with it. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
+Run `npx screenplay --version` first. GIFs, WebPs, subtitles, presets, several files per render, `output.maxBytes`, the look's `edits`, `screenplay frame`, the voiceover and `--draft` need the release after 0.3.0, and an edit that names an element needs a take recorded with it. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
 
 ## Render or record again
 
@@ -32,7 +32,7 @@ Is what should change read while recording?
 ```
 What is this render for?
 ├── Trying a look the user hasn't settled: background, padding, window, cursor, keys,
-│   caption style, cards, a camera edit, a loading speed, a vertical or square crop
+│   caption style, cards, an edit, a loading speed, a vertical or square crop
 │   → --draft, with the look in --config. One draft per change; read draft-keyframes.jpg
 ├── The look is settled, or the file will be watched, attached or shipped
 │   → the full render, with the --config of the draft the user chose
@@ -41,7 +41,7 @@ What is this render for?
 ```
 
 - **A draft never saves the look**, so the full render with the chosen `--config` is what keeps it. Never skip that render: without it, the next plain render goes back to the old look.
-- **A draft keeps the video's timing**: every zoom, caption, card and cut starts and ends when it does in the video, so check a camera edit's timing on a draft.
+- **A draft keeps the video's timing**: every zoom, caption, card and cut starts and ends when it does in the video, so check an edit's timing on a draft.
 - **A draft is one MP4.** It takes one `-o` (an `.mp4`) or one `--preset` at most. `--draft --preset vertical` drafts the vertical cut at 540x960, the quickest way to see what a crop cuts off. For a GIF, draft its look as an MP4, then render the GIF once, because its colours and size show only in the GIF.
 - **`record --draft`** (`screenplay_record {file, draft: true}`) renders a draft instead of the video. Use it only when the look will change after the take, because a settled look still needs the full render on top.
 
@@ -114,7 +114,7 @@ After rendering, what does the file's entry in the JSON say?
 
 - `-o <take>/captions.vtt` (or `.srt`) writes the captions alone, in under a second. `output.subtitles: ["vtt", "srt"]` writes them next to every video of that render (`demo.mp4` and `demo.vtt`).
 - **WebVTT for the web** (a `<track>`, most upload forms), because a browser's `<track>` reads only WebVTT; **SRT** only when a form or editor refuses VTT.
-- **Write subtitles in the same render as their video, with the same `camera` list**, because cues follow the video's clock and its edited captions, and a different `fps`, cards or edits change the clock.
+- **Write subtitles in the same render as their video, with the same `edits` list**, because cues follow the video's clock and its edited captions, and a different `fps`, cards or edits change the clock.
 - **Hand the file over as captions viewers turn on, never as forced subtitles**, because the captions are already drawn into the video and a player showing both shows each twice.
 - A take with no `s.caption()` steps writes no file and warns; captions are scenario steps (screenplay-scenarios).
 
@@ -146,10 +146,10 @@ What size was the take recorded at? (manifest.json "viewport")
 
 ## Fix a zoom, caption or spotlight
 
-When the user says a zoom, caption or spotlight of a recorded take is wrong, fix it with a camera edit. Never record again for it: the frames hold the whole page, and `layout.jsonl` says where every named element was after each step. Always these three steps:
+When the user says a zoom, caption or spotlight of a recorded take is wrong, fix it with an edit in the look's `edits`. Never record again for it: the frames hold the whole page, and `layout.jsonl` says where every named element was after each step. Always these three steps:
 
 1. **Look.** `npx screenplay frame <take> --at <seconds>` at the moment the user means. It writes `<take>/frame-<at>s.png` (the page as captured, a grid in CSS pixels, the camera's view dashed in cyan, the spotlight in yellow) and prints the numbered `zooms`, `captions` and `spotlights`, the `timeline` of steps, and the `elements` on screen, as an edit names them: `group "Live deployment" 295,223 566x70`. Every render prints the same lists, without `elements`.
-2. **Edit.** One entry in the look's `camera` list for each change:
+2. **Edit.** One entry in the look's `edits` list for each change:
 
 ```
 What is wrong?
@@ -175,18 +175,19 @@ What is wrong?
 3. **Render again**, as a draft first, then check: `screenplay frame --at` in the middle of each zoom's hold (`at` + 0.7 s or later) and of each spotlight, and the keyframe sheet for captions.
 
 ```bash
-npx screenplay render <take> --draft --config '{"camera":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},"at":8,"until":10.5}]}'
+npx screenplay render <take> --draft --config '{"edits":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},"at":8,"until":10.5}]}'
 ```
 
 - **Name an element, never a box, when `frame` lists `elements`.** A named zoom is fitted as `s.zoom()` fits one, and a named spotlight follows its element; a box is a measurement you can get wrong. Copy the role and name exactly, with `nth` when it has one. A box is for a take without `layout.jsonl` (0.3.0 and earlier) or for part of an element; read it from `frame`, edge to edge within 10 px.
 - **Start at a `step` when the moment is a step** (its number, a mark's name, or words of it), because the step's time is exact. Use `at` for a moment inside a wait.
 - **`hold` and times are seconds of video**, unlike `s.caption()`'s ms. A zoom the user wants for N seconds gets `until` = `at` + 0.7 + N, because the camera takes 0.7 s to move in, and never less than 1.5 s after `at`.
-- **Read times from the JSON, never from an edited or voiced video's keyframe sheet.** Times are seconds into the video as it renders without camera edits or a voiceover, the clock the JSON lists and `frame --at` use; edits and a voiceover can lengthen the video itself.
-- **Settle `loading`, `idleTrim` and `zoom.auto` before writing camera edits.** A new loading speed moves every later moment of the video, and automatic zoom settings renumber the automatic zooms, while an edit keeps its `at` and its number.
-- **Pass every edit the take should keep in each render**, because `camera` replaces the whole saved list. `"camera": []` drops them all.
+- **Read times from the JSON, never from an edited or voiced video's keyframe sheet.** Times are seconds into the video as it renders without edits or a voiceover, the clock the JSON lists and `frame --at` use; edits and a voiceover can lengthen the video itself.
+- **Settle `loading`, `idleTrim` and `zoom.auto` before writing edits.** A new loading speed moves every later moment of the video, and automatic zoom settings renumber the automatic zooms, while an edit keeps its `at` and its number.
+- **Pass every edit the take should keep in each render**, because `edits` replaces the whole saved list. `"edits": []` drops them all.
+- **A look saved by a pre-release build may still call the list `camera`**, and the render then fails with `renderConfig.camera is now called "edits"`. Rename the key in the take's `manifest.json` (`take.json` for a take recorded in chapters) and keep the list, because `--reset-look` drops the rest of the saved look with it.
 - **In a take recorded in chapters, name the chapter in every edit**: `{ "chapter": 2, "zoom": 1, "remove": true }`, with times within the chapter, and `frame --chapter 2 --at 4.5`.
 - **An element the render can't find fails it**, with the closest names on screen then and when the element is on screen: take a name from that list, or move the edit there. Record again only when the element is never on screen.
-- Overlaps, auto zooms and every other refusal are in `references/look-config.md` ("camera").
+- Overlaps, auto zooms and every other refusal are in `references/look-config.md` ("edits").
 
 ## Hide private data
 
@@ -290,7 +291,7 @@ npx screenplay render <take> -c '{"voiceover":{"command":"piper --model ~/voices
 - **`rate` 170 to 200 words a minute**, because faster is hard to follow over a moving screen.
 - **`"captions": false` speaks only the `s.say()` lines**, for a take whose captions are labels, not sentences.
 - **Ship a voiced video as an MP4 or WebM**, because a GIF or WebP leaves the voiceover out and plays without its holds. Subtitle files follow the voiced timing.
-- **Listen before shipping.** A TTS mispronounces product names: respell one with a camera edit (`{ "caption": 2, "text": "…" }`), or narrate it with `s.say()` and `"captions": false`.
+- **Listen before shipping.** A TTS mispronounces product names: respell one with an edit (`{ "caption": 2, "text": "…" }`), or narrate it with `s.say()` and `"captions": false`.
 - The voiceover is saved with the look; `-c '{"voiceover":false}'` turns it off. Clips are cached in `<take>/voiceover/`: delete that folder after replacing a voice model at the same path.
 
 ## Sharpness, 4K and masters
@@ -331,4 +332,4 @@ Which capture mode?
 
 ## Reference
 
-`references/look-config.md`: every look key and its default, the presets, `outputs`, the render flags and the JSON a render prints, every camera edit and refusal, and the capture keys a render can't change.
+`references/look-config.md`: every look key and its default, the presets, `outputs`, the render flags and the JSON a render prints, every edit and refusal, and the capture keys a render can't change.

@@ -11,7 +11,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [frame](#frame)
 - [cursor](#cursor)
 - [zoom](#zoom)
-- [camera](#camera)
+- [edits](#edits)
 - [idleTrim](#idletrim)
 - [loading](#loading)
 - [keys](#keys)
@@ -44,7 +44,7 @@ With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<tak
 
 `render` also lists `--viewport`, `--dpr`, `--state`, `--profile`, `--chromium` and `--headed`, which it shares with `record`. They are capture settings and change nothing in a render.
 
-It prints `{ video, keyframes, durationMs, bytes }` for one file, and `subtitles: [{ file, format, cues }]` for each subtitle file written. A render of subtitles alone names the first in `video`, with no `bytes`. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `camera` edits name them, and likewise `captions: [{ caption, at, until, text }]` and `spotlights: [{ spotlight, at, until, box }]`; with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
+It prints `{ video, keyframes, durationMs, bytes }` for one file, and `subtitles: [{ file, format, cues }]` for each subtitle file written. A render of subtitles alone names the first in `video`, with no `bytes`. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `edits` name them, and likewise `captions: [{ caption, at, until, text }]` and `spotlights: [{ spotlight, at, until, box }]`; with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
 
 `record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file. `record --draft` writes `<take>/draft.mp4` instead of the take's video, and takes no `--preset`.
 
@@ -141,7 +141,7 @@ A device on a take whose short side is over 600 CSS px (a phone) or 1100 (a tabl
 
 ## zoom
 
-The camera moves are planned from the event log, so these change on render. Explicit `s.zoom()` steps stay where the scenario put them, unless a `camera` edit moves them.
+The camera moves are planned from the event log, so these change on render. Explicit `s.zoom()` steps stay where the scenario put them, unless an edit in `edits` moves them.
 
 | Key | Default | Notes |
 |---|---|---|
@@ -155,9 +155,9 @@ The camera moves are planned from the event log, so these change on render. Expl
 | `margin` | 0.12 | Fraction of the viewport kept around a zoom target |
 | `followCursor` | true | Pan to keep the cursor in view while an automatic zoom is on. An `s.zoom()` holds still on its target, unless it passes `{ follow: true }`, and then pans only as far as keeps the target in frame |
 
-## camera
+## edits
 
-A list of edits to the take's zooms, captions and spotlights, numbered and timed as the render's `zooms`, `captions` and `spotlights` lists show them. Each edit names one kind: a number changes the take's own, anything else adds one. Times are seconds into the video without edits, the clock the lists and `screenplay frame` use, as a number or a string (`"4.2s"`). Boxes are viewport CSS pixels. An element is `{ role, name, nth? }`, found in the take's layout log at the edit's start. The list replaces the saved one whole; `[]` drops it.
+A list of edits to the take's zooms, captions and spotlights, numbered and timed as the render's `zooms`, `captions` and `spotlights` lists show them. Each edit names one kind: a number changes the take's own, anything else adds one. Times are seconds into the video without edits, the clock the lists and `screenplay frame` use, as a number or a string (`"4.2s"`). Boxes are viewport CSS pixels. An element is `{ role, name, nth? }`, found in the take's layout log at the edit's start. The list replaces the saved one whole; `[]` drops it. Builds before its release called it `camera`, and a look that still does is refused with `camera is now called "edits"`: rename the key and keep the list.
 
 When and how long, for every kind:
 
@@ -188,7 +188,7 @@ When and how long, for every kind:
 
 In a take recorded in chapters, every edit names its chapter, by name or number: `{ chapter: "Promote a preview", zoom: 1, remove: true }`. Zooms are numbered within the chapter, and `at` and `until` count seconds into it, without title cards, as the render's `zooms` list gives them with each zoom's `chapter`. An edit without `chapter` there, or with one in a single take, is refused.
 
-A render refuses an edit that names one the take lacks, changes one twice, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom or another spotlight, keeps a zoom past the moment the next one took over from it, keeps a caption past the next one, or names an element the layout log doesn't have at that moment. It names the edit (`camera[1]`) and draws nothing; for an element, it lists the closest names on screen then and when the element is on screen. A take recorded without a layout log (`layout.jsonl`) takes boxes only.
+A render refuses an edit that names one the take lacks, changes one twice, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom or another spotlight, keeps a zoom past the moment the next one took over from it, keeps a caption past the next one, or names an element the layout log doesn't have at that moment. It names the edit (`edits[1]`) and draws nothing; for an element, it lists the closest names on screen then and when the element is on screen. A take recorded without a layout log (`layout.jsonl`) takes boxes only.
 
 Boxes, times and numbering:
 

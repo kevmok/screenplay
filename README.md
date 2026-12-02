@@ -418,11 +418,11 @@ npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"paddin
 
 ### Fix a zoom, caption or spotlight
 
-A take logs where each named element was after every step (`layout.jsonl`), so a zoom, caption or spotlight in the wrong place needs no new take. Every render lists them, numbered and timed, and camera edits, the look's `camera` list, change them:
+A take logs where each named element was after every step (`layout.jsonl`), so a zoom, caption or spotlight in the wrong place needs no new take. Every render lists them, numbered and timed, and the look's `edits` change them:
 
 ```bash
 npx screenplay frame recordings/demo-<time> --at 4.5     # the page at 4.5 s, with a grid and the named elements on screen
-npx screenplay render recordings/demo-<time> --config '{"camera":[
+npx screenplay render recordings/demo-<time> --config '{"edits":[
   {"zoom":2,"remove":true},
   {"zoom":{"role":"group","name":"Live deployment"},"step":3,"hold":2},
   {"caption":1,"text":"Every branch gets a preview"},
