@@ -15,6 +15,8 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [idleTrim](#idletrim)
 - [keys](#keys)
 - [captions](#captions)
+- [callouts](#callouts)
+- [redact](#redact)
 - [cards](#cards)
 - [audio](#audio)
 - [Capture keys](#capture-keys)
@@ -188,6 +190,28 @@ The text comes from `s.caption()` steps in the scenario. These set how it looks.
 | `position` | `"bottom"` | or `"top"` |
 | `offset` | 0.06 | Distance from the edge, as a fraction of output height |
 | `maxWidth` | 0.72 | Widest a caption gets, as a fraction of output width, before it wraps |
+
+## callouts
+
+The labels come from `s.callout()` steps in the scenario. These set how every one looks.
+
+| Key | Default | Notes |
+|---|---|---|
+| `style` | `"arrow"` | An arrow from the label to the element, or `"box"`: a box round the element with the label on its edge. A step's own `style` wins |
+| `color` | `"#ffb020"` | The arrow's or the box's colour. The label is always the caption's dark pill with white text |
+| `fontSize` | 28 | px at 1080p |
+
+## redact
+
+What is hidden comes from the take: the config's `redact` targets and `s.redact()` steps, recorded with where each element was on every frame. These set how it is hidden, and add boxes.
+
+| Key | Default | Notes |
+|---|---|---|
+| `style` | `"blur"` | or `"pixelate"`, or `"solid"` (the box's average colour). A step's own `style` wins |
+| `amount` | 12 | Blur radius or block size, CSS px. Never less than a third of the hidden box's height |
+| `boxes` | none | `[{ box: { x, y, width, height }, from?, until? }]`: boxes of the page, in CSS px as `screenplay frame` draws them, hidden from `from` to `until` seconds into the video (default the whole video). The list replaces the saved one whole; `[]` drops it |
+
+`"redact": false` renders without any redaction, to check what it covers. It is never saved as the look, so the next render hides everything again. `screenplay frame` images hide what the video hides.
 
 ## cards
 
