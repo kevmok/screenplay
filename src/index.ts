@@ -22,5 +22,5 @@ export { recordScenario, dryRunScenario, type RecordOptions, type RecordResult, 
 export { Session, type Target, type ClickOptions, type MoveOptions, type TypeOptions, type ScrollOptions, type ZoomOptions, type RedactOptions, type CalloutOptions } from "./runner/session.js";
 export { renderRecording, type RenderOptions, type RenderResult, type RenderedOutput } from "./compositor/render.js";
 export { presets, presetNames, type Preset } from "./presets.js";
-export { defaultConfig, resolveConfig } from "./config.js";
+export { defaultConfig, resolveConfig, viewports } from "./config.js";
 export * from "./types.js";
