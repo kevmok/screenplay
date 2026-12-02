@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Heavy page</title>
+<!--
+  A page that is slow to draw, for measuring capture: a full-window WebGL shader at device pixels
+  (a 2D canvas of particles where WebGL is missing, or with ?mode=2d), redrawn on every animation
+  frame, and a CSS animation. `?load=` sets the shader's iterations per pixel (default 24), `?n=` the
+  particles (default 6000).
+
+  Each animation frame writes its number into the row of 16 squares at the top left, white for a 1
+  bit, lowest bit first. A captured frame can be read back to the page frame it shows, so a capture
+  that skipped page frames shows as gaps in the numbers. window.heavy counts the page's frames.
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1020; font: 600 28px/1.2 system-ui, sans-serif; color: #fff; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #bits { position: fixed; left: 16px; top: 16px; display: flex; gap: 4px; padding: 4px; background: #808080; }
+  #bits i { width: 20px; height: 20px; background: #000; }
+  #hud { position: fixed; left: 16px; top: 56px; padding: 8px 14px; background: rgb(0 0 0 / 0.55); border-radius: 10px; font-variant-numeric: tabular-nums; }
+  .orbit { position: fixed; right: 40px; top: 40px; width: 64px; height: 64px; border: 8px solid rgb(255 255 255 / 0.25); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bits"></div>
+<div id="hud"><div id="frame">frame 0</div><div id="clock">0.000 s</div><div id="kind"></div></div>
+<div class="orbit" aria-hidden="true"></div>
+<button id="pulse" style="position: fixed; right: 40px; bottom: 40px; font: inherit; padding: 12px 20px;">Pulse</button>
+<script>
+  const params = new URLSearchParams(location.search);
+  const canvas = document.getElementById("c");
+  const dpr = devicePixelRatio;
+  canvas.width = Math.round(innerWidth * dpr);
+  canvas.height = Math.round(innerHeight * dpr);
+  const bits = document.getElementById("bits");
+  const squares = Array.from({ length: 16 }, () => bits.appendChild(document.createElement("i")));
+  const frameText = document.getElementById("frame");
+  const clockText = document.getElementById("clock");
+  let pulse = 0;
+  document.getElementById("pulse").addEventListener("click", () => (pulse = performance.now()));
+
+  const load = Number(params.get("load") ?? 24);
+  const gl = params.get("mode") === "2d" ? null : canvas.getContext("webgl", { antialias: false, preserveDrawingBuffer: false });
+  let draw;
+  if (gl) {
+    const vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    const fs = `precision highp float;
+      uniform vec2 res; uniform float t; uniform float pulse;
+      void main() {
+        vec2 uv = (gl_FragCoord.xy * 2.0 - res) / res.y;
+        vec3 col = vec3(0.0);
+        float a = t * 0.4;
+        for (int i = 0; i < ${Math.max(1, Math.floor(load))}; i++) {
+          float fi = float(i);
+          uv = abs(uv) / dot(uv, uv) - vec2(0.9 + 0.1 * sin(a + fi * 0.3), 0.6 + 0.05 * cos(a * 1.3));
+          col += vec3(0.5 + 0.5 * sin(fi * 0.21 + t), 0.5 + 0.5 * sin(fi * 0.17 + t * 1.1 + 2.0), 0.5 + 0.5 * sin(fi * 0.13 + t * 0.9 + 4.0)) * exp(-length(uv) * 1.5);
+        }
+        col = col / ${Math.max(1, Math.floor(load)).toFixed(1)} * (1.6 + pulse);
+        gl_FragColor = vec4(pow(col, vec3(0.8)), 1.0);
+      }`;
+    const shader = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const p = gl.getAttribLocation(prog, "p");
+    gl.enableVertexAttribArray(p);
+    gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
+    const res = gl.getUniformLocation(prog, "res");
+    const tu = gl.getUniformLocation(prog, "t");
+    const pu = gl.getUniformLocation(prog, "pulse");
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    draw = (t, glow) => {
+      gl.uniform2f(res, canvas.width, canvas.height);
+      gl.uniform1f(tu, t / 1000);
+      gl.uniform1f(pu, glow);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    document.getElementById("kind").textContent = `WebGL, ${load} iterations a pixel`;
+  } else {
+    const ctx = canvas.getContext("2d");
+    const n = Number(params.get("n") ?? 6000);
+    const parts = Array.from({ length: n }, (_, i) => ({ a: (i * 2.399) % (Math.PI * 2), r: 0.05 + ((i * 7919) % 1000) / 1000, s: 0.2 + ((i * 104729) % 100) / 100 }));
+    draw = (t, glow) => {
+      ctx.fillStyle = "#0b1020";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const cx = canvas.width / 2, cy = canvas.height / 2, R = Math.min(cx, cy);
+      for (const q of parts) {
+        const a = q.a + (t / 1000) * q.s;
+        ctx.fillStyle = `hsl(${(q.a * 57 + t / 20) % 360} 80% ${55 + glow * 30}%)`;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * q.r * R, cy + Math.sin(a * 1.3) * q.r * R, 6 * dpr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+    document.getElementById("kind").textContent = `2D canvas, ${n} particles`;
+  }
+
+  window.heavy = { frames: 0, renderer: gl ? "webgl" : "2d" };
+  const tick = (now) => {
+    const n = ++window.heavy.frames;
+    for (let b = 0; b < 16; b++) squares[b].style.background = (n >> b) & 1 ? "#fff" : "#000";
+    frameText.textContent = `frame ${n}`;
+    clockText.textContent = `${(now / 1000).toFixed(3)} s`;
+    draw(now, pulse ? Math.max(0, 1 - (now - pulse) / 600) : 0);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+</script>
+</body>
+</html>
