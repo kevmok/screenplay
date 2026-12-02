@@ -1,0 +1,73 @@
+name: Set up screenplay
+description: >-
+  Node (the lowest package.json engines allows, unless node-version says otherwise), Bun from
+  packageManager, the dependencies from bun.lock, which also builds dist/, and Playwright's Chromium
+  with the system libraries it needs.
+inputs:
+  node-version:
+    description: A Node version to use instead of the lowest one engines.node allows.
+    required: false
+    default: ""
+  chromium:
+    description: Whether to install Playwright's Chromium. Publishing only builds, so it needs none.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Read the Node version from engines
+      id: node
+      shell: bash
+      env:
+        WANTED: ${{ inputs.node-version }}
+      run: |
+        # engines.node is ">=22.19": test on the oldest Node users may run.
+        floor=$(jq -r '.engines.node' package.json | sed -E 's/^>=[[:space:]]*//')
+        echo "version=${WANTED:-$floor}" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ steps.node.outputs.version }}
+        package-manager-cache: false
+
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+
+    - name: Cache Bun's package cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install dependencies
+      shell: bash
+      run: bun install --frozen-lockfile
+
+    - name: Read the Playwright version
+      id: playwright
+      if: inputs.chromium == 'true'
+      shell: bash
+      run: |
+        echo "version=$(node -p 'require("playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+        if [ "$RUNNER_OS" = macOS ]; then echo "cache=$HOME/Library/Caches/ms-playwright"; else echo "cache=$HOME/.cache/ms-playwright"; fi >> "$GITHUB_OUTPUT"
+
+    - name: Cache Chromium
+      id: chromium
+      if: inputs.chromium == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.playwright.outputs.cache }}
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+    - name: Install Chromium
+      if: inputs.chromium == 'true' && steps.chromium.outputs.cache-hit != 'true'
+      shell: bash
+      run: node node_modules/playwright/cli.js install --with-deps chromium
+
+    # The browser comes from the cache, but its system libraries are not in it.
+    - name: Install Chromium's system libraries
+      if: inputs.chromium == 'true' && steps.chromium.outputs.cache-hit == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: node node_modules/playwright/cli.js install-deps chromium

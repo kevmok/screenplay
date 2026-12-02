@@ -33,6 +33,10 @@
 - A role target with no name, such as `s.zoom({ role: "list" })`, fails the step with a message saying to add the name or use a CSS selector. It used to crash with `Cannot read properties of undefined (reading 'trim')`.
 - The `screenplay_start` description no longer says `screenplay_do` starts a session, since code mode does not list `screenplay_do`.
 
+### Under the hood
+
+- Releases are published from GitHub Actions with npm's trusted publishing, so each version on npm from this one on carries a provenance statement naming the commit and the workflow that built it. `npm audit signatures` checks it.
+
 ## 0.3.0
 
 Requires Node 22.19 or later (0.2.0 ran on Node 20).
