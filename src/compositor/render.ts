@@ -898,7 +898,8 @@ export const workersFor = (frames: number, workers: number) => Math.min(workers,
 
 interface RenderWorker {
   worker: Worker.Worker<NativeReply, NativeBatch>;
-  /** The batch it is drawing. A worker draws one at a time. */
+  /** The batch it is drawing, and where its frames go. A worker draws one at a time. */
+  batch?: number;
   reply?: Deferred.Deferred<ArrayBuffer[], RenderError>;
   /** The look it was sent last, by its number in the pool. */
   look?: number;
@@ -940,6 +941,9 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
     const slot: RenderWorker = { worker };
     yield* worker
       .run((m) => {
+        // A reply to a batch no one waits for, as a look that stopped early leaves, is not the
+        // reply to the batch sent after it.
+        if (m.batch !== slot.batch) return Effect.void;
         const reply = slot.reply;
         slot.reply = undefined;
         if (!reply) return Effect.void;
@@ -959,7 +963,7 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
       );
     yield* Queue.offer(idle, slot);
   }
-  let looks = 0;
+  let looks = 0, sent = 0;
   const frames = (instructions: FrameInstruction[], look: NativeLook) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -971,25 +975,28 @@ export const renderPool = Effect.fnUntraced(function* (size: number, stats?: Dra
         });
         const batches: { from: number; instructions: FrameInstruction[] }[] = [];
         for (let i = 0; i < drawn.length; i += BATCH) batches.push({ from: i, instructions: drawn.slice(i, i + BATCH) });
-        const draw = (instructions: FrameInstruction[], batch: number) =>
+        const draw = (instructions: FrameInstruction[]) =>
           Effect.acquireUseRelease(
             Queue.take(idle),
             (slot) =>
               Effect.gen(function* () {
                 const reply = Deferred.makeUnsafe<ArrayBuffer[], RenderError>();
+                const batch = sent++;
+                const first = slot.look !== id;
+                slot.batch = batch;
                 slot.reply = reply;
-                yield* slot.worker
-                  .send(slot.look === id ? { batch, instructions } : { batch, instructions, look })
-                  .pipe(Effect.mapError((e) => new RenderError({ message: `Could not reach a render worker: ${e.message}`, cause: e })));
                 slot.look = id;
+                yield* slot.worker
+                  .send(first ? { batch, instructions, look } : { batch, instructions })
+                  .pipe(Effect.mapError((e) => new RenderError({ message: `Could not reach a render worker: ${e.message}`, cause: e })));
                 return yield* Deferred.await(reply);
               }),
             (slot) => Queue.offer(idle, slot),
           ).pipe(Effect.raceFirst(Deferred.await(failed)));
         // Each frame drawn, as many times as the frames it stands for. The copies are the same
         // bytes, which no encoder changes.
-        const repeated = (batch: (typeof batches)[number], i: number) =>
-          Effect.map(draw(batch.instructions, i), (frames) =>
+        const repeated = (batch: (typeof batches)[number]) =>
+          Effect.map(draw(batch.instructions), (frames) =>
             frames.flatMap((frame, k) => Array<Uint8Array>(repeats[batch.from + k]).fill(new Uint8Array(frame))),
           );
         return Stream.fromIterable(batches).pipe(

@@ -35,6 +35,7 @@ export interface NativeLook {
 }
 
 export interface NativeBatch {
+  /** Its number, which the reply carries. */
   batch: number;
   instructions: FrameInstruction[];
   /** The look to draw this batch and the ones after it in. A worker's first batch of a look has it. */
@@ -66,7 +67,7 @@ export const addStats = (into: DrawStats, s: DrawStats) => {
 };
 
 /** A batch drawn, its frames in order and what they cost, or why it could not be. */
-export type NativeReply = { batch: number; frames: ArrayBuffer[]; stats: DrawStats } | { error: string };
+export type NativeReply = { batch: number; frames: ArrayBuffer[]; stats: DrawStats } | { batch: number; error: string };
 
 /**
  * RGBA to planar YUV 4:2:0, BT.709 limited range: what H.264 players assume for HD video.
@@ -199,12 +200,12 @@ if (parentPort && workerData) {
         setupError = message(e);
       }
     }
-    if (!draw) return reply({ error: setupError });
+    if (!draw) return reply({ batch: batch.batch, error: setupError });
     let drawn: ReturnType<typeof draw>;
     try {
       drawn = draw(batch.instructions);
     } catch (e) {
-      return reply({ error: message(e) });
+      return reply({ batch: batch.batch, error: message(e) });
     }
     // Transferred, not copied.
     reply({ batch: batch.batch, ...drawn }, drawn.frames);
