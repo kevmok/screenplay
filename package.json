@@ -49,7 +49,7 @@
     "test": "vitest run",
     "test:ci": "PLAYWRIGHT_BROWSERS_PATH=/dev/null/no-browser SCREENPLAY_CHROMIUM_PATH= vitest run --exclude \"test/**/*.e2e.test.ts\"",
     "validate": "bun run lint && bun run typecheck && bun run test && bun run build",
-    "validate:ci": "bun run lint && bun run typecheck && bun run test:ci && bun run build",
+    "validate:ci": "node scripts/ci-checks.mjs lint typecheck test:ci build",
     "examples:record": "bun run build && node scripts/record-examples.mjs",
     "release": "node scripts/release.mjs",
     "prepublishOnly": "bun run build",
