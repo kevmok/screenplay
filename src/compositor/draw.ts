@@ -1,7 +1,7 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
 import { drawDevice, type DeviceSetup } from "./device.js";
-import { clip, drawPatch, makePatch, type Patch } from "./redact.js";
+import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
 
 export interface Box {
   x: number;
