@@ -103,7 +103,7 @@ export interface FrameIndexEntry extends Types.DeepMutable<typeof FrameIndexEntr
  * A manifest's config, filled out with today's defaults. A recording made before a config key
  * existed lacks it, and renders the way `resolveConfig` already made it render.
  */
-const ManifestConfig = UserScenarioConfig.pipe(
+export const ManifestConfig = UserScenarioConfig.pipe(
   Schema.decodeTo(
     ScenarioConfig,
     SchemaTransformation.transform({ decode: (config) => resolveConfig(config), encode: (config) => config }),

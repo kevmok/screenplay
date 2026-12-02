@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { join, resolve, dirname } from "node:path";
+import { basename, join, resolve, dirname } from "node:path";
 import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
@@ -165,6 +165,8 @@ const renderedJson = (res: RenderResult) => ({
   ...(res.captions.length ? { captions: res.captions } : {}),
   ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
   ...(res.timeline.length ? { timeline: res.timeline } : {}),
+  // A take recorded in chapters: where each starts in the video, and the YouTube list.
+  ...(res.chapters ? { chapters: res.chapters, youtube: res.youtube } : {}),
 });
 
 const scenarioLogin = value("scenario", "file", "when no session is running, start one with this scenario's browser config and login setup");
@@ -205,22 +207,44 @@ const record = command(
     noRender: off("no-render", "only capture raw frames + manifest; render later with `screenplay render`"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+    chapter: Flag.String("chapter").pipe(
+      Flag.withMetavar("name|n"),
+      Flag.withDescription("in a scenario with chapters, record only this chapter and keep the take's others. Repeatable. The take is -o, or the newest take of the scenario in recordings/"),
+      Flag.atLeast(0),
+    ),
+    from: value("from", "name|n", "in a scenario with chapters, record this chapter and every one after it, and keep the ones before"),
   },
   (o) =>
     Effect.gen(function* () {
-      const [{ importScenario }, runner, { render }] = yield* Effect.promise(() => Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js")]));
+      const [{ importScenario }, runner, { render }, { latestTake }] = yield* Effect.promise(() =>
+        Promise.all([import("./load-scenario.js"), import("./runner/index.js"), import("./compositor/render.js"), import("./runner/chapters.js")]),
+      );
       const file = o.scenario;
       const scenario = yield* importScenario(file);
       const overrides = yield* parseOverrides(o);
       const outputs = yield* parsePresets(o.preset);
-      const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
-      const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession });
+      const chapters = o.chapter.length || o.from !== undefined ? { only: o.chapter, from: o.from } : undefined;
+      let outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      if (chapters && !o.out) {
+        // Re-recording a chapter adds to a take, so it goes into the newest one of this scenario.
+        const name = scenario.config.name ?? basename(file).replace(/\.[^.]+$/, "");
+        const newest = latestTake(name);
+        if (!newest) return yield* new UsageError({ message: `--chapter and --from record into a take recorded in chapters, and recordings/ has none of "${name}". Record every chapter first: screenplay record ${file}, or name the take with -o.` });
+        outDir = newest;
+        log(`Recording into ${outDir}, the newest take of ${name} (-o picks another)`);
+      }
+      const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession, chapters, scenarioFile: file });
+      // A take in chapters lists each chapter recorded this time with its own step sheet.
+      const sheets = rec.chapters?.map((c) => ({ chapter: c.chapter, name: c.name, steps: c.stepSheet, frames: c.frames }));
       if (!o.noRender) {
         // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
         // With presets, the take's own files come first, then one file per preset.
         const res = yield* render({ recordingDir: rec.outDir, outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
-        const { video, keyframes, ...rest } = renderedJson(res);
-        console.log(JSON.stringify({ outDir: rec.outDir, video, steps: rec.stepSheet, keyframes, ...rest, ...warn([...rec.warnings, ...res.warnings]) }, null, 2));
+        const { video, keyframes, chapters: starts, ...rest } = renderedJson(res);
+        const listed = starts?.map((c) => ({ ...c, ...sheets?.find((r) => r.chapter === c.chapter) }));
+        console.log(JSON.stringify({ outDir: rec.outDir, video, steps: sheets ? undefined : rec.stepSheet, keyframes, ...(listed ? { chapters: listed } : {}), ...rest, ...warn([...rec.warnings, ...res.warnings]) }, null, 2));
+      } else if (sheets) {
+        console.log(JSON.stringify({ outDir: rec.outDir, take: rec.manifestPath, chapters: sheets, ...warn(rec.warnings) }, null, 2));
       } else {
         console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
       }
@@ -622,11 +646,12 @@ const frame = command(
     recordingDir: Argument.String("recordingDir").pipe(Argument.withDescription("directory containing manifest.json")),
     at: numeric("at", "seconds", "seconds into the video, as render's zooms list times them", Moment),
     out: value("out", "file", "the PNG to write. Default <recordingDir>/frame-<at>s.png", "o"),
+    chapter: value("chapter", "name|n", "in a take recorded in chapters, the chapter --at counts from"),
   },
   (o) =>
     Effect.gen(function* () {
       const { frameAt } = yield* Effect.promise(() => import("./compositor/frame.js"));
-      const res = yield* frameAt({ recordingDir: o.recordingDir, at: o.at, out: o.out });
+      const res = yield* frameAt({ recordingDir: o.recordingDir, at: o.at, out: o.out, chapter: o.chapter });
       console.log(JSON.stringify(res, null, 2));
     }),
 );

@@ -64,6 +64,8 @@ export interface FrameInstruction {
   card?: { title: string; subtitle?: string; alpha: number } | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
   blur?: { px: number; py: number; scale: number; cursor: CursorDraw | null }[];
+  /** A crossfade from another frame, drawn whole under this one: alpha 0 shows only `from`. */
+  fade?: { from: FrameInstruction; alpha: number };
 }
 
 /** What the drawing needs from its host: the canvas context, decoded images, and a way to make canvases. */
@@ -376,4 +378,31 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     if (f.hud) drawHud(capTop);
   }
   if (f.card && f.card.alpha > 0.001) drawCard();
+}
+
+/**
+ * One output frame, its source image loaded by `load`. In a crossfade between chapters, the frame
+ * it fades from is drawn whole first and laid over this one, so the two dissolve into each other.
+ */
+export function drawFrame(env: DrawEnv, f: FrameInstruction, load: (file: string) => any) {
+  if (!f.fade) {
+    env.img = load(f.file);
+    drawComposite(env, f);
+    return;
+  }
+  const { width: W, height: H } = env.setup;
+  env.img = load(f.fade.from.file);
+  drawComposite(env, f.fade.from);
+  const under = env.cache.fadeFrom ?? (env.cache.fadeFrom = env.makeCanvas(W, H));
+  const uctx = under.getContext("2d");
+  uctx.globalAlpha = 1;
+  uctx.drawImage(env.canvas, 0, 0);
+  env.img = load(f.file);
+  drawComposite(env, f);
+  const { ctx } = env;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1 - f.fade.alpha;
+  ctx.drawImage(under, 0, 0);
+  ctx.restore();
 }

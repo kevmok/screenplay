@@ -13,6 +13,7 @@ import { LAYOUT_FILE } from "../layout-log.js";
 import type { Scenario } from "../scenario.js";
 import { contactSheet as drawContactSheet } from "../contact-sheet.js";
 import { recordingSegments } from "../compositor/plan.js";
+import { ChapterRecorder, clearChapters, type ChapterSelection, type Rerecord, type SavedTake } from "./chapters.js";
 import { BrowserError, CaptureError, ConfigError, RenderError, SessionError, StepError, messageOf } from "../errors.js";
 import { LastWords, PlaywrightSignals, StoppedBy, leaveLastWord, secondSignal, signalExitCode, type LastWord } from "../signals.js";
 
@@ -28,6 +29,15 @@ export interface RecordOptions {
    * and no browser to start. Default true; false always launches a fresh browser.
    */
   session?: boolean;
+  /**
+   * In a scenario with chapters, record only these into the take in `outDir` and keep the rest.
+   * Without it, every chapter is recorded into a new take.
+   */
+  chapters?: ChapterSelection;
+  /** The scenario's file, kept in a chaptered take for the command that re-records a chapter. */
+  scenarioFile?: string;
+  /** The command that records chapters again, for a failed or stopped take's message. Default the CLI's. */
+  rerecord?: Rerecord;
 }
 
 /** A browser to run in, with the tab to use, and the session it belongs to when it is a session tab. */
@@ -80,6 +90,22 @@ export interface RecordResult {
   warnings: string[];
   /** One labelled frame per step of the take. */
   stepSheet?: string;
+  /**
+   * A take recorded in chapters: each chapter this run recorded, with its own sheet and warnings.
+   * `manifestPath` is then the take's take.json, and `manifest` the first chapter's.
+   */
+  chapters?: RecordedChapter[];
+}
+
+/** A chapter a run recorded, as `record` reports it. */
+export interface RecordedChapter {
+  chapter: number;
+  name: string;
+  dir: string;
+  frames: number;
+  stepSheet?: string;
+  /** Each starts with the chapter it is about. */
+  warnings: string[];
 }
 
 export type RecordError = BrowserError | ConfigError | CaptureError | SessionError | StepError | RenderError;
@@ -94,7 +120,7 @@ interface Take {
    */
   steps: TakeStep[];
   /** The loading indicator on screen as recording started, for each start that had one. */
-  loadingAtStart: string[];
+  loadingAtStart: { t: number; busy: string }[];
   /** What went wrong on the page, and when. */
   pageProblems: { t: number; problem: string }[];
   /** Why the scenario failed. The take is still saved. */
@@ -104,7 +130,9 @@ interface Take {
    * after an interrupt, until its tab closes, and the capture may take a moment more to stop.
    */
   ended?: { duration: number; events: RecordedEvent[] };
-  saved?: { manifest: RecordingManifest; manifestPath: string };
+  saved?: { manifest?: RecordingManifest; manifestPath: string; kept: number; chapters?: SavedTake };
+  /** The scenario's chapters, when it has some. */
+  chapters: ChapterRecorder;
   /** Why the capture could not be stopped or saved. */
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
 }
@@ -123,14 +151,14 @@ interface TakeStep {
  * them. It can only be told once the take is over. Until it calls startRecording(), a scenario may
  * be in its setup, or may never call it and so record the whole run.
  */
-function onCamera(take: Take, events: RecordedEvent[]) {
+function onCamera(take: Pick<Take, "steps" | "loadingAtStart" | "pageProblems">, events: RecordedEvent[]) {
   // Infinity: a recording still running when the take ended runs to its end.
   const segments = recordingSegments(events, Infinity);
   const shown = (t: number) => segments.some(([a, b]) => t >= a && t <= b);
   const steps = take.steps.filter((st) => shown(st.t));
   const loading = (when: string, busy: string) => `${when}: a loading indicator (${busy}) was on screen. If the video should not show it, wait-for what appears after it.`;
   const loadingNotes = [
-    ...take.loadingAtStart.map((busy) => loading("the first frame", busy)),
+    ...take.loadingAtStart.filter((l) => shown(l.t)).map((l) => loading("the first frame", l.busy)),
     // Numbered as the step sheet numbers them.
     ...steps.flatMap((st, i) => (st.loading ? [loading(`step ${i + 1} (${st.name}${st.detail ? ` ${st.detail.slice(0, 40)}` : ""})`, st.loading)] : [])),
   ].slice(0, 3);
@@ -162,9 +190,10 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
-  const take = yield* Effect.scoped(shootTake(scenario, config, opts, outDir, framesDir, log));
+  const chapters = yield* ChapterRecorder.plan(opts.outDir, opts.chapters, config.name, opts.scenarioFile, opts.rerecord);
+  const take = yield* Effect.scoped(shootTake(scenario, config, opts, outDir, framesDir, chapters, log));
   // A failed run keeps what it captured: minutes of footage should never vanish with the error.
-  const kept = take.saved?.manifest.frames.length ?? 0;
+  const kept = take.saved?.kept ?? 0;
   if (take.failure) {
     const { step, message, cause } = take.failure;
     const failed = new StepError({ step, cause, message: message + (kept ? `\n\n${keptNote(kept, opts.outDir, "before the failure").trimStart()}` : "") });
@@ -172,7 +201,8 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
     return yield* Effect.failCause(take.lost ? Cause.combine(Cause.fail(failed), take.lost) : Cause.fail(failed));
   }
   if (take.lost) return yield* Effect.failCause(take.lost);
-  const { manifest, manifestPath } = take.saved!;
+  if (take.chapters.active) return yield* recordedChapters(take, config, opts, log);
+  const { manifest, manifestPath } = take.saved! as { manifest: RecordingManifest; manifestPath: string };
 
   const shown = onCamera(take, manifest.events);
   const warnings = [...take.session.drainNotes(), ...shown.warnings, ...(yield* stillStretches(manifest, outDir))];
@@ -185,17 +215,60 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
   return { outDir, manifestPath, manifest, warnings, stepSheet };
 });
 
+/**
+ * Review each chapter the run recorded as a take of its own, its warnings and sheet labelled with
+ * the chapter, then fail if a chapter it was to record was not: the others are kept.
+ */
+const recordedChapters = Effect.fnUntraced(function* (take: Take, config: ScenarioConfig, opts: RecordOptions, log: (s: string) => void): Effect.fn.Return<RecordResult, RecordError> {
+  const saved = take.saved?.chapters;
+  const reviewed: RecordedChapter[] = [];
+  for (const ch of saved?.chapters.filter((c) => c.status === "recorded") ?? []) {
+    // The chapter's steps and page problems, on its own clock.
+    const within = <T extends { t: number }>(list: T[]) => list.filter((x) => x.t >= ch.start && x.t <= ch.end).map((x) => ({ ...x, t: x.t - ch.start }));
+    const shown = onCamera({ steps: within(take.steps), loadingAtStart: within(take.loadingAtStart), pageProblems: within(take.pageProblems) }, ch.manifest.events);
+    const about = `chapter ${ch.index} ${JSON.stringify(ch.name)}`;
+    const warnings = [...ch.notes, ...shown.warnings, ...(yield* stillStretches(ch.manifest, ch.dir))].map((w) => `${about}: ${w}`);
+    for (const w of warnings) log(`! ${w}`);
+    const stepSheet = yield* takeSheet(ch.manifest, shown.steps, ch.dir, config, `${ch.index}.`).pipe(
+      Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Step sheet for ${about} failed: ${e.message}`))),
+    );
+    if (stepSheet) log(`Step sheet for ${about} -> ${stepSheet}`);
+    reviewed.push({ chapter: ch.index, name: ch.name, dir: ch.dir, frames: ch.manifest.frames.length, stepSheet, warnings });
+  }
+  const failed = take.chapters.failure(saved);
+  if (failed) return yield* failed;
+  const first = saved?.chapters[0];
+  return {
+    outDir: resolve(opts.outDir),
+    manifestPath: saved?.takePath ?? join(resolve(opts.outDir), "take.json"),
+    manifest: first?.manifest ?? emptyManifest(config),
+    warnings: reviewed.flatMap((c) => c.warnings),
+    stepSheet: reviewed[0]?.stepSheet,
+    chapters: reviewed,
+  };
+});
+
+/** A manifest with nothing in it, for a run that recorded no chapter and has no other to report. */
+const emptyManifest = (config: ScenarioConfig): RecordingManifest => ({
+  version: 1, createdAt: new Date().toISOString(), config, viewport: config.viewport,
+  frameSize: { width: config.viewport.width * config.viewport.deviceScaleFactor, height: config.viewport.height * config.viewport.deviceScaleFactor },
+  frames: [], events: [], duration: 0,
+});
+
 const shootTake = Effect.fnUntraced(function* (
   scenario: Scenario,
   config: ScenarioConfig,
   opts: RecordOptions,
   outDir: string,
   framesDir: string,
+  chapters: ChapterRecorder,
   log: (s: string) => void,
 ): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
   // Left first, so a second signal finds it until the browser has closed.
   let lastWord: LastWord = () => "Nothing had been captured yet.";
   yield* leaveLastWord(() => lastWord());
+  // Added before the layout log, so it runs once the log's last reads are written.
+  yield* Effect.addFinalizer(() => chapters.splitLayout(outDir, log));
   const target = yield* openTarget(config, config.viewport, opts.session, true, log);
   const { page } = target;
   // The screencast runs for the whole scenario so the recording boundary can be placed anywhere.
@@ -206,7 +279,7 @@ const shootTake = Effect.fnUntraced(function* (
 
   // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
   const steps: TakeStep[] = [];
-  const loadingAtStart: string[] = [];
+  const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
   const loadingNow = tryBrowser(() => page.evaluate(loadingIndicator)).pipe(
     // A page mid-navigation has no document to look at. The note is advice, and the next step looks again.
@@ -234,24 +307,29 @@ const shootTake = Effect.fnUntraced(function* (
         }),
       ),
     onWaited: () => layout.snapshot("wait"),
+    chapter: (spec) => chapter(spec),
   }, async (state) => {
     if (state === "start" || state === "resume") layout.snapshot(state);
-    if (state === "start") setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push(busy)))), 0);
+    if (state === "start") {
+      const t = capture.now();
+      setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push({ t, busy })))), 0);
+    }
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);
   });
+  const chapter = chapters.hook(session, () => capture.now(), log);
   // Don't write frames until the scenario opts in; if it never does we keep everything.
   capture.setWriting(true);
 
-  const take: Take = { session, steps, loadingAtStart, pageProblems };
+  const take: Take = { session, steps, loadingAtStart, pageProblems, chapters };
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
     take.ended ??= { duration: Date.now() - started, events: [...session.events] };
     const frames = Effect.runSyncWith(services)(Effect.exit(capture.written));
     if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
-    take.saved = save(take.ended, capture, config, outDir, framesDir, frames.value, () => {});
-    const kept = take.saved.manifest.frames.length;
+    take.saved = save(take, take.ended, capture, config, outDir, framesDir, frames.value, () => {});
+    const kept = take.saved.kept;
     return `The take was saved from the ${kept} frames already on disk; any still being written were left out.${kept ? ` \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`;
   };
   // Added after the capture and the tab, so it runs before either is closed.
@@ -260,6 +338,7 @@ const shootTake = Effect.fnUntraced(function* (
   log("Running scenario");
   yield* runScenarioCode(async () => {
     await scenario.run(session);
+    chapters.finished = true;
     if (session.isRecording) await session.stopRecording();
   }).pipe(
     // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
@@ -291,26 +370,35 @@ const finishTake = (
     // A capture that will not stop still has the frames it wrote on disk.
     const frames = Exit.isSuccess(stopped) ? stopped : yield* Effect.exit(capture.written);
     if (Exit.isFailure(stopped)) take.lost = stopped.cause;
-    if (Exit.isSuccess(frames)) take.saved = save(ended, capture, config, outDir, framesDir, frames.value, log);
+    if (Exit.isSuccess(frames)) take.saved = save(take, ended, capture, config, outDir, framesDir, frames.value, log);
     if (Exit.hasInterrupts(exit)) {
       const by = (yield* StoppedBy)();
       const stoppedBy = `Stopped${by ? ` by ${by}` : ""}.`;
       if (!take.saved) log(`${stoppedBy} The take could not be saved: ${reason(take.lost!)}${Exit.isFailure(frames) ? ` ${reason(frames.cause)}` : ""}`);
-      else if (Exit.isFailure(stopped)) log(`${stoppedBy} ${reason(stopped.cause)} The take was saved from the frames already on disk.${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
-      else log(`${stoppedBy}${keptNote(take.saved.manifest.frames.length, shownOutDir, "so far")}`);
+      else if (Exit.isFailure(stopped)) log(`${stoppedBy} ${reason(stopped.cause)} The take was saved from the frames already on disk.${keptNote(take.saved.kept, shownOutDir, "so far")}`);
+      else if (take.saved.chapters) log(`${stoppedBy} ${take.chapters.stoppedNote(take.saved.chapters)}`);
+      else log(`${stoppedBy}${keptNote(take.saved.kept, shownOutDir, "so far")}`);
     }
   });
 
 /** Trim the frames to the recording segments and write the manifest. Synchronous, so a second signal can call it. */
 function save(
-  { duration, events }: NonNullable<Take["ended"]>,
+  take: Take,
+  ended: NonNullable<Take["ended"]>,
   capture: TakeCapture,
   config: ScenarioConfig,
   outDir: string,
   framesDir: string,
   frames: FrameIndexEntry[],
   log: (s: string) => void,
-) {
+): NonNullable<Take["saved"]> {
+  if (take.chapters.active) {
+    const chapters = take.chapters.save(ended, frames, capture.frameSize, storedConfig(config), framesDir, log);
+    return { manifest: chapters.chapters[0]?.manifest, manifestPath: chapters.takePath, kept: chapters.kept, chapters };
+  }
+  const { duration, events } = ended;
+  // A single take recorded into a folder that held a take in chapters replaces it.
+  clearChapters(outDir);
   // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
   // screen as each segment starts: a page that is not repainting sends no new one.
   const segments = recordingSegments(events, duration);
@@ -337,7 +425,7 @@ function save(
   const redactions = events.filter((e) => e.type === "redact").length;
   if (redactions)
     log(`Redacted ${redactions} target${redactions > 1 ? "s" : ""} in every video, GIF and sheet made from this take; its raw frames and layout log in ${outDir} are not, so share what you render, never the take folder`);
-  return { manifest, manifestPath };
+  return { manifest, manifestPath, kept: kept.length };
 }
 
 /**
@@ -463,6 +551,8 @@ const takeSheet = Effect.fnUntraced(function* (
   steps: { t: number; name: string; detail?: string }[],
   outDir: string,
   config: ScenarioConfig,
+  /** Before each tile's number: a chapter's sheet numbers its steps `2.1`, `2.2`. */
+  prefix = "",
 ): Effect.fn.Return<string | undefined, RenderError> {
   if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
   const { frameIndexAt } = yield* Effect.promise(() => import("../compositor/plan.js"));
@@ -474,7 +564,7 @@ const takeSheet = Effect.fnUntraced(function* (
     const rects = hidden.at(f.t, f.t);
     return {
       file: join(outDir, "frames", f.file),
-      label: `${i + 1}. ${st.name}${st.detail ? " · " + st.detail : ""}`,
+      label: `${prefix}${i + 1}${prefix ? "" : "."} ${st.name}${st.detail ? " · " + st.detail : ""}`,
       ...(rects.length ? { redact: { rects, cssWidth: manifest.viewport.width } } : {}),
     };
   });
