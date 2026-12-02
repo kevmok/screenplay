@@ -309,6 +309,7 @@ On top of that:
 - **Redaction.** `s.redact(target)` hides an element in the video, blurred, from then on: every element a selector or `{ text }` matches, including ones that appear later, followed frame by frame as they move. See [Hide private data](#hide-private-data).
 - **Title cards.** `cards: { intro: { title, subtitle }, outro: { title } }` fades in and out of the recording.
 - **Sound.** `audio: { music: "bed.mp3" }` lays a looped, faded music bed under the video. `s.sound("chime.wav")` plays a cue at a step.
+- **Voiceover.** `render --voiceover` speaks the captions on your own machine. See [Voiceover](#voiceover).
 - **Vertical and square cuts.** `frame: { fit: "fill" }` with a 1080x1920 output crops the 16:9 take to fill the frame and pans to follow the cursor. During a zoom it holds on the zoom's target instead.
 - **Zoom, caption and spotlight fixes without a new take.** Every render lists the take's zooms, captions, spotlights and steps, numbered and timed. `"camera": [{ "zoom": 2, "remove": true }]` takes a zoom out; `{ "zoom": { "role": "group", "name": "Live deployment" }, "step": 3, "hold": 2 }` adds one onto an element by name, framed as `s.zoom()` would frame it, because a take logs where each named element was after every step (`layout.jsonl`). `{ "caption": 1, "text": "…" }` rewords a caption and `{ "spotlight": 2, "box": { "role": "region", "name": "Previews" } }` moves a spotlight. `npx screenplay frame <take> --at 4.5` draws the page at that moment with a grid in CSS pixels and lists the named elements on screen.
 - **GIFs, WebPs and size limits.** `-o demo.gif` writes a GIF: 960 px at 20 fps, with one palette for the whole take so flat UI colours hold still. `-o demo.webp` writes an animated WebP at the same size and rate, about a third of the GIF's bytes and sharper: the 10.6 s hero take is a 5.2 MB GIF and a 1.5 MB WebP. GitHub shows both inline; Safari animates a WebP from version 16. With [gifski](https://gif.ski) installed, `output.gif.encoder: "gifski"` makes a GIF with a palette per frame, which keeps gradients smooth. A GIF or WebP is kept under GitHub's 10 MB image limit: one that comes out larger is made again at a lower frame rate and size until it fits. `output.maxBytes` sets another limit for any file (a video's bitrate is capped), and `false` lifts it.
@@ -347,6 +348,17 @@ Waits play in real time by default, because a 20 second deploy is part of the st
 A loading spinner speeds up on its own. While a take records, the page notes every moment a spinner, a skeleton, an `aria-busy` element or an unfinished progress bar is on screen, and the render plays each stretch of 1 s or more 4x faster, easing into the faster pace and back out so it never jumps. A camera move inside one still plays at normal speed, and a wait wrapped in `s.lapse`, `s.trim` or `s.keep` keeps its own edit. `--config '{"loading":false}'` plays spinners in real time, and `loading: { speed, minDuration, ramp }` tunes it.
 
 Every look key, with its default, is in [`skills/screenplay-look/references/look-config.md`](skills/screenplay-look/references/look-config.md).
+
+### Voiceover
+
+A voiceover is opt-in and local. `render --voiceover` speaks every caption, and every `s.say("…")` line (narration with no caption on screen), with macOS `say` or with a text-to-speech command you name, such as a local [Piper](https://github.com/rhasspy/piper) or espeak-ng. No text or audio leaves your machine: there is no cloud voice, no API key and no download. With it off, the default, a render is what it always was.
+
+```bash
+npx screenplay render recordings/demo-<time> --voiceover --voice Samantha
+npx screenplay render recordings/demo-<time> -c '{"voiceover":{"command":"piper --model ~/voices/en_US-amy-medium.onnx --output_file {out}"}}'
+```
+
+Each line starts when its caption comes up. When a line needs longer than the take leaves before the next line or action, the video holds still on that frame until the line is done, and the caption stays up with it, so nothing is sped up, cut off or talked over, and no take is recorded again. The music ducks to 0.3 of its volume under speech. The clips are kept in the take's `voiceover/` folder, so the next render speaks nothing new. A command runs without a shell: `{out}` is the file it writes, the line goes to its stdin (or `{text}` passes it as one argument), and `{voice}` and `{rate}` fill in the settings. A GIF has no sound, so it leaves the voiceover out. Off macOS with no command set, a voiceover render fails and names both.
 
 ## Logged-in apps
 

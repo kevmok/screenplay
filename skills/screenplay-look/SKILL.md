@@ -1,13 +1,13 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, a local voiceover that speaks the captions (macOS say or a local TTS command such as Piper, never a cloud voice), output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
 
 A take keeps its raw frames and an event log (`manifest.json`), and the cursor, camera, frame and overlays are drawn from them at render time. Every look key with its default is in `references/look-config.md`.
 
-GIFs, WebPs, gifski, subtitle files, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay frame` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
+GIFs, WebPs, gifski, subtitle files, presets, a repeated `-o`, `output.maxBytes`, camera edits, the voiceover and `screenplay frame` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
 
 ## Render or record again
 
@@ -20,6 +20,7 @@ What do you want to change?
 │   how fast loading spinners play
 │   → render the take again (output, frame, cursor, zoom, idleTrim, loading, keys,
 │     captions, callouts, cards, audio)
+├── Spoken narration of the captions, another voice or speed → render with voiceover (Voiceover, below)
 ├── A zoom, caption or spotlight: in the wrong place, at the wrong moment, the wrong
 │   words, not wanted, or one a moment lacks
 │   → render with edits (Fix a zoom, caption or spotlight, below)
@@ -49,7 +50,7 @@ Where will it be watched?
 │   phone's screen); any other take: --preset vertical (9:16). Walk "Which vertical?" first
 ├── Instagram or LinkedIn feeds → --preset portrait (4:5), because both are watched on phones
 ├── A feed that shows squares → --preset square (1:1)
-└── An editor, for a voiceover or cuts → a lossless master (Masters, below)
+└── An editor, for cuts or a voice recorded by a person → a lossless master (Masters, below)
 ```
 
 The take has captions and the video goes to YouTube, LinkedIn, a website's `<video>` or a translator → also write subtitles (Subtitles, below).
@@ -202,7 +203,7 @@ Boxes, times and the list:
 
 - **Read a box from `screenplay frame`, never guess one.** Box the element itself, edge to edge, within 10 px, because the camera adds `zoom.margin` around it. For a thin element (a progress bar, one line of text), the width sets the scale. It caps the scale at `zoom.maxScale` (3), and the view never leaves the page, so a small box near an edge sits off-centre in the view.
 - **A zoom the user wants for N seconds** gets `until` = `at` + 0.7 + N: `until` is when the camera starts moving out, and it takes 0.7 s (`zoom.duration`) to move in. Never set `until` less than 1.5 s after `at`, or the camera never holds still. Inside a time-lapse in `timeline`, use `until` = `at` + N: the render adds the moves in real time on top, so the video grows by about 1.4 s.
-- **Times are on the take's own clock**, without edits: the clock the lists and `frame --at` use, which stays the same however many edits are on. An edited video can run longer than that clock, because a zoom added inside a time-lapse plays its moves in real time (one added zoom made a 10.5 s take 12.2 s). So read times from the JSON, never from an edited video's keyframe sheet.
+- **Times are on the take's own clock**, without edits or voiceover: the clock the lists and `frame --at` use, which stays the same however many edits are on. An edited video can run longer than that clock, because a zoom added inside a time-lapse plays its moves in real time (one added zoom made a 10.5 s take 12.2 s), and a voiceover holds the video still for its lines. So read times from the JSON, never from an edited or voiced video's keyframe sheet.
 - **`camera` replaces the whole saved list**, because a render merges objects but replaces lists. Pass every edit the take should keep in each render, and `"camera": []` to drop them all.
 - **In a take recorded in chapters, name the chapter in every edit**: `{ "chapter": 2, "zoom": 1, "remove": true }`. Zooms are numbered and timed within their chapter, as `zooms` lists them with `chapter`, so an edit stays on its zoom when another chapter is recorded again. `screenplay frame <take> --chapter 2 --at 4.5` reads a box in that chapter.
 - Two zooms, or two spotlights, can't overlap, because each would end the other early. A zoom may start while the one before it moves out (after its `until`). The render names any two that overlap; remove or move one in the same render. An automatic zoom gives way to a manual one. A caption replaces the one on screen, so an added caption ends the caption before it; one given an `until` the next caption would cut short fails.
@@ -272,8 +273,36 @@ How does the sped-up spinner look?
 ```
 
 - A title has five words or fewer and a subtitle one line, because a card is on screen for 2.4 s (`intro.duration`). `"intro": false` removes a card an earlier look added.
-- Keep `musicVolume` at 0.35 or lower when a voiceover goes on later in an editor, so the voice stays on top. A relative music path is read from the folder `render` runs in, then from the take folder.
+- Keep `musicVolume` at 0.35 or lower under a voice, so the voice stays on top. Under screenplay's own voiceover the music also ducks to 0.3 of that while each line speaks. A relative music path is read from the folder `render` runs in, then from the take folder.
 - A take recorded in chapters takes `"chapters": { "transition": "card" }` for a card naming each chapter, `"fade"` for a 500 ms crossfade, or `"cut"`, the default. Keep a chapter name to five words, for the same 2.4 s on screen. The intro card opens the first chapter, so a card before chapter 1 is the intro's job. The render writes `chapters.txt`, the YouTube chapter list, next to the video; the screenplay-scenarios skill covers chapters.
+
+## Voiceover
+
+A voiceover speaks the take's captions, and its `s.say()` lines, at render time, on this machine. Turn it on only when the user asks for narration, a voiceover or spoken captions, because it lengthens the video and puts a voice on it they did not choose.
+
+```
+Which engine?
+├── macOS → --voiceover, and --voice <name> from `say -v '?'` (Samantha, Daniel, Karen…). Built in
+├── Linux, Windows, CI, or a better voice than say's → voiceover.command, a local TTS that writes {out}:
+│   "piper --model ~/voices/en_US-amy-medium.onnx --output_file {out}" or "espeak-ng -w {out}".
+│   Ask the user which one is installed and where its voice model is
+└── Neither → tell the user. A voiceover render fails there, naming both
+```
+
+```bash
+npx screenplay render <take> --voiceover --voice Samantha
+npx screenplay render <take> -c '{"voiceover":{"command":"piper --model ~/voices/en_US-amy-medium.onnx --output_file {out}","rate":190}}'
+```
+
+- **Never send captions or narration to a cloud TTS or an API**, even when the user has a key, because a take's words describe their unreleased product and voiceover is local by design. Never install an engine or download a voice model either: name the step and let the user do it. For a cloud or human voice, render a lossless master and voice it in an editor (Masters, below).
+- **Never wrap the command in `sh -c` or `bash -c`.** screenplay runs it without a shell and hands it the line as data: on stdin, or as one argument where it says `{text}`. Through a shell, a caption with a quote or a `$(` in it would run as a command. Prefer stdin, because a line starting with `-` is never read as a flag there.
+- **A voiced video runs longer.** A line that needs more time than the take leaves before the next line or action holds the video still on that frame, with its caption up, until the line ends. Read `durationMs`. To speak over action instead of a still frame, the scenario waits after the caption (`s.wait()`; the screenplay-scenarios skill), and the take is recorded again.
+- **`rate` is words per minute**, 170 to 200 for a demo, because faster than 200 is hard to follow over a moving screen. `say`'s own is about 175.
+- **Speak only the narration** with `"captions": false`: then only `s.say()` lines are spoken, for a take whose captions are labels, not sentences.
+- **The voiceover is saved with the look**, like any other key. `-c '{"voiceover":false}'` turns it off for later renders too. `volume` (default 1) is the speech's.
+- **Clips are cached** in `<take>/voiceover/`, named by a hash of the engine, voice, rate, command and words, so a second render speaks nothing, and a caption reworded by an edit speaks only that line. Delete the folder after changing a voice model at the same path, because the path is all the hash sees.
+- **A GIF leaves the voiceover out**, plays without the holds, and the render says so once. Ship an MP4 or WebM for a voiced video.
+- **Listen before shipping.** A TTS mispronounces product names; respell one in the caption (an edit: `{ "caption": 2, "text": "…" }`), or narrate it differently with `s.say()` and `"captions": false`.
 
 ## Sharpness and 4K
 

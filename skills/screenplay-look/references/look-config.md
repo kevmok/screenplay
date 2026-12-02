@@ -21,6 +21,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [cards](#cards)
 - [chapters](#chapters)
 - [audio](#audio)
+- [voiceover](#voiceover)
 - [Capture keys](#capture-keys)
 
 ## render flags
@@ -34,6 +35,8 @@ Every key `screenplay render` can change on an existing take, with its default f
 | `-o, --out file` | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm`, `.gif` or `.webp` extension picks the format, and is not saved in the look. A `.vtt` or `.srt` file gets the captions as subtitles, with no frames drawn |
 | `--preset name[=file]` | A file with a preset's settings, at `<take>/<name>.<format>` unless `=file` names it. Repeatable |
 | `--reset-look` | Drop the look saved by earlier renders and start from the recorded config |
+| `--voiceover` | Turn the voiceover on (`voiceover: {}`), keeping a saved voice. Saved with the look |
+| `--voice name` | The voiceover's `voice`; turns it on |
 | `--no-contact-sheet` | Skip `<video>-keyframes.jpg` |
 
 With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<take>/output.<format>`, replaced on every render.
@@ -280,6 +283,22 @@ The render writes `chapters.txt` next to the first file (`<name>-chapters.txt` f
 | `fadeOut` | 1800 | ms, over the end |
 
 `s.sound(file, { volume })` cues are recorded in the scenario and mix on top of the music.
+
+## voiceover
+
+Speech made on this machine at render time from the take's captions and `s.say()` lines, mixed into an MP4's or WebM's audio. Default `false`. `true` or an object turns it on; an object merges into the saved one, and `true` keeps it. Nothing is sent anywhere.
+
+| Key | Default | Notes |
+|---|---|---|
+| `voice` | the engine's | A name `say -v '?'` lists, or what a command's `{voice}` gets |
+| `rate` | the engine's | Words per minute, 50 to 600: `say -r`, or a command's `{rate}` |
+| `command` | none: macOS `say` | A local text-to-speech command, as one string split the way a shell splits words, or a list of words. Run without a shell. `{out}` (required) is the file it writes, in any format ffmpeg reads; `{text}` is the line as one argument, and without it the line goes to stdin; `{voice}` and `{rate}` need those keys set. A leading `~/` is the home folder |
+| `volume` | 1 | The speech's, 0 to 4 |
+| `captions` | `true` | Speak each caption's words. `false` speaks only the `s.say()` lines |
+
+A line starts when its caption or `s.say()` happens. When it would still be speaking as the next line starts, the next action begins (the cursor moves, a click, a key, a scroll, a new page) or the take ends, the video holds still on that frame until the line ends and 250 ms more; a hold that would fall inside a camera move comes before the move. A spoken caption stays up until its line ends, even past `s.caption(null)`. The music ducks to 0.3 of its volume from 150 ms before each line to 400 ms after it.
+
+Clips are cached in `<take>/voiceover/<hash>.wav` (48 kHz mono), by engine, voice, rate, command and words; `volume` and `captions` don't change a clip. A GIF output leaves the voiceover out and plays without its holds. The lists a render prints and `screenplay frame --at` keep the take's clock without the holds; `durationMs` is the voiced video's length.
 
 ## Capture keys
 
