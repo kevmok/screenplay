@@ -289,7 +289,7 @@ npx screenplay render <take> -c '{"voiceover":{"command":"piper --model ~/voices
 - **`rate` 170 to 200 words a minute**, because faster is hard to follow over a moving screen.
 - **`"captions": false` speaks only the `s.say()` lines**, for a take whose captions are labels, not sentences.
 - **Ship a voiced video as an MP4 or WebM**, because a GIF or WebP leaves the voiceover out and plays without its holds. Subtitle files follow the voiced timing.
-- **Listen before shipping.** A TTS mispronounces product names: respell one with a caption edit (`{ "caption": 2, "text": "…" }`), or narrate it with `s.say()` and `"captions": false`.
+- **Listen before shipping.** A TTS mispronounces product names: respell one with a camera edit (`{ "caption": 2, "text": "…" }`), or narrate it with `s.say()` and `"captions": false`.
 - The voiceover is saved with the look; `-c '{"voiceover":false}'` turns it off. Clips are cached in `<take>/voiceover/`: delete that folder after replacing a voice model at the same path.
 
 ## Sharpness, 4K and masters
