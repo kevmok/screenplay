@@ -273,7 +273,8 @@ await journal.export("grouped.ts", { verify: false });
 return journal.entries();`);
     const opened = cliDo("lapse", "8");
     const nested = cliDo("trim");
-    cliDo("press", "Tab");
+    // A step with something to show: one that changes nothing waits 3 s for a late effect.
+    cliDo("type", "project name", "acme-5");
     const ended = cliDo("end");
     cli = { opened, nested, ended, again: cliDo("end") };
   }, SCRIPTS_MS);
