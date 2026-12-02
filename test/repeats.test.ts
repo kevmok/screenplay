@@ -6,7 +6,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import { Effect, Stream } from "effect";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { collapseRepeats, sameSourceFiles } from "../src/compositor/repeats.js";
-import { nativeFrames, planRender } from "../src/compositor/render.js";
+import { nativeFrames, planRender, renderPool } from "../src/compositor/render.js";
 import type { FrameInstruction } from "../src/compositor/draw.js";
 import { resolveConfig } from "../src/config.js";
 import { manifest } from "./helpers.js";
@@ -114,5 +114,32 @@ describe("nativeFrames", () => {
     );
     expect(error._tag).toBe("RenderError");
     expect(error.message).toContain("gone.jpg");
+  });
+});
+
+describe("renderPool", () => {
+  /** A look of `width` x `height` on black, drawn from the test's frames. */
+  const look = (width: number, height: number) => {
+    const cfg = resolveConfig({ output: { width, height, fps: 30 }, frame: { padding: 0, background: "#000", shadow: false } });
+    return { setup: planRender(manifest([], { config: cfg }), cfg).setup, framesDir: join(dir, "frames"), background: { css: "#000" } };
+  };
+
+  it("draws the next look in its own size after a look that stopped early", async () => {
+    // The first look stops after its first batch, while its second, blurred over many camera
+    // positions, is still being drawn. The next look has a batch for each worker, so one of its
+    // batches goes to the worker still drawing.
+    const sharp = (i: number) => still(i % 2 ? "d.jpg" : "a.jpg");
+    const blurred = (i: number) => ({ ...sharp(i), blur: Array.from({ length: 64 }, (_, k) => ({ px: 32, py: 18, scale: 1 + k / 64, cursor: null })) });
+    const stopped = [0, 1, 2, 3].map(sharp).concat([4, 5, 6, 7].map(blurred));
+    const { first, next } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const pool = yield* renderPool(2);
+        const first = yield* Stream.runCollect(pool.frames(stopped, look(640, 360)).pipe(Stream.take(1)));
+        const next = yield* Stream.runCollect(pool.frames([0, 1, 2, 3, 4, 5, 6, 7].map(sharp), look(32, 18)));
+        return { first, next };
+      }).pipe(Effect.scoped, Effect.provide(NodeWorkerPlatform.layerPlatform)),
+    );
+    expect(first.map((f) => f.length)).toEqual([640 * 360 * 1.5]);
+    expect(next.map((f) => f.length)).toEqual(Array(8).fill(32 * 18 * 1.5));
   });
 });
