@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvas, Image } from "@napi-rs/canvas";
 import { Session } from "../src/runner/session.js";
-import { measureNow } from "../src/runner/track.js";
+import { measureNow, trackRules } from "../src/runner/track.js";
 import { dryRunScenario } from "../src/runner/index.js";
 import { defineScenario } from "../src/scenario.js";
 import { resolveConfig } from "../src/config.js";
@@ -179,6 +179,82 @@ test("a css= redaction is matched by the page itself, so an element that appears
   const found = await Effect.runPromise(measureNow(page));
   assert.equal(found[prefixed]?.length, 1, `css=.secret found ${JSON.stringify(found[prefixed])}`);
   assert.deepEqual(found[prefixed], found[bare]);
+  await page.close();
+});
+
+test("a text redaction covers a text split across elements, matched by the page from the frame it appears in", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact("text=Jane Smith");
+  const prefixed = idOf(s, "redact");
+  await s.redact({ text: "Jane Smith", exact: true });
+  const exact = idOf(s, "redact");
+  await page.evaluate(() => document.body.insertAdjacentHTML("afterbegin", `<div id="split"><span>Jane</span> Smith</div>`));
+  // What the page finds on its own, with nothing handed in from Node since the element appeared.
+  const found = await Effect.runPromise(measureNow(page));
+  const box = (await page.locator("#split").boundingBox())!;
+  for (const id of [prefixed, exact]) {
+    assert.equal(found[id]?.length, 1, `${id} found ${JSON.stringify(found[id])}`);
+    const r = found[id][0];
+    assert.ok(Math.abs(r.y - box.y) < 1 && Math.abs(r.height - box.height) < 1, `covered ${JSON.stringify(r)}, the text is ${JSON.stringify(box)}`);
+  }
+  await page.close();
+});
+
+test("the page finds a text as getByText does: across children, in the smallest element, there before, added later or changed in place", async (t) => {
+  if (skip) return t.skip(skip);
+  const page = await browser!.newPage({ viewport: { width: 800, height: 600 } });
+  await page.addInitScript("globalThis.__name = (f) => f");
+  await page.setContent(`<main>
+    <p id="split"><b>Jane</b>
+      <i>Smith</i></p>
+    <p id="twice">Mail <b>Jane</b> Smith or <i>Jane Smith</i></p>
+    <p id="hyphen">Jane Sm&shy;ith</p>
+    <p id="edit"><span>Jane</span> <span>Doe</span></p>
+    <p id="caps">ALİ</p>
+    <script>"Jane Smith"</script>
+  </main>`);
+  const rules = [
+    { id: "any", text: { value: "jane smith" } },
+    { id: "exact", text: { value: "Jane Smith", exact: true } },
+    { id: "re", text: { source: "Jane\\s+Smith", flags: "" } },
+    // İ lower-cases to an i and a dot, so getByText finds "ali" in it.
+    { id: "dotted", text: { value: "ali" } },
+  ];
+  await Effect.runPromise(trackRules(page, rules, () => {}));
+  // Boxes as the page reports them, rounded to half a px, so they can be told apart by element.
+  const key = (r: { x: number; y: number; width: number; height: number }) => [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 2) / 2).join(",");
+  const boxes = (sels: string[]) =>
+    page.evaluate((sels) => sels.map((sel) => document.querySelector(sel)!.getBoundingClientRect().toJSON()), sels).then((rs) => rs.map(key).sort());
+  const found = async () => {
+    const now = await Effect.runPromise(measureNow(page));
+    return Object.fromEntries(rules.map(({ id }) => [id, (now[id] ?? []).map(key).sort()]));
+  };
+  // Not main: each of its matches is in one of its paragraphs, and the script's text is no text.
+  // #twice has a match split across its own children as well as the one in <i>, so both are kept.
+  // A regex is tested on the text as it is, so the soft hyphen splits it.
+  assert.deepEqual(await found(), {
+    any: await boxes(["#split", "#twice", "#twice i", "#hyphen"]),
+    exact: await boxes(["#split", "#twice i", "#hyphen"]),
+    re: await boxes(["#split", "#twice", "#twice i"]),
+    dotted: await boxes(["#caps"]),
+  });
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    main.insertAdjacentHTML("beforeend", `<div id="later"><span>Jane</span> Smith</div>`);
+    (document.querySelector("#edit span:last-child")!.firstChild as Text).data = "Smith";
+    // Text in a shadow root is its host's.
+    const host = document.createElement("p");
+    host.id = "shadow";
+    host.attachShadow({ mode: "open" }).innerHTML = "<b>Jane</b> Smith";
+    main.append(host);
+  });
+  assert.deepEqual(await found(), {
+    any: await boxes(["#split", "#twice", "#twice i", "#hyphen", "#edit", "#later", "#shadow"]),
+    exact: await boxes(["#split", "#twice i", "#hyphen", "#edit", "#later", "#shadow"]),
+    re: await boxes(["#split", "#twice", "#twice i", "#edit", "#later", "#shadow"]),
+    dotted: await boxes(["#caps"]),
+  });
   await page.close();
 });
 

@@ -20,16 +20,18 @@ const interval = 1000 / 60;
 
 /**
  * A page that spends tens of milliseconds of script on every frame, so Chromium draws slower than
- * 60 fps, and changes on every frame. The loop counts iterations rather than time, since page
- * time stands still while a script runs.
+ * 60 fps, and changes on every frame: a count, and a box the take redacts moving across. The loop
+ * counts iterations rather than time, since page time stands still while a script runs.
  */
 const SLOW_PAGE = `<!doctype html><meta charset="utf-8"><title>Slow</title>
 <p id="n">0</p><button onclick="this.textContent = 'Clicked'">Click me</button>
+<div id="secret" style="position:absolute;top:150px;width:40px;height:20px;background:red"></div>
 <script>
   let n = 0, x = 0;
   const frame = () => {
     for (let i = 0; i < 4e7; i++) x += i;
     document.getElementById("n").textContent = String(++n);
+    document.getElementById("secret").style.left = (n % 200) + "px";
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
@@ -66,7 +68,7 @@ describe.skipIf(process.platform !== "linux" || !hasChromium)("a deterministic t
     let clicked: string | null = null;
     let date = "";
     const scenario = defineScenario(
-      { viewport: { width: 320, height: 200, deviceScaleFactor: 1 }, zoom: { auto: false }, capture: { mode: "deterministic" }, clean: { clock: "2026-06-09T09:30:00" } },
+      { viewport: { width: 320, height: 200, deviceScaleFactor: 1 }, zoom: { auto: false }, capture: { mode: "deterministic" }, clean: { clock: "2026-06-09T09:30:00" }, redact: ["#secret"] },
       async (s) => {
         await s.goto(pathToFileURL(join(dir, "slow.html")).href);
         date = await s.page.evaluate(() => new Date().toISOString());
@@ -111,5 +113,17 @@ describe.skipIf(process.platform !== "linux" || !hasChromium)("a deterministic t
     const recorded = frames.filter((f) => f.t >= start && f.t <= stop);
     assert.isAbove(recorded.length, 60);
     for (let i = 1; i < recorded.length; i++) assert.oneOf(recorded[i].t - recorded[i - 1].t, [16, 17]);
+  });
+
+  it("where a redacted element was is stamped with the frame the page measured it for", () => {
+    const reports = take.manifest.events.filter((e) => e.type === "track");
+    assert.isAbove(reports.length, 60);
+    // Page time falls behind the grid by under a microsecond a frame, and the page stamps whole
+    // ms, so a stamp can be a ms short of its frame's time, give or take float error. Half a frame
+    // off, a frame would hide where the box was a frame away from it.
+    for (const e of reports) {
+      const frame = Math.floor(Math.round(e.t / interval) * interval);
+      assert.isAtMost(Math.abs(e.t - frame), 1.01, `a report at ${e.t} ms, the nearest frame at ${frame} ms`);
+    }
   });
 });
