@@ -267,16 +267,17 @@ describe("several outputs", () => {
 
   it.live("a preset shapes only its own file, is named after itself, and is not saved as the look", () =>
     Effect.gen(function* () {
-      const dir = recording("preset", 1);
-      const res = yield* render({ recordingDir: dir, outputs: [{}, { preset: "vertical" }, { preset: "readme" }], config: { frame: { padding: 10 } }, contactSheet: false, log: () => {} });
-      assert.deepStrictEqual(res.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`]), [["output.mp4", "320x180"], ["vertical.mp4", "1080x1920"], ["readme.gif", "320x180"]]);
+      // A preset's 1080 px frames are slow to draw and encode, so the take is short and the preset the smallest.
+      const dir = recording("preset", 0.3);
+      const res = yield* render({ recordingDir: dir, outputs: [{}, { preset: "square" }, { preset: "readme" }], config: { frame: { padding: 10 } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(res.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`]), [["output.mp4", "320x180"], ["square.mp4", "1080x1080"], ["readme.gif", "320x180"]]);
       const saved = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
       assert.deepStrictEqual(saved, { frame: { padding: 10 } });
     }).pipe(Effect.provide(RenderLayer)));
 
   it.live("writes the config's outputs when it is not told which", () =>
     Effect.gen(function* () {
-      const dir = recording("config-outputs", 1);
+      const dir = recording("config-outputs", 0.3);
       const file = join(dir, "manifest.json");
       const m = JSON.parse(readFileSync(file, "utf8"));
       m.config.outputs = [{ preset: "square" }, { file: join(dir, "docs.gif") }];
