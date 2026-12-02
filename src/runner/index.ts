@@ -8,6 +8,8 @@ import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from 
 import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
 import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
 import { Session } from "./session.js";
+import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
+import { LAYOUT_FILE } from "../layout-log.js";
 import type { Scenario } from "../scenario.js";
 import { contactSheet as drawContactSheet } from "../contact-sheet.js";
 import { recordingSegments } from "../compositor/plan.js";
@@ -217,10 +219,13 @@ const shootTake = Effect.fnUntraced(function* (
   });
   // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
   const services = yield* Effect.context();
+  // Where each named element was after each step, so a render can zoom onto one by name.
+  const layout = yield* layoutWriter(page, join(outDir, LAYOUT_FILE), () => capture.now(), config.viewport);
   const session: Session = new Session(page, config, () => capture.now(), { dry: false }, {
     onStep: (name, detail) =>
       Effect.runPromiseWith(services)(
         Effect.gen(function* () {
+          if (!leavesPageAsItWas(name)) layout.snapshot(name);
           if (name === "mark") return;
           const t = capture.now();
           // A camera move or an overlay leaves the page as it was.
@@ -228,7 +233,9 @@ const shootTake = Effect.fnUntraced(function* (
           steps.push({ t, name, detail, loading: busy ?? undefined });
         }),
       ),
+    onWaited: () => layout.snapshot("wait"),
   }, async (state) => {
+    if (state === "start" || state === "resume") layout.snapshot(state);
     if (state === "start") setTimeout(() => void Effect.runPromiseWith(services)(Effect.map(loadingNow, (busy) => void (busy && loadingAtStart.push(busy)))), 0);
     capture.setWriting(state === "start" || state === "resume");
     log(`Recording ${state}`);

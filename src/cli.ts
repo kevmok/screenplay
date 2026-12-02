@@ -160,8 +160,10 @@ const renderedJson = (res: RenderResult) => ({
   ...(res.outputs.length > 1
     ? { outputs: res.outputs.map((o) => ({ video: o.file, keyframes: o.contactSheet, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) }
     : { bytes: res.outputs[0].bytes }),
-  // Numbered and timed as camera edits name them, so a wrong zoom is fixed at render time.
+  // Numbered and timed as camera edits name them, so a wrong zoom, caption or spotlight is fixed at render time.
   ...(res.zooms.length ? { zooms: res.zooms } : {}),
+  ...(res.captions.length ? { captions: res.captions } : {}),
+  ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
   ...(res.timeline.length ? { timeline: res.timeline } : {}),
 });
 
@@ -613,7 +615,7 @@ const render = command(
 
 const frame = command(
   "frame",
-  "Write one moment of a captured recording as the page was captured, with a grid in CSS pixels, the camera's view and the cursor: read a camera edit's box from it",
+  "Write one moment of a captured recording as the page was captured, with a grid in CSS pixels, the camera's view, the spotlight and the cursor, and list the named elements on screen then: what a camera edit names",
   {
     recordingDir: Argument.String("recordingDir").pipe(Argument.withDescription("directory containing manifest.json")),
     at: numeric("at", "seconds", "seconds into the video, as render's zooms list times them", Moment),
@@ -972,9 +974,10 @@ THE LOOK (after the export works)
   landscape, vertical, square or portrait for a file shaped for where it goes. output.maxBytes
   ("10MB") keeps a file under a size limit; a GIF has 10 MB unless it says otherwise, and false
   lifts it.
-  A zoom in the wrong place needs no new take: render lists the take's zooms, \`screenplay frame
-  <dir> --at <s>\` draws the page with a CSS-pixel grid, and --config '{"camera":[{"zoom":2,
-  "remove":true}]}' (or box, scale, at, until) changes them. A camera edit without zoom adds one.
+  A zoom, caption or spotlight in the wrong place needs no new take: render lists them,
+  \`screenplay frame <dir> --at <s>\` draws the page and lists its named elements, and --config
+  '{"camera":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},
+  "step":3,"hold":2},{"caption":1,"text":"..."}]}' changes, adds or removes them.
   Waits play in real time unless wrapped: s.lapse(8, () => ...) or s.trim(() => ...).
 `;
 

@@ -105,6 +105,8 @@ export interface ZoomOptions {
 export interface SessionHooks {
   /** Called after each user-visible action. Used by dry runs to capture screenshots. */
   onStep?: (name: string, detail?: string) => Promise<void>;
+  /** Called as a wait ends, when the page may have changed with no step to show it. Must not block. */
+  onWaited?: () => void;
 }
 
 export interface SessionMode {
@@ -309,7 +311,13 @@ export class Session {
 
   /** Log a wait as idle time, whether it passed, failed or was interrupted. */
   private idle<A, E, R>(t: number, reason: () => string, edit: WaitEdit | undefined, wait: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> {
-    return Effect.ensuring(wait, Effect.sync(() => this.log({ type: "idle", t, end: this.now(), reason: reason(), edit })));
+    return Effect.ensuring(
+      wait,
+      Effect.sync(() => {
+        this.log({ type: "idle", t, end: this.now(), reason: reason(), edit });
+        this.hooks.onWaited?.();
+      }),
+    );
   }
 
   readonly gotoEffect = Effect.fn("Session.goto")({ self: this }, function* (url: string, opts: GotoOptions = {}): Effect.fn.Return<void, StepError | BrowserError> {
@@ -544,6 +552,7 @@ export class Session {
   readonly waitEffect = Effect.fn("Session.wait")({ self: this }, function* (ms: number) {
     if (this.mode.fast) return;
     yield* pause(ms);
+    this.hooks.onWaited?.();
   });
 
   /** Intentional pause that stays in the video. */
@@ -1243,7 +1252,7 @@ const MIN_USEFUL_ZOOM = 1.15;
  * Runs inside the page. The part of an element that is actually drawn: its text, images, controls
  * and painted boxes, clipped to the element. Falls back to the element's own box when it holds none.
  */
-const inkRect = (el: Element) => {
+export const inkRect = (el: Element) => {
   const box = el.getBoundingClientRect();
   // A box is seen whole, padding included, when it paints a background, a shadow or a border all
   // the way round, as a card or a badge does. A row's divider or an accent bar is a line by the

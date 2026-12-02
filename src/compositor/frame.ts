@@ -1,6 +1,7 @@
 /**
  * One moment of a take as the page was captured, uncropped, with a grid in viewport CSS pixels:
- * what a camera edit's `box` is read from. The camera's view and the cursor are drawn over it.
+ * what a camera edit's `box` is read from. The camera's view, the spotlight and the cursor are
+ * drawn over it, and the layout log's elements on screen then are listed, to name one instead.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +10,8 @@ import { RenderError } from "../errors.js";
 import { resolveConfig } from "../config.js";
 import type { PageBox } from "../types.js";
 import { nativeCanvas } from "./canvas.js";
-import { applyCameraEdits, boxOf, listSteps, listZooms, sourceAt, videoLength, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { applyEdits, boxOf, sourceAt, videoLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
 import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
 import { readManifest } from "./render.js";
 
@@ -21,7 +23,11 @@ export interface FrameResult {
   page: { width: number; height: number };
   /** What the video shows at that moment, camera edits made, when the camera is zoomed in. */
   camera: { zoom?: number; edit?: string; box: PageBox; scale: number } | null;
+  /** The named elements on screen then, from the layout log, as an edit names them, with their boxes. Absent for a take without one. */
+  elements?: string[];
   zooms: ZoomInfo[];
+  captions: CaptionInfo[];
+  spotlights: SpotlightInfo[];
   timeline: StepInfo[];
 }
 
@@ -39,9 +45,11 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
 
   const { width: vw, height: vh } = manifest.viewport;
   const tSrc = sourceAt(manifest, cfg, opts.at);
-  const zooms = listZooms(manifest, cfg);
-  const edited = applyCameraEdits(manifest, cfg);
-  if ("error" in edited) return yield* new RenderError({ message: `The saved look's camera edits can't be made: ${edited.error}`, recording: dir });
+  const layout = yield* readLayoutLog(dir);
+  const result = applyEdits(manifest, cfg, layout);
+  if ("error" in result) return yield* new RenderError({ message: `The saved look's camera edits can't be made: ${result.error}`, recording: dir });
+  const edited: Edited = result;
+  const { zooms, captions, spotlights, timeline } = edited;
   const cam = makeCameraEvaluator(planZooms(edited.manifest, cfg).keys, vw, vh)(tSrc);
   const zoomedIn = cam.scale > 1.01;
   // The zoom on screen, through its move back out; the later one while one zoom hands over to the next.
@@ -92,6 +100,15 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
     const name = camera.zoom ? `zoom ${camera.zoom}, ` : camera.edit ? `${camera.edit}, ` : "";
     label(`${name}x${camera.scale}: what the video shows`, b.x + b.width / 2, b.y + 22);
   }
+  // The spotlight the video shows then, in yellow like the cursor's ring.
+  const spot = spotlightAt(edited.manifest.events, tSrc);
+  if (spot) {
+    ctx.strokeStyle = "#ffd400";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeRect(spot.x + 1, spot.y + 1, spot.width - 2, spot.height - 2);
+    ctx.setLineDash([]);
+  }
   const { samples } = extractCursor(manifest.events);
   if (samples.length) {
     const p = cursorAt(samples, tSrc);
@@ -105,5 +122,21 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
   const image = resolve(opts.out ?? join(dir, `frame-${opts.at}s.png`));
   mkdirSync(dirname(image), { recursive: true });
   writeFileSync(image, canvas.toBuffer("image/png"));
-  return { image, at: opts.at, page: { width: vw, height: vh }, camera, zooms, timeline: listSteps(manifest, cfg) } satisfies FrameResult;
+  const snapshot = layout && snapshotAt(layout, tSrc);
+  const elements = snapshot?.elements.map((e) => {
+    const { x, y, width, height } = e.ink ?? e.box;
+    const several = snapshot.elements.filter((o) => o.role === e.role && o.name === e.name).length > 1;
+    return `${describeElement({ ...e, nth: several ? e.nth : undefined })} ${x},${y} ${width}x${height}`;
+  });
+  return { image, at: opts.at, page: { width: vw, height: vh }, camera, ...(elements ? { elements } : {}), zooms, captions, spotlights, timeline } satisfies FrameResult;
 });
+
+/** The box the spotlight lights at `tSrc`, from the events as edited: the last one turned on and not yet off. */
+function spotlightAt(events: Edited["manifest"]["events"], tSrc: number): PageBox | null {
+  let rect: PageBox | null = null;
+  for (const e of [...events].sort((a, b) => a.t - b.t)) {
+    if (e.t > tSrc) break;
+    if (e.type === "spotlight") rect = e.rect;
+  }
+  return rect;
+}

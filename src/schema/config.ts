@@ -83,25 +83,54 @@ export const PageBox = Schema.Struct({
 });
 export interface PageBox extends Types.DeepMutable<typeof PageBox.Type> {}
 
+/** An element as a scenario names one, found at render time in the take's layout log. `nth` counts from 1. */
+export const NamedElement = Schema.Struct({
+  role: Schema.String,
+  name: Schema.String,
+  nth: Schema.optional(Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))),
+});
+export interface NamedElement extends Types.DeepMutable<typeof NamedElement.Type> {}
+
+/** Seconds into the video: a number, or a string such as `"4.2s"`. */
+export const EditSeconds = Schema.Union([
+  Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  Schema.String.check(Schema.isPattern(/^\s*\d+(\.\d+)?\s*s\s*$/, { expected: 'seconds, such as 4.2 or "4.2s"' })),
+]);
+export type EditSeconds = typeof EditSeconds.Type;
+
+const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+
 /**
- * A change to a take's camera, made at render time. With `zoom`, it changes one of the take's
- * zooms, numbered as the render's `zooms` list numbers them: `remove: true` takes it out, and
- * `at`, `until`, `box` and `scale` move it. Without `zoom`, it adds a zoom, which needs `at`,
- * `until` and `box`. Times are seconds into the video as it plays without camera edits.
+ * A change to a take made at render time, so a zoom, caption or spotlight in the wrong place
+ * needs no new recording. Each edit names one kind. A number changes the take's own one, as the
+ * render's `zooms`, `captions` and `spotlights` lists number them: `remove: true` takes it out,
+ * and the other keys move or change it. Anything else adds one: a zoom or spotlight onto a
+ * named element or a box, a caption with its text. Times are seconds into the video as it plays
+ * without edits; `step` starts it at a step of the render's `timeline` instead.
  */
 export const CameraEdit = Schema.Struct({
-  /** The zoom to change, from 1. Omitted, the edit adds a zoom. */
-  zoom: Schema.optional(Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))),
-  /** Take the zoom out. */
+  /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
+  zoom: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
+  /** The spotlight to change, from 1, or the element or box to add one on. */
+  spotlight: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
+  /** The caption to change, from 1, or the text of one to add. */
+  caption: Schema.optional(Schema.Union([Nth, Schema.String])),
+  /** Take it out. */
   remove: Schema.optional(Schema.Literal(true)),
-  /** When the camera starts moving in, in seconds into the video. */
-  at: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  /** When it starts moving back out, in seconds into the video. */
-  until: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
-  /** What to frame, in viewport CSS pixels. The camera fits it with `zoom.margin` around it. */
-  box: Schema.optional(PageBox),
-  /** The zoom's scale, instead of the one that fits `box`. */
+  /** When it starts, in seconds into the video. */
+  at: Schema.optional(EditSeconds),
+  /** Start at this step of the render's timeline, by its number or its name (a mark's name, or words of the step). */
+  step: Schema.optional(Schema.Union([Nth, Schema.String])),
+  /** When it ends, in seconds into the video: a zoom starts moving out, a spotlight fades. */
+  until: Schema.optional(EditSeconds),
+  /** How long it lasts from its start, in seconds of video. Instead of `until`. */
+  hold: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** What a changed zoom or spotlight frames: a box in viewport CSS pixels, or a named element. */
+  box: Schema.optional(Schema.Union([PageBox, NamedElement])),
+  /** The zoom's scale, instead of the one that fits its box. */
   scale: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** A changed caption's new words. */
+  text: Schema.optional(Schema.String),
 });
 export interface CameraEdit extends Types.DeepMutable<typeof CameraEdit.Type> {}
 
@@ -442,8 +471,8 @@ export const ScenarioConfig = Schema.Struct({
    */
   outputs: Schema.optional(Schema.mutable(Schema.Array(OutputSpec))),
   /**
-   * Changes to the take's zooms, made at render time, so a zoom in the wrong place needs no new
-   * recording. Saved with the look like any other; `[]` drops them.
+   * Changes to the take's zooms, captions and spotlights, made at render time, so one in the
+   * wrong place needs no new recording. Saved with the look like any other; `[]` drops them.
    */
   camera: Schema.optional(Schema.mutable(Schema.Array(CameraEdit))),
 });
