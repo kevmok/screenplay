@@ -259,6 +259,10 @@ export const record = Effect.fn("Runner.record")(function* (scenario: Scenario, 
 const recordedChapters = Effect.fnUntraced(function* (take: Take, config: ScenarioConfig, opts: RecordOptions, log: (s: string) => void): Effect.fn.Return<RecordResult, RecordError> {
   const saved = take.saved?.chapters;
   const reviewed: RecordedChapter[] = [];
+  // A redaction box's times count from the chapter's start without cards, as `screenplay frame
+  // --chapter` and the render count them.
+  const { chapterConfig } = yield* Effect.promise(() => import("../compositor/chapters.js"));
+  const chapterLook = chapterConfig(config, []);
   for (const ch of saved?.chapters.filter((c) => c.status === "recorded") ?? []) {
     // The chapter's steps and page problems, on its own clock.
     const within = <T extends { t: number }>(list: T[]) => list.filter((x) => x.t >= ch.start && x.t <= ch.end).map((x) => ({ ...x, t: x.t - ch.start }));
@@ -266,7 +270,7 @@ const recordedChapters = Effect.fnUntraced(function* (take: Take, config: Scenar
     const about = `chapter ${ch.index} ${JSON.stringify(ch.name)}`;
     const warnings = [...ch.notes, ...shown.warnings, ...(yield* stillStretches(ch.manifest, ch.dir))].map((w) => `${about}: ${w}`);
     for (const w of warnings) log(`! ${w}`);
-    const stepSheet = yield* takeSheet(ch.manifest, shown.steps, ch.dir, config, `${ch.index}.`).pipe(
+    const stepSheet = yield* takeSheet(ch.manifest, shown.steps, ch.dir, chapterLook, `${ch.index}.`).pipe(
       Effect.catchTag("RenderError", (e) => Effect.sync(() => void log(`Step sheet for ${about} failed: ${e.message}`))),
     );
     if (stepSheet) log(`Step sheet for ${about} -> ${stepSheet}`);

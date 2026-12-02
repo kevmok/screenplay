@@ -8,7 +8,7 @@ import { resolveConfig } from "../src/config.js";
 import { decodeUserConfigSync } from "../src/schema/config.js";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import type { RecordedEvent } from "../src/types.js";
-import { manifest } from "./helpers.js";
+import { boxMisses, manifest } from "./helpers.js";
 
 const row = (y: number) => ({ x: 100, y, width: 200, height: 20 });
 
@@ -53,6 +53,24 @@ test("the look's boxes hide part of any take between their times, and redact: fa
   assert.equal(plan.at(1500, 1500).length, 2);
   assert.equal(plan.at(2500, 2500).length, 1);
   assert.equal(planRedactions(m, resolveConfig(base, { redact: false })).at(1500, 1500).length, 0);
+});
+
+test("a look's box hides what screenplay frame showed between its times, whatever zooms the look adds", () => {
+  // A 10 s wait at 8x: 1 s into the video is 8 s into the take. A zoom added before then moves in
+  // real time, so the lapse plays later in the video; the box stays on the moments it was read
+  // off, because its times are on the clock without camera edits.
+  const m = manifest([{ type: "mouse", t: 0, x: 10, y: 10 }, { type: "idle", t: 0, end: 10_000, reason: "build", edit: 8 }], { duration: 10_000 });
+  const cfg = resolveConfig({
+    output: { fps: 60, motionBlur: { enabled: false } },
+    redact: { boxes: [{ box: { x: 100, y: 100, width: 200, height: 40 }, from: 1, until: 1.1 }] },
+    camera: [{ at: 0.2, until: 0.6, box: { x: 0, y: 0, width: 960, height: 540 } }],
+  });
+  assert.deepEqual(planRedactions(m, cfg).at(7900, 7900).length, 0);
+  assert.deepEqual(planRedactions(m, cfg).at(8415, 8415).length, 1);
+  const misses = boxMisses(planRender(m, cfg).instructions, 8000, 8800);
+  assert.ok(misses.inside > 0, "the video shows no frame between the box's times");
+  assert.deepEqual(misses.showing, [], "frames left showing");
+  assert.deepEqual(misses.hidden, [], "frames hidden outside the box's times");
 });
 
 test("the frames to draw carry the redaction in composition px", () => {

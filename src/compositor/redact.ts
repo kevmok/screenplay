@@ -50,6 +50,12 @@ export interface RedactPlan {
   count: number;
 }
 
+/**
+ * `manifest` is the take before camera edits and `cfg` the look a box's times are read with, as
+ * `screenplay frame` reads them. Camera edits change none of the take's redactions, but on the
+ * edited take a box's seconds land elsewhere: a zoom added before a time-lapse moves in real time,
+ * so the lapse plays later.
+ */
 export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig): RedactPlan {
   const look = redactLook(cfg);
   if (!look) return { at: () => [], count: 0 };
