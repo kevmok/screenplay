@@ -69,7 +69,7 @@ Where will it be watched?
 
 - **Several places → one file each, from one render.** Never pick one shape for all: a 16:9 video in a 9:16 feed plays as a letterbox a third of the screen high.
 - **Unsure between GIF and WebP → render both** (`--preset readme --preset webp`): they share one drawing, so the second costs about 2 s.
-- **The take has captions and goes to YouTube, LinkedIn, a `<video>` or a translator → also write subtitles** (Subtitles, below).
+- **The take has captions and goes to YouTube, LinkedIn, a `<video>` or a translator → also write subtitles** (Subtitles, below), because those players let viewers turn captions on, and a translator works from the text.
 
 ## Render a take
 
@@ -112,7 +112,7 @@ After rendering, what does the file's entry in the JSON say?
 ## Subtitles
 
 - `-o <take>/captions.vtt` (or `.srt`) writes the captions alone, in under a second. `output.subtitles: ["vtt", "srt"]` writes them next to every video of that render (`demo.mp4` and `demo.vtt`).
-- **WebVTT for the web** (a `<track>`, most upload forms); **SRT** only when a form or editor refuses VTT.
+- **WebVTT for the web** (a `<track>`, most upload forms), because a browser's `<track>` reads only WebVTT; **SRT** only when a form or editor refuses VTT.
 - **Write subtitles in the same render as their video, with the same `camera` list**, because cues follow the video's clock and its edited captions, and a different `fps`, cards or edits change the clock.
 - **Hand the file over as captions viewers turn on, never as forced subtitles**, because the captions are already drawn into the video and a player showing both shows each twice.
 - A take with no `s.caption()` steps writes no file and warns; captions are scenario steps (screenplay-scenarios).
