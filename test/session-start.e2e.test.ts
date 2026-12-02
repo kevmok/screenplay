@@ -8,6 +8,7 @@ import { join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { chromium } from "playwright";
 import { callTool, TOOLS } from "../src/mcp.js";
+import { CLI } from "./e2e.js";
 
 const hasChromium = existsSync(chromium.executablePath());
 // The session daemon runs the build, even from source.
@@ -32,10 +33,10 @@ const login = scenario("login.js", '  run: async () => {},\n  explore: { pages: 
 const take = scenario("take.js", "  run: async (s) => {\n    await s.goto(process.env.SCREENPLAY_TEST_URL);\n    await s.startRecording();\n    await s.wait(300);\n    await s.stopRecording();\n  },\n");
 const threw = `explore.setup in ${relative(process.cwd(), login)} threw: DEMO_PASSWORD is not set`;
 
-/** The CLI from source, as an agent calls it, on this test's session. */
+/** The CLI as an agent calls it, on this test's session. */
 const cli = (...args: string[]) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((done) =>
-    execFile(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { env: { ...process.env, ...SESSION } }, (error, stdout, stderr) =>
+    execFile(process.execPath, [...CLI, ...args], { env: { ...process.env, ...SESSION } }, (error, stdout, stderr) =>
       done({ code: typeof error?.code === "number" ? error.code : error ? 1 : 0, stdout, stderr }),
     ),
   );
