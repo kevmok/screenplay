@@ -1,6 +1,6 @@
 /**
  * One moment of a take as the page was captured, uncropped, with a grid in viewport CSS pixels:
- * what a camera edit's `box` and a redaction box are read from. The camera's view, the spotlight
+ * what an edit's `box` and a redaction box are read from. The camera's view, the spotlight
  * and the cursor are drawn over it, what the take redacts is hidden as in the video, and the
  * layout log's elements on screen then are listed, to name one instead.
  */
@@ -11,7 +11,7 @@ import { RenderError } from "../errors.js";
 import { resolveConfig } from "../config.js";
 import type { PageBox } from "../types.js";
 import { nativeCanvas } from "./canvas.js";
-import { applyEdits, boxOf, sourceAt, videoLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { applyEdits, boxOf, sourceAt, videoLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./edits.js";
 import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
 import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
 import { readManifest } from "./render.js";
@@ -25,7 +25,7 @@ export interface FrameResult {
   at: number;
   /** The page's size in CSS pixels, which the image and every box share. */
   page: { width: number; height: number };
-  /** What the video shows at that moment, camera edits made, when the camera is zoomed in. */
+  /** What the video shows at that moment, edits made, when the camera is zoomed in. */
   camera: { zoom?: number; edit?: string; box: PageBox; scale: number } | null;
   /** The named elements on screen then, from the layout log, as an edit names them, with their boxes. Absent for a take without one. */
   elements?: string[];
@@ -55,7 +55,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
   const tSrc = sourceAt(manifest, cfg, opts.at);
   const layout = source ? source.layout : yield* readLayoutLog(dir);
   const result = applyEdits(manifest, cfg, layout);
-  if ("error" in result) return yield* new RenderError({ message: `The saved look's camera edits can't be made: ${result.error}`, recording: dir });
+  if ("error" in result) return yield* new RenderError({ message: `The saved look's edits can't be made: ${result.error}`, recording: dir });
   const edited: Edited = result;
   const { zooms, captions, spotlights, timeline } = edited;
   const cam = makeCameraEvaluator(planZooms(edited.manifest, cfg).keys, vw, vh)(tSrc);

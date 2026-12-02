@@ -7,13 +7,13 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { Effect } from "effect";
-import type { CameraEdit, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
+import type { Edit, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig } from "../config.js";
 import { RenderError, messageOf } from "../errors.js";
 import { lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
 import { chapterList, decodeTake, findChapter, readTake, TAKE_FILE, type TakeManifest } from "../schema/take.js";
-import { applyEdits, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./camera-edits.js";
+import { applyEdits, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import type { FrameInstruction } from "./draw.js";
 import type { RenderPlan } from "./render.js";
@@ -116,18 +116,18 @@ export const openChapters = Effect.fnUntraced(function* (dir: string, withoutLoo
 });
 
 /**
- * Each camera edit's chapter, from its `chapter` key. An edit without one, or naming a chapter
+ * Each edit's chapter, from its `chapter` key. An edit without one, or naming a chapter
  * the take does not have or did not record, is the error.
  */
-function editsByChapter(ct: ChapteredTake, cfg: ScenarioConfig): Map<number, { edit: CameraEdit; label: number }[]> | { error: string } {
-  const by = new Map<number, { edit: CameraEdit; label: number }[]>();
-  for (const [i, e] of (cfg.camera ?? []).entries()) {
+function editsByChapter(ct: ChapteredTake, cfg: ScenarioConfig): Map<number, { edit: Edit; label: number }[]> | { error: string } {
+  const by = new Map<number, { edit: Edit; label: number }[]>();
+  for (const [i, e] of (cfg.edits ?? []).entries()) {
     if (e.chapter === undefined) {
-      return { error: `camera[${i}] doesn't say which chapter it changes. In a take recorded in chapters, give it "chapter": the chapter's name or number, as the render's zooms list shows it.` };
+      return { error: `edits[${i}] doesn't say which chapter it changes. In a take recorded in chapters, give it "chapter": the chapter's name or number, as the render's zooms list shows it.` };
     }
     const at = findChapter(ct.take.chapters, e.chapter);
-    if (at === undefined) return { error: `camera[${i}] names chapter ${JSON.stringify(e.chapter)}, but the take's chapters are ${chapterList(ct.take.chapters)}.` };
-    if (!ct.chapters.some((c) => c.index === at + 1)) return { error: `camera[${i}] changes chapter ${at + 1} ${JSON.stringify(ct.take.chapters[at].name)}, which is not recorded.` };
+    if (at === undefined) return { error: `edits[${i}] names chapter ${JSON.stringify(e.chapter)}, but the take's chapters are ${chapterList(ct.take.chapters)}.` };
+    if (!ct.chapters.some((c) => c.index === at + 1)) return { error: `edits[${i}] changes chapter ${at + 1} ${JSON.stringify(ct.take.chapters[at].name)}, which is not recorded.` };
     const { chapter: _chapter, ...edit } = e;
     by.set(at + 1, [...(by.get(at + 1) ?? []), { edit, label: i }]);
   }
@@ -135,11 +135,11 @@ function editsByChapter(ct: ChapteredTake, cfg: ScenarioConfig): Map<number, { e
 }
 
 /** An edit's message names it by its place in the chapter's list; this names it by its place in the look's. */
-const relabel = (text: string, labels: number[]) => text.replace(/camera\[(\d+)\]/g, (_, j: string) => `camera[${labels[Number(j)] ?? j}]`);
+const relabel = (text: string, labels: number[]) => text.replace(/edits\[(\d+)\]/g, (_, j: string) => `edits[${labels[Number(j)] ?? j}]`);
 
 /** A chapter's config, as its zooms and times are counted: its own edits, no cards. */
-export function chapterConfig(cfg: ScenarioConfig, edits: { edit: CameraEdit }[]): ScenarioConfig {
-  return { ...cfg, camera: edits.map((e) => e.edit), cards: { intro: false, outro: false } };
+export function chapterConfig(cfg: ScenarioConfig, edits: { edit: Edit }[]): ScenarioConfig {
+  return { ...cfg, edits: edits.map((e) => e.edit), cards: { intro: false, outro: false } };
 }
 
 /**
@@ -190,13 +190,13 @@ export function editedChapters(ct: ChapteredTake, cfg: ScenarioConfig): Recordin
 
 /** In a single take, an edit that names a chapter can't be made. */
 export function singleTakeEditError(cfg: ScenarioConfig): string | undefined {
-  const i = (cfg.camera ?? []).findIndex((e) => e.chapter !== undefined);
-  return i < 0 ? undefined : `camera[${i}] names chapter ${JSON.stringify(cfg.camera![i].chapter)}, but this take was not recorded in chapters. Leave "chapter" out.`;
+  const i = (cfg.edits ?? []).findIndex((e) => e.chapter !== undefined);
+  return i < 0 ? undefined : `edits[${i}] names chapter ${JSON.stringify(cfg.edits![i].chapter)}, but this take was not recorded in chapters. Leave "chapter" out.`;
 }
 
 /**
  * The chapter `screenplay frame --chapter` draws a moment of: its folder, its manifest, and the
- * take's saved look with the chapter's camera edits, timed in the chapter without cards.
+ * take's saved look with the chapter's edits, timed in the chapter without cards.
  */
 export const chapterSource = Effect.fnUntraced(function* (ct: ChapteredTake, want: string | number | undefined) {
   if (want === undefined) {
@@ -270,7 +270,7 @@ export function planChapters(ct: ChapteredTake, cfg: ScenarioConfig, planOne: (m
     } satisfies ScenarioConfig["cards"];
     // Edits are timed in the chapter without cards, so they were made before the cards are added.
     // The look's redaction boxes are timed the same way, so the plan gets that clock too.
-    const plan = planOne(edited.manifest, { ...cfg, camera: [], cards }, unedited);
+    const plan = planOne(edited.manifest, { ...cfg, edits: [], cards }, unedited);
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
     const before = instructions.at(-1);

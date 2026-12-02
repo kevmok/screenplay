@@ -4,11 +4,11 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { applyEdits, targetOf, type Edited } from "../src/compositor/camera-edits.js";
+import { applyEdits, targetOf, type Edited } from "../src/compositor/edits.js";
 import { planCamera } from "../src/compositor/plan.js";
 import { resolveConfig } from "../src/config.js";
 import { boxAt, closestNames, findIn, readLayoutLog, replay, snapshotAt, type LayoutLine, type LayoutLog } from "../src/layout-log.js";
-import type { CameraEdit, RecordedEvent } from "../src/types.js";
+import type { Edit, RecordedEvent } from "../src/types.js";
 import { manifest } from "./helpers.js";
 
 /**
@@ -54,14 +54,14 @@ const lines: LayoutLine[] = [
 ];
 const layout: LayoutLog = replay({ width: 1920, height: 1080 }, lines);
 
-const edited = (camera: CameraEdit[], log: LayoutLog | null = layout): Edited => {
-  const cfg = resolveConfig({ camera });
+const edited = (edits: Edit[], log: LayoutLog | null = layout): Edited => {
+  const cfg = resolveConfig({ edits });
   const result = applyEdits(manifest(events, { duration: 6000, config: cfg }), cfg, log);
   assert.ok(!("error" in result), "error" in result ? result.error : "");
   return result;
 };
-const errorOf = (camera: CameraEdit[], log: LayoutLog | null = layout) => {
-  const cfg = resolveConfig({ camera });
+const errorOf = (edits: Edit[], log: LayoutLog | null = layout) => {
+  const cfg = resolveConfig({ edits });
   const result = applyEdits(manifest(events, { duration: 6000, config: cfg }), cfg, log);
   assert.ok("error" in result, "the edit was made");
   return result.error;
@@ -117,7 +117,7 @@ describe("a zoom onto a named element", () => {
     // At 4 s the group had moved up to y 70; its drawn part is 400x200, inside its 600x300 box.
     assert.deepEqual(zoom.target, targetOf({ x: 120, y: 70, width: 400, height: 200 }, undefined, 1920, 1080, r.manifest.config));
     assert.deepEqual(ofType(r, "zoomOut").map((e) => e.t), [5000]);
-    assert.deepEqual(r.zooms.map((z) => [z.edit, z.at, z.until, z.element]), [["camera[0]", 4, 5, 'group "Live deployment"']]);
+    assert.deepEqual(r.zooms.map((z) => [z.edit, z.at, z.until, z.element]), [["edits[0]", 4, 5, 'group "Live deployment"']]);
   });
 
   test("starts at a step by number, by words of it, or by a mark's name", () => {
@@ -128,7 +128,7 @@ describe("a zoom onto a named element", () => {
   });
 
   test("at a step a zoom ends just after starts as that zoom ends, so the camera moves straight on", () => {
-    const cfg = resolveConfig({ camera: [{ zoom: { role: "button", name: "Deploy" }, step: 'name="Cancel"', hold: 1 }] });
+    const cfg = resolveConfig({ edits: [{ zoom: { role: "button", name: "Deploy" }, step: 'name="Cancel"', hold: 1 }] });
     const m = manifest(
       [...events, { type: "zoom", t: 2000, target: { cx: 960, cy: 540, scale: 2 }, duration: 700, easing: "smooth", source: "manual" }, { type: "zoomOut", t: 3504, duration: 700, easing: "smooth", source: "manual" }],
       { duration: 6000, config: cfg },
@@ -139,7 +139,7 @@ describe("a zoom onto a named element", () => {
   });
 
   test("moves a zoom the take has onto an element, keeping its times", () => {
-    const cfg = resolveConfig({ camera: [{ zoom: 1, box: { role: "dialog", name: "Promote dark-mode?" } }] });
+    const cfg = resolveConfig({ edits: [{ zoom: 1, box: { role: "dialog", name: "Promote dark-mode?" } }] });
     const m = manifest(
       [...events, { type: "zoom", t: 2000, target: { cx: 960, cy: 540, scale: 2 }, duration: 700, easing: "smooth", source: "manual" }, { type: "zoomOut", t: 3000, duration: 700, easing: "smooth", source: "manual" }],
       { duration: 6000, config: cfg },
@@ -155,14 +155,14 @@ describe("a zoom onto a named element", () => {
   test("onto an element too big to fit zooms on its centre at zoom.autoScale, and says so", () => {
     const r = edited([{ zoom: { role: "region", name: "Preview deployments" }, at: 0.5, until: 0.9 }]);
     assert.equal(ofType(r, "zoom")[0].target.scale, r.manifest.config.zoom.autoScale);
-    assert.match(r.notes[0], /camera\[0\]: its element is 1600x500px, too big to zoom onto whole/);
+    assert.match(r.notes[0], /edits\[0\]: its element is 1600x500px, too big to zoom onto whole/);
   });
 });
 
 describe("an edit naming an element that can't be found", () => {
   test("lists the closest names on screen then, and when it is on screen", () => {
     const message = errorOf([{ zoom: { role: "dialog", name: "Promote dark-mode?" }, at: 4, hold: 1 }]);
-    assert.match(message, /camera\[0\] names dialog "Promote dark-mode\?", but there is no dialog "Promote dark-mode\?" on screen at 4\.0 s\. It is on screen at 1\.0 s\./);
+    assert.match(message, /edits\[0\] names dialog "Promote dark-mode\?", but there is no dialog "Promote dark-mode\?" on screen at 4\.0 s\. It is on screen at 1\.0 s\./);
     assert.match(message, /Closest there: /);
   });
 
@@ -198,7 +198,7 @@ describe("caption edits", () => {
     const r = edited([{ caption: 2, text: "Build time, bundle size", at: 3.2, until: 4.9 }]);
     const caps = ofType(r, "caption");
     assert.deepEqual(caps.map((c) => [c.t, c.text, c.hold]), [[1200, "Every deploy gets its own URL", undefined], [3200, "Build time, bundle size", 1700]]);
-    assert.deepEqual(r.captions[1], { caption: 2, edit: "camera[0]", at: 3.2, until: 4.9, text: "Build time, bundle size" });
+    assert.deepEqual(r.captions[1], { caption: 2, edit: "edits[0]", at: 3.2, until: 4.9, text: "Build time, bundle size" });
   });
 
   test("remove a caption, and add one at a step", () => {
@@ -209,7 +209,7 @@ describe("caption edits", () => {
   });
 
   test("keep an end the next caption would cut short", () => {
-    assert.match(errorOf([{ caption: 1, until: 3.5 }]), /camera\[0\] keeps its caption until 3\.5 s, but caption 2 comes at 3\.0 s and ends it/);
+    assert.match(errorOf([{ caption: 1, until: 3.5 }]), /edits\[0\] keeps its caption until 3\.5 s, but caption 2 comes at 3\.0 s and ends it/);
   });
 
   test("refuse words for a caption that has none", () => {
@@ -241,13 +241,13 @@ describe("spotlight edits", () => {
   });
 
   test("refuse one added over a spotlight the take keeps", () => {
-    assert.match(errorOf([{ spotlight: { x: 0, y: 0, width: 300, height: 200 }, at: 2, hold: 1 }]), /camera\[1\]|camera\[0\] \(2\.0 s to 3\.0 s\) overlaps spotlight 1/);
+    assert.match(errorOf([{ spotlight: { x: 0, y: 0, width: 300, height: 200 }, at: 2, hold: 1 }]), /edits\[1\]|edits\[0\] \(2\.0 s to 3\.0 s\) overlaps spotlight 1/);
   });
 });
 
 describe("an edit", () => {
   test("names one kind", () => {
-    assert.match(errorOf([{ zoom: 1, caption: 1 } as CameraEdit]), /names a zoom and a caption/);
+    assert.match(errorOf([{ zoom: 1, caption: 1 } as Edit]), /names a zoom and a caption/);
     assert.match(errorOf([{ caption: 1, scale: 2 }]), /is a caption edit, which takes no scale/);
     assert.match(errorOf([{ caption: 1, at: 1, step: 1 }]), /gives both at and step/);
   });

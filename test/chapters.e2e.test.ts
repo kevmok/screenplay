@@ -139,7 +139,7 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
     runs.layouts = takeJson().chapters.map((c) => JSON.parse(readFileSync(join(out, c.dir!, "layout.jsonl"), "utf8").split("\n")[1]).t === 0);
     runs.takeLayout = existsSync(join(out, "layout.jsonl"));
     // A zoom onto an element by its name, found in that chapter's own layout log.
-    runs.named = await renderRecording({ recordingDir: out, contactSheet: false, config: { camera: [{ chapter: "Two", zoom: { role: "button", name: "Add" }, at: 0.1, until: 0.4 }] } });
+    runs.named = await renderRecording({ recordingDir: out, contactSheet: false, config: { edits: [{ chapter: "Two", zoom: { role: "button", name: "Add" }, at: 0.1, until: 0.4 }] } });
     runs.unknown = await take({ only: ["Five"] });
     runs.dry = await Effect.runPromise(dryRun(scenario, { outDir: join(dir, "dry"), session: false, fast: true }));
     const stray = defineScenario({ name: "stray", viewport: { width: 640, height: 400, deviceScaleFactor: 1 } }, async (s) => {
@@ -205,7 +205,7 @@ describe.skipIf(!hasChromium)("a scenario recorded in chapters", () => {
   test("each chapter keeps its own layout log, so an edit can name an element in it", () => {
     assert.deepEqual(runs.layouts, [true, true, true, true]);
     assert.equal(runs.takeLayout, false);
-    const added = runs.named.zooms.filter((z) => z.edit === "camera[0]");
+    const added = runs.named.zooms.filter((z) => z.edit === "edits[0]");
     assert.deepEqual(added.map((z) => (z as { chapter?: number }).chapter), [2]);
   });
 

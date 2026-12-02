@@ -14,7 +14,7 @@ export type {
   PresetName,
   OutputSpec,
   PageBox,
-  CameraEdit,
+  Edit,
   NamedElement,
   EditSeconds,
   MotionBlurConfig,

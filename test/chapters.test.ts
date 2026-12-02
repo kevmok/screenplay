@@ -10,8 +10,8 @@ import { loadingIn, redactionsOn } from "../src/runner/chapters.js";
 import { resolveConfig } from "../src/config.js";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import { decodeTake, findChapter } from "../src/schema/take.js";
-import type { CameraEdit, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../src/types.js";
-import type { Unedited } from "../src/compositor/camera-edits.js";
+import type { Edit, RecordedEvent, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../src/types.js";
+import type { Unedited } from "../src/compositor/edits.js";
 import { boxMisses, manifest } from "./helpers.js";
 
 /** Output at 10 fps without motion blur, so frame counts are easy to read. */
@@ -109,7 +109,7 @@ describe("a take recorded in chapters renders", () => {
   });
 });
 
-describe("camera edits in a take recorded in chapters", () => {
+describe("edits in a take recorded in chapters", () => {
   const zoomed = () =>
     manifest(
       [
@@ -120,37 +120,37 @@ describe("camera edits in a take recorded in chapters", () => {
       { duration: 2500 },
     );
   const chapters = () => take([{ name: "Intro", manifest: manifest([at(100, 100)], { duration: 1000 }) }, { name: "Deploy", manifest: zoomed() }]);
-  const errorOf = (camera: CameraEdit[]) => {
-    const edited = chapterEdits(chapters(), look({ camera }));
+  const errorOf = (edits: Edit[]) => {
+    const edited = chapterEdits(chapters(), look({ edits }));
     assert.ok("error" in edited, "the edit was made");
     return edited.error;
   };
 
   test("number zooms within their chapter, and time them in seconds into it", () => {
-    const edited = chapterEdits(chapters(), look({ camera: [{ chapter: "deploy", zoom: 1, remove: true }] }));
+    const edited = chapterEdits(chapters(), look({ edits: [{ chapter: "deploy", zoom: 1, remove: true }] }));
     assert.ok(!("error" in edited), "error" in edited ? edited.error : "");
     const { zooms } = edited as { zooms: (import("../src/compositor/chapters.js").ChapterZoom)[] };
-    assert.deepEqual(zooms.map((z) => [z.chapter, z.zoom, z.at, z.until, z.edit, z.removed]), [[2, 1, 0.5, 1.5, "camera[0]", true]]);
+    assert.deepEqual(zooms.map((z) => [z.chapter, z.zoom, z.at, z.until, z.edit, z.removed]), [[2, 1, 0.5, 1.5, "edits[0]", true]]);
   });
 
   test("take a zoom out of its chapter only", () => {
-    const plan = planChapters(chapters(), look({ camera: [{ chapter: 2, zoom: 1, remove: true }] }), planOne);
+    const plan = planChapters(chapters(), look({ edits: [{ chapter: 2, zoom: 1, remove: true }] }), planOne);
     assert.ok(plan.instructions.every((f) => f.cam.scale === plan.instructions[0].cam.scale));
   });
 
   test("name the edit by its place in the look when it can't be made", () => {
-    const camera = [{ chapter: 1, at: 0.1, until: 0.5, box: { x: 0, y: 0, width: 400, height: 300 } }, { chapter: "Deploy", zoom: 4, remove: true as const }];
-    assert.deepEqual(errorOf(camera), `In chapter 2 "Deploy", camera[1] names zoom 4, but the take has 1 zoom, numbered in the render's zooms list.`);
+    const edits = [{ chapter: 1, at: 0.1, until: 0.5, box: { x: 0, y: 0, width: 400, height: 300 } }, { chapter: "Deploy", zoom: 4, remove: true as const }];
+    assert.deepEqual(errorOf(edits), `In chapter 2 "Deploy", edits[1] names zoom 4, but the take has 1 zoom, numbered in the render's zooms list.`);
   });
 
   test("need a chapter, one the take has", () => {
-    assert.match(errorOf([{ zoom: 1, remove: true }]), /^camera\[0\] doesn't say which chapter/);
-    assert.equal(errorOf([{ chapter: "Rollback", zoom: 1, remove: true }]), `camera[0] names chapter "Rollback", but the take's chapters are 1 "Intro", 2 "Deploy".`);
+    assert.match(errorOf([{ zoom: 1, remove: true }]), /^edits\[0\] doesn't say which chapter/);
+    assert.equal(errorOf([{ chapter: "Rollback", zoom: 1, remove: true }]), `edits[0] names chapter "Rollback", but the take's chapters are 1 "Intro", 2 "Deploy".`);
   });
 
   test("in a single take, an edit that names a chapter is refused", () => {
-    assert.match(singleTakeEditError(look({ camera: [{ chapter: 2, zoom: 1, remove: true }] }))!, /camera\[0\] names chapter 2, but this take was not recorded in chapters/);
-    assert.equal(singleTakeEditError(look({ camera: [{ zoom: 1, remove: true }] })), undefined);
+    assert.match(singleTakeEditError(look({ edits: [{ chapter: 2, zoom: 1, remove: true }] }))!, /edits\[0\] names chapter 2, but this take was not recorded in chapters/);
+    assert.equal(singleTakeEditError(look({ edits: [{ zoom: 1, remove: true }] })), undefined);
   });
 });
 
@@ -225,7 +225,7 @@ describe("redactions across chapters", () => {
 
   test("a look's box hides what screenplay frame --chapter showed between its times, after a card and a zoom the look adds", () => {
     // 1 s into chapter 2 is 8 s into its wait played at 8x, counted from the chapter's start
-    // without cards and without camera edits, as screenplay frame --chapter counts it. The card
+    // without cards and without edits, as screenplay frame --chapter counts it. The card
     // before the chapter and a zoom added in it both move the lapse later in the video.
     const lapse = manifest([at(10, 10), { type: "idle", t: 0, end: 10_000, reason: "build", edit: 8 }], { duration: 10_000 });
     const ct = take([{ name: "Intro", manifest: manifest([at(10, 10)], { duration: 2000 }) }, { name: "Build", manifest: lapse }]);
@@ -233,7 +233,7 @@ describe("redactions across chapters", () => {
       output: { fps: 60 },
       chapters: { transition: "card" },
       redact: { boxes: [{ box: { x: 100, y: 100, width: 200, height: 40 }, from: 1, until: 1.1 }] },
-      camera: [{ chapter: 2, at: 0.2, until: 0.6, box: { x: 0, y: 0, width: 960, height: 540 } }],
+      edits: [{ chapter: 2, at: 0.2, until: 0.6, box: { x: 0, y: 0, width: 960, height: 540 } }],
     });
     const plan = planChapters(ct, cfg, planOne);
     const misses = boxMisses(plan.instructions.filter((f) => f.file.startsWith("chapters/02/")), 8000, 8800);

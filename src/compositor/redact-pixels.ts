@@ -1,7 +1,7 @@
 /**
  * The pixel work that hides a redaction: an image that covers the box, drawn under the camera. It
  * is apart from redact.ts, which works out where the boxes are, so the render workers that draw
- * frames load it without the camera edits that planning reads, and the Effect those bring.
+ * frames load it without the edits that planning reads, and the Effect those bring.
  */
 import type { RedactStyle } from "../types.js";
 import type { RedactRect } from "./redact.js";
