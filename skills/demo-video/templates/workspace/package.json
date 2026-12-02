@@ -8,9 +8,9 @@
   },
   "devDependencies": {
     "playwright": "^1.63.0",
-    "screenplay-video": "^0.2.0"
+    "screenplay-video": "^0.3.0"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.19"
   }
 }
