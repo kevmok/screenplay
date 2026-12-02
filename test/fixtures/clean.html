@@ -1,88 +1,141 @@
 <!doctype html>
 <html>
-<head>
-<meta charset="utf-8">
-<title>Deploys</title>
-<!--
+  <head>
+    <meta charset="utf-8" />
+    <title>Deploys</title>
+    <!--
   A page with what `clean` takes away, each built the way its framework or platform builds it: a
   Next.js dev badge in the shadow root of a nextjs-portal, Vite's error overlay element, a OneTrust
   banner with a OneTrust API that loads late, a focused field, and a label and clock that read Date.
   It also keeps a setTimeout spinner, a requestAnimationFrame counter and a CSS animation going,
   and times a 500 ms wait with Date.now(), so a test can see the page's own time still runs.
 -->
-<style>
-  body { font: 18px system-ui, sans-serif; margin: 32px; color: #111; background: #fff; }
-  input { font: inherit; padding: 8px 10px; width: 320px; border: 1px solid #888; border-radius: 6px; outline: none; }
-  .spin { display: inline-block; width: 18px; height: 18px; background: #36f; animation: spin 1s linear infinite; vertical-align: middle; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  #onetrust-banner-sdk { position: fixed; left: 0; right: 0; bottom: 0; padding: 24px 32px; background: #1f2937; color: #fff; display: flex; gap: 16px; align-items: center; }
-  #onetrust-banner-sdk button { font: inherit; padding: 8px 14px; }
-</style>
-</head>
-<body>
-<h1>Deploys</h1>
-<p><input id="search" placeholder="Search deploys" value="dashboard" autofocus></p>
-<p id="updated">Updated just now</p>
-<p>Local time <span id="clock"></span> <span class="spin"></span></p>
-<p>Ticks <span id="ticks">0</span>, frames <span id="frames">0</span>, waited <span id="waited">no</span></p>
+    <style>
+      body {
+        font:
+          18px system-ui,
+          sans-serif;
+        margin: 32px;
+        color: #111;
+        background: #fff;
+      }
+      input {
+        font: inherit;
+        padding: 8px 10px;
+        width: 320px;
+        border: 1px solid #888;
+        border-radius: 6px;
+        outline: none;
+      }
+      .spin {
+        display: inline-block;
+        width: 18px;
+        height: 18px;
+        background: #36f;
+        animation: spin 1s linear infinite;
+        vertical-align: middle;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #onetrust-banner-sdk {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 24px 32px;
+        background: #1f2937;
+        color: #fff;
+        display: flex;
+        gap: 16px;
+        align-items: center;
+      }
+      #onetrust-banner-sdk button {
+        font: inherit;
+        padding: 8px 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Deploys</h1>
+    <p><input id="search" placeholder="Search deploys" value="dashboard" autofocus /></p>
+    <p id="updated">Updated just now</p>
+    <p>Local time <span id="clock"></span> <span class="spin"></span></p>
+    <p>
+      Ticks <span id="ticks">0</span>, frames <span id="frames">0</span>, waited
+      <span id="waited">no</span>
+    </p>
 
-<div id="onetrust-consent-sdk">
-  <div id="onetrust-banner-sdk" role="region" aria-label="Cookie banner">
-    <span>We use cookies to improve your experience.</span>
-    <button id="onetrust-accept-btn-handler">Accept all cookies</button>
-    <button id="onetrust-reject-all-handler">Reject all</button>
-  </div>
-</div>
+    <div id="onetrust-consent-sdk">
+      <div id="onetrust-banner-sdk" role="region" aria-label="Cookie banner">
+        <span>We use cookies to improve your experience.</span>
+        <button id="onetrust-accept-btn-handler">Accept all cookies</button>
+        <button id="onetrust-reject-all-handler">Reject all</button>
+      </div>
+    </div>
 
-<script>
-  // The record the label is about was updated at 09:27 on the day `clean`'s clock starts.
-  const updatedAt = new Date(2026, 5, 9, 9, 27, 0).getTime();
-  const pad = (n) => String(n).padStart(2, "0");
-  const paint = () => {
-    const now = new Date();
-    const minutes = Math.round((Date.now() - updatedAt) / 60000);
-    document.getElementById("updated").textContent = `Updated ${minutes} minutes ago`;
-    document.getElementById("clock").textContent = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  };
-  paint();
-  setInterval(paint, 1000);
-  let ticks = 0;
-  (function tick() { document.getElementById("ticks").textContent = String(++ticks); setTimeout(tick, 100); })();
-  let frames = 0;
-  (function frame() { frames++; if (frames % 10 === 0) document.getElementById("frames").textContent = String(frames); requestAnimationFrame(frame); })();
-  const started = Date.now();
-  (function wait() { if (Date.now() - started >= 500) document.getElementById("waited").textContent = "yes"; else setTimeout(wait, 50); })();
+    <script>
+      // The record the label is about was updated at 09:27 on the day `clean`'s clock starts.
+      const updatedAt = new Date(2026, 5, 9, 9, 27, 0).getTime();
+      const pad = (n) => String(n).padStart(2, "0");
+      const paint = () => {
+        const now = new Date();
+        const minutes = Math.round((Date.now() - updatedAt) / 60000);
+        document.getElementById("updated").textContent = `Updated ${minutes} minutes ago`;
+        document.getElementById("clock").textContent =
+          `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      };
+      paint();
+      setInterval(paint, 1000);
+      let ticks = 0;
+      (function tick() {
+        document.getElementById("ticks").textContent = String(++ticks);
+        setTimeout(tick, 100);
+      })();
+      let frames = 0;
+      (function frame() {
+        frames++;
+        if (frames % 10 === 0) document.getElementById("frames").textContent = String(frames);
+        requestAnimationFrame(frame);
+      })();
+      const started = Date.now();
+      (function wait() {
+        if (Date.now() - started >= 500) document.getElementById("waited").textContent = "yes";
+        else setTimeout(wait, 50);
+      })();
 
-  // OneTrust's API arrives after the banner, as it does from its CDN.
-  setTimeout(() => {
-    let closed = document.cookie.includes("OptanonAlertBoxClosed=");
-    window.OneTrust = {
-      IsAlertBoxClosed: () => closed,
-      RejectAll() {
-        closed = true;
-        document.cookie = "OptanonAlertBoxClosed=" + new Date().toISOString();
-        document.body.dataset.consent = "rejected";
-        document.getElementById("onetrust-banner-sdk").remove();
-      },
-    };
-  }, 300);
+      // OneTrust's API arrives after the banner, as it does from its CDN.
+      setTimeout(() => {
+        let closed = document.cookie.includes("OptanonAlertBoxClosed=");
+        window.OneTrust = {
+          IsAlertBoxClosed: () => closed,
+          RejectAll() {
+            closed = true;
+            document.cookie = "OptanonAlertBoxClosed=" + new Date().toISOString();
+            document.body.dataset.consent = "rejected";
+            document.getElementById("onetrust-banner-sdk").remove();
+          },
+        };
+      }, 300);
 
-  // The Next.js dev badge: a nextjs-portal whose shadow root holds it.
-  const portal = document.createElement("nextjs-portal");
-  portal.attachShadow({ mode: "open" }).innerHTML =
-    '<div data-next-badge-root style="position:fixed;left:20px;bottom:120px"><div data-next-badge data-error="false" style="width:40px;height:40px;border-radius:50%;background:#000;color:#fff;display:grid;place-items:center;font:bold 18px system-ui">N</div></div>';
-  document.body.appendChild(portal);
+      // The Next.js dev badge: a nextjs-portal whose shadow root holds it.
+      const portal = document.createElement("nextjs-portal");
+      portal.attachShadow({ mode: "open" }).innerHTML =
+        '<div data-next-badge-root style="position:fixed;left:20px;bottom:120px"><div data-next-badge data-error="false" style="width:40px;height:40px;border-radius:50%;background:#000;color:#fff;display:grid;place-items:center;font:bold 18px system-ui">N</div></div>';
+      document.body.appendChild(portal);
 
-  // Vite's error overlay, as its client puts one up when a module fails to load.
-  class ErrorOverlay extends HTMLElement {
-    constructor() {
-      super();
-      this.attachShadow({ mode: "open" }).innerHTML =
-        '<div style="position:fixed;inset:0;background:rgba(0,0,0,.66);display:grid;place-items:center"><div style="background:#181818;color:#ff5555;padding:32px;font:16px monospace;border-top:8px solid #ff5555">[plugin:vite:import-analysis] Failed to resolve import "./missing.js"</div></div>';
-    }
-  }
-  customElements.define("vite-error-overlay", ErrorOverlay);
-  document.body.appendChild(new ErrorOverlay());
-</script>
-</body>
+      // Vite's error overlay, as its client puts one up when a module fails to load.
+      class ErrorOverlay extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: "open" }).innerHTML =
+            '<div style="position:fixed;inset:0;background:rgba(0,0,0,.66);display:grid;place-items:center"><div style="background:#181818;color:#ff5555;padding:32px;font:16px monospace;border-top:8px solid #ff5555">[plugin:vite:import-analysis] Failed to resolve import "./missing.js"</div></div>';
+        }
+      }
+      customElements.define("vite-error-overlay", ErrorOverlay);
+      document.body.appendChild(new ErrorOverlay());
+    </script>
+  </body>
 </html>

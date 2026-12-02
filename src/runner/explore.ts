@@ -58,7 +58,10 @@ export interface ExploreResult {
 
 /** One thing the walk does to the page. Its failure names it, with Playwright's or the plan's own message. */
 const pageStep = <A>(step: string, f: () => Promise<A>) =>
-  Effect.tryPromise({ try: f, catch: (cause) => new StepError({ step, message: messageOf(cause), cause }) });
+  Effect.tryPromise({
+    try: f,
+    catch: (cause) => new StepError({ step, message: messageOf(cause), cause }),
+  });
 
 /** Visit each page in the plan and inventory it, in a browser the scope closes. */
 const walk = Effect.fnUntraced(function* (
@@ -66,7 +69,11 @@ const walk = Effect.fnUntraced(function* (
   config: ScenarioConfig,
   shotsDir: string,
   log: (msg: string) => void,
-): Effect.fn.Return<{ pages: InventoryPage[]; rawShots: { file: string; label: string }[] }, BrowserError | ConfigError | StepError, Scope.Scope> {
+): Effect.fn.Return<
+  { pages: InventoryPage[]; rawShots: { file: string; label: string }[] },
+  BrowserError | ConfigError | StepError,
+  Scope.Scope
+> {
   // Attach to a live `screenplay session` when there is one: the login already happened, so the
   // walk costs nothing per page.
   const session = yield* currentSession();
@@ -105,7 +112,13 @@ const walk = Effect.fnUntraced(function* (
       yield* pageStep(`goto ${url}`, () => page.goto(url, { waitUntil: "domcontentloaded" }));
     }
     const { waitFor, prepare } = spec;
-    if (waitFor) yield* pageStep(`wait-for ${waitFor}`, () => page.locator(waitFor).first().waitFor({ state: "visible", timeout: config.browser.timeout }));
+    if (waitFor)
+      yield* pageStep(`wait-for ${waitFor}`, () =>
+        page
+          .locator(waitFor)
+          .first()
+          .waitFor({ state: "visible", timeout: config.browser.timeout }),
+      );
     // SPAs render after load: wait for the element count to stop growing instead of
     // guessing a settle time, so a slow hydration never yields an empty inventory.
     yield* waitForStableInventory(page, config, spec.settle, log);
@@ -122,13 +135,22 @@ const walk = Effect.fnUntraced(function* (
     )) as InventoryPage;
     inv.url = page.url();
     pages.push(inv);
-    log(`  ${inv.elements.length} elements${inv.truncated ? " (truncated)" : ""}, ${inv.ambiguous.length} ambiguous`);
+    log(
+      `  ${inv.elements.length} elements${inv.truncated ? " (truncated)" : ""}, ${inv.ambiguous.length} ambiguous`,
+    );
 
     const shot = join(shotsDir, `page-${String(i).padStart(2, "0")}.jpg`);
-    yield* tryBrowser(() => page.screenshot({ path: shot, type: "jpeg", quality: 82, timeout: 10000 })).pipe(
-      Effect.map(() => void rawShots.push({ file: shot, label: `${i}. ${spec.label ?? inv.title ?? inv.url}` })),
+    yield* tryBrowser(() =>
+      page.screenshot({ path: shot, type: "jpeg", quality: 82, timeout: 10000 }),
+    ).pipe(
+      Effect.map(
+        () =>
+          void rawShots.push({ file: shot, label: `${i}. ${spec.label ?? inv.title ?? inv.url}` }),
+      ),
       // A heavy page can time out the screenshot. The inventory is the product; keep it.
-      Effect.catchTag("BrowserError", (e) => Effect.sync(() => log(`  (no screenshot for this page: ${e.message.split("\n")[0]})`))),
+      Effect.catchTag("BrowserError", (e) =>
+        Effect.sync(() => log(`  (no screenshot for this page: ${e.message.split("\n")[0]})`)),
+      ),
     );
   }
   return { pages, rawShots };
@@ -185,12 +207,15 @@ export const explore = Effect.fn("Explore.explore")(function* (
 });
 
 /** {@link explore} for code outside Effect. */
-export const exploreScenario = (opts: ExploreOptions): Promise<ExploreResult> => Effect.runPromise(explore(opts));
+export const exploreScenario = (opts: ExploreOptions): Promise<ExploreResult> =>
+  Effect.runPromise(explore(opts));
 
 /** Runs inside the page. How many interactive elements and headings are on screen. */
 const countVisible = () => {
   let n = 0;
-  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role], summary, h1, h2, h3")) {
+  for (const el of document.querySelectorAll(
+    "a[href], button, input, select, textarea, [role], summary, h1, h2, h3",
+  )) {
     const r = el.getBoundingClientRect();
     if (r.width >= 1 && r.height >= 1) n++;
   }
@@ -212,8 +237,13 @@ const waitForStableInventory = Effect.fnUntraced(function* (
   // A loading skeleton is a stable DOM, so waiting for network activity to end is what
   // actually distinguishes "rendered" from "about to render". Realtime/websocket pages
   // may never go idle, so a timeout here is expected and not an error.
-  yield* tryBrowser(() => page.waitForLoadState("networkidle", { timeout: Math.min(config.browser.timeout, 20000) })).pipe(
-    Effect.catchIf((e) => e.cause instanceof playwrightErrors.TimeoutError, () => Effect.void),
+  yield* tryBrowser(() =>
+    page.waitForLoadState("networkidle", { timeout: Math.min(config.browser.timeout, 20000) }),
+  ).pipe(
+    Effect.catchIf(
+      (e) => e.cause instanceof playwrightErrors.TimeoutError,
+      () => Effect.void,
+    ),
   );
   yield* Effect.sleep(Math.min(minWait, 1500));
   let prev = -1;
@@ -221,7 +251,10 @@ const waitForStableInventory = Effect.fnUntraced(function* (
   while (Date.now() < deadline) {
     const count = yield* tryBrowser(() => page.evaluate(countVisible)).pipe(
       // A page that navigates while it settles has no document for a moment: the count holds.
-      Effect.catchIf(() => !page.isClosed(), () => Effect.succeed(prev)),
+      Effect.catchIf(
+        () => !page.isClosed(),
+        () => Effect.succeed(prev),
+      ),
     );
     if (count === prev) stable++;
     else {
@@ -238,30 +271,46 @@ const waitForStableInventory = Effect.fnUntraced(function* (
 });
 
 /** Keep handles resolvable for pages that were inventoried in an earlier run. */
-const mergeIndex = (indexPath: string, fresh: AvrIndex, log: (msg: string) => void): Effect.Effect<AvrIndex> =>
+const mergeIndex = (
+  indexPath: string,
+  fresh: AvrIndex,
+  log: (msg: string) => void,
+): Effect.Effect<AvrIndex> =>
   readIndex(indexPath).pipe(
     Effect.map((prev) => {
       if (!prev) return fresh;
       const freshUrls = new Set(fresh.pages.map((p) => p.url));
       const kept = prev.pages.filter((p) => !freshUrls.has(p.url));
       if (!kept.length) return fresh;
-      return { version: 1 as const, createdAt: new Date().toISOString(), pages: [...kept, ...fresh.pages] };
+      return {
+        version: 1 as const,
+        createdAt: new Date().toISOString(),
+        pages: [...kept, ...fresh.pages],
+      };
     }),
     // A corrupt index is not fatal: the fresh one replaces it, and the log says so.
     Effect.catchTag("InventoryError", (e) =>
       Effect.sync(() => {
-        log(`  (the index at ${indexPath} could not be read, so this run's replaces it: ${e.message})`);
+        log(
+          `  (the index at ${indexPath} could not be read, so this run's replaces it: ${e.message})`,
+        );
         return fresh;
       }),
     ),
   );
 
-function renderHtml(bundle: InventoryBundle, index: AvrIndex, outDir: string, shots: { file: string; label: string }[]): string {
+function renderHtml(
+  bundle: InventoryBundle,
+  index: AvrIndex,
+  outDir: string,
+  shots: { file: string; label: string }[],
+): string {
   const sections = bundle.pages
     .map((p, i) => {
       const shot = shots.find((sh) => sh.label.startsWith(`${i + 1}. `));
       const rel = shot ? shot.file.replace(outDir + "/", "") : "";
-      const entry = (e: any) => index?.pages.flatMap((q) => q.elements).find((q) => q.handle === e.handle);
+      const entry = (e: any) =>
+        index?.pages.flatMap((q) => q.elements).find((q) => q.handle === e.handle);
       const rows = p.elements
         .map((e) => {
           const t = (entry(e) as any)?.target;
@@ -274,7 +323,10 @@ function renderHtml(bundle: InventoryBundle, index: AvrIndex, outDir: string, sh
         .join("");
       const amb = p.ambiguous.length
         ? `<details><summary>${p.ambiguous.length} ambiguous</summary><ul>${p.ambiguous
-            .map((a) => `<li>${esc(a.handle)} ${esc(a.role)} "${esc(a.name)}" -> <code>${esc(a.suggestion)}</code></li>`)
+            .map(
+              (a) =>
+                `<li>${esc(a.handle)} ${esc(a.role)} "${esc(a.name)}" -> <code>${esc(a.suggestion)}</code></li>`,
+            )
             .join("")}</ul></details>`
         : "";
       return `<section><h2>${i + 1}. ${esc(p.title || p.url)}</h2><p class="u">${esc(p.url)}</p>
@@ -298,5 +350,8 @@ details{margin:8px 0}
 }
 
 function esc(s: string): string {
-  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+  return String(s).replace(
+    /[&<>"]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!,
+  );
 }

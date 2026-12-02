@@ -5,7 +5,16 @@
 import { afterAll, beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,7 +23,10 @@ import { createCanvas, Image } from "@napi-rs/canvas";
 import { dropProfile, sessionPort } from "./e2e.js";
 
 const cli = resolve("dist/cli.js");
-const built = existsSync(cli) && existsSync(resolve("dist/runner/session-daemon.js")) && existsSync(resolve("dist/code-mode/worker.js"));
+const built =
+  existsSync(cli) &&
+  existsSync(resolve("dist/runner/session-daemon.js")) &&
+  existsSync(resolve("dist/code-mode/worker.js"));
 const hasChromium = existsSync(chromium.executablePath());
 const dir = mkdtempSync(join(tmpdir(), "screenplay-rehearsal-"));
 // A session of its own, so the test never drives another one, and its files in a folder of its own.
@@ -38,7 +50,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (built) execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
+  if (built)
+    execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
   await new Promise<void>((done) => fixtures.close(() => done()));
   rmSync(dir, { recursive: true, force: true });
   dropProfile(env.SCREENPLAY_SESSION_PORT!);
@@ -46,13 +59,19 @@ afterAll(async () => {
 
 /** `screenplay run -` with the script on stdin, from an empty journal. */
 function run(code: string) {
-  const child = spawn(process.execPath, [cli, "run", "-"], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [cli, "run", "-"], {
+    cwd: dir,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
   child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
   child.stdin.end(`await journal.clear();\n${code}`);
-  return new Promise<{ code: number | null; stdout: string; stderr: string }>((done) => child.on("exit", (exit) => done({ code: exit, stdout, stderr })));
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((done) =>
+    child.on("exit", (exit) => done({ code: exit, stdout, stderr })),
+  );
 }
 
 /** What the script returned, from its `returned` line. */
@@ -78,7 +97,9 @@ describe.skipIf(!ready)("plain-word targets", () => {
     missed = await run(`await s.goto(${JSON.stringify(app)});\nawait s.click("new project");`);
     // Then on the page the miss left: where it is, and a type and a click in plain words.
     after = await run("return (await s.look()).url;");
-    worded = await run('await s.type("project name", "acme");\nawait s.click("the create button");\nawait s.waitFor("Created acme");\nreturn (await journal.entries()).map((e) => e.code);');
+    worded = await run(
+      'await s.type("project name", "acme");\nawait s.click("the create button");\nawait s.waitFor("Created acme");\nreturn (await journal.entries()).map((e) => e.code);',
+    );
   }, SCRIPTS_MS);
 
   test("plain words that match nothing well enough fail with the closest elements, and act on nothing", () => {
@@ -135,7 +156,10 @@ return (await journal.entries()).filter((e) => e.lands === "record").map((e) => 
     ]);
 
     assert.equal(regexp.code, 1);
-    assert.match(regexp.stdout, /^ {2}s\.click was called wrong: a RegExp name cannot be sent to the session\. .*s\.click\(await s\.find\("button", \/create\/i\)\)\./m);
+    assert.match(
+      regexp.stdout,
+      /^ {2}s\.click was called wrong: a RegExp name cannot be sent to the session\. .*s\.click\(await s\.find\("button", \/create\/i\)\)\./m,
+    );
   });
 });
 
@@ -155,10 +179,26 @@ return journal.export("overlay.ts");`);
   test("a take of only captions, a spotlight and waits exports, from the page it was drawn over", () => {
     assert.equal(ran.code, 0, ran.stdout);
     const { notes: _, ...written } = returned(ran.stdout);
-    assert.deepEqual(written, { file: join(realpathSync(dir), "overlay.ts"), setup: 0, steps: 5, verified: true });
+    assert.deepEqual(written, {
+      file: join(realpathSync(dir), "overlay.ts"),
+      setup: 0,
+      steps: 5,
+      verified: true,
+    });
     const scenario = readFileSync(join(dir, "overlay.ts"), "utf8");
-    assert.match(scenario, new RegExp(`await s\\.goto\\(${JSON.stringify(app).replace(/[.?]/g, "\\$&")}\\);\\n\\s+await s\\.ready\\(\\);`));
-    for (const line of ['await s.caption("Deploy in one click");', 'await s.spotlight({ role: "button", name: "Deploy" });', "await s.wait(400);", "await s.spotlightOff();", "await s.caption(null);"])
+    assert.match(
+      scenario,
+      new RegExp(
+        `await s\\.goto\\(${JSON.stringify(app).replace(/[.?]/g, "\\$&")}\\);\\n\\s+await s\\.ready\\(\\);`,
+      ),
+    );
+    for (const line of [
+      'await s.caption("Deploy in one click");',
+      'await s.spotlight({ role: "button", name: "Deploy" });',
+      "await s.wait(400);",
+      "await s.spotlightOff();",
+      "await s.caption(null);",
+    ])
       assert.ok(scenario.includes(line), `${line}\n${scenario}`);
   });
 });
@@ -166,9 +206,19 @@ return journal.export("overlay.ts");`);
 /** `screenplay do <args>`, as an agent at a terminal sends it. */
 function cliDo(...args: string[]) {
   try {
-    return { code: 0, stdout: execFileSync(process.execPath, [cli, "do", ...args], { cwd: dir, env, encoding: "utf8" }) };
+    return {
+      code: 0,
+      stdout: execFileSync(process.execPath, [cli, "do", ...args], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+      }),
+    };
   } catch (e) {
-    return { code: (e as { status: number }).status, stdout: String((e as { stdout?: string }).stdout) };
+    return {
+      code: (e as { status: number }).status,
+      stdout: String((e as { stdout?: string }).stdout),
+    };
   }
 }
 
@@ -200,7 +250,9 @@ await s.waitFor("Moved the card to Done");
 const codes = (await journal.entries()).filter((e) => e.lands === "record").map((e) => e.code);
 const written = await journal.export("forms.ts");
 return { codes, verified: written.verified };`);
-    missing = await run(`await s.goto(${JSON.stringify(forms())});\nawait s.select("plan", "Enterprise");`);
+    missing = await run(
+      `await s.goto(${JSON.stringify(forms())});\nawait s.select("plan", "Enterprise");`,
+    );
   }, SCRIPTS_MS);
 
   test("the view shows a select's value and option count, and what takes a file", () => {
@@ -217,32 +269,46 @@ return { codes, verified: written.verified };`);
     assert.equal(ran.code, 0, ran.stdout);
     const { codes, verified } = returned(ran.stdout) as { codes: string[]; verified: boolean };
     const files = join(realpathSync(dir), "files");
-    assert.deepEqual(codes.filter((c) => !c.includes("waitFor")), [
-      'await s.select({ role: "combobox", name: "Plan" }, "Pro");',
-      'await s.select({ role: "button", name: "Region" }, "Singapore");',
-      `await s.upload({ text: "Upload avatar" }, ${JSON.stringify(join(files, "avatar.png"))});`,
-      `await s.upload({ role: "button", name: "Drop attachments here" }, [${JSON.stringify(join(files, "a.txt"))}, ${JSON.stringify(join(files, "b.txt"))}]);`,
-      `await s.upload({ role: "button", name: "Attach from script" }, ${JSON.stringify(join(files, "a.txt"))});`,
-      'await s.dblclick({ role: "heading", name: "Untitled" });',
-      'await s.drag({ text: "Card", exact: true }, { role: "region", name: "Done" });',
-    ]);
+    assert.deepEqual(
+      codes.filter((c) => !c.includes("waitFor")),
+      [
+        'await s.select({ role: "combobox", name: "Plan" }, "Pro");',
+        'await s.select({ role: "button", name: "Region" }, "Singapore");',
+        `await s.upload({ text: "Upload avatar" }, ${JSON.stringify(join(files, "avatar.png"))});`,
+        `await s.upload({ role: "button", name: "Drop attachments here" }, [${JSON.stringify(join(files, "a.txt"))}, ${JSON.stringify(join(files, "b.txt"))}]);`,
+        `await s.upload({ role: "button", name: "Attach from script" }, ${JSON.stringify(join(files, "a.txt"))});`,
+        'await s.dblclick({ role: "heading", name: "Untitled" });',
+        'await s.drag({ text: "Card", exact: true }, { role: "region", name: "Done" });',
+      ],
+    );
     // The export replayed each of them in a fresh tab.
     assert.equal(verified, true);
     const scenario = readFileSync(join(dir, "forms.ts"), "utf8");
-    for (const line of ['await s.upload({ text: "Upload avatar" }, "./files/avatar.png");', 'await s.upload({ role: "button", name: "Drop attachments here" }, ["./files/a.txt", "./files/b.txt"]);'])
+    for (const line of [
+      'await s.upload({ text: "Upload avatar" }, "./files/avatar.png");',
+      'await s.upload({ role: "button", name: "Drop attachments here" }, ["./files/a.txt", "./files/b.txt"]);',
+    ])
       assert.ok(scenario.includes(line), `${line}\n${scenario}`);
   });
 
   test("an option the select does not have fails at once, with the options it has", () => {
     assert.equal(missing.code, 1);
-    assert.match(missing.stdout, /has no option "Enterprise"\. Its options: "Free", "Pro", "Team"\./);
+    assert.match(
+      missing.stdout,
+      /has no option "Enterprise"\. Its options: "Free", "Pro", "Team"\./,
+    );
   });
 });
 
 describe.skipIf(!ready)("lapse and trim in a rehearsal", () => {
   let grouped: Ran;
   let dropped: Ran;
-  let cli: { opened: ReturnType<typeof cliDo>; nested: ReturnType<typeof cliDo>; ended: ReturnType<typeof cliDo>; again: ReturnType<typeof cliDo> };
+  let cli: {
+    opened: ReturnType<typeof cliDo>;
+    nested: ReturnType<typeof cliDo>;
+    ended: ReturnType<typeof cliDo>;
+    again: ReturnType<typeof cliDo>;
+  };
   beforeAll(async () => {
     grouped = await run(`await s.goto(${JSON.stringify(app)});
 await s.mark("start");
@@ -281,31 +347,67 @@ return journal.entries();`);
 
   test("a script's s.lapse and s.trim journal their steps as a group", () => {
     assert.equal(grouped.code, 0, grouped.stdout);
-    const entries = returned(grouped.stdout) as { id: number; code: string; lands: string; group?: number }[];
+    const entries = returned(grouped.stdout) as {
+      id: number;
+      code: string;
+      lands: string;
+      group?: number;
+    }[];
     const lapse = entries.find((e) => e.code === "await s.lapse(8, async () => {")!;
     const trim = entries.find((e) => e.code === "await s.trim(async () => {")!;
-    assert.deepEqual(entries.filter((e) => e.group === lapse.id).map((e) => e.code), ['await s.click({ role: "button", name: "Deploy" });', 'await s.waitFor({ text: "Deployed", exact: false }, { timeout: 5000 });']);
-    assert.deepEqual(entries.filter((e) => e.group === trim.id).map((e) => e.code), ['await s.type({ role: "textbox", name: "Project name" }, "acme-3");']);
+    assert.deepEqual(
+      entries.filter((e) => e.group === lapse.id).map((e) => e.code),
+      [
+        'await s.click({ role: "button", name: "Deploy" });',
+        'await s.waitFor({ text: "Deployed", exact: false }, { timeout: 5000 });',
+      ],
+    );
+    assert.deepEqual(
+      entries.filter((e) => e.group === trim.id).map((e) => e.code),
+      ['await s.type({ role: "textbox", name: "Project name" }, "acme-3");'],
+    );
     // A step after the group is outside it.
     assert.equal(entries.at(-1)!.group, undefined);
-    assert.match(grouped.stdout, /^✓ \}\); ends #\d+ await s\.lapse\(8, …\), with 2 steps inside$/m);
+    assert.match(
+      grouped.stdout,
+      /^✓ \}\); ends #\d+ await s\.lapse\(8, …\), with 2 steps inside$/m,
+    );
   });
 
   test("dropping a group drops its steps; dropping a step inside keeps the wrapper around the rest", () => {
     assert.equal(dropped.code, 0, dropped.stdout);
     const entries = returned(dropped.stdout) as { code: string; lands: string }[];
-    assert.deepEqual(entries.filter((e) => e.code.includes("acme-4") || e.code.startsWith("await s.trim")).map((e) => e.lands), ["drop", "drop"]);
+    assert.deepEqual(
+      entries
+        .filter((e) => e.code.includes("acme-4") || e.code.startsWith("await s.trim"))
+        .map((e) => e.lands),
+      ["drop", "drop"],
+    );
     const scenario = readFileSync(join(dir, "grouped.ts"), "utf8");
-    assert.match(scenario, /await s\.lapse\(8, async \(\) => \{\n\s+await s\.waitFor\(\{ text: "Deployed", exact: false \}, \{ timeout: 5000 \}\);\n\s+\}\);/);
-    assert.ok(!scenario.includes("s.trim(") && !scenario.includes("acme-4") && !scenario.includes('name: "Deploy"'), scenario);
+    assert.match(
+      scenario,
+      /await s\.lapse\(8, async \(\) => \{\n\s+await s\.waitFor\(\{ text: "Deployed", exact: false \}, \{ timeout: 5000 \}\);\n\s+\}\);/,
+    );
+    assert.ok(
+      !scenario.includes("s.trim(") &&
+        !scenario.includes("acme-4") &&
+        !scenario.includes('name: "Deploy"'),
+      scenario,
+    );
   });
 
   test("screenplay do opens a group with lapse, refuses one inside it, and closes it with end", () => {
     assert.equal(cli.opened.code, 0, cli.opened.stdout);
     assert.match(cli.opened.stdout, /^✓ #\d+ await s\.lapse\(8, async \(\) => \{$/m);
     assert.equal(cli.nested.code, 1);
-    assert.match(cli.nested.stdout, /is still open, and groups do not nest\. `screenplay do end` closes it\./);
-    assert.match(cli.ended.stdout, /^✓ \}\); ends #\d+ await s\.lapse\(8, …\), with 1 step inside$/m);
+    assert.match(
+      cli.nested.stdout,
+      /is still open, and groups do not nest\. `screenplay do end` closes it\./,
+    );
+    assert.match(
+      cli.ended.stdout,
+      /^✓ \}\); ends #\d+ await s\.lapse\(8, …\), with 1 step inside$/m,
+    );
     assert.equal(cli.again.code, 1);
     assert.match(cli.again.stdout, /No lapse or trim is open\./);
   });
@@ -331,7 +433,11 @@ return (await journal.entries()).filter((e) => e.lands === "record").map((e) => 
 
   test("they are journaled as scenario lines, and the session's view hides what is redacted", () => {
     assert.equal(ran.code, 0, ran.stdout);
-    assert.deepEqual(returned(ran.stdout), ['await s.callout({ role: "button", name: "Deploy" }, "Ships it");', "await s.calloutOff();", 'await s.redact(".list li");']);
+    assert.deepEqual(returned(ran.stdout), [
+      'await s.callout({ role: "button", name: "Deploy" }, "Ships it");',
+      "await s.calloutOff();",
+      'await s.redact(".list li");',
+    ]);
     const view = [...ran.stdout.matchAll(/view: (\S+\.jpg)/g)].at(-1)?.[1];
     assert.ok(view && existsSync(view), ran.stdout);
     const img = new Image();
@@ -339,9 +445,18 @@ return (await journal.entries()).filter((e) => e.lands === "record").map((e) => 
     const k = img.width / 1920;
     const g = createCanvas(img.width, img.height).getContext("2d");
     g.drawImage(img, 0, 0);
-    const px = g.getImageData(Math.round(row.x * k), Math.round((row.y + 10) * k), Math.round(90 * k), Math.round((row.height - 20) * k)).data;
-    let lo = 255, hi = 0;
-    for (let i = 0; i < px.length; i += 4) { lo = Math.min(lo, px[i]); hi = Math.max(hi, px[i]); }
+    const px = g.getImageData(
+      Math.round(row.x * k),
+      Math.round((row.y + 10) * k),
+      Math.round(90 * k),
+      Math.round((row.height - 20) * k),
+    ).data;
+    let lo = 255,
+      hi = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      lo = Math.min(lo, px[i]);
+      hi = Math.max(hi, px[i]);
+    }
     // Black text on white reads 0 to 255; blurred, it is a grey smear.
     assert.ok(hi - lo < 110, `the row's text spans ${lo} to ${hi}`);
   });

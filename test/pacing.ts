@@ -79,9 +79,15 @@ export const stepNames = script.map(([name]) => name);
 export const pollSteps = new Set(["waitFor text", "waitFor deployed"]);
 
 /** Play the script once in a fresh tab. */
-export async function runPacing(browser: Browser, mode: PacingMode, lib: PacingLib = { Session, resolveConfig }): Promise<PacingRun> {
+export async function runPacing(
+  browser: Browser,
+  mode: PacingMode,
+  lib: PacingLib = { Session, resolveConfig },
+): Promise<PacingRun> {
   const cfg = lib.resolveConfig({ viewport: { deviceScaleFactor: 1 } });
-  const page = await browser.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
+  const page = await browser.newPage({
+    viewport: { width: cfg.viewport.width, height: cfg.viewport.height },
+  });
   try {
     // tsx wraps named functions in a __name() helper, which the page does not have.
     await page.addInitScript("globalThis.__name = (f) => f");
@@ -89,9 +95,10 @@ export async function runPacing(browser: Browser, mode: PacingMode, lib: PacingL
     const t0 = performance.now();
     const clock = () => performance.now() - t0;
     // The recording mode is the runner's, without the screencast; the rehearsal is the session daemon's.
-    const s = mode === "recording"
-      ? new lib.Session(page, cfg, clock, { dry: false }, {}, async () => {})
-      : new lib.Session(page, cfg, clock, { dry: true, fast: true, rehearsal: true });
+    const s =
+      mode === "recording"
+        ? new lib.Session(page, cfg, clock, { dry: false }, {}, async () => {})
+        : new lib.Session(page, cfg, clock, { dry: true, fast: true, rehearsal: true });
     await s.startRecording();
     const steps: PacingRun["steps"] = [];
     for (const [name, call] of script) {
@@ -107,7 +114,10 @@ export async function runPacing(browser: Browser, mode: PacingMode, lib: PacingL
   }
 }
 
-function keyEvents(events: RecordedEvent[], start: number): { events: { key: string; t: number }[]; mouse: number } {
+function keyEvents(
+  events: RecordedEvent[],
+  start: number,
+): { events: { key: string; t: number }[]; mouse: number } {
   const seen = new Map<string, number>();
   const out: { key: string; t: number }[] = [];
   const add = (kind: string, t: number) => {
@@ -136,42 +146,63 @@ const median = (xs: number[]) => {
 export interface PacingMedians {
   runs: number;
   /** Per mode: each step's median duration, and each of its events' median time from the step's start. */
-  modes: Record<PacingMode, { steps: Record<string, number>; events: Record<string, number>; mouse: number }>;
+  modes: Record<
+    PacingMode,
+    { steps: Record<string, number>; events: Record<string, number>; mouse: number }
+  >;
 }
 
 /** The median of each step and event over several runs of a mode. */
 export function medians(runs: PacingRun[]): PacingMedians["modes"][PacingMode] {
   const collect = (pick: (r: PacingRun) => { key: string; v: number }[]) => {
     const all = new Map<string, number[]>();
-    for (const r of runs) for (const { key, v } of pick(r)) all.set(key, [...(all.get(key) ?? []), v]);
+    for (const r of runs)
+      for (const { key, v } of pick(r)) all.set(key, [...(all.get(key) ?? []), v]);
     return Object.fromEntries([...all].map(([k, vs]) => [k, Math.round(median(vs) * 10) / 10]));
   };
   return {
     steps: collect((r) => r.steps.map((s) => ({ key: s.name, v: s.ms }))),
-    events: collect((r) => r.steps.flatMap((s) => s.events.map((e) => ({ key: `${s.name} / ${e.key}`, v: e.t })))),
+    events: collect((r) =>
+      r.steps.flatMap((s) => s.events.map((e) => ({ key: `${s.name} / ${e.key}`, v: e.t }))),
+    ),
     mouse: median(runs.map((r) => r.steps.reduce((n, s) => n + s.mouse, 0))),
   };
 }
 
 /** Within 5%, or within 10 ms for the short ones, where timer jitter is most of the number. */
-export const withinGate = (before: number, after: number) => Math.abs(after - before) <= Math.max(10, before * 0.05);
+export const withinGate = (before: number, after: number) =>
+  Math.abs(after - before) <= Math.max(10, before * 0.05);
 
 /** A markdown table of before and after, and whether every row passes the gate. Poll steps are listed, not gated. */
-export function compare(before: PacingMedians, after: PacingMedians): { table: string; ok: boolean } {
+export function compare(
+  before: PacingMedians,
+  after: PacingMedians,
+): { table: string; ok: boolean } {
   let ok = true;
   const lines: string[] = [];
   for (const mode of ["recording", "rehearsal"] as const) {
-    const b = before.modes[mode], a = after.modes[mode];
-    lines.push(``, `### ${mode}`, ``, `| | before ms | after ms | Δ ms | |`, `|---|---:|---:|---:|---|`);
+    const b = before.modes[mode],
+      a = after.modes[mode];
+    lines.push(
+      ``,
+      `### ${mode}`,
+      ``,
+      `| | before ms | after ms | Δ ms | |`,
+      `|---|---:|---:|---:|---|`,
+    );
     const row = (label: string, step: string, x: number | undefined, y: number | undefined) => {
       const pass = x !== undefined && y !== undefined && withinGate(x, y);
       const poll = pollSteps.has(step);
       if (!pass && !poll) ok = false;
       const d = x !== undefined && y !== undefined ? (y - x).toFixed(1) : "missing";
-      lines.push(`| ${label} | ${x ?? "–"} | ${y ?? "–"} | ${d} | ${pass ? "ok" : poll ? "poll" : "**over**"} |`);
+      lines.push(
+        `| ${label} | ${x ?? "–"} | ${y ?? "–"} | ${d} | ${pass ? "ok" : poll ? "poll" : "**over**"} |`,
+      );
     };
-    for (const k of new Set([...Object.keys(b.steps), ...Object.keys(a.steps)])) row(`**${k}**`, k, b.steps[k], a.steps[k]);
-    for (const k of new Set([...Object.keys(b.events), ...Object.keys(a.events)])) row(k, k.split(" / ")[0], b.events[k], a.events[k]);
+    for (const k of new Set([...Object.keys(b.steps), ...Object.keys(a.steps)]))
+      row(`**${k}**`, k, b.steps[k], a.steps[k]);
+    for (const k of new Set([...Object.keys(b.events), ...Object.keys(a.events)]))
+      row(k, k.split(" / ")[0], b.events[k], a.events[k]);
     lines.push(``, `Cursor samples: ${b.mouse} before, ${a.mouse} after.`);
   }
   return { table: lines.join("\n"), ok };
@@ -194,7 +225,9 @@ async function main(argv: string[]) {
   };
   const n = Number(flag("--runs") ?? 3);
   const progress = (label: string, r: PacingRun) =>
-    console.error(`${label} ${r.mode}: ${r.steps.map((s) => `${s.name} ${Math.round(s.ms)}`).join(", ")}`);
+    console.error(
+      `${label} ${r.mode}: ${r.steps.map((s) => `${s.name} ${Math.round(s.ms)}`).join(", ")}`,
+    );
 
   if (cmd === "compare") {
     const [b, a] = rest.map((f) => JSON.parse(readFileSync(f, "utf8")) as PacingMedians);
@@ -203,7 +236,10 @@ async function main(argv: string[]) {
     process.exitCode = ok ? 0 : 1;
     return;
   }
-  if (cmd !== "measure" && cmd !== "ab") throw new Error("usage: pacing.ts measure [--runs N] [--out file] | ab <other checkout> [--runs N] [--out prefix] | compare <before.json> <after.json>");
+  if (cmd !== "measure" && cmd !== "ab")
+    throw new Error(
+      "usage: pacing.ts measure [--runs N] [--out file] | ab <other checkout> [--runs N] [--out prefix] | compare <before.json> <after.json>",
+    );
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -228,10 +264,20 @@ async function main(argv: string[]) {
     const before: PacingMedians = { runs: n, modes: {} as PacingMedians["modes"] };
     const after: PacingMedians = { runs: n, modes: {} as PacingMedians["modes"] };
     for (const mode of modes) {
-      const a: PacingRun[] = [], b: PacingRun[] = [];
+      const a: PacingRun[] = [],
+        b: PacingRun[] = [];
       for (let i = 0; i < n; i++) {
         // Alternate which goes first, so neither always runs on the warmer browser.
-        const order = i % 2 ? ([[here, a, "after"], [other, b, "before"]] as const) : ([[other, b, "before"], [here, a, "after"]] as const);
+        const order =
+          i % 2
+            ? ([
+                [here, a, "after"],
+                [other, b, "before"],
+              ] as const)
+            : ([
+                [other, b, "before"],
+                [here, a, "after"],
+              ] as const);
         for (const [lib, runs, label] of order) {
           runs.push(await runPacing(browser, mode, lib));
           progress(`${label} ${i + 1}`, runs.at(-1)!);

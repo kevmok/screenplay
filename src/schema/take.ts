@@ -53,9 +53,14 @@ export interface TakeManifest extends Types.DeepMutable<typeof TakeManifest.Type
 const decode = Schema.decodeUnknownEffect(TakeManifest);
 
 /** Check a parsed take.json. `file` names it in the message, which names the key that is wrong. */
-export const decodeTake = Effect.fnUntraced(function* (input: unknown, file: string): Effect.fn.Return<TakeManifest, RenderError> {
+export const decodeTake = Effect.fnUntraced(function* (
+  input: unknown,
+  file: string,
+): Effect.fn.Return<TakeManifest, RenderError> {
   return yield* decode(input, { errors: "all", reportInput: true }).pipe(
-    Effect.mapError((e) => new RenderError({ message: `${file} is not valid: ${describeIssue(e.issue).text}.` })),
+    Effect.mapError(
+      (e) => new RenderError({ message: `${file} is not valid: ${describeIssue(e.issue).text}.` }),
+    ),
   );
 });
 
@@ -63,31 +68,47 @@ export const decodeTake = Effect.fnUntraced(function* (input: unknown, file: str
  * A take folder's take.json, or nothing when it has none, as a single take doesn't.
  * `withoutLook` drops the saved look first, so `--reset-look` gets past one that no longer decodes.
  */
-export const readTake = Effect.fnUntraced(function* (dir: string, withoutLook = false): Effect.fn.Return<TakeManifest | undefined, RenderError> {
+export const readTake = Effect.fnUntraced(function* (
+  dir: string,
+  withoutLook = false,
+): Effect.fn.Return<TakeManifest | undefined, RenderError> {
   const file = join(resolve(dir), TAKE_FILE);
   if (!existsSync(file)) return undefined;
   const json = yield* Effect.try({
     try: (): unknown => JSON.parse(readFileSync(file, "utf8")),
-    catch: (cause) => new RenderError({ message: `${file} is not valid JSON: ${messageOf(cause)}`, recording: dir, cause }),
+    catch: (cause) =>
+      new RenderError({
+        message: `${file} is not valid JSON: ${messageOf(cause)}`,
+        recording: dir,
+        cause,
+      }),
   });
-  if (withoutLook && Predicate.isObject(json)) delete (json as { renderConfig?: unknown }).renderConfig;
+  if (withoutLook && Predicate.isObject(json))
+    delete (json as { renderConfig?: unknown }).renderConfig;
   return yield* decodeTake(json, file);
 });
 
 /** A take's chapters as a message lists them: `1 "Intro", 2 "Promote"`. */
-export const chapterList = (chapters: ReadonlyArray<{ name: string }>) => chapters.map((c, i) => `${i + 1} ${JSON.stringify(c.name)}`).join(", ");
+export const chapterList = (chapters: ReadonlyArray<{ name: string }>) =>
+  chapters.map((c, i) => `${i + 1} ${JSON.stringify(c.name)}`).join(", ");
 
 /**
  * The place, from 0, of the chapter a `--chapter`, `--from` or an edit names: its exact name,
  * its number from 1, or its name in any case.
  */
-export function findChapter(chapters: ReadonlyArray<{ name: string }>, want: string | number): number | undefined {
+export function findChapter(
+  chapters: ReadonlyArray<{ name: string }>,
+  want: string | number,
+): number | undefined {
   if (typeof want === "string") {
     const exact = chapters.findIndex((c) => c.name === want.trim());
     if (exact >= 0) return exact;
   }
-  const n = typeof want === "number" ? want : /^\d+$/.test(want.trim()) ? Number(want.trim()) : undefined;
+  const n =
+    typeof want === "number" ? want : /^\d+$/.test(want.trim()) ? Number(want.trim()) : undefined;
   if (n !== undefined) return n >= 1 && n <= chapters.length ? n - 1 : undefined;
-  const loose = chapters.findIndex((c) => c.name.toLowerCase() === String(want).trim().toLowerCase());
+  const loose = chapters.findIndex(
+    (c) => c.name.toLowerCase() === String(want).trim().toLowerCase(),
+  );
   return loose >= 0 ? loose : undefined;
 }

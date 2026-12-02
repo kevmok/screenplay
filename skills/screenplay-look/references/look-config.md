@@ -29,17 +29,17 @@ Every key `screenplay render` can change on an existing take, with its default f
 
 `npx screenplay render <take-dir>` takes:
 
-| Flag | Does |
-|---|---|
-| `--config '{…}'`, `-c` | Any look keys, as JSON |
-| `--width px`, `--height px`, `--fps n` | `output.width`, `output.height`, `output.fps`. `--fps` never changes a GIF: set `output.gif.fps` |
-| `-o, --out file` | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm`, `.gif` or `.webp` extension picks the format, and is not saved in the look. A `.vtt` or `.srt` file gets the captions as subtitles, with no frames drawn |
-| `--preset name[=file]` | A file with a preset's settings, at `<take>/<name>.<format>` unless `=file` names it. Repeatable |
-| `--reset-look` | Drop the look saved by earlier renders and start from the recorded config |
-| `--draft` | A quick draft instead of the video: `<take>/draft.mp4` (or one `-o` or `--preset`), half the size, at most 30 fps, no motion blur, x264 `ultrafast`. Saves no look |
-| `--voiceover` | Turn the voiceover on (`voiceover: {}`), keeping a saved voice. Saved with the look |
-| `--voice name` | The voiceover's `voice`; turns it on |
-| `--no-contact-sheet` | Skip `<video>-keyframes.jpg` |
+| Flag                                   | Does                                                                                                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--config '{…}'`, `-c`                 | Any look keys, as JSON                                                                                                                                                                                                               |
+| `--width px`, `--height px`, `--fps n` | `output.width`, `output.height`, `output.fps`. `--fps` never changes a GIF: set `output.gif.fps`                                                                                                                                     |
+| `-o, --out file`                       | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm`, `.gif` or `.webp` extension picks the format, and is not saved in the look. A `.vtt` or `.srt` file gets the captions as subtitles, with no frames drawn |
+| `--preset name[=file]`                 | A file with a preset's settings, at `<take>/<name>.<format>` unless `=file` names it. Repeatable                                                                                                                                     |
+| `--reset-look`                         | Drop the look saved by earlier renders and start from the recorded config                                                                                                                                                            |
+| `--draft`                              | A quick draft instead of the video: `<take>/draft.mp4` (or one `-o` or `--preset`), half the size, at most 30 fps, no motion blur, x264 `ultrafast`. Saves no look                                                                   |
+| `--voiceover`                          | Turn the voiceover on (`voiceover: {}`), keeping a saved voice. Saved with the look                                                                                                                                                  |
+| `--voice name`                         | The voiceover's `voice`; turns it on                                                                                                                                                                                                 |
+| `--no-contact-sheet`                   | Skip `<video>-keyframes.jpg`                                                                                                                                                                                                         |
 
 With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<take>/output.<format>`, replaced on every render.
 
@@ -55,16 +55,16 @@ Each file's config is: defaults, then the recorded `config` in `manifest.json`, 
 
 A preset sets only these keys, for its own file:
 
-| Preset | Sets | For |
-|---|---|---|
-| `readme` | `format: "gif"`, `maxBytes: "10MB"` | A GIF inline in a README, issue or pull request. GitHub refuses images over 10 MB |
-| `webp` | `format: "webp"`, `maxBytes: "10MB"` | An animated WebP for the same places, about a third of the GIF's bytes. Safari before 16 shows only its first frame |
-| `github` | `format: "mp4"`, 1920x1080, `fps: 30`, `maxBytes: "10MB"` | An MP4 attached to a GitHub issue or pull request; a free plan takes 10 MB |
-| `landscape` | 1920x1080, `frame.fit: "contain"` | 16:9 with the whole page in the frame: YouTube, X, a website, a slide |
-| `vertical` | 1080x1920, `frame.fit: "fill"`, `cursor.size: "large"` | 9:16, cropped to follow the action: Shorts, Reels, TikTok, Stories |
-| `square` | 1080x1080, fill, large cursor | 1:1 |
-| `portrait` | 1080x1350, fill, large cursor | 4:5: Instagram and LinkedIn feeds |
-| `phone` | 1080x1920, `frame.fit: "contain"`, `frame.device: { kind: "phone" }` | 9:16 on a phone's screen, for a take recorded with `--viewport phone`. Keeps a device colour the look set |
+| Preset      | Sets                                                                 | For                                                                                                                 |
+| ----------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `readme`    | `format: "gif"`, `maxBytes: "10MB"`                                  | A GIF inline in a README, issue or pull request. GitHub refuses images over 10 MB                                   |
+| `webp`      | `format: "webp"`, `maxBytes: "10MB"`                                 | An animated WebP for the same places, about a third of the GIF's bytes. Safari before 16 shows only its first frame |
+| `github`    | `format: "mp4"`, 1920x1080, `fps: 30`, `maxBytes: "10MB"`            | An MP4 attached to a GitHub issue or pull request; a free plan takes 10 MB                                          |
+| `landscape` | 1920x1080, `frame.fit: "contain"`                                    | 16:9 with the whole page in the frame: YouTube, X, a website, a slide                                               |
+| `vertical`  | 1080x1920, `frame.fit: "fill"`, `cursor.size: "large"`               | 9:16, cropped to follow the action: Shorts, Reels, TikTok, Stories                                                  |
+| `square`    | 1080x1080, fill, large cursor                                        | 1:1                                                                                                                 |
+| `portrait`  | 1080x1350, fill, large cursor                                        | 4:5: Instagram and LinkedIn feeds                                                                                   |
+| `phone`     | 1080x1920, `frame.fit: "contain"`, `frame.device: { kind: "phone" }` | 9:16 on a phone's screen, for a take recorded with `--viewport phone`. Keeps a device colour the look set           |
 
 Measured on the 10.6 s hero take: a 5.2 MB GIF (SSIM 0.986), a 1.5 MB WebP (SSIM 0.989), a 5.9 MB gifski GIF (SSIM 0.996) and a 2.9 MB 1080p MP4. A GIF costs about 0.5 MB a second at the defaults and a WebP about 0.15 MB, so under 10 MB a GIF fits about 20 s at full size and a WebP about 60 s.
 
@@ -73,88 +73,88 @@ Measured on the 10.6 s hero take: a 5.2 MB GIF (SSIM 0.986), a 1.5 MB WebP (SSIM
 A scenario key, not a look key: the files a render writes when it is given no `-o` or `--preset`, so `record` writes them all.
 
 ```ts
-outputs: [{}, { preset: "readme", file: "docs/media/demo.gif" }, { preset: "vertical" }]
+outputs: [{}, { preset: "readme", file: "docs/media/demo.gif" }, { preset: "vertical" }];
 ```
 
 Each entry takes `preset` and `file`, both optional. `{}` is the default `<take>/output.<format>`. A relative `file` is read from the folder the render runs in. Outputs that would draw the same frames (the same size, frame rate and look) are drawn once and shared.
 
 ## output
 
-| Key | Default | Notes |
-|---|---|---|
-| `width`, `height` | 1920, 1080 | Both even. Independent of the capture size |
-| `fps` | 60 | A GIF uses `gif.fps`, a WebP `webp.fps` |
-| `format` | `"mp4"` | H.264. `"webm"` is VP9. Both are tagged BT.709. `"gif"` is a silent GIF shaped by `gif`, `"webp"` a silent animated WebP shaped by `webp` |
-| `crf` | 18 | Lower is better quality and larger. Ignored when lossless, and for a GIF or WebP |
-| `lossless` | false | x264 `-qp 0` (High 4:4:4 Predictive) or lossless VP9. A master for an editor: Safari and QuickTime can't open the H.264 one. Takes no `maxBytes` |
-| `maxBytes` | none; `"10MB"` for a GIF or WebP | The most a file may weigh: `"10MB"`, `"800KB"` or bytes, in decimal units. `false` lifts every limit, a GIF's too. A video's bitrate is capped to fit. A GIF or WebP over it is made again at a lower frame rate and size, down to 320 px and 8.3 fps, and one still over adds a warning. Saved with the look when set in `--config` |
-| `gif.size` | 960 | The GIF's longer side in pixels. Never larger than the video |
-| `gif.fps` | 20 | 1 to 50. Browsers play a frame shorter than 2/100 s for 1/10 s, so a faster GIF plays slowly |
-| `gif.colors` | 256 | 2 to 256, in one palette for the whole GIF. Fewer is smaller |
-| `gif.loop` | true | `false` plays once and stops on the last frame |
-| `gif.encoder` | `"ffmpeg"` | `"gifski"` makes a palette per frame with [gifski](https://gif.ski): on the hero take 5.9 MB at SSIM 0.996, against 5.2 MB at 0.986. Needs `gifski` on PATH or at `GIFSKI_PATH` (`brew install gifski`); without it the render fails before drawing. Ignores `gif.colors` |
-| `webp.size` | 960 | The WebP's longer side in pixels. Never larger than the video |
-| `webp.fps` | 20 | 1 to 50 |
-| `webp.quality` | 85 | libwebp's quality, 0 to 100. On the hero take 75 made 1.2 MB at SSIM 0.980 with a blocky gradient, 85 1.5 MB at 0.989, 90 1.8 MB at 0.992 |
-| `webp.lossless` | false | Every frame without loss: the hero take was 6.5 MB, more than its GIF |
-| `webp.loop` | true | `false` plays once |
-| `subtitles` | none | `"vtt"`, `"srt"` or `["vtt", "srt"]`: the captions as subtitles next to each video, `demo.mp4` -> `demo.vtt`. Cues start where a caption fades in and end where it has faded out. A take with no captions writes none and warns |
-| `workers` | CPU count minus 2, at most 6 | Parallel Skia render workers |
-| `motionBlur.enabled` | true | Blurs fast camera and cursor moves |
-| `motionBlur.samples` | 16 | Most sub-frames averaged per frame. Slow moves use fewer |
-| `motionBlur.shutter` | 0.35 | Fraction of a frame the shutter is open. 0.5 is a film camera's 180 degrees |
+| Key                  | Default                          | Notes                                                                                                                                                                                                                                                                                                                                |
+| -------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `width`, `height`    | 1920, 1080                       | Both even. Independent of the capture size                                                                                                                                                                                                                                                                                           |
+| `fps`                | 60                               | A GIF uses `gif.fps`, a WebP `webp.fps`                                                                                                                                                                                                                                                                                              |
+| `format`             | `"mp4"`                          | H.264. `"webm"` is VP9. Both are tagged BT.709. `"gif"` is a silent GIF shaped by `gif`, `"webp"` a silent animated WebP shaped by `webp`                                                                                                                                                                                            |
+| `crf`                | 18                               | Lower is better quality and larger. Ignored when lossless, and for a GIF or WebP                                                                                                                                                                                                                                                     |
+| `lossless`           | false                            | x264 `-qp 0` (High 4:4:4 Predictive) or lossless VP9. A master for an editor: Safari and QuickTime can't open the H.264 one. Takes no `maxBytes`                                                                                                                                                                                     |
+| `maxBytes`           | none; `"10MB"` for a GIF or WebP | The most a file may weigh: `"10MB"`, `"800KB"` or bytes, in decimal units. `false` lifts every limit, a GIF's too. A video's bitrate is capped to fit. A GIF or WebP over it is made again at a lower frame rate and size, down to 320 px and 8.3 fps, and one still over adds a warning. Saved with the look when set in `--config` |
+| `gif.size`           | 960                              | The GIF's longer side in pixels. Never larger than the video                                                                                                                                                                                                                                                                         |
+| `gif.fps`            | 20                               | 1 to 50. Browsers play a frame shorter than 2/100 s for 1/10 s, so a faster GIF plays slowly                                                                                                                                                                                                                                         |
+| `gif.colors`         | 256                              | 2 to 256, in one palette for the whole GIF. Fewer is smaller                                                                                                                                                                                                                                                                         |
+| `gif.loop`           | true                             | `false` plays once and stops on the last frame                                                                                                                                                                                                                                                                                       |
+| `gif.encoder`        | `"ffmpeg"`                       | `"gifski"` makes a palette per frame with [gifski](https://gif.ski): on the hero take 5.9 MB at SSIM 0.996, against 5.2 MB at 0.986. Needs `gifski` on PATH or at `GIFSKI_PATH` (`brew install gifski`); without it the render fails before drawing. Ignores `gif.colors`                                                            |
+| `webp.size`          | 960                              | The WebP's longer side in pixels. Never larger than the video                                                                                                                                                                                                                                                                        |
+| `webp.fps`           | 20                               | 1 to 50                                                                                                                                                                                                                                                                                                                              |
+| `webp.quality`       | 85                               | libwebp's quality, 0 to 100. On the hero take 75 made 1.2 MB at SSIM 0.980 with a blocky gradient, 85 1.5 MB at 0.989, 90 1.8 MB at 0.992                                                                                                                                                                                            |
+| `webp.lossless`      | false                            | Every frame without loss: the hero take was 6.5 MB, more than its GIF                                                                                                                                                                                                                                                                |
+| `webp.loop`          | true                             | `false` plays once                                                                                                                                                                                                                                                                                                                   |
+| `subtitles`          | none                             | `"vtt"`, `"srt"` or `["vtt", "srt"]`: the captions as subtitles next to each video, `demo.mp4` -> `demo.vtt`. Cues start where a caption fades in and end where it has faded out. A take with no captions writes none and warns                                                                                                      |
+| `workers`            | CPU count minus 2, at most 6     | Parallel Skia render workers                                                                                                                                                                                                                                                                                                         |
+| `motionBlur.enabled` | true                             | Blurs fast camera and cursor moves                                                                                                                                                                                                                                                                                                   |
+| `motionBlur.samples` | 16                               | Most sub-frames averaged per frame. Slow moves use fewer                                                                                                                                                                                                                                                                             |
+| `motionBlur.shutter` | 0.35                             | Fraction of a frame the shutter is open. 0.5 is a film camera's 180 degrees                                                                                                                                                                                                                                                          |
 
 ## frame
 
-| Key | Default | Notes |
-|---|---|---|
-| `padding` | 96 | Output px around the page |
-| `background` | `"linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)"` | A CSS colour or gradient, or `{ image: "bg.png", fit: "cover" \| "contain" }` |
-| `borderRadius` | 16 | Output px |
-| `shadow` | `{ blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" }` | `false` removes it. A partial object keeps the other defaults |
-| `window` | false | `"macos"` (traffic lights), `"minimal"` (a plain bar), or `{ style, dark, url }`: `dark` false, `url` true (the page's address in the bar) |
-| `device` | false | `"phone"`, `"tablet"`, or an object with the keys below. Draws the page on the device's screen instead of in a window; `window` and `borderRadius` are ignored. The body sits centred inside `padding`, the screen takes the page's shape, and a page wider than tall turns the device on its side. Zooms happen on the screen; the body stays still |
-| `fit` | `"contain"` | `"fill"` crops the page to fill the output and pans to follow the cursor, for 9:16 and 1:1 cuts of a 16:9 take. During an `s.zoom()` it holds on the zoom's target. It draws no window and no device |
+| Key            | Default                                                            | Notes                                                                                                                                                                                                                                                                                                                                                |
+| -------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `padding`      | 96                                                                 | Output px around the page                                                                                                                                                                                                                                                                                                                            |
+| `background`   | `"linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)"` | A CSS colour or gradient, or `{ image: "bg.png", fit: "cover" \| "contain" }`                                                                                                                                                                                                                                                                        |
+| `borderRadius` | 16                                                                 | Output px                                                                                                                                                                                                                                                                                                                                            |
+| `shadow`       | `{ blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" }`             | `false` removes it. A partial object keeps the other defaults                                                                                                                                                                                                                                                                                        |
+| `window`       | false                                                              | `"macos"` (traffic lights), `"minimal"` (a plain bar), or `{ style, dark, url }`: `dark` false, `url` true (the page's address in the bar)                                                                                                                                                                                                           |
+| `device`       | false                                                              | `"phone"`, `"tablet"`, or an object with the keys below. Draws the page on the device's screen instead of in a window; `window` and `borderRadius` are ignored. The body sits centred inside `padding`, the screen takes the page's shape, and a page wider than tall turns the device on its side. Zooms happen on the screen; the body stays still |
+| `fit`          | `"contain"`                                                        | `"fill"` crops the page to fill the output and pans to follow the cursor, for 9:16 and 1:1 cuts of a 16:9 take. During an `s.zoom()` it holds on the zoom's target. It draws no window and no device                                                                                                                                                 |
 
 `frame.device` as an object (an object without `kind` is a phone, and replaces a `"tablet"` string below it, so give `kind` with the other keys):
 
-| Key | Default | Notes |
-|---|---|---|
-| `kind` | `"phone"` | or `"tablet"` |
-| `color` | `"dark"` | Graphite rim, black bezel. `"light"`: silver rim, white bezel |
-| `statusBar` | true | Time, signal and battery in a strip above the page, in the colour of the page's top edge, with dark or light text to match. `false` for a page that leaves room for one itself. A phone on its side has none |
-| `time` | `"9:30"` | The status bar's clock |
-| `camera` | `"hole"` | A phone's cutout: `"hole"` or `"pill"`. A tablet's camera sits in its bezel |
-| `homeIndicator` | true | The bar along the screen's bottom edge, dark over a light page and light over a dark one |
+| Key             | Default   | Notes                                                                                                                                                                                                        |
+| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kind`          | `"phone"` | or `"tablet"`                                                                                                                                                                                                |
+| `color`         | `"dark"`  | Graphite rim, black bezel. `"light"`: silver rim, white bezel                                                                                                                                                |
+| `statusBar`     | true      | Time, signal and battery in a strip above the page, in the colour of the page's top edge, with dark or light text to match. `false` for a page that leaves room for one itself. A phone on its side has none |
+| `time`          | `"9:30"`  | The status bar's clock                                                                                                                                                                                       |
+| `camera`        | `"hole"`  | A phone's cutout: `"hole"` or `"pill"`. A tablet's camera sits in its bezel                                                                                                                                  |
+| `homeIndicator` | true      | The bar along the screen's bottom edge, dark over a light page and light over a dark one                                                                                                                     |
 
 A device on a take whose short side is over 600 CSS px (a phone) or 1100 (a tablet) renders with a warning naming the take's viewport.
 
 ## cursor
 
-| Key | Default | Notes |
-|---|---|---|
-| `enabled` | true | false hides the drawn cursor |
-| `size` | `"default"` | `small` 24, `default` 36, `large` 48, `xl` 64, or px at 1080p. Scales with the output height |
-| `style` | `"auto"` | `"touch"` for a take recorded with `viewport.hasTouch`, `"arrow"` otherwise. `"dot"`, or `"touch"`: a grey disc ringed in white that appears where a tap lands, follows a drag, and fades where it lifted |
-| `color` | `"#ffffff"` | The dot's colour |
-| `clickRipple` | true | An expanding ring on each click |
-| `clickScale` | true | The cursor shrinks while the button is held |
+| Key           | Default     | Notes                                                                                                                                                                                                     |
+| ------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`     | true        | false hides the drawn cursor                                                                                                                                                                              |
+| `size`        | `"default"` | `small` 24, `default` 36, `large` 48, `xl` 64, or px at 1080p. Scales with the output height                                                                                                              |
+| `style`       | `"auto"`    | `"touch"` for a take recorded with `viewport.hasTouch`, `"arrow"` otherwise. `"dot"`, or `"touch"`: a grey disc ringed in white that appears where a tap lands, follows a drag, and fades where it lifted |
+| `color`       | `"#ffffff"` | The dot's colour                                                                                                                                                                                          |
+| `clickRipple` | true        | An expanding ring on each click                                                                                                                                                                           |
+| `clickScale`  | true        | The cursor shrinks while the button is held                                                                                                                                                               |
 
 ## zoom
 
 The camera moves are planned from the event log, so these change on render. Explicit `s.zoom()` steps stay where the scenario put them, unless an edit in `edits` moves them.
 
-| Key | Default | Notes |
-|---|---|---|
-| `auto` | true | Zoom toward clicks and typing |
-| `autoScale` | 1.6 | Scale of an automatic zoom |
-| `autoHold` | 1500 | ms an automatic zoom stays after the last interaction |
-| `autoLead` | 600 | ms before a click the automatic zoom starts |
-| `duration` | 700 | ms of a camera move |
-| `easing` | `"smooth"` | `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or `[x1, y1, x2, y2]` |
-| `maxScale` | 3 | Caps every zoom |
-| `margin` | 0.12 | Fraction of the viewport kept around a zoom target |
-| `followCursor` | true | Pan to keep the cursor in view while an automatic zoom is on. An `s.zoom()` holds still on its target, unless it passes `{ follow: true }`, and then pans only as far as keeps the target in frame |
+| Key            | Default    | Notes                                                                                                                                                                                              |
+| -------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto`         | true       | Zoom toward clicks and typing                                                                                                                                                                      |
+| `autoScale`    | 1.6        | Scale of an automatic zoom                                                                                                                                                                         |
+| `autoHold`     | 1500       | ms an automatic zoom stays after the last interaction                                                                                                                                              |
+| `autoLead`     | 600        | ms before a click the automatic zoom starts                                                                                                                                                        |
+| `duration`     | 700        | ms of a camera move                                                                                                                                                                                |
+| `easing`       | `"smooth"` | `linear`, `smooth`, `snappy`, `spring`, `easeOut`, `easeIn`, or `[x1, y1, x2, y2]`                                                                                                                 |
+| `maxScale`     | 3          | Caps every zoom                                                                                                                                                                                    |
+| `margin`       | 0.12       | Fraction of the viewport kept around a zoom target                                                                                                                                                 |
+| `followCursor` | true       | Pan to keep the cursor in view while an automatic zoom is on. An `s.zoom()` holds still on its target, unless it passes `{ follow: true }`, and then pans only as far as keeps the target in frame |
 
 ## edits
 
@@ -162,35 +162,35 @@ A list of edits to the take's zooms, captions, spotlights and callouts, numbered
 
 When and how long, for every kind:
 
-| Key | Does |
-|---|---|
-| `at: s` | Starts it then |
+| Key                          | Does                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `at: s`                      | Starts it then                                                                                         |
 | `step: n` or `step: "words"` | Starts it at a step of the render's `timeline`: its number, a mark's name, or words of the step's name |
-| `until: s` | Ends it then. A zoom starts moving out; a spotlight or callout fades |
-| `hold: s` | Ends it `s` seconds of video after its start. Instead of `until` |
+| `until: s`                   | Ends it then. A zoom starts moving out; a spotlight or callout fades                                   |
+| `hold: s`                    | Ends it `s` seconds of video after its start. Instead of `until`                                       |
 
-| Edit | Does |
-|---|---|
-| `{ zoom: n, remove: true }` | Takes zoom n out. An automatic zoom is left out by turning automatic zooming off around its clicks |
-| `{ zoom: n, box: { x, y, width, height } }` | Frames the box instead, with `zoom.margin` around it, up to `zoom.maxScale`. An automatic zoom becomes one that holds still |
-| `{ zoom: n, box: { role, name } }` | Frames the element instead, as `s.zoom()` does: what of it is drawn, with `zoom.margin`; one too big to fit gets `zoom.autoScale` on its centre |
-| `{ zoom: n, scale: s }` | Zooms to `s` (1 or more) on the same centre. With `box`, on the box's centre |
-| `{ zoom: n, at, until }` | Moves it. Either end alone moves only that end; `step` and `hold` work too |
-| `{ zoom: { role, name }, step \| at, hold \| until }` | Adds a zoom onto the element. `scale` is optional |
-| `{ zoom: { x, y, width, height }, … }` or `{ at, until, box }` | Adds a zoom onto the box |
-| `{ caption: n, remove: true }` | Takes caption n out, with the `s.caption(null)` that cleared it |
-| `{ caption: n, text: "…" }` | Changes its words |
-| `{ caption: n, at, until }` | Moves it. Without an end it keeps its hold or reading time |
-| `{ caption: "…", step \| at }` | Adds a caption. Without `until` or `hold` it stays its reading time, or until the next caption |
-| `{ spotlight: n, remove: true }` | Takes spotlight n out, with the moves after its element and its `spotlightOff()` |
-| `{ spotlight: n, box: { role, name } }` | Lights the element instead, following it through the layout log as it moves. A box lights the box |
-| `{ spotlight: n, at, until }` | Moves it. Without a box it follows its element as the take did |
-| `{ spotlight: { role, name } \| { x, y, width, height }, step \| at, hold \| until }` | Adds a spotlight |
-| `{ callout: n, remove: true }` | Takes callout n out, with the moves of its element and its `calloutOff()` |
-| `{ callout: n, text: "…" }` | Changes its label's words |
-| `{ callout: n, style: "box" \| "arrow", side: "top" \| "bottom" \| "left" \| "right" }` | Changes how it points, or puts its label on that side, kept whenever it fits |
-| `{ callout: n, box: { role, name } }` | Points at the element instead, following it through the layout log as it moves. A box stays put |
-| `{ callout: n, at, until }` | Moves it. Without an end it goes off where it did: at its `calloutOff()`, or with the take |
+| Edit                                                                                      | Does                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ zoom: n, remove: true }`                                                               | Takes zoom n out. An automatic zoom is left out by turning automatic zooming off around its clicks                                                    |
+| `{ zoom: n, box: { x, y, width, height } }`                                               | Frames the box instead, with `zoom.margin` around it, up to `zoom.maxScale`. An automatic zoom becomes one that holds still                           |
+| `{ zoom: n, box: { role, name } }`                                                        | Frames the element instead, as `s.zoom()` does: what of it is drawn, with `zoom.margin`; one too big to fit gets `zoom.autoScale` on its centre       |
+| `{ zoom: n, scale: s }`                                                                   | Zooms to `s` (1 or more) on the same centre. With `box`, on the box's centre                                                                          |
+| `{ zoom: n, at, until }`                                                                  | Moves it. Either end alone moves only that end; `step` and `hold` work too                                                                            |
+| `{ zoom: { role, name }, step \| at, hold \| until }`                                     | Adds a zoom onto the element. `scale` is optional                                                                                                     |
+| `{ zoom: { x, y, width, height }, … }` or `{ at, until, box }`                            | Adds a zoom onto the box                                                                                                                              |
+| `{ caption: n, remove: true }`                                                            | Takes caption n out, with the `s.caption(null)` that cleared it                                                                                       |
+| `{ caption: n, text: "…" }`                                                               | Changes its words                                                                                                                                     |
+| `{ caption: n, at, until }`                                                               | Moves it. Without an end it keeps its hold or reading time                                                                                            |
+| `{ caption: "…", step \| at }`                                                            | Adds a caption. Without `until` or `hold` it stays its reading time, or until the next caption                                                        |
+| `{ spotlight: n, remove: true }`                                                          | Takes spotlight n out, with the moves after its element and its `spotlightOff()`                                                                      |
+| `{ spotlight: n, box: { role, name } }`                                                   | Lights the element instead, following it through the layout log as it moves. A box lights the box                                                     |
+| `{ spotlight: n, at, until }`                                                             | Moves it. Without a box it follows its element as the take did                                                                                        |
+| `{ spotlight: { role, name } \| { x, y, width, height }, step \| at, hold \| until }`     | Adds a spotlight                                                                                                                                      |
+| `{ callout: n, remove: true }`                                                            | Takes callout n out, with the moves of its element and its `calloutOff()`                                                                             |
+| `{ callout: n, text: "…" }`                                                               | Changes its label's words                                                                                                                             |
+| `{ callout: n, style: "box" \| "arrow", side: "top" \| "bottom" \| "left" \| "right" }`   | Changes how it points, or puts its label on that side, kept whenever it fits                                                                          |
+| `{ callout: n, box: { role, name } }`                                                     | Points at the element instead, following it through the layout log as it moves. A box stays put                                                       |
+| `{ callout: n, at, until }`                                                               | Moves it. Without an end it goes off where it did: at its `calloutOff()`, or with the take                                                            |
 | `{ callout: { role, name } \| { x, y, width, height }, text, step \| at, hold \| until }` | Adds a callout. `style` and `side` are optional. On an element, its label goes with the element when the log no longer has it, and comes back with it |
 
 In a take recorded in chapters, every edit names its chapter, by name or number: `{ chapter: "Promote a preview", zoom: 1, remove: true }`. Zooms, captions, spotlights and callouts are numbered within the chapter, and `at` and `until` count seconds into it, without title cards, as the render's `zooms` list gives them with each zoom's `chapter`. An edit without `chapter` there, or with one in a single take, is refused.
@@ -210,47 +210,47 @@ Boxes, times and numbering:
 
 ## idleTrim
 
-| Key | Default | Notes |
-|---|---|---|
-| `enabled` | true | Applies only to waits wrapped in `s.trim()` or given `edit: "trim"` |
-| `threshold` | 1500 | ms; shorter idle stretches are left alone |
-| `keep` | 600 | ms a trimmed stretch is cut down to |
-| `protectCamera` | true | Never cut inside a zoom, or speed one up in a time-lapse or a loading span |
+| Key             | Default | Notes                                                                      |
+| --------------- | ------- | -------------------------------------------------------------------------- |
+| `enabled`       | true    | Applies only to waits wrapped in `s.trim()` or given `edit: "trim"`        |
+| `threshold`     | 1500    | ms; shorter idle stretches are left alone                                  |
+| `keep`          | 600     | ms a trimmed stretch is cut down to                                        |
+| `protectCamera` | true    | Never cut inside a zoom, or speed one up in a time-lapse or a loading span |
 
 ## loading
 
 How the render plays the loading spans a take logged: the time a spinner, a skeleton, an `aria-busy` element or a progress bar with no value (or below its maximum) was on screen. The page watches for them on every frame it draws, so a load that starts and ends between two steps is logged too. An indicator at opacity 0, hidden, with no size or off screen doesn't count. `false` plays every span in real time, and is saved with the look like any other key. A take recorded before this release has no spans and renders as it did.
 
-| Key | Default | Notes |
-|---|---|---|
-| `speed` | 4 | How many times faster a span plays. 1 or less plays it in real time |
-| `minDuration` | 1000 | ms of the take; a shorter span plays in real time |
-| `ramp` | 250 | ms of video the pace takes to rise from real time to `speed` as the span starts, and to fall back as it ends. A span too short for both peaks lower. 0 switches at once |
+| Key           | Default | Notes                                                                                                                                                                   |
+| ------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speed`       | 4       | How many times faster a span plays. 1 or less plays it in real time                                                                                                     |
+| `minDuration` | 1000    | ms of the take; a shorter span plays in real time                                                                                                                       |
+| `ramp`        | 250     | ms of video the pace takes to rise from real time to `speed` as the span starts, and to fall back as it ends. A span too short for both peaks lower. 0 switches at once |
 
 A camera move inside a span plays in real time (with `idleTrim.protectCamera`), and the pace eases down to it and back up after. A wait the scenario edits itself (`s.lapse`, `s.trim`, `s.keep`, `s.hold`, or an `edit` option) keeps its own edit where it overlaps a span. Captions hold for video time, as they do in a time-lapse. The render logs `Sped up N loading spans 4x: …`, and its `timeline` lists each span as `loading x4 (.spinner)` with its `until`.
 
 ## keys
 
-| Key | Default | Notes |
-|---|---|---|
-| `mode` | `"shortcuts"` | `shortcuts`: chords and special keys from `press()`. `all`: typed text too. `manual`: only steps with `showKeys: true`. `off`. While anything is redacted, none shows typed text or a key that types a character, such as `"KeyS"` or `"Shift+Digit1"` |
-| `hold` | 1200 | ms a shortcut stays after its last key |
-| `gap` | 900 | ms; typed characters closer than this join one pill |
-| `platform` | `"mac"` | ⌘ ⌥ ⌃ ⇧, or `"windows"` for Ctrl, Alt, Win |
-| `position` | `"bottom"` | or `"top"` |
-| `offset` | 0.1 | Distance from the edge, as a fraction of output height |
-| `fontSize` | 34 | px at 1080p |
+| Key        | Default       | Notes                                                                                                                                                                                                                                                  |
+| ---------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mode`     | `"shortcuts"` | `shortcuts`: chords and special keys from `press()`. `all`: typed text too. `manual`: only steps with `showKeys: true`. `off`. While anything is redacted, none shows typed text or a key that types a character, such as `"KeyS"` or `"Shift+Digit1"` |
+| `hold`     | 1200          | ms a shortcut stays after its last key                                                                                                                                                                                                                 |
+| `gap`      | 900           | ms; typed characters closer than this join one pill                                                                                                                                                                                                    |
+| `platform` | `"mac"`       | ⌘ ⌥ ⌃ ⇧, or `"windows"` for Ctrl, Alt, Win                                                                                                                                                                                                             |
+| `position` | `"bottom"`    | or `"top"`                                                                                                                                                                                                                                             |
+| `offset`   | 0.1           | Distance from the edge, as a fraction of output height                                                                                                                                                                                                 |
+| `fontSize` | 34            | px at 1080p                                                                                                                                                                                                                                            |
 
 ## captions
 
 The text comes from `s.caption()` steps in the scenario. These set how it looks.
 
-| Key | Default | Notes |
-|---|---|---|
-| `fontSize` | 36 | px at 1080p |
-| `position` | `"bottom"` | or `"top"` |
-| `offset` | 0.06 | Distance from the edge, as a fraction of output height |
-| `maxWidth` | 0.72 | Widest a caption gets, as a fraction of output width, before it wraps |
+| Key        | Default    | Notes                                                                 |
+| ---------- | ---------- | --------------------------------------------------------------------- |
+| `fontSize` | 36         | px at 1080p                                                           |
+| `position` | `"bottom"` | or `"top"`                                                            |
+| `offset`   | 0.06       | Distance from the edge, as a fraction of output height                |
+| `maxWidth` | 0.72       | Widest a caption gets, as a fraction of output width, before it wraps |
 
 ## callouts
 
@@ -258,23 +258,23 @@ The labels come from `s.callout()` steps in the scenario, and edits change them 
 
 A label without a `side` goes where it covers the least of the page: the named elements in the take's layout log other than its own and those holding it (in a dialog, only the dialog's), and, for what the log doesn't name, how busy the source frame is under it. It keeps that side while it fits, so it doesn't jump as its element moves, and it stays off the other labels, the caption and the key pill. A take recorded without `layout.jsonl` takes the first side with room, top, bottom, right, left.
 
-| Key | Default | Notes |
-|---|---|---|
-| `style` | `"arrow"` | An arrow from the label to the element, or `"box"`: a box round the element with the label on its edge. A step's own `style` wins |
-| `color` | `theme.accent` | The arrow's or the box's colour. Unset, the theme's `accent`, which defaults to `"#ffb020"`. The label's surface, text and corners come from `theme` |
-| `fontSize` | 28 | px at 1080p |
+| Key        | Default        | Notes                                                                                                                                                |
+| ---------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `style`    | `"arrow"`      | An arrow from the label to the element, or `"box"`: a box round the element with the label on its edge. A step's own `style` wins                    |
+| `color`    | `theme.accent` | The arrow's or the box's colour. Unset, the theme's `accent`, which defaults to `"#ffb020"`. The label's surface, text and corners come from `theme` |
+| `fontSize` | 28             | px at 1080p                                                                                                                                          |
 
 ## theme
 
 One brand for every overlay: callouts, captions, key pills, title cards and the window bar's address. Every key is optional, and an overlay's own key wins over it (`callouts.color` over `accent`). Saved with the look like any other.
 
-| Key | Default | Notes |
-|---|---|---|
-| `font` | the bundled Inter | A `.ttf`, `.otf`, `.woff` or `.woff2` file for every overlay's text. Relative: from the scenario's folder in a scenario's config, and from the folder screenplay runs in for `--config`, a daemon's `--config` and the SDK. Saved absolute in `manifest.json`, so a later render finds it from any folder; a moved font needs `--config` again |
-| `accent` | `"#ffb020"` | The callout's arrow or box |
-| `surface` | each label's dark glass, about `rgba(14,14,18,0.84)` | Behind a callout's, a caption's and the key pill's text. Any CSS colour; one with alpha lets the page show through |
-| `text` | `"#ffffff"` | The labels' text. A key cap is this colour at 14% with an outline at 18%, so it shows on a light surface too |
-| `radius` | round ends | The labels' corner radius, px at 1080p, at most half the label's height. `0` is square. A key cap and a callout's box are never rounder |
+| Key       | Default                                              | Notes                                                                                                                                                                                                                                                                                                                                          |
+| --------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `font`    | the bundled Inter                                    | A `.ttf`, `.otf`, `.woff` or `.woff2` file for every overlay's text. Relative: from the scenario's folder in a scenario's config, and from the folder screenplay runs in for `--config`, a daemon's `--config` and the SDK. Saved absolute in `manifest.json`, so a later render finds it from any folder; a moved font needs `--config` again |
+| `accent`  | `"#ffb020"`                                          | The callout's arrow or box                                                                                                                                                                                                                                                                                                                     |
+| `surface` | each label's dark glass, about `rgba(14,14,18,0.84)` | Behind a callout's, a caption's and the key pill's text. Any CSS colour; one with alpha lets the page show through                                                                                                                                                                                                                             |
+| `text`    | `"#ffffff"`                                          | The labels' text. A key cap is this colour at 14% with an outline at 18%, so it shows on a light surface too                                                                                                                                                                                                                                   |
+| `radius`  | round ends                                           | The labels' corner radius, px at 1080p, at most half the label's height. `0` is square. A key cap and a callout's box are never rounder                                                                                                                                                                                                        |
 
 The font is checked before a frame is drawn. The render fails, naming `theme.font` and the path, when the file is missing, isn't a font, or lacks a letter or digit the take's overlays show. A symbol it lacks (`⌘`, `⇧`, an emoji) is drawn in Inter, with a warning. Overlays ask for weight 500 (card subtitles, the address), 600 (captions, callouts, keys) and 700 (card titles): a variable font draws each from its weight axis, and a file with one weight draws all three in that weight, never a faked bold. A colour that isn't CSS fails, naming its key. Label `text` under 4.5:1 contrast on its `surface` (a see-through surface judged over a white page and a black one) adds a warning and still renders.
 
@@ -284,40 +284,40 @@ Title cards take `font` and keep white text, because they sit on `frame.backgrou
 
 What is hidden comes from the take: the config's `redact` targets and `s.redact()` steps, recorded with where each element was on every frame. These set how it is hidden, and add boxes.
 
-| Key | Default | Notes |
-|---|---|---|
-| `style` | `"blur"` | or `"pixelate"`, or `"solid"` (the box's average colour). A step's own `style` wins |
-| `amount` | 12 | Blur radius or block size, CSS px. Never less than a third of the hidden box's height |
-| `boxes` | none | `[{ box: { x, y, width, height }, from?, until? }]`: boxes of the page, in CSS px as `screenplay frame` draws them, hidden from `from` to `until` seconds into the video (default the whole video). The list replaces the saved one whole; `[]` drops it |
+| Key      | Default  | Notes                                                                                                                                                                                                                                                    |
+| -------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `style`  | `"blur"` | or `"pixelate"`, or `"solid"` (the box's average colour). A step's own `style` wins                                                                                                                                                                      |
+| `amount` | 12       | Blur radius or block size, CSS px. Never less than a third of the hidden box's height                                                                                                                                                                    |
+| `boxes`  | none     | `[{ box: { x, y, width, height }, from?, until? }]`: boxes of the page, in CSS px as `screenplay frame` draws them, hidden from `from` to `until` seconds into the video (default the whole video). The list replaces the saved one whole; `[]` drops it |
 
 `"redact": false` renders without any redaction, to check what it covers. It is never saved as the look, so the next render hides everything again. `screenplay frame` images hide what the video hides.
 
 ## cards
 
-| Key | Default | Notes |
-|---|---|---|
-| `intro` | none | `{ title, subtitle?, duration? }` before the first frame, over the frame background, fading into the video. `duration` is ms on screen, fade included, default 2400. `false` removes one |
-| `outro` | none | The same shape, after the last frame, fading in over it |
+| Key     | Default | Notes                                                                                                                                                                                    |
+| ------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intro` | none    | `{ title, subtitle?, duration? }` before the first frame, over the frame background, fading into the video. `duration` is ms on screen, fade included, default 2400. `false` removes one |
+| `outro` | none    | The same shape, after the last frame, fading in over it                                                                                                                                  |
 
 ## chapters
 
 How a take recorded in chapters joins them. Each chapter is planned on its own clock, then the chapters play in order. The intro card opens the first chapter and the outro closes the last.
 
-| Key | Default | Notes |
-|---|---|---|
-| `transition` | `"cut"` | `"card"`: a title card with the next chapter's name and `Chapter N`, fading in over one chapter's last frame and out into the next one's first. `"fade"`: a crossfade between those two frames, both held, so neither chapter loses time |
-| `duration` | 2400 for a card, 500 for a fade | ms, fades included. A card takes at least 1200 |
+| Key          | Default                         | Notes                                                                                                                                                                                                                                    |
+| ------------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `transition` | `"cut"`                         | `"card"`: a title card with the next chapter's name and `Chapter N`, fading in over one chapter's last frame and out into the next one's first. `"fade"`: a crossfade between those two frames, both held, so neither chapter loses time |
+| `duration`   | 2400 for a card, 500 for a fade | ms, fades included. A card takes at least 1200                                                                                                                                                                                           |
 
 The render writes `chapters.txt` next to the first file (`<name>-chapters.txt` for a file not named `output.*`): YouTube's chapter list, `0:00 Name`, at each chapter's start in the video, a card counted with the chapter it names. With fewer than 3 chapters, or one shorter than 10 s, it writes none and says why. A chapter that failed or was never recorded is left out of the video, with a warning.
 
 ## audio
 
-| Key | Default | Notes |
-|---|---|---|
-| `music` | none | A file looped to the video's length. Relative paths are read from the folder `render` runs in, then the take folder. `false` removes it |
-| `musicVolume` | 0.35 | 0 to 1 |
-| `fadeIn` | 600 | ms |
-| `fadeOut` | 1800 | ms, over the end |
+| Key           | Default | Notes                                                                                                                                   |
+| ------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `music`       | none    | A file looped to the video's length. Relative paths are read from the folder `render` runs in, then the take folder. `false` removes it |
+| `musicVolume` | 0.35    | 0 to 1                                                                                                                                  |
+| `fadeIn`      | 600     | ms                                                                                                                                      |
+| `fadeOut`     | 1800    | ms, over the end                                                                                                                        |
 
 `s.sound(file, { volume })` cues are recorded in the scenario and mix on top of the music.
 
@@ -325,13 +325,13 @@ The render writes `chapters.txt` next to the first file (`<name>-chapters.txt` f
 
 Speech made on this machine at render time from the take's captions and `s.say()` lines, mixed into an MP4's or WebM's audio. Default `false`. `true` or an object turns it on; an object merges into the saved one, and `true` keeps it. Nothing is sent anywhere.
 
-| Key | Default | Notes |
-|---|---|---|
-| `voice` | the engine's | A name `say -v '?'` lists, or what a command's `{voice}` gets |
-| `rate` | the engine's | Words per minute, 50 to 600: `say -r`, or a command's `{rate}` |
-| `command` | none: macOS `say` | A local text-to-speech command, as one string split the way a shell splits words, or a list of words. Run without a shell. `{out}` (required) is the file it writes, in any format ffmpeg reads; `{text}` is the line as one argument, and without it the line goes to stdin; `{voice}` and `{rate}` need those keys set. A leading `~/` is the home folder |
-| `volume` | 1 | The speech's, 0 to 4 |
-| `captions` | `true` | Speak each caption's words. `false` speaks only the `s.say()` lines |
+| Key        | Default           | Notes                                                                                                                                                                                                                                                                                                                                                       |
+| ---------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `voice`    | the engine's      | A name `say -v '?'` lists, or what a command's `{voice}` gets                                                                                                                                                                                                                                                                                               |
+| `rate`     | the engine's      | Words per minute, 50 to 600: `say -r`, or a command's `{rate}`                                                                                                                                                                                                                                                                                              |
+| `command`  | none: macOS `say` | A local text-to-speech command, as one string split the way a shell splits words, or a list of words. Run without a shell. `{out}` (required) is the file it writes, in any format ffmpeg reads; `{text}` is the line as one argument, and without it the line goes to stdin; `{voice}` and `{rate}` need those keys set. A leading `~/` is the home folder |
+| `volume`   | 1                 | The speech's, 0 to 4                                                                                                                                                                                                                                                                                                                                        |
+| `captions` | `true`            | Speak each caption's words. `false` speaks only the `s.say()` lines                                                                                                                                                                                                                                                                                         |
 
 A line starts when its caption or `s.say()` happens. When it would still be speaking as the next line starts, the next action begins (the cursor moves, a click, a key, a scroll, a new page) or the take ends, the video holds still on that frame until the line ends and 250 ms more; a hold that would fall inside a camera move comes before the move. A spoken caption stays up until its line ends, even past `s.caption(null)`. The music ducks to 0.3 of its volume from 150 ms before each line to 400 ms after it.
 

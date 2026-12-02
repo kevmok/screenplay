@@ -25,7 +25,9 @@ const rehearsal = Effect.gen(function* () {
     (b) => Effect.promise(() => b.close()),
   );
   const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 } });
-  const page = yield* Effect.promise(() => browser.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } }));
+  const page = yield* Effect.promise(() =>
+    browser.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } }),
+  );
   // tsx wraps named functions in a __name() helper, which the page does not have.
   yield* Effect.promise(() => page.addInitScript("globalThis.__name = (f) => f"));
   yield* Effect.promise(() => page.goto(app));
@@ -37,11 +39,17 @@ const rehearsal = Effect.gen(function* () {
     return getByText(...args);
   }) as Page["getByText"];
   const t0 = Date.now();
-  const s = new Session(page, cfg, () => Date.now() - t0, { dry: true, fast: true, rehearsal: true });
+  const s = new Session(page, cfg, () => Date.now() - t0, {
+    dry: true,
+    fast: true,
+    rehearsal: true,
+  });
   return { s, looks };
 });
 
-const queue = CommandQueue.layer((what, budgetMs) => `✗ ${what} ran out of time after ${budgetMs}ms and was stopped.`);
+const queue = CommandQueue.layer(
+  (what, budgetMs) => `✗ ${what} ran out of time after ${budgetMs}ms and was stopped.`,
+);
 
 /**
  * A wait that never finds its text, run with a 600 ms budget, then a 1 s step after it, then a
@@ -50,7 +58,11 @@ const queue = CommandQueue.layer((what, budgetMs) => `✗ ${what} ran out of tim
 const overrun = Effect.gen(function* () {
   const { s, looks } = yield* rehearsal;
   const commands = yield* CommandQueue;
-  const never: Step = { verb: "waitFor", target: { text: "Nothing on the page says this", exact: false }, timeout: 30_000 };
+  const never: Step = {
+    verb: "waitFor",
+    target: { text: "Nothing on the page says this", exact: false },
+    timeout: 30_000,
+  };
 
   const error = yield* Effect.flip(commands.run("wait-for", 600, runStep(s, never)));
   const stoppedAt = Date.now();
@@ -58,7 +70,11 @@ const overrun = Effect.gen(function* () {
 
   // The next command: a step that takes a while, during which the stopped wait must not look again.
   let nextStarted = 0;
-  yield* commands.run("wait", 5_000, Effect.suspend(() => ((nextStarted = Date.now()), runStep(s, { verb: "wait", ms: 1_000 }))));
+  yield* commands.run(
+    "wait",
+    5_000,
+    Effect.suspend(() => ((nextStarted = Date.now()), runStep(s, { verb: "wait", ms: 1_000 }))),
+  );
   yield* Effect.sleep(700);
   return { error, stoppedAt, looked, nextStarted, looks: [...looks] };
 }).pipe(Effect.provide(queue), Effect.scoped);
@@ -76,7 +92,11 @@ describe.skipIf(!hasChromium)("a step that runs out of its budget", () => {
     assert.strictEqual(error.reason._tag, "SessionTimeout");
     assert.isAbove(looked, 0, "the wait never looked at the page");
     assert.isAtLeast(nextStarted, stoppedAt);
-    assert.strictEqual(looks.length, looked, `the wait looked ${looks.length - looked} more times after it was stopped`);
+    assert.strictEqual(
+      looks.length,
+      looked,
+      `the wait looked ${looks.length - looked} more times after it was stopped`,
+    );
     assert.isTrue(looks.every((t) => t <= stoppedAt));
   });
 });

@@ -42,10 +42,12 @@ const collectGist = (): Omit<PageGist, "dialog"> => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
     const cs = getComputedStyle(el);
-    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) return null;
+    if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0)
+      return null;
     return r;
   };
-  const text = (el: Element, n = 120) => ((el as HTMLElement).innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, n);
+  const text = (el: Element, n = 120) =>
+    ((el as HTMLElement).innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, n);
 
   const headings: string[] = [];
   for (const el of Array.from(document.querySelectorAll("h1, h2, h3, [role=heading]"))) {
@@ -56,7 +58,11 @@ const collectGist = (): Omit<PageGist, "dialog"> => {
   }
 
   const alerts: string[] = [];
-  for (const el of Array.from(document.querySelectorAll('[role="alert"], [role="status"], [aria-live], [data-sonner-toast], .toast, [class*="toast" i]'))) {
+  for (const el of Array.from(
+    document.querySelectorAll(
+      '[role="alert"], [role="status"], [aria-live], [data-sonner-toast], .toast, [class*="toast" i]',
+    ),
+  )) {
     if (!vis(el)) continue;
     const t = text(el, 160);
     if (t && !alerts.includes(t)) alerts.push(t);
@@ -65,7 +71,10 @@ const collectGist = (): Omit<PageGist, "dialog"> => {
 
   const active = document.activeElement;
   // Only text entry counts: focus on a link or button says nothing about page state.
-  const typable = !!active && (/^(input|textarea|select)$/i.test(active.tagName) || (active as HTMLElement).isContentEditable);
+  const typable =
+    !!active &&
+    (/^(input|textarea|select)$/i.test(active.tagName) ||
+      (active as HTMLElement).isContentEditable);
   const focus =
     active && typable
       ? `${active.getAttribute("role") || active.tagName.toLowerCase()} ${active.getAttribute("aria-label") || active.getAttribute("name") || active.getAttribute("placeholder") || ""}`.trim()
@@ -85,7 +94,10 @@ const collectGist = (): Omit<PageGist, "dialog"> => {
 
 /** Read the page: top-layer interactive elements plus the gist, with a state fingerprint. */
 export async function observe(page: Page, opts: { max?: number } = {}): Promise<Observation> {
-  const inv = (await page.evaluate(collectInventory, { max: opts.max ?? 250, scroll: false })) as InventoryPage;
+  const inv = (await page.evaluate(collectInventory, {
+    max: opts.max ?? 250,
+    scroll: false,
+  })) as InventoryPage;
   const gist = await page.evaluate(collectGist);
   const dialog = inv.dialog ?? null;
   // What is behind an open dialog cannot be reached, so the view leaves it out. The inventory
@@ -125,7 +137,9 @@ export function numberElements(els: InventoryElement[]): InventoryElement[] {
   });
   const numbered = listed
     .map((e, i) => ({ e, i }))
-    .sort((a, b) => first.get(a.e.region ?? "page")! - first.get(b.e.region ?? "page")! || a.i - b.i)
+    .sort(
+      (a, b) => first.get(a.e.region ?? "page")! - first.get(b.e.region ?? "page")! || a.i - b.i,
+    )
     .map(({ e }, i) => ({ ...e, label: i + 1 }));
   // Containers stay addressable by name (zoom onto a card), they just get no number.
   return [...numbered, ...els.filter((e) => !listable(e))];
@@ -133,14 +147,38 @@ export function numberElements(els: InventoryElement[]): InventoryElement[] {
 
 /** Roles a person acts on or reads as a landmark. Containers repeat their whole text and only add noise. */
 const LISTED = new Set([
-  "button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "checkbox", "radio", "switch",
-  "combobox", "treeitem", "row", "textbox", "searchbox", "spinbutton", "slider", "heading", "status", "alert",
-  "gridcell", "columnheader", "tooltip", "img",
+  "button",
+  "link",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "checkbox",
+  "radio",
+  "switch",
+  "combobox",
+  "treeitem",
+  "row",
+  "textbox",
+  "searchbox",
+  "spinbutton",
+  "slider",
+  "heading",
+  "status",
+  "alert",
+  "gridcell",
+  "columnheader",
+  "tooltip",
+  "img",
 ]);
 // A <select multiple> is a listbox, but its options are not elements of their own here, so it is
 // listed itself, as a single <select> is.
 const listable = (e: InventoryElement) =>
-  (LISTED.has(e.role) || e.tag === "select") && (e.role !== "img" || !!e.name) && e.width > 2 && e.height > 2;
+  (LISTED.has(e.role) || e.tag === "select") &&
+  (e.role !== "img" || !!e.name) &&
+  e.width > 2 &&
+  e.height > 2;
 
 /** The page gist alone, for error messages, without the dialog (the inventory has it). Never throws. */
 export async function pageGist(page: Page): Promise<Omit<PageGist, "dialog"> | null> {
@@ -153,17 +191,24 @@ export async function pageGist(page: Page): Promise<Omit<PageGist, "dialog"> | n
 
 const key = (e: InventoryElement) => `${e.role}|${e.name}`;
 const short = (s: string, n = 56) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-const fmtEl = (e: InventoryElement) => `${e.role} ${JSON.stringify(short(e.name))}${e.disabled ? " (disabled)" : ""}`;
+const fmtEl = (e: InventoryElement) =>
+  `${e.role} ${JSON.stringify(short(e.name))}${e.disabled ? " (disabled)" : ""}`;
 
 /** A path in full, a long query string cut: the path says where a link goes. */
 const shortHref = (h: string) => {
   const q = h.indexOf("?");
-  return q < 0 ? short(h, 80) : short(h.slice(0, q), 60) + (h.length - q > 24 ? `${h.slice(q, q + 20)}…` : h.slice(q));
+  return q < 0
+    ? short(h, 80)
+    : short(h.slice(0, q), 60) + (h.length - q > 24 ? `${h.slice(q, q + 20)}…` : h.slice(q));
 };
 
 /** One element as the agent reads it: number, what it is, and what the markup says it does. */
 export function fmtLabeled(e: InventoryElement, opts: { number?: boolean } = {}): string {
-  const bits = [opts.number !== false && e.label ? String(e.label) : "", e.role, e.name ? JSON.stringify(short(e.name)) : ""];
+  const bits = [
+    opts.number !== false && e.label ? String(e.label) : "",
+    e.role,
+    e.name ? JSON.stringify(short(e.name)) : "",
+  ];
   if (e.icon) bits.push(`[icon ${e.icon}]`);
   if (e.state) bits.push(`[${e.state}]`);
   if (e.href) bits.push(`→ ${shortHref(e.href)}`);
@@ -172,7 +217,16 @@ export function fmtLabeled(e: InventoryElement, opts: { number?: boolean } = {})
   if (e.upload) bits.push("(file upload)");
   if (e.disabled) bits.push("(disabled)");
   if (e.covered) bits.push(`(covered by ${e.covered})`);
-  if (e.offscreen) bits.push(e.offscreen === "below" ? "↓" : e.offscreen === "above" ? "↑" : e.offscreen === "left" ? "←" : "→offscreen");
+  if (e.offscreen)
+    bits.push(
+      e.offscreen === "below"
+        ? "↓"
+        : e.offscreen === "above"
+          ? "↑"
+          : e.offscreen === "left"
+            ? "←"
+            : "→offscreen",
+    );
   return bits.filter(Boolean).join(" ");
 }
 
@@ -181,7 +235,10 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
   const out: string[] = [];
   if (a.url !== b.url) out.push(`url: ${pathOf(a.url)} -> ${pathOf(b.url)}`);
   if ((a.dialog?.name ?? null) !== (b.dialog?.name ?? null)) {
-    if (b.dialog && !a.dialog) out.push(`dialog opened: ${JSON.stringify(b.dialog.name)} (${b.behind} elements behind it are hidden from this list)`);
+    if (b.dialog && !a.dialog)
+      out.push(
+        `dialog opened: ${JSON.stringify(b.dialog.name)} (${b.behind} elements behind it are hidden from this list)`,
+      );
     else if (!b.dialog && a.dialog) out.push(`dialog closed: ${JSON.stringify(a.dialog.name)}`);
     else out.push(`dialog: ${JSON.stringify(a.dialog?.name)} -> ${JSON.stringify(b.dialog?.name)}`);
   }
@@ -191,7 +248,8 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
     for (const e of els) m.set(key(e), (m.get(key(e)) ?? 0) + 1);
     return m;
   };
-  const before = count(a.elements), after = count(b.elements);
+  const before = count(a.elements),
+    after = count(b.elements);
   const added = b.elements.filter((e) => (after.get(key(e)) ?? 0) > (before.get(key(e)) ?? 0));
   const removed = a.elements.filter((e) => (before.get(key(e)) ?? 0) > (after.get(key(e)) ?? 0));
   const uniq = (els: InventoryElement[]) => [...new Map(els.map((e) => [key(e), e])).values()];
@@ -201,7 +259,8 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
     // A whole new page: the diff is the page. Summarize and point at `screenplay look`.
     out.push(`new page: ${b.elements.length} elements (run \`screenplay look\` to list them)`);
   } else {
-    const add = uniq(added), rem = uniq(removed);
+    const add = uniq(added),
+      rem = uniq(removed);
     for (const e of add.slice(0, limit)) out.push(`+ ${fmtLabeled(e)}`);
     if (add.length > limit) out.push(`+ … ${add.length - limit} more (screenplay look)`);
     if (rem.length <= 6) for (const e of rem) out.push(`- ${fmtEl(e)}`);
@@ -210,16 +269,31 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
 
   // Same element, different enabled state: the usual sign a form became submittable.
   const wasDisabled = new Set(a.elements.filter((e) => e.disabled).map(key));
-  for (const e of b.elements) if (!e.disabled && wasDisabled.has(key(e))) out.push(`~ ${fmtLabeled(e)} is now enabled`);
+  for (const e of b.elements)
+    if (!e.disabled && wasDisabled.has(key(e))) out.push(`~ ${fmtLabeled(e)} is now enabled`);
   // A toggle, tab or field whose state changed: same element, different reading.
-  const onceBefore = new Map([...before].filter(([, n]) => n === 1).map(([k]) => [k, a.elements.find((e) => key(e) === k)!]));
+  const onceBefore = new Map(
+    [...before].filter(([, n]) => n === 1).map(([k]) => [k, a.elements.find((e) => key(e) === k)!]),
+  );
   for (const e of b.elements) {
     const was = after.get(key(e)) === 1 ? onceBefore.get(key(e)) : undefined;
-    if (was && (was.state ?? "") !== (e.state ?? "") && !(e.state ?? "").startsWith("= ")) out.push(`~ ${e.label ?? ""} ${e.role} ${JSON.stringify(short(e.name))} now [${e.state ?? "no state"}]`.replace("~  ", "~ "));
+    if (was && (was.state ?? "") !== (e.state ?? "") && !(e.state ?? "").startsWith("= "))
+      out.push(
+        `~ ${e.label ?? ""} ${e.role} ${JSON.stringify(short(e.name))} now [${e.state ?? "no state"}]`.replace(
+          "~  ",
+          "~ ",
+        ),
+      );
   }
 
   const newHeadings = b.headings.filter((h) => !a.headings.includes(h));
-  if (newHeadings.length) out.push(`headings+: ${newHeadings.slice(0, 5).map((h) => JSON.stringify(short(h))).join(", ")}`);
+  if (newHeadings.length)
+    out.push(
+      `headings+: ${newHeadings
+        .slice(0, 5)
+        .map((h) => JSON.stringify(short(h)))
+        .join(", ")}`,
+    );
   const newAlerts = b.alerts.filter((h) => !a.alerts.includes(h));
   for (const al of newAlerts.slice(0, 3)) out.push(`alert: ${JSON.stringify(short(al, 140))}`);
   if (a.values !== b.values && a.url === b.url) out.push("form values changed");
@@ -228,9 +302,17 @@ export function diffObservations(a: Observation, b: Observation, limit = 14): st
 }
 
 /** The numbered elements a look with this role and filter lists, on screen or off. */
-export function lookMatches(o: Observation, opts: { role?: string; filter?: string } = {}): InventoryElement[] {
+export function lookMatches(
+  o: Observation,
+  opts: { role?: string; filter?: string } = {},
+): InventoryElement[] {
   const f = opts.filter?.toLowerCase();
-  return o.elements.filter((e) => e.label && (!opts.role || e.role === opts.role) && (!f || e.name.toLowerCase().includes(f) || (e.icon ?? "").includes(f)));
+  return o.elements.filter(
+    (e) =>
+      e.label &&
+      (!opts.role || e.role === opts.role) &&
+      (!f || e.name.toLowerCase().includes(f) || (e.icon ?? "").includes(f)),
+  );
 }
 
 /**
@@ -238,9 +320,15 @@ export function lookMatches(o: Observation, opts: { role?: string; filter?: stri
  * with what the markup says each one does. The same numbers are drawn on the view's
  * screenshot, and `screenplay do click 12` acts on number 12.
  */
-export function formatObservation(o: Observation, opts: { role?: string; filter?: string; max?: number; all?: boolean } = {}): string[] {
+export function formatObservation(
+  o: Observation,
+  opts: { role?: string; filter?: string; max?: number; all?: boolean } = {},
+): string[] {
   const out: string[] = [`${pathOf(o.url)}  "${short(o.title, 60)}"`];
-  if (o.dialog) out.push(`dialog open: ${JSON.stringify(o.dialog.name)}.${o.behind ? ` What is behind it is left out (${o.behind} elements).` : ""}`);
+  if (o.dialog)
+    out.push(
+      `dialog open: ${JSON.stringify(o.dialog.name)}.${o.behind ? ` What is behind it is left out (${o.behind} elements).` : ""}`,
+    );
   for (const al of o.alerts.slice(0, 3)) out.push(`alert: ${JSON.stringify(short(al, 140))}`);
   const f = opts.filter?.toLowerCase();
   const matching = lookMatches(o, opts);
@@ -263,20 +351,34 @@ export function formatObservation(o: Observation, opts: { role?: string; filter?
     }
     // A run of identical controls (a menu button on every row) reads as one line.
     let j = i;
-    while (j + 1 < els.length && els[j + 1].region === e.region && key(els[j + 1]) === key(e) && !els[j + 1].href && !e.href) j++;
+    while (
+      j + 1 < els.length &&
+      els[j + 1].region === e.region &&
+      key(els[j + 1]) === key(e) &&
+      !els[j + 1].href &&
+      !e.href
+    )
+      j++;
     if (j - i >= 3) {
       out.push(`  ${e.label}-${els[j].label} ${fmtLabeled(e, { number: false })} ×${j - i + 1}`);
       i = j;
     } else out.push(`  ${fmtLabeled(e)}`);
     shown++;
   }
-  if (shown >= max && els.length > max) out.push(`… more below. Narrow it: --filter <text> or --role <role>`);
-  if (!els.length) out.push(`  (no interactive elements${opts.role || f ? " match the filter" : ""}) text: ${JSON.stringify(short(o.body, 200))}`);
+  if (shown >= max && els.length > max)
+    out.push(`… more below. Narrow it: --filter <text> or --role <role>`);
+  if (!els.length)
+    out.push(
+      `  (no interactive elements${opts.role || f ? " match the filter" : ""}) text: ${JSON.stringify(short(o.body, 200))}`,
+    );
   if (away.length) {
     const heads = away.filter((e) => e.role === "heading").slice(0, 12);
-    out.push(`off screen: ${away.length} more elements${heads.length ? `. Headings: ${heads.map((h) => `${h.label} ${JSON.stringify(short(h.name, 40))}`).join(", ")}` : ""}`);
+    out.push(
+      `off screen: ${away.length} more elements${heads.length ? `. Headings: ${heads.map((h) => `${h.label} ${JSON.stringify(short(h.name, 40))}`).join(", ")}` : ""}`,
+    );
     out.push("  `scroll-to <n>` brings one into view; `look --all` lists them.");
-  } else if (els.some((e) => e.offscreen)) out.push("↓/↑ = off screen; `scroll-to <n>` brings it into view.");
+  } else if (els.some((e) => e.offscreen))
+    out.push("↓/↑ = off screen; `scroll-to <n>` brings it into view.");
   return out;
 }
 
@@ -285,12 +387,25 @@ export function formatGist(url: string, g: PageGist | null): string {
   if (!g) return "";
   const lines = [`  The page at ${pathOf(url)} shows:`];
   if (g.dialog) lines.push(`    dialog: ${JSON.stringify(g.dialog.name)}`);
-  if (g.headings.length) lines.push(`    headings: ${g.headings.slice(0, 6).map((h) => JSON.stringify(short(h, 40))).join(", ")}`);
+  if (g.headings.length)
+    lines.push(
+      `    headings: ${g.headings
+        .slice(0, 6)
+        .map((h) => JSON.stringify(short(h, 40)))
+        .join(", ")}`,
+    );
   for (const al of g.alerts.slice(0, 3)) lines.push(`    alert: ${JSON.stringify(short(al, 140))}`);
   if (g.body) lines.push(`    text: ${JSON.stringify(short(g.body, 220))}`);
-  if (/\/(sign-?in|log-?in|auth)\b/i.test(url)) lines.push("    This looks like a login page: the browser is probably not authenticated.");
-  if (/not found|something went wrong|application error|unexpected error|\b404\b|\b500\b/i.test(`${g.headings.join(" ")} ${g.body.slice(0, 200)}`))
-    lines.push("    This looks like an error page, not a missing element. Check the URL and any IDs in it.");
+  if (/\/(sign-?in|log-?in|auth)\b/i.test(url))
+    lines.push("    This looks like a login page: the browser is probably not authenticated.");
+  if (
+    /not found|something went wrong|application error|unexpected error|\b404\b|\b500\b/i.test(
+      `${g.headings.join(" ")} ${g.body.slice(0, 200)}`,
+    )
+  )
+    lines.push(
+      "    This looks like an error page, not a missing element. Check the URL and any IDs in it.",
+    );
   return lines.join("\n");
 }
 

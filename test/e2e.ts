@@ -6,7 +6,12 @@ import { profileFor } from "../src/runner/session-store.js";
 
 /** When a file under `dir` last changed. */
 const newest = (dir: string): number =>
-  Math.max(0, ...readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? newest(join(dir, e.name)) : statSync(join(dir, e.name)).mtimeMs)));
+  Math.max(
+    0,
+    ...readdirSync(dir, { withFileTypes: true }).map((e) =>
+      e.isDirectory() ? newest(join(dir, e.name)) : statSync(join(dir, e.name)).mtimeMs,
+    ),
+  );
 
 const built = resolve("dist/cli.js");
 
@@ -17,7 +22,9 @@ const built = resolve("dist/cli.js");
  * `bun run validate` builds before it tests.
  */
 export const CLI: readonly string[] =
-  existsSync(built) && statSync(built).mtimeMs >= newest(resolve("src")) ? [built] : ["--import", import.meta.resolve("tsx"), resolve("src/cli.ts")];
+  existsSync(built) && statSync(built).mtimeMs >= newest(resolve("src"))
+    ? [built]
+    : ["--import", import.meta.resolve("tsx"), resolve("src/cli.ts")];
 
 /**
  * A debugging port for a session of the test's own, which nothing listens on now. A fixed one is
@@ -35,4 +42,5 @@ export const sessionPort = () =>
   });
 
 /** The profile a session on `port` left in /tmp, once it has stopped: the next run picks another port. */
-export const dropProfile = (port: number | string) => rmSync(profileFor(Number(port)), { recursive: true, force: true });
+export const dropProfile = (port: number | string) =>
+  rmSync(profileFor(Number(port)), { recursive: true, force: true });

@@ -14,14 +14,31 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { format, inspect } from "node:util";
 import { Worker as NodeWorker } from "node:worker_threads";
-import { Cause, Clock, Context, Deferred, Effect, Layer, Option, Predicate, Result, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 import * as Worker from "effect/workers/Worker";
 import { isWorkerError } from "effect/workers/WorkerError";
 import { UsageError, messageOf, type SessionError } from "../errors.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import { exportRequest } from "../package-import.js";
 import { DoRequest, JournalRequest, LookRequest } from "../protocol.js";
-import { answered, reaching, sessionClient, type CommandReply, type SessionInfo } from "../runner/session-store.js";
+import {
+  answered,
+  reaching,
+  sessionClient,
+  type CommandReply,
+  type SessionInfo,
+} from "../runner/session-store.js";
 import { describeIssue } from "../schema/issue.js";
 import { API, END_GROUP, nearest, requestFor, type Owner, type Request, type Verb } from "./api.js";
 import type { Failure, FromScript, ScriptInit, Site, ToScript } from "./worker.js";
@@ -46,8 +63,9 @@ export class Rehearsal extends Context.Service<
           // The body holds what the script passed, whatever its types say, so it is decoded as unknown:
           // each request checks it whole. Record<string, unknown> only looks like a request's encoded
           // form because every key of some requests is optional.
-          // @effect-diagnostics-next-line preferTypedSchemaDecoder:off
-          const body = <S extends Schema.Decoder<unknown>>(schema: S) => Schema.decodeUnknownEffect(schema)(request.body, { errors: "all" });
+          const body = <S extends Schema.Decoder<unknown>>(schema: S) =>
+            // @effect-diagnostics-next-line preferTypedSchemaDecoder:off
+            Schema.decodeUnknownEffect(schema)(request.body, { errors: "all" });
           switch (request.path) {
             case "/look":
               return Effect.flatMap(body(LookRequest), (req) => client.Look(req));
@@ -64,7 +82,12 @@ export class Rehearsal extends Context.Service<
             answered(call(request)).pipe(
               reaching(info),
               Effect.catchTag("SchemaError", (e) =>
-                Effect.succeed<CommandReply>({ ok: false, lines: [`✗ The ${request.path} command is not valid: ${describeIssue(e.issue).text}.`] }),
+                Effect.succeed<CommandReply>({
+                  ok: false,
+                  lines: [
+                    `✗ The ${request.path} command is not valid: ${describeIssue(e.issue).text}.`,
+                  ],
+                }),
               ),
             ),
         });
@@ -94,11 +117,16 @@ const BudgetInput = Schema.Union([Budget, Schema.FiniteFromString.pipe(Schema.de
  * it, checked here for both: whole milliseconds, at least 1, and no more than a timer takes.
  * `flag` names it in the error.
  */
-export const runBudget = Effect.fnUntraced(function* (input: string | number | undefined, flag: string): Effect.fn.Return<number, UsageError> {
+export const runBudget = Effect.fnUntraced(function* (
+  input: string | number | undefined,
+  flag: string,
+): Effect.fn.Return<number, UsageError> {
   if (input === undefined) return DEFAULT_TIMEOUT_MS;
   const ms = Schema.decodeOption(BudgetInput)(input);
   if (Option.isSome(ms)) return ms.value;
-  return yield* new UsageError({ message: `${flag} takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not ${JSON.stringify(input)}.` });
+  return yield* new UsageError({
+    message: `${flag} takes a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, not ${JSON.stringify(input)}.`,
+  });
 });
 
 /** How long the closing view may take. A step left running by a timeout holds the daemon's queue. */
@@ -117,11 +145,20 @@ const START_MS = 15_000;
 type Outcome =
   | { readonly _tag: "Done"; readonly returned?: string; readonly json?: unknown }
   /** Something failed: the script stopped there (awaited), or it failed where the script did not wait for it. */
-  | { readonly _tag: "Failed"; readonly failure: Failure; readonly awaited: boolean; readonly also: ReadonlyArray<Failure> }
+  | {
+      readonly _tag: "Failed";
+      readonly failure: Failure;
+      readonly awaited: boolean;
+      readonly also: ReadonlyArray<Failure>;
+    }
   /** Refused before it ran: code that does not parse, or a name the API does not have. */
   | { readonly _tag: "NotRun"; readonly detail: string[]; readonly line?: number }
   /** Out of budget, while a step ran, while the script slept, ran its own code, or waited on something else; or its thread never started. */
-  | { readonly _tag: "TimedOut"; readonly doing: "step" | "sleep" | "code" | "waiting" | "start"; readonly at?: Site };
+  | {
+      readonly _tag: "TimedOut";
+      readonly doing: "step" | "sleep" | "code" | "waiting" | "start";
+      readonly at?: Site;
+    };
 
 type Call = Extract<FromScript, { readonly _tag: "Call" }>;
 type End = Extract<FromScript, { readonly _tag: "End" }>;
@@ -188,7 +225,10 @@ const reported = (text: string): Line => ({ text, kind: "run" });
  * reply, so it prints and travels the same way. `state` is what the script finds on `state`;
  * the reply carries what it left there.
  */
-export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, options: { readonly timeoutMs?: number; readonly state?: unknown } = {}) {
+export const runCode = Effect.fn("CodeMode.runCode")(function* (
+  code: string,
+  options: { readonly timeoutMs?: number; readonly state?: unknown } = {},
+) {
   const rehearsal = yield* Rehearsal;
   const platform = yield* Worker.WorkerPlatform;
   const budget = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -213,24 +253,39 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
 
   /** The script is done: what it left on `state` is kept, unless it cannot be. */
   const ended = (end: End): Outcome => {
-    if (end.unsaved !== undefined) lines.push(reported(`note: state was not kept for the next run, which keeps plain data only: ${end.unsaved}`));
+    if (end.unsaved !== undefined)
+      lines.push(
+        reported(
+          `note: state was not kept for the next run, which keeps plain data only: ${end.unsaved}`,
+        ),
+      );
     else state = end.state;
     return ending(end);
   };
 
   const script = Effect.gen(function* () {
-    const compiled = yield* Effect.result(Effect.tryPromise({ try: () => compile(code), catch: (cause) => new CompileFailed({ cause }) }));
+    const compiled = yield* Effect.result(
+      Effect.tryPromise({
+        try: () => compile(code),
+        catch: (cause) => new CompileFailed({ cause }),
+      }),
+    );
     if (Result.isFailure(compiled)) return unparsable(compiled.failure.cause, code);
     const unknown = yield* Effect.promise(() => unknownMembers(code));
     if (unknown.length) return refused(unknown);
     const init: ScriptInit = {
-      code: compiled.success.code, map: compiled.success.map, file: FILE, source: code,
+      code: compiled.success.code,
+      map: compiled.success.map,
+      file: FILE,
+      source: code,
       methods: { s: API.s.map((v) => v.name), journal: API.journal.map((v) => v.name) },
       wraps: API.s.filter((v) => v.wraps).map((v) => v.name),
       state: stateBefore,
     };
     let thread: NodeWorker | undefined;
-    const worker = yield* platform.spawn<FromScript, ToScript>(0).pipe(Effect.provideService(Worker.Spawner, () => (thread = spawnScript(init))));
+    const worker = yield* platform
+      .spawn<FromScript, ToScript>(0)
+      .pipe(Effect.provideService(Worker.Spawner, () => (thread = spawnScript(init))));
     const done = yield* Deferred.make<Outcome>();
     /** The thread is up, and the script starts. */
     const up = yield* Deferred.make<void>();
@@ -249,10 +304,19 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
         try {
           const value = verb.answer(reply, text, ...m.args);
           // A Look prints as its view, which does not survive the trip to the script's thread.
-          const printsAs = Predicate.isObject(value) && Object.hasOwn(value, inspect.custom) ? String(value) : undefined;
+          const printsAs =
+            Predicate.isObject(value) && Object.hasOwn(value, inspect.custom)
+              ? String(value)
+              : undefined;
           return { _tag: "Answer", id: m.id, value, printsAs };
         } catch (e) {
-          return { _tag: "Refusal", id: m.id, message: messageOf(e), detail: messageOf(e).split("\n"), wrongCall: false };
+          return {
+            _tag: "Refusal",
+            id: m.id,
+            message: messageOf(e),
+            detail: messageOf(e).split("\n"),
+            wrongCall: false,
+          };
         }
       }
       steps.push(stepReport(steps.length + 1, reply, m));
@@ -261,7 +325,13 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
       failedSteps++;
       // A step refused before it was journaled says why in its first line, which the text already shows.
       if (m.site) refusedAt.set(m.site.line, (reply.lines.find(Boolean) ?? "").replace(/^✗ /, ""));
-      return { _tag: "Refusal", id: m.id, message: text, detail: reply.lines.slice(1).filter((l) => l && !l.startsWith("view: ")), wrongCall: false };
+      return {
+        _tag: "Refusal",
+        id: m.id,
+        message: text,
+        detail: reply.lines.slice(1).filter((l) => l && !l.startsWith("view: ")),
+        wrongCall: false,
+      };
     };
 
     /** The steps of a lapse or trim are done: its group ends. Not a step, so not counted as one. */
@@ -272,9 +342,19 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
           if (over) return undefined;
           lines.push(reported(reply.lines.find(Boolean) ?? ""));
           const text = reply.lines.join("\n");
-          return reply.ok ? { _tag: "Answer", id: m.id, value: text } : { _tag: "Refusal", id: m.id, message: text, detail: reply.lines, wrongCall: false };
+          return reply.ok
+            ? { _tag: "Answer", id: m.id, value: text }
+            : { _tag: "Refusal", id: m.id, message: text, detail: reply.lines, wrongCall: false };
         }),
-        Effect.catchTag("SessionError", (e) => Effect.succeed<ToScript>({ _tag: "Refusal", id: m.id, message: e.message, detail: [e.message], wrongCall: false })),
+        Effect.catchTag("SessionError", (e) =>
+          Effect.succeed<ToScript>({
+            _tag: "Refusal",
+            id: m.id,
+            message: e.message,
+            detail: [e.message],
+            wrongCall: false,
+          }),
+        ),
         Effect.flatMap((a) => (a ? answer(a) : Effect.void)),
         Effect.forkDetach,
       );
@@ -283,7 +363,14 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
       if (m.closes) return close(m);
       const verb = API[m.of].find((v) => v.name === m.verb)!;
       const checked = requestFor(verb, [...m.args]);
-      if ("error" in checked) return answer({ _tag: "Refusal", id: m.id, message: checked.error, detail: [checked.error], wrongCall: true });
+      if ("error" in checked)
+        return answer({
+          _tag: "Refusal",
+          id: m.id,
+          message: checked.error,
+          detail: [checked.error],
+          wrongCall: true,
+        });
       running.set(m.id, m.site);
       if (verb.wraps) groupsSent.add(m.id);
       return rehearsal.send(checked.request).pipe(
@@ -294,7 +381,13 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
         // The session did not answer: to the script, this call failed, at its line.
         Effect.catchTag("SessionError", (e) => {
           running.delete(m.id);
-          return Effect.succeed<ToScript>({ _tag: "Refusal", id: m.id, message: e.message, detail: [e.message], wrongCall: false });
+          return Effect.succeed<ToScript>({
+            _tag: "Refusal",
+            id: m.id,
+            message: e.message,
+            detail: [e.message],
+            wrongCall: false,
+          });
         }),
         Effect.flatMap((a) => (a ? answer(a) : Effect.void)),
         // Not bound to the run: a step the budget cuts short still finishes in the browser and is
@@ -304,19 +397,33 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
     };
 
     yield* worker
-      .run((m) => {
-        switch (m._tag) {
-          case "Print":
-            return Effect.sync(() => void (over || lines.push(...m.text.replace(/\n$/, "").split("\n").map((text): Line => ({ text, kind: "printed" })))));
-          case "Call":
-            return over ? Effect.void : Effect.suspend(() => call(m));
-          case "Pong":
-            return Deferred.succeed(pong, m.sleeping);
-          case "End":
-            over = true;
-            return Deferred.succeed(done, ended(m));
-        }
-      }, { onSpawn: Deferred.succeed(up, undefined) })
+      .run(
+        (m) => {
+          switch (m._tag) {
+            case "Print":
+              return Effect.sync(
+                () =>
+                  void (
+                    over ||
+                    lines.push(
+                      ...m.text
+                        .replace(/\n$/, "")
+                        .split("\n")
+                        .map((text): Line => ({ text, kind: "printed" })),
+                    )
+                  ),
+              );
+            case "Call":
+              return over ? Effect.void : Effect.suspend(() => call(m));
+            case "Pong":
+              return Deferred.succeed(pong, m.sleeping);
+            case "End":
+              over = true;
+              return Deferred.succeed(done, ended(m));
+          }
+        },
+        { onSpawn: Deferred.succeed(up, undefined) },
+      )
       .pipe(
         // The thread died under the script (out of memory, say), which the script could not report
         // itself. A crash reports the error it threw.
@@ -324,7 +431,12 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
           if (Cause.hasInterruptsOnly(cause)) return Effect.void;
           const e = Cause.squash(cause);
           const why = isWorkerError(e) && e.reason.cause !== undefined ? e.reason.cause : e;
-          return Deferred.succeed(done, { _tag: "Failed", failure: { detail: [`The script's thread stopped: ${messageOf(why)}`] }, awaited: true, also: [] });
+          return Deferred.succeed(done, {
+            _tag: "Failed",
+            failure: { detail: [`The script's thread stopped: ${messageOf(why)}`] },
+            awaited: true,
+            also: [],
+          });
         }),
         Effect.forkScoped,
       );
@@ -333,7 +445,10 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
     yield* Effect.addFinalizer(() => Effect.promise(async () => void (await thread?.terminate())));
 
     // A thread that dies as it starts has its outcome already.
-    const starting = yield* Effect.raceFirst(Deferred.await(up), Effect.asVoid(Deferred.await(done))).pipe(Effect.timeoutOption(START_MS));
+    const starting = yield* Effect.raceFirst(
+      Deferred.await(up),
+      Effect.asVoid(Deferred.await(done)),
+    ).pipe(Effect.timeoutOption(START_MS));
     if (Option.isNone(starting)) {
       over = true;
       return { _tag: "TimedOut", doing: "start" } satisfies Outcome;
@@ -344,12 +459,21 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
         orElse: () =>
           Effect.gen(function* () {
             over = true;
-            if (running.size) return { _tag: "TimedOut", doing: "step", at: [...running.values()].at(-1) } satisfies Outcome;
+            if (running.size)
+              return {
+                _tag: "TimedOut",
+                doing: "step",
+                at: [...running.values()].at(-1),
+              } satisfies Outcome;
             // No step was running. A script that answers was only waiting; one that cannot is busy in its own code.
             yield* answer({ _tag: "Ping" });
             const reply = yield* Deferred.await(pong).pipe(Effect.timeoutOption(PING_MS));
             if (Option.isNone(reply)) return { _tag: "TimedOut", doing: "code" } satisfies Outcome;
-            return (reply.value ? { _tag: "TimedOut", doing: "sleep", at: reply.value } : { _tag: "TimedOut", doing: "waiting" }) satisfies Outcome;
+            return (
+              reply.value
+                ? { _tag: "TimedOut", doing: "sleep", at: reply.value }
+                : { _tag: "TimedOut", doing: "waiting" }
+            ) satisfies Outcome;
           }),
       }),
     );
@@ -385,21 +509,44 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
       closing.push(`ran ${ranLine} in ${seconds.toFixed(1)}s`);
       break;
     case "NotRun": {
-      const report: RunReport = { ok: false, steps: [], output: [], error: failedAt(outcome.line, outcome.detail.join("\n")) };
-      return { ok: false, lines: [...lines.map((l) => l.text), ...outcome.detail], report, state } satisfies CodeRun;
+      const report: RunReport = {
+        ok: false,
+        steps: [],
+        output: [],
+        error: failedAt(outcome.line, outcome.detail.join("\n")),
+      };
+      return {
+        ok: false,
+        lines: [...lines.map((l) => l.text), ...outcome.detail],
+        report,
+        state,
+      } satisfies CodeRun;
     }
     case "Failed": {
       const { failure, awaited, also } = outcome;
       const site = failure.site;
       // The step's own indent is the text's, under the line it stopped at.
-      const detail = failure.detail.length ? failure.detail.map((l) => l.replace(/^ {2}/, "")).join("\n") : undefined;
-      error = failedAt(site?.line, detail ?? (site && refusedAt.get(site.line)) ?? "the step failed");
+      const detail = failure.detail.length
+        ? failure.detail.map((l) => l.replace(/^ {2}/, "")).join("\n")
+        : undefined;
+      error = failedAt(
+        site?.line,
+        detail ?? (site && refusedAt.get(site.line)) ?? "the step failed",
+      );
       closing.push(
-        awaited ? `✗ stopped${at(site)}` : site ? `✗ failed at line ${site.line}, which the script did not await: ${site.text}` : "✗ failed in something the script did not await",
+        awaited
+          ? `✗ stopped${at(site)}`
+          : site
+            ? `✗ failed at line ${site.line}, which the script did not await: ${site.text}`
+            : "✗ failed in something the script did not await",
         ...failure.detail.map(indent),
       );
       // Others the script did not await failed too: each in a line, then its first.
-      for (const f of also.slice(0, 3)) closing.push(`✗ also failed${f.site ? ` at line ${f.site.line}` : ""}, not awaited${f.site ? `: ${f.site.text}` : ""}`, ...f.detail.slice(0, 1).map(indent));
+      for (const f of also.slice(0, 3))
+        closing.push(
+          `✗ also failed${f.site ? ` at line ${f.site.line}` : ""}, not awaited${f.site ? `: ${f.site.text}` : ""}`,
+          ...f.detail.slice(0, 1).map(indent),
+        );
       if (also.length > 3) closing.push(`✗ and ${also.length - 3} more the script did not await`);
       closing.push(
         awaited
@@ -413,19 +560,32 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
       switch (outcome.doing) {
         case "step":
           closing.push(`${head}${at(outcome.at)}`);
-          closing.push(`${ranLine} ran, and ${stay} in the journal. The step that was running finishes in the browser and is journaled too. Raise timeout if the app is that slow.`);
+          closing.push(
+            `${ranLine} ran, and ${stay} in the journal. The step that was running finishes in the browser and is journaled too. Raise timeout if the app is that slow.`,
+          );
           break;
         case "sleep":
-          closing.push(`${head}${at(outcome.at)}`, `${ranLine} ran, and ${stay} in the journal. Raise timeout if the script needs that long.`);
+          closing.push(
+            `${head}${at(outcome.at)}`,
+            `${ranLine} ran, and ${stay} in the journal. Raise timeout if the script needs that long.`,
+          );
           break;
         case "code":
-          closing.push(`${head} while the script ran its own code, not a step: a loop that never ends?`, `${ranLine} ran, and ${stay} in the journal.`);
+          closing.push(
+            `${head} while the script ran its own code, not a step: a loop that never ends?`,
+            `${ranLine} ran, and ${stay} in the journal.`,
+          );
           break;
         case "waiting":
-          closing.push(`${head} while the script waited on something that is not a step: a promise that never settles?`, `${ranLine} ran, and ${stay} in the journal.`);
+          closing.push(
+            `${head} while the script waited on something that is not a step: a promise that never settles?`,
+            `${ranLine} ran, and ${stay} in the journal.`,
+          );
           break;
         case "start":
-          closing.push(`✗ the script's thread did not start within ${START_MS / 1000}s, so the script did not run.`);
+          closing.push(
+            `✗ the script's thread did not start within ${START_MS / 1000}s, so the script did not run.`,
+          );
           break;
       }
       error = failedAt(outcome.at?.line, closing[0].slice(2));
@@ -436,30 +596,57 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
   const view = yield* rehearsal.send({ path: "/look", body: {} }).pipe(
     Effect.timeoutOrElse({
       duration: VIEW_TIMEOUT_MS,
-      orElse: () => Effect.succeed<CommandReply>({ ok: false, lines: [`no view: the session did not answer within ${VIEW_TIMEOUT_MS / 1000}s (still finishing the last step?)`] }),
+      orElse: () =>
+        Effect.succeed<CommandReply>({
+          ok: false,
+          lines: [
+            `no view: the session did not answer within ${VIEW_TIMEOUT_MS / 1000}s (still finishing the last step?)`,
+          ],
+        }),
     }),
     // The script's result stands without the view; say why it is missing.
-    Effect.catchTag("SessionError", (e) => Effect.succeed<CommandReply>({ ok: false, lines: [`no view: ${e.message}`] })),
+    Effect.catchTag("SessionError", (e) =>
+      Effect.succeed<CommandReply>({ ok: false, lines: [`no view: ${e.message}`] }),
+    ),
   );
   const ok = outcome._tag === "Done";
-  const fit = capped([...lines, ...(returned ? [returned] : []), ...closing.map(reported), ...view.lines.map(reported)]);
+  const fit = capped([
+    ...lines,
+    ...(returned ? [returned] : []),
+    ...closing.map(reported),
+    ...view.lines.map(reported),
+  ]);
   const kept = fit.lines.find((l) => l.kind === "returned");
   const report: RunReport = {
     ok,
     steps,
     output: fit.lines.filter((l) => l.kind === "printed").map((l) => l.text),
     // Cut short, it is the JSON text the reply shows.
-    ...(returned ? { returned: kept && !kept.cut && json !== undefined ? json : (kept?.text ?? "").replace(/^returned /, "") } : {}),
+    ...(returned
+      ? {
+          returned:
+            kept && !kept.cut && json !== undefined
+              ? json
+              : (kept?.text ?? "").replace(/^returned /, ""),
+        }
+      : {}),
     ...(error ? { error } : {}),
     ...viewOf(view),
     ...(fit.truncated ? { truncated: true as const } : {}),
   };
-  return { ok, lines: fit.lines.map((l) => l.text), view: view.view, report, state } satisfies CodeRun;
+  return {
+    ok,
+    lines: fit.lines.map((l) => l.text),
+    view: view.view,
+    report,
+    state,
+  } satisfies CodeRun;
 });
 
 /** How the script's thread said it was done, as the run's outcome. */
 function ending(end: End): Outcome {
-  if (end.failure) return { _tag: "Failed", failure: end.failure, awaited: true, also: end.unawaited };
+  if (end.failure)
+    return { _tag: "Failed", failure: end.failure, awaited: true, also: end.unawaited };
   const [first, ...also] = end.unawaited;
   if (first) return { _tag: "Failed", failure: first, awaited: false, also };
   return { _tag: "Done", returned: end.returned, json: end.json };
@@ -482,11 +669,18 @@ function stepReport(n: number, reply: CommandReply, m: Call): StepReport {
  * Why a run failed, in fields. A line nobody knows is left out rather than sent as undefined,
  * which the protocol's encoding refuses: the whole reply would become an internal error.
  */
-const failedAt = (line: number | undefined, message: string): NonNullable<RunReport["error"]> => (line === undefined ? { message } : { line, message });
+const failedAt = (line: number | undefined, message: string): NonNullable<RunReport["error"]> =>
+  line === undefined ? { message } : { line, message };
 
 /** A look in fields, as a run with no code reports it. */
 export function lookReport(reply: CommandReply): RunReport {
-  return { ok: reply.ok, steps: [], output: [], ...(reply.ok ? {} : { error: { message: reply.lines.join("\n") } }), ...viewOf(reply) };
+  return {
+    ok: reply.ok,
+    steps: [],
+    output: [],
+    ...(reply.ok ? {} : { error: { message: reply.lines.join("\n") } }),
+    ...viewOf(reply),
+  };
 }
 
 /** The page the closing view shows, when the session sent it. */
@@ -502,11 +696,17 @@ const ViewPage = Schema.Struct({ url: Schema.String, title: Schema.String });
  * first, and is cut where it runs out, with a line that says so. Only when the run's own lines
  * are past the cap is the end of the reply cut too.
  */
-export function capped(all: ReadonlyArray<Line>, cap = REPLY_CAP): { readonly lines: ReadonlyArray<Line>; readonly truncated: boolean } {
+export function capped(
+  all: ReadonlyArray<Line>,
+  cap = REPLY_CAP,
+): { readonly lines: ReadonlyArray<Line>; readonly truncated: boolean } {
   const size = (ls: ReadonlyArray<Line>) => ls.reduce((n, l) => n + l.text.length + 1, 0);
   if (size(all) <= cap) return { lines: all, truncated: false };
   const marker = reported(TRUNCATED);
-  const room = Math.max(cap - size(all.filter((l) => l.kind === "run")) - 2 * (TRUNCATED.length + 1), MIN_SCRIPT_TEXT);
+  const room = Math.max(
+    cap - size(all.filter((l) => l.kind === "run")) - 2 * (TRUNCATED.length + 1),
+    MIN_SCRIPT_TEXT,
+  );
   const printed = size(all.filter((l) => l.kind === "printed"));
   const returnedSize = size(all.filter((l) => l.kind === "returned"));
   let forReturned = Math.min(returnedSize, Math.max(room - printed, Math.floor(room / 2)));
@@ -563,26 +763,55 @@ async function unknownMembers(code: string): Promise<ReadonlyArray<Unknown>> {
   // One line, so line n of the script is line n + 1 here, as in compile.
   const imports = owners.map((of) => `import * as ${of} from "screenplay:${of}";`).join(" ");
   const result = await build({
-    stdin: { contents: `${imports} (async () => {\n${code}\n})();`, loader: "ts", sourcefile: FILE },
-    bundle: true, write: false, format: "esm", target: "node22", logLevel: "silent",
-    plugins: [{
-      name: "screenplay-api",
-      setup(b) {
-        b.onResolve({ filter: /^screenplay:(s|journal)$/ }, (a) => ({ path: a.path.slice("screenplay:".length), namespace: "screenplay-api" }));
-        b.onResolve({ filter: /.*/ }, (a) => ({ path: a.path, external: true }));
-        // Exported by alias, since one is named `export`.
-        b.onLoad({ filter: /.*/, namespace: "screenplay-api" }, (a) => {
-          const names = API[a.path as Owner].map((v) => v.name);
-          return { contents: `${names.map((_, i) => `const m${i} = 0;`).join(" ")} export { ${names.map((n, i) => `m${i} as ${n}`).join(", ")} };`, loader: "js" };
-        });
+    stdin: {
+      contents: `${imports} (async () => {\n${code}\n})();`,
+      loader: "ts",
+      sourcefile: FILE,
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    target: "node22",
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "screenplay-api",
+        setup(b) {
+          b.onResolve({ filter: /^screenplay:(s|journal)$/ }, (a) => ({
+            path: a.path.slice("screenplay:".length),
+            namespace: "screenplay-api",
+          }));
+          b.onResolve({ filter: /.*/ }, (a) => ({ path: a.path, external: true }));
+          // Exported by alias, since one is named `export`.
+          b.onLoad({ filter: /.*/, namespace: "screenplay-api" }, (a) => {
+            const names = API[a.path as Owner].map((v) => v.name);
+            return {
+              contents: `${names.map((_, i) => `const m${i} = 0;`).join(" ")} export { ${names.map((n, i) => `m${i} as ${n}`).join(", ")} };`,
+              loader: "js",
+            };
+          });
+        },
       },
-    }],
-  }).catch((e: unknown) => ({ warnings: Predicate.hasProperty(e, "warnings") && Array.isArray(e.warnings) ? (e.warnings as EsbuildWarning[]) : [] }));
+    ],
+  }).catch((e: unknown) => ({
+    warnings:
+      Predicate.hasProperty(e, "warnings") && Array.isArray(e.warnings)
+        ? (e.warnings as EsbuildWarning[])
+        : [],
+  }));
   const found = new Map<string, Unknown>();
   for (const w of result.warnings as ReadonlyArray<EsbuildWarning>) {
-    const m = /^Import "(.+)" will always be undefined because there is no matching export in "screenplay-api:(s|journal)"$/.exec(w.text);
+    const m =
+      /^Import "(.+)" will always be undefined because there is no matching export in "screenplay-api:(s|journal)"$/.exec(
+        w.text,
+      );
     if (!m || !w.location) continue;
-    const u: Unknown = { of: m[2] as Owner, name: m[1], line: w.location.line - 1, text: w.location.lineText.trim() };
+    const u: Unknown = {
+      of: m[2] as Owner,
+      name: m[1],
+      line: w.location.line - 1,
+      text: w.location.lineText.trim(),
+    };
     found.set(`${u.of}.${u.name}:${u.line}`, u);
   }
   return [...found.values()];
@@ -597,8 +826,13 @@ interface EsbuildWarning {
 function refused(unknown: ReadonlyArray<Unknown>): Outcome {
   const detail = unknown.flatMap((u) => {
     const meant = nearest(u.of, u.name);
-    const hint = meant ? `did you mean ${u.of}.${meant}?` : `it has ${API[u.of].map((v) => v.name).join(", ")}.`;
-    return [`✗ line ${u.line} uses ${u.of}.${u.name}, which ${u.of} does not have: ${hint}`, `  ${u.text}`];
+    const hint = meant
+      ? `did you mean ${u.of}.${meant}?`
+      : `it has ${API[u.of].map((v) => v.name).join(", ")}.`;
+    return [
+      `✗ line ${u.line} uses ${u.of}.${u.name}, which ${u.of} does not have: ${hint}`,
+      `  ${u.text}`,
+    ];
   });
   return { _tag: "NotRun", detail: [...detail, "Nothing ran."], line: unknown[0]?.line };
 }
@@ -621,7 +855,12 @@ const FILE = "screenplay-run.ts";
 /** The script as the body of an async function, types stripped. The wrapper is one line, so line n of the script is line n + 1 here. */
 async function compile(code: string): Promise<{ code: string; map: string }> {
   const { transform } = await import("esbuild");
-  return transform(`(async () => {\n${code}\n})()`, { loader: "ts", sourcemap: "external", sourcefile: FILE, target: "node22" });
+  return transform(`(async () => {\n${code}\n})()`, {
+    loader: "ts",
+    sourcemap: "external",
+    sourcefile: FILE,
+    target: "node22",
+  });
 }
 
 const at = (site: Site | undefined) => (site ? ` at line ${site.line}: ${site.text}` : "");
@@ -634,21 +873,44 @@ const OPEN: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 /** esbuild refused the script; `cause` is what it threw, usually a list of messages. */
-class CompileFailed extends Schema.TaggedError<CompileFailed, { readonly brand: unique symbol }>()("CompileFailed", { cause: Schema.Unknown }) {}
+class CompileFailed extends Schema.TaggedError<CompileFailed, { readonly brand: unique symbol }>()(
+  "CompileFailed",
+  { cause: Schema.Unknown },
+) {}
 
 function unparsable(error: unknown, code: string): Outcome {
-  const first = Predicate.isObject(error) && Array.isArray((error as { errors?: unknown }).errors) ? (error as { errors: EsbuildMessage[] }).errors[0] : undefined;
-  if (!first?.location) return { _tag: "NotRun", detail: [`✗ the code did not compile: ${describe(error)}`] };
+  const first =
+    Predicate.isObject(error) && Array.isArray((error as { errors?: unknown }).errors)
+      ? (error as { errors: EsbuildMessage[] }).errors[0]
+      : undefined;
+  if (!first?.location)
+    return { _tag: "NotRun", detail: [`✗ the code did not compile: ${describe(error)}`] };
   const lines = code.split("\n");
   const line = first.location.line - 1;
   if (line <= lines.length)
-    return { _tag: "NotRun", detail: [`✗ the code does not parse at line ${line}: ${first.text}`, `  ${first.location.lineText.trim()}`, "Nothing ran."], line };
+    return {
+      _tag: "NotRun",
+      detail: [
+        `✗ the code does not parse at line ${line}: ${first.text}`,
+        `  ${first.location.lineText.trim()}`,
+        "Nothing ran.",
+      ],
+      line,
+    };
   // Past the script's end, in the wrapper: say so at the script's last line, in its words.
   let last = lines.length;
   while (last > 1 && !lines[last - 1].trim()) last--;
   const open = OPEN.find(([text]) => text.test(first.text))?.[1];
   const what = open ? `it ends before a ${open} is closed` : first.text;
-  return { _tag: "NotRun", detail: [`✗ the code does not parse at line ${last}, its last: ${what}`, `  ${lines[last - 1].trim()}`, "Nothing ran."], line: last };
+  return {
+    _tag: "NotRun",
+    detail: [
+      `✗ the code does not parse at line ${last}, its last: ${what}`,
+      `  ${lines[last - 1].trim()}`,
+      "Nothing ran.",
+    ],
+    line: last,
+  };
 }
 
 interface EsbuildMessage {
@@ -656,10 +918,16 @@ interface EsbuildMessage {
   readonly location: { readonly line: number; readonly lineText: string } | null;
 }
 
-const describe = (error: unknown) => (Predicate.isError(error) ? error.message : Predicate.isObject(error) && "message" in error ? String(error.message) : format(error));
+const describe = (error: unknown) =>
+  Predicate.isError(error)
+    ? error.message
+    : Predicate.isObject(error) && "message" in error
+      ? String(error.message)
+      : format(error);
 
 /** What a step changed, kept to one line: the step, then the changes the daemon listed. */
-const CHANGE = /^(\+ |- |~ |url:|dialog|alert:|headings\+:|new page:|no visible change|met after|the page was still changing|! )/;
+const CHANGE =
+  /^(\+ |- |~ |url:|dialog|alert:|headings\+:|new page:|no visible change|met after|the page was still changing|! )/;
 const NOTE = /^\s+(warning:|camera:)/;
 
 /** What a step's reply says it changed, a line each. */

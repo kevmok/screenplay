@@ -25,13 +25,13 @@ A failed job can be re-run from the Actions tab. To publish by hand instead, `np
 
 On npmjs.com, open the package's **Settings**, then **Trusted publishing**, and add a GitHub Actions publisher:
 
-| Field | Value |
-| --- | --- |
-| Organization or user | `kevmok` |
-| Repository | `screenplay` |
-| Workflow filename | `release.yml` |
-| Environment name | leave empty |
-| Allowed actions | tick **npm publish** |
+| Field                | Value                |
+| -------------------- | -------------------- |
+| Organization or user | `kevmok`             |
+| Repository           | `screenplay`         |
+| Workflow filename    | `release.yml`        |
+| Environment name     | leave empty          |
+| Allowed actions      | tick **npm publish** |
 
 npm checks none of this until a publish: a typo shows up as an `ENEEDAUTH` error in the publish job. The fields are case-sensitive. A new trusted publisher that has not published within 2 days expires, so add it shortly before the first release that uses it.
 

@@ -64,21 +64,36 @@ export const installTracker = (rules: PageRule[]) => {
     setRules: (rules: PageRule[]) => void;
   };
   // The binding's name is written out: this runs in the page, where nothing of this module is.
-  const w = window as unknown as { __screenplayTrack?: State; __screenplayTracked?: (json: string) => void };
+  const w = window as unknown as {
+    __screenplayTrack?: State;
+    __screenplayTracked?: (json: string) => void;
+  };
   let T = w.__screenplayTrack;
   if (!T) {
     const round = (n: number) => Math.round(n * 2) / 2;
     // Any change to the DOM may add or remove a match, so the rules are matched again on the next
     // frame. An attribute changes no element's text, so it runs only the CSS rules again.
-    const OBSERVED: MutationObserverInit = { subtree: true, childList: true, characterData: true, attributes: true };
+    const OBSERVED: MutationObserverInit = {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    };
     const observer = new MutationObserver((changes) => {
       state.dirty = true;
-      state.textDirty ||= changes.some((c) => c.type !== "attributes" || c.target.nodeName === "INPUT");
+      state.textDirty ||= changes.some(
+        (c) => c.type !== "attributes" || c.target.nodeName === "INPUT",
+      );
     });
     // Text is read as Playwright's text engine reads it, so the page finds what getByText finds
     // after each step: without zero-width spaces and soft hyphens, whitespace run together.
-    const norm = (s: string) => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ");
-    const skipped = (el: Element) => el.nodeName === "SCRIPT" || el.nodeName === "STYLE" || el.nodeName === "NOSCRIPT";
+    const norm = (s: string) =>
+      s
+        .replace(/[\u200b\u00ad]/g, "")
+        .trim()
+        .replace(/\s+/g, " ");
+    const skipped = (el: Element) =>
+      el.nodeName === "SCRIPT" || el.nodeName === "STYLE" || el.nodeName === "NOSCRIPT";
     /** Shadow roots the observer watches too: a change inside one is no change to the document. */
     const watched = new WeakSet<ShadowRoot>();
     /**
@@ -89,7 +104,11 @@ export const installTracker = (rules: PageRule[]) => {
       let s = texts.get(node);
       if (s !== undefined) return s;
       s = "";
-      if (node instanceof HTMLInputElement && (node.type === "submit" || node.type === "button" || node.type === "reset")) s = node.value;
+      if (
+        node instanceof HTMLInputElement &&
+        (node.type === "submit" || node.type === "button" || node.type === "reset")
+      )
+        s = node.value;
       else if (node.nodeType !== Node.ELEMENT_NODE || !skipped(node as Element)) {
         for (let c = node.firstChild; c; c = c.nextSibling) {
           if (c.nodeType === Node.TEXT_NODE) s += (c as Text).data;
@@ -116,8 +135,10 @@ export const installTracker = (rules: PageRule[]) => {
      * matches İ, which lower-cases to an i and a dot.
      */
     const textPattern = (value: string, exact: boolean) => {
-      const zw = "[\u200b\u00ad]*", space = "[\\s\u200b\u00ad]*\\s[\\s\u200b\u00ad]*";
-      let p = "", letter = false;
+      const zw = "[\u200b\u00ad]*",
+        space = "[\\s\u200b\u00ad]*\\s[\\s\u200b\u00ad]*";
+      let p = "",
+        letter = false;
       for (const c of norm(value)) {
         if (c === " ") {
           p += space;
@@ -126,7 +147,13 @@ export const installTracker = (rules: PageRule[]) => {
         }
         if (letter) p += zw;
         const plain = c.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-        p += exact ? plain : c === "i" || c === "I" ? "[iI\u0130]" : c === "\u0130" ? "(?:\u0130|i\u0307)" : plain;
+        p += exact
+          ? plain
+          : c === "i" || c === "I"
+            ? "[iI\u0130]"
+            : c === "\u0130"
+              ? "(?:\u0130|i\u0307)"
+              : plain;
         letter = true;
       }
       return p;
@@ -189,7 +216,8 @@ export const installTracker = (rules: PageRule[]) => {
       }
       const out = new Set<Element>();
       const visit = (node: Element | ShadowRoot, s: string, matched: boolean) => {
-        let inChildren = 0, childMatched = false;
+        let inChildren = 0,
+          childMatched = false;
         const kids: (Element | ShadowRoot)[] = [...node.children];
         const root = (node as Element).shadowRoot;
         if (root) kids.push(root);
@@ -204,7 +232,8 @@ export const installTracker = (rules: PageRule[]) => {
           }
           visit(kid, ks, m);
         }
-        if (matched && (!childMatched || count(s) > inChildren)) out.add(node instanceof ShadowRoot ? node.host : node);
+        if (matched && (!childMatched || count(s) > inChildren))
+          out.add(node instanceof ShadowRoot ? node.host : node);
       };
       const s = fullText(body, texts);
       if (could(s)) visit(body, s, is(s));
@@ -225,23 +254,43 @@ export const installTracker = (rules: PageRule[]) => {
       let list = clips.get(el);
       if (list) return list;
       list = [];
-      for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      for (
+        let p = el.parentElement;
+        p && p !== document.body && p !== document.documentElement;
+        p = p.parentElement
+      ) {
         const cs = getComputedStyle(p);
-        if (cs.overflowX !== "visible" || cs.overflowY !== "visible") list.push({ el: p, x: cs.overflowX !== "visible", y: cs.overflowY !== "visible" });
+        if (cs.overflowX !== "visible" || cs.overflowY !== "visible")
+          list.push({ el: p, x: cs.overflowX !== "visible", y: cs.overflowY !== "visible" });
         if (cs.position === "fixed") break;
       }
       clips.set(el, list);
       return list;
     };
     /** What of a box shows: clipped by every ancestor that hides its overflow, and by the viewport. */
-    const shown = (el: Element, r: DOMRect | { left: number; top: number; right: number; bottom: number }) => {
-      let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom;
+    const shown = (
+      el: Element,
+      r: DOMRect | { left: number; top: number; right: number; bottom: number },
+    ) => {
+      let x0 = r.left,
+        y0 = r.top,
+        x1 = r.right,
+        y1 = r.bottom;
       for (const c of clipsOf(el)) {
         const b = c.el.getBoundingClientRect();
-        if (c.x) { x0 = Math.max(x0, b.left); x1 = Math.min(x1, b.right); }
-        if (c.y) { y0 = Math.max(y0, b.top); y1 = Math.min(y1, b.bottom); }
+        if (c.x) {
+          x0 = Math.max(x0, b.left);
+          x1 = Math.min(x1, b.right);
+        }
+        if (c.y) {
+          y0 = Math.max(y0, b.top);
+          y1 = Math.min(y1, b.bottom);
+        }
       }
-      x0 = Math.max(x0, 0); y0 = Math.max(y0, 0); x1 = Math.min(x1, innerWidth); y1 = Math.min(y1, innerHeight);
+      x0 = Math.max(x0, 0);
+      y0 = Math.max(y0, 0);
+      x1 = Math.min(x1, innerWidth);
+      y1 = Math.min(y1, innerHeight);
       if (x1 - x0 < 1 || y1 - y0 < 1) return null;
       return { x: round(x0), y: round(y0), width: round(x1 - x0), height: round(y1 - y0) };
     };
@@ -272,12 +321,21 @@ export const installTracker = (rules: PageRule[]) => {
           const els = new Set([...(state.found.get(id) ?? []), ...(given?.els ?? [])]);
           const rects: { x: number; y: number; width: number; height: number }[] = [];
           for (const el of els) {
-            if (!el.isConnected || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+            if (
+              !el.isConnected ||
+              !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+            )
+              continue;
             const box = el.getBoundingClientRect();
             if (box.width < 1 || box.height < 1) continue;
             const inset = given?.inset.get(el);
             const r = inset
-              ? { left: box.left + inset.dx, top: box.top + inset.dy, right: box.left + inset.dx + inset.width, bottom: box.top + inset.dy + inset.height }
+              ? {
+                  left: box.left + inset.dx,
+                  top: box.top + inset.dy,
+                  right: box.left + inset.dx + inset.width,
+                  bottom: box.top + inset.dy + inset.height,
+                }
               : box;
             const s = shown(el, r);
             if (s) rects.push(s);
@@ -324,7 +382,8 @@ export const installTracker = (rules: PageRule[]) => {
         changed[id] = rects;
         any = true;
       }
-      if (any && typeof report === "function") report(JSON.stringify({ t: Date.now(), rules: changed }));
+      if (any && typeof report === "function")
+        report(JSON.stringify({ t: Date.now(), rules: changed }));
       requestAnimationFrame(tick);
     };
     const start = () => {
@@ -353,7 +412,8 @@ export function pageSelector(selector: string): string | TextRule | null {
   if (s.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, "").includes(">>")) return null;
   // Playwright reads `engine=body` when the part before the first `=` is a bare name.
   const eq = s.indexOf("=");
-  const engine = eq > 0 && /^[a-zA-Z_0-9+:*-]+$/.test(s.slice(0, eq).trim()) ? s.slice(0, eq).trim() : null;
+  const engine =
+    eq > 0 && /^[a-zA-Z_0-9+:*-]+$/.test(s.slice(0, eq).trim()) ? s.slice(0, eq).trim() : null;
   if (engine === "css") return s.slice(eq + 1).trim();
   if (engine === "text") return textRule(s.slice(eq + 1).trim());
   if (engine) return null;
@@ -367,7 +427,8 @@ export function pageSelector(selector: string): string | TextRule | null {
 const textRule = (body: string): TextRule => {
   const re = /^\/(.+)\/([dgimsuvy]*)$/s.exec(body);
   if (re) return { text: new RegExp(re[1], re[2]) };
-  if (body.length > 1 && (body[0] === '"' || body[0] === "'") && body.at(-1) === body[0]) return { text: body.slice(1, -1).replace(/\\(.)/g, "$1"), exact: true };
+  if (body.length > 1 && (body[0] === '"' || body[0] === "'") && body.at(-1) === body[0])
+    return { text: body.slice(1, -1).replace(/\\(.)/g, "$1"), exact: true };
   return { text: body, exact: false };
 };
 
@@ -404,7 +465,11 @@ const trackerOf = (page: Page): Tracker => {
  * Start following elements on a page, or change which. `listen` gets each change with the page's
  * wall-clock time. Every navigation runs the tracker again, with the rules as they are now.
  */
-export const trackRules = Effect.fnUntraced(function* (page: Page, rules: PageRule[], listen: (t: number, tracked: Tracked) => void) {
+export const trackRules = Effect.fnUntraced(function* (
+  page: Page,
+  rules: PageRule[],
+  listen: (t: number, tracked: Tracked) => void,
+) {
   const tr = trackerOf(page);
   tr.listener = listen;
   if (!tr.installed) {
@@ -434,11 +499,20 @@ export const trackRules = Effect.fnUntraced(function* (page: Page, rules: PageRu
  * Hand the page the elements a locator matches now, for a rule. `inset` covers part of each box
  * (a callout points at what is drawn), as an offset and size from the box's corner.
  */
-export const giveElements = (page: Page, id: string, loc: Locator, inset?: { dx: number; dy: number; width: number; height: number } | null) =>
+export const giveElements = (
+  page: Page,
+  id: string,
+  loc: Locator,
+  inset?: { dx: number; dy: number; width: number; height: number } | null,
+) =>
   tryPage(() =>
     loc.evaluateAll(
       (els, a) => {
-        const T = (window as unknown as { __screenplayTrack?: { give: (id: string, els: Element[], insets?: unknown[]) => void } }).__screenplayTrack;
+        const T = (
+          window as unknown as {
+            __screenplayTrack?: { give: (id: string, els: Element[], insets?: unknown[]) => void };
+          }
+        ).__screenplayTrack;
         T?.give(a.id, els, a.inset ? els.map(() => a.inset) : undefined);
         return els.length;
       },
@@ -451,13 +525,27 @@ export const giveElements = (page: Page, id: string, loc: Locator, inset?: { dx:
 
 /** Stop following a rule's elements. */
 export const dropRule = (page: Page, id: string) =>
-  tryPage(() => page.evaluate((id) => (window as unknown as { __screenplayTrack?: { drop: (id: string) => void } }).__screenplayTrack?.drop(id), id)).pipe(
-    Effect.catchTag("BrowserError", () => Effect.void),
-  );
+  tryPage(() =>
+    page.evaluate(
+      (id) =>
+        (
+          window as unknown as { __screenplayTrack?: { drop: (id: string) => void } }
+        ).__screenplayTrack?.drop(id),
+      id,
+    ),
+  ).pipe(Effect.catchTag("BrowserError", () => Effect.void));
 
 /** Where every followed element is now. Fails when the page cannot be asked. */
 export const measure = (page: Page) =>
-  tryPage(() => page.evaluate(() => (window as unknown as { __screenplayTrack?: { measure: () => Tracked } }).__screenplayTrack?.measure() ?? {}));
+  tryPage(() =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as { __screenplayTrack?: { measure: () => Tracked } }
+        ).__screenplayTrack?.measure() ?? {},
+    ),
+  );
 
 /** Where every followed element is now. A page that cannot be asked has none on screen. */
-export const measureNow = (page: Page): Effect.Effect<Tracked> => measure(page).pipe(Effect.catchTag("BrowserError", () => Effect.succeed({} as Tracked)));
+export const measureNow = (page: Page): Effect.Effect<Tracked> =>
+  measure(page).pipe(Effect.catchTag("BrowserError", () => Effect.succeed({} as Tracked)));

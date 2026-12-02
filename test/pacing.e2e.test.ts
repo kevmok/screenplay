@@ -22,8 +22,10 @@ afterAll(async () => browser?.close());
 const cfg = resolveConfig();
 const step = (run: PacingRun, name: string) => run.steps.find((s) => s.name === name)!;
 const ms = (run: PacingRun, name: string) => step(run, name).ms;
-const at = (run: PacingRun, name: string, key: string) => step(run, name).events.find((e) => e.key === key)!.t;
-const keys = (run: PacingRun, name: string) => step(run, name).events.filter((e) => e.key.startsWith("key#")).length;
+const at = (run: PacingRun, name: string, key: string) =>
+  step(run, name).events.find((e) => e.key === key)!.t;
+const keys = (run: PacingRun, name: string) =>
+  step(run, name).events.filter((e) => e.key.startsWith("key#")).length;
 
 /** One play of the script: about 12 s paced, about 4 s as a rehearsal, longer on a busy machine. */
 const PLAY_MS = 120_000;
@@ -37,7 +39,10 @@ describe("a recording", () => {
 
   test("a recording takes every pause it owes", (t) => {
     if (skip) return t.skip(skip);
-    assert.deepEqual(run.steps.map((s) => s.name), stepNames);
+    assert.deepEqual(
+      run.steps.map((s) => s.name),
+      stepNames,
+    );
     const { motion, zoom } = cfg;
     // Three counts 300 ms apart, two of them equal.
     assert.ok(ms(run, "ready") >= 900, `ready took ${ms(run, "ready")}`);
@@ -55,7 +60,10 @@ describe("a recording", () => {
     // machine a 400 ms sleep can end a few ms early by performance.now().
     assert.ok(ms(run, "wait") >= 390, `wait took ${ms(run, "wait")}`);
     assert.ok(ms(run, "waitFor deployed") >= 1000, "the deploy shows its result after 1.5 s");
-    assert.ok(ms(run, "scroll") >= motion.scrollDuration + 100 && ms(run, "scrollTo") >= motion.scrollDuration + 100);
+    assert.ok(
+      ms(run, "scroll") >= motion.scrollDuration + 100 &&
+        ms(run, "scrollTo") >= motion.scrollDuration + 100,
+    );
   });
 });
 
@@ -67,11 +75,22 @@ describe("a rehearsal", () => {
 
   test("a rehearsal skips the pauses but still waits for the page", (t) => {
     if (skip) return t.skip(skip);
-    assert.deepEqual(run.steps.map((s) => s.name), stepNames);
+    assert.deepEqual(
+      run.steps.map((s) => s.name),
+      stepNames,
+    );
     // Each took less than the pause a recording takes on it, so it skipped it, however busy the
     // machine. A caption pauses in neither, and is held to the shortest of them.
-    const pauses = { wait: 400, zoom: cfg.zoom.duration, zoomOut: cfg.zoom.duration, spotlight: 300, press: 150, caption: 150 };
-    for (const [name, pause] of Object.entries(pauses)) assert.ok(ms(run, name) < pause, `${name} took ${ms(run, name)}, its pause ${pause}`);
+    const pauses = {
+      wait: 400,
+      zoom: cfg.zoom.duration,
+      zoomOut: cfg.zoom.duration,
+      spotlight: 300,
+      press: 150,
+      caption: 150,
+    };
+    for (const [name, pause] of Object.entries(pauses))
+      assert.ok(ms(run, name) < pause, `${name} took ${ms(run, name)}, its pause ${pause}`);
     // Text goes in as one insert.
     assert.equal(keys(run, "type"), 1);
     assert.ok(ms(run, "waitFor deployed") >= 1000);
