@@ -169,6 +169,16 @@ export function listSteps(manifest: RecordingManifest, cfg: ScenarioConfig): Ste
   return (applyEdits(manifest, { ...cfg, camera: [] }) as Edited).timeline;
 }
 
+/**
+ * A take before its camera edits, with the look it plays in: the clock a look's own times are on,
+ * as `screenplay frame` and the render's lists count seconds. A chapter's counts from the
+ * chapter's start, without cards.
+ */
+export interface Unedited {
+  manifest: RecordingManifest;
+  cfg: ScenarioConfig;
+}
+
 /** Source time, in ms, that plays at `seconds` into the video without camera edits. */
 export function sourceAt(manifest: RecordingManifest, cfg: ScenarioConfig, seconds: number): number {
   const ctx = new EditContext(manifest, cfg, null);

@@ -45,6 +45,7 @@
 - A rehearsal script takes a scenario's own targets (`{ role, name }`, `{ text }`), and `s.caption(null)` clears the caption.
 - A role target with no name fails the step with a message saying to add one. It used to crash.
 - The `screenplay_start` description no longer says `screenplay_do` starts a session.
+- A look's redaction box hides what `screenplay frame` showed between its `from` and `until`, with camera edits made, and in a chapter counted from the chapter's start. A zoom added before a time-lapse, or a card before a chapter, used to move it onto other frames.
 
 ## 0.3.0
 

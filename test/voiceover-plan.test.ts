@@ -85,7 +85,7 @@ describe("a voiceover plans", () => {
     const a = manifest([mouse(0, 100), caption(1500, "First")], { duration: 2000 });
     const b = manifest([mouse(0, 100), caption(500, "Second")], { duration: 2000 });
     const voice = clips({ First: 1000, Second: 500 });
-    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look(), (m, c) => planRender(m, c, null, voice));
+    const plan = planChapters(take([{ name: "A", manifest: a }, { name: "B", manifest: b }]), look(), (m, c, unedited) => planRender(m, c, null, voice, unedited));
     // Chapter A runs to 2750 (1500 + 1000 + the gap), so 28 frames at 10 fps.
     assert.deepEqual(plan.chapterStarts.map((c) => c.at), [0, 2800]);
     assert.deepEqual(speechOf(plan), [{ at: 1500, ms: 1000 }, { at: 3300, ms: 500 }]);
