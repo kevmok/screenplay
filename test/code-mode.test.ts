@@ -113,6 +113,55 @@ describe("code mode", () => {
     }));
 });
 
+describe("lapse and trim", () => {
+  const verbs = (sent: Request[]) => sent.filter((r) => r.path === "/do").map((r) => [r.body.verb, ...(r.body.args as string[])].join(" "));
+
+  it.effect("open a group, run the steps inside in the script, close it, and resolve to what the steps return", () =>
+    Effect.gen(function* () {
+      const { sent, layer } = daemon();
+      const reply = yield* runCode('const got = await s.lapse(8, async () => {\n  await s.click("deploy");\n  await s.waitFor("Deployed");\n  return 7;\n});\nawait s.trim(() => s.click("ok"));\nreturn got;').pipe(Effect.provide(layer));
+      assert.isTrue(reply.ok, reply.lines.join("\n"));
+      assert.deepStrictEqual(verbs(sent), ["lapse 8", "click deploy", "wait-for Deployed", "end", "trim", "click ok", "end"]);
+      // The opens are steps, journaled; the closes are not, and the reply says where each group ended.
+      assert.include(reply.lines, "ran 5 steps in 0.0s");
+      assert.include(reply.lines, "✓ #4 end");
+      assert.include(reply.lines, "returned 7");
+    }));
+
+  it.effect("a step that fails inside still closes the group, and the script stops at that step", () =>
+    Effect.gen(function* () {
+      const { sent, layer } = daemon();
+      const reply = yield* runCode('await s.lapse(8, async () => {\n  await s.click("missing");\n  await s.click("never");\n});').pipe(Effect.provide(layer));
+      assert.isFalse(reply.ok);
+      assert.deepStrictEqual(verbs(sent), ["lapse 8", "click missing", "end"]);
+      assert.include(reply.lines, '✗ stopped at line 2: await s.click("missing");');
+    }));
+
+  it.effect("steps that are not a function, or a factor that is no speed-up, run nothing", () =>
+    Effect.gen(function* () {
+      const { sent, layer } = daemon();
+      const bare = yield* runCode('await s.lapse(8, s.click("ok"));').pipe(Effect.provide(layer));
+      assert.isFalse(bare.ok);
+      assert.match(bare.lines.join("\n"), /s\.lapse takes its steps last, as a function: s\.lapse\(8, async \(\) => \{/);
+      const slow = yield* runCode("await s.lapse(1, async () => {});").pipe(Effect.provide(layer));
+      assert.match(slow.lines.join("\n"), /s\.lapse was called wrong: factor must be a value greater than 1\. It takes s\.lapse<T>\(factor: number, steps: \(\) => Promise<T>\)/);
+      // The click passed as the steps ran on its own; no group opened around it.
+      assert.deepStrictEqual(verbs(sent), ["click ok"]);
+    }));
+
+  it.effect("a run that runs out of budget inside a group closes it", () =>
+    Effect.gen(function* () {
+      const inFlight = yield* Deferred.make<void>();
+      const { sent, layer } = daemon(Deferred.succeed(inFlight, undefined));
+      const fiber = yield* runCode('await s.lapse(8, async () => {\n  await s.click("hang");\n});').pipe(Effect.provide(layer), Effect.forkChild);
+      yield* Deferred.await(inFlight);
+      yield* TestClock.adjust("120 seconds");
+      const reply = yield* Fiber.join(fiber);
+      assert.isFalse(reply.ok);
+      assert.deepStrictEqual(verbs(sent), ["lapse 8", "click hang", "end"]);
+    }));
+});
+
 describe("compact", () => {
   it("keeps one line per step: the step, then what changed", () => {
     assert.strictEqual(
