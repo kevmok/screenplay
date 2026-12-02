@@ -1,6 +1,6 @@
 /**
  * A native render worker: draws batches of frames on a Skia canvas and hands them back as
- * BT.709 YUV 4:2:0, ready for the encoder. The main thread puts batches back in order and feeds
+ * BT.709 YUV 4:2:0 for a video, or as RGBA for a GIF, ready for the encoder. The main thread puts batches back in order and feeds
  * one encoder, which uses every core far better than one encoder per worker.
  */
 import { parentPort, workerData } from "node:worker_threads";
@@ -19,6 +19,11 @@ export interface NativeWorkerInit {
   setup: CompositorSetup;
   framesDir: string;
   background: BackgroundSpec;
+  /**
+   * What each frame is handed back as. A GIF's palette is RGB, so its frames stay RGBA: no
+   * colour is halved by 4:2:0 or shifted by a round trip through YUV. Default "yuv420p".
+   */
+  pixels?: "yuv420p" | "rgba";
 }
 
 export interface NativeBatch {
@@ -93,6 +98,11 @@ function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => Ar
     for (const ins of instructions) {
       env.img = load(ins.file);
       drawComposite(env, ins);
+      if (init.pixels === "rgba") {
+        // A copy: the canvas's pixels are drawn over by the next frame.
+        frames.push(new Uint8Array(canvas.data()).buffer);
+        continue;
+      }
       const yuv = new Uint8Array((W * H * 3) / 2);
       rgbaToI420(canvas.data(), W, H, yuv);
       frames.push(yuv.buffer);

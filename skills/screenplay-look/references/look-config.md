@@ -1,10 +1,12 @@
 # Look config
 
-Every key `screenplay render` can change on an existing take, with its 0.3.0 default from `src/config.ts`. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
+Every key `screenplay render` can change on an existing take, with its default from `src/config.ts`. GIFs, presets, `outputs` and `maxBytes` need the release after 0.3.0. Pass them in a scenario's config, with `--config '{…}'`, or with the flags below. Nested objects merge into the defaults and into the take's saved look.
 
 ## Contents
 
 - [render flags](#render-flags)
+- [presets](#presets)
+- [outputs](#outputs)
 - [output](#output)
 - [frame](#frame)
 - [cursor](#cursor)
@@ -23,24 +25,59 @@ Every key `screenplay render` can change on an existing take, with its 0.3.0 def
 | Flag | Does |
 |---|---|
 | `--config '{…}'`, `-c` | Any look keys, as JSON |
-| `--width px`, `--height px`, `--fps n` | `output.width`, `output.height`, `output.fps` |
-| `-o, --out file` | The video file. Default `<take>/output.<format>`, replaced on every render |
+| `--width px`, `--height px`, `--fps n` | `output.width`, `output.height`, `output.fps`. `--fps` never changes a GIF: set `output.gif.fps` |
+| `-o, --out file` | A file to write. Repeatable: each `-o` is one more file. A `.mp4`, `.webm` or `.gif` extension picks the format, and is not saved in the look |
+| `--preset name[=file]` | A file with a preset's settings, at `<take>/<name>.<format>` unless `=file` names it. Repeatable |
 | `--reset-look` | Drop the look saved by earlier renders and start from the recorded config |
 | `--no-contact-sheet` | Skip `<video>-keyframes.jpg` |
 
-`render` also lists `--viewport`, `--dpr`, `--state`, `--profile`, `--chromium` and `--headed`, which it shares with `record`. They are capture settings and change nothing in a render. It prints `{ video, keyframes, durationMs }`.
+With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<take>/output.<format>`, replaced on every render.
 
-Each render resolves its config as: defaults, then the recorded `config` in `manifest.json`, then the saved `renderConfig` (unless `--reset-look`), then its flags. It saves the merged look keys back as `renderConfig`.
+`render` also lists `--viewport`, `--dpr`, `--state`, `--profile`, `--chromium` and `--headed`, which it shares with `record`. They are capture settings and change nothing in a render.
+
+It prints `{ video, keyframes, durationMs, bytes }` for one file. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`.
+
+`record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file.
+
+Each file's config is: defaults, then the recorded `config` in `manifest.json`, then the saved `renderConfig` (unless `--reset-look`), then the flags, then its preset. The render saves the merged look keys of its flags back as `renderConfig`; a preset and a file's extension are never saved.
+
+## presets
+
+A preset sets only these keys, for its own file:
+
+| Preset | Sets | For |
+|---|---|---|
+| `readme` | `format: "gif"`, `maxBytes: "10MB"` | A GIF inline in a README, issue or pull request. GitHub refuses images over 10 MB |
+| `github` | `format: "mp4"`, 1920x1080, `fps: 30`, `maxBytes: "10MB"` | An MP4 attached to a GitHub issue or pull request; a free plan takes 10 MB |
+| `landscape` | 1920x1080, `frame.fit: "contain"` | 16:9 with the whole page in the frame: YouTube, X, a website, a slide |
+| `vertical` | 1080x1920, `frame.fit: "fill"`, `cursor.size: "large"` | 9:16, cropped to follow the action: Shorts, Reels, TikTok, Stories |
+| `square` | 1080x1080, fill, large cursor | 1:1 |
+| `portrait` | 1080x1350, fill, large cursor | 4:5: Instagram and LinkedIn feeds |
+
+## outputs
+
+A scenario key, not a look key: the files a render writes when it is given no `-o` or `--preset`, so `record` writes them all.
+
+```ts
+outputs: [{}, { preset: "readme", file: "docs/media/demo.gif" }, { preset: "vertical" }]
+```
+
+Each entry takes `preset` and `file`, both optional. `{}` is the default `<take>/output.<format>`. A relative `file` is read from the folder the render runs in. Outputs that would draw the same frames (the same size, frame rate and look) are drawn once and shared.
 
 ## output
 
 | Key | Default | Notes |
 |---|---|---|
 | `width`, `height` | 1920, 1080 | Both even. Independent of the capture size |
-| `fps` | 60 | |
-| `format` | `"mp4"` | H.264. `"webm"` is VP9. Both are tagged BT.709 |
-| `crf` | 18 | Lower is better quality and larger. Ignored when lossless |
-| `lossless` | false | x264 `-qp 0` (High 4:4:4 Predictive) or lossless VP9. A master for an editor: Safari and QuickTime can't open the H.264 one |
+| `fps` | 60 | A GIF uses `gif.fps` |
+| `format` | `"mp4"` | H.264. `"webm"` is VP9. Both are tagged BT.709. `"gif"` is a silent GIF shaped by `gif` |
+| `crf` | 18 | Lower is better quality and larger. Ignored when lossless, and for a GIF |
+| `lossless` | false | x264 `-qp 0` (High 4:4:4 Predictive) or lossless VP9. A master for an editor: Safari and QuickTime can't open the H.264 one. Takes no `maxBytes` |
+| `maxBytes` | none; `"10MB"` for a GIF | The most a file may weigh: `"10MB"`, `"800KB"` or bytes, in decimal units. `false` lifts every limit, a GIF's too. A video's bitrate is capped to fit. A GIF over it is made again at a lower frame rate and size, down to 320 px and 8.3 fps, and a GIF still over adds a warning. Saved with the look when set in `--config` |
+| `gif.size` | 960 | The GIF's longer side in pixels. Never larger than the video |
+| `gif.fps` | 20 | 1 to 50. Browsers play a frame shorter than 2/100 s for 1/10 s, so a faster GIF plays slowly |
+| `gif.colors` | 256 | 2 to 256, in one palette for the whole GIF. Fewer is smaller |
+| `gif.loop` | true | `false` plays once and stops on the last frame |
 | `workers` | CPU count minus 2, at most 6 | Parallel Skia render workers |
 | `motionBlur.enabled` | true | Blurs fast camera and cursor moves |
 | `motionBlur.samples` | 16 | Most sub-frames averaged per frame. Slow moves use fewer |
@@ -120,9 +157,8 @@ The text comes from `s.caption()` steps in the scenario. These set how it looks.
 
 | Key | Default | Notes |
 |---|---|---|
-| `intro` | none | `{ title, subtitle?, duration? }` before the first frame, over the frame background, fading into the video. `false` removes one |
-| `outro` | none | The same, after the last frame, fading in over it |
-| `duration` | 2400 | ms on screen, fade included |
+| `intro` | none | `{ title, subtitle?, duration? }` before the first frame, over the frame background, fading into the video. `duration` is ms on screen, fade included, default 2400. `false` removes one |
+| `outro` | none | The same shape, after the last frame, fading in over it |
 
 ## audio
 
