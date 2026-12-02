@@ -36,6 +36,7 @@ export type {
   KeysConfig,
   ExploreConfig,
   DryRunConfig,
+  CleanConfig,
   ScenarioConfig,
   DeepPartial,
   UserScenarioConfig,

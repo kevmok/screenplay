@@ -32,6 +32,7 @@ import {
   type TextTarget,
   type RoleTarget,
 } from "../resolver.js";
+import { devErrorNote } from "./clean.js";
 import { describeOption, fileInputOf, listboxOptionIndex, nativeOptionIndex, openedListbox, selectKind, uploadControl, type SelectOption } from "./forms.js";
 
 export type { SelectOption };
@@ -215,6 +216,8 @@ export class Session {
   private waitEditStack: WaitEdit[][] = [];
   /** Things a step did that the author should know about but that did not fail it. */
   private notes: string[] = [];
+  /** The dev error overlays already warned about, so each is said once. */
+  private devErrorsSeen = new Set<string>();
   /** Runs every step's program. One per session rather than one per call, so what the steps share is provided in one place. */
   private readonly runtime = ManagedRuntime.make(Layer.empty);
 
@@ -286,6 +289,10 @@ export class Session {
     this.log({ type: "step", t: this.now(), name, detail });
     const onStep = this.hooks.onStep;
     if (onStep) yield* Effect.promise(() => onStep(name, detail));
+    // An overlay step leaves the page as it was.
+    if (OVERLAY_STEPS.has(name)) return;
+    const devError = yield* devErrorNote(this.page, this.config, this.devErrorsSeen, `${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`);
+    if (devError) this.note(devError);
   });
 
   // ----------------------------------------------------------------------

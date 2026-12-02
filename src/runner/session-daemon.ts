@@ -34,6 +34,7 @@ import { Views } from "./view.js";
 import { stillRects } from "../compositor/redact.js";
 import { FrameCapture } from "./capture.js";
 import { browserCall, messageOf } from "./browser-call.js";
+import { applyClean, restartCleanClock } from "./clean.js";
 import {
   addressFor,
   coveredBy,
@@ -242,6 +243,8 @@ class DaemonBrowser extends Context.Service<
         );
       }
       const page = context.pages()[0] ?? (yield* browserCall(() => context.newPage()));
+      // On the page and not the context: a take's tab in this browser brings its scenario's own.
+      yield* applyClean(page, cfg);
       return DaemonBrowser.of({ cfg, context, page, warnings });
     }),
   );
@@ -680,6 +683,8 @@ const CommandsLive = SessionRpcs.toLayer(
         urlBefore: before.url, urlAfter: before.url, stateBefore: before.fingerprint, stateAfter: before.fingerprint, ok: false,
       };
 
+      // A page the session loads starts at the time a take's does, however long the session has run.
+      if (step.verb === "goto") yield* restartCleanClock(page, cfg);
       const t0 = Date.now();
       const ran = yield* Effect.result(runStep(live, step));
       const failure = Result.isFailure(ran) ? ran.failure.message : undefined;
@@ -801,6 +806,7 @@ const CommandsLive = SessionRpcs.toLayer(
         ),
       );
       health.watch(tab);
+      yield* applyClean(tab, cfg);
       const t0 = Date.now();
       const s = new Session(tab, cfg, () => Date.now() - t0, { dry: true, fast: true });
       yield* browserCall(() => tab.goto(startAt, { waitUntil: "domcontentloaded" }));
