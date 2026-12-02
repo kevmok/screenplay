@@ -45,5 +45,5 @@ jobs:
           build: "false"
 
       # The test files run side by side (docs/ci.md has the numbers).
-      - name: Lint, typecheck, test and build
+      - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
