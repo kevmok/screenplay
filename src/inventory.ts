@@ -40,6 +40,10 @@ export interface InventoryElement {
   covered?: string;
   /** Where the centre is relative to the viewport. Absent when it is on screen. */
   offscreen?: "above" | "below" | "left" | "right";
+  /** How many options a native select has. */
+  options?: number;
+  /** A file input, or the control that shows for one: its label, a dropzone with one inside, or a control whose aria-controls names one. */
+  upload?: boolean;
   /**
    * The element's first piece of text when its name is longer ("Issues" of "Issues 157",
    * "v1.64" of "v1.64 Popular"). The rest is often a live count or a badge.
@@ -437,13 +441,13 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
   };
 
   /**
-   * The label that draws a checkbox or radio whose input is transparent or a few pixels wide, a
-   * common way to style one. The control is shown where the label is: that is where a viewer sees
-   * it, and a click there sets it. `labelBoxOffset` below is the same rule, for code outside this
-   * function.
+   * The label that draws a checkbox, radio or file input whose input is hidden, transparent or a
+   * few pixels wide, a common way to style one. The control is shown where the label is: that is
+   * where a viewer sees it, and a click there sets it. `labelBoxOffset` below is the same rule,
+   * for code outside this function.
    */
   const drawingLabel = (el: Element): Element | null => {
-    if (tagOf(el) !== "INPUT" || !["checkbox", "radio"].includes((el as HTMLInputElement).type)) return null;
+    if (tagOf(el) !== "INPUT" || !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)) return null;
     const r = el.getBoundingClientRect();
     if (Number(styleOf(el).opacity) !== 0 && r.width >= 4 && r.height >= 4) return null;
     return (
@@ -526,6 +530,13 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
     return parts.length ? parts.join(", ") : undefined;
   };
 
+  /** Does the element set files: a file input, its label, a dropzone with one inside, or a control whose aria-controls names one? The same rule as `fileInputOf` in runner/forms.ts. */
+  const uploadOf = (el: Element): true | undefined => {
+    const isFile = (e: Element | null | undefined) => !!e && tagOf(e) === "INPUT" && (e as HTMLInputElement).type === "file";
+    if (isFile(el) || isFile(el.querySelector("input[type=file]")) || isFile(el.closest("label")?.control)) return true;
+    return (el.getAttribute("aria-controls") ?? "").split(/\s+/).some((id) => id && isFile(document.getElementById(id))) || undefined;
+  };
+
   const ICON = /(?:^|\s)(?:lucide-|icon-|octicon-|tabler-icon-|heroicon-[a-z]+-|mdi-|ph-|bi-|ri-|fa-)([a-z0-9-]+)/;
   const FA_STYLE = /^(solid|regular|light|thin|duotone|brands|sharp|lg|xs|sm|xl|[0-9]x|fw|spin|pulse)$/;
   const iconOf = (el: Element): string | undefined => {
@@ -595,7 +606,9 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
       const role = listedRole(el);
       if (!role) continue;
       seen.add(el);
-      const { name, from } = nameOf(el);
+      // An input hidden outright has no accessible name of its own; the label that draws it says what it is.
+      const own = nameOf(el);
+      const { name, from } = !own.name && box !== el ? { name: clean(box.textContent, 80), from: "label" } : own;
       const live = isLiveRegion(el);
       found.push({
         el,
@@ -678,6 +691,8 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
         : f.nameFrom === "aria-labelledby" ? leadOf(document.getElementById((f.el.getAttribute("aria-labelledby") || "").split(/\s+/)[0]) ?? f.el, f.name)
         : undefined,
       icon: f.name.length <= 2 || f.nameFrom === "title" || f.nameFrom === "aria-label" ? iconOf(f.el) : undefined,
+      options: tagOf(f.el) === "SELECT" ? (f.el as HTMLSelectElement).options.length : undefined,
+      upload: uploadOf(f.el),
       ...where,
       behind: behind || undefined,
     };
@@ -720,13 +735,13 @@ export const collectInventory = ({ max, scroll }: { max: number; scroll: boolean
 };
 
 /**
- * Runs inside the page. For a checkbox or radio its label draws (the input transparent or a few
- * pixels wide), the label's box, as an offset from the input's: where a viewer sees the control,
+ * Runs inside the page. For a checkbox, radio or file input its label draws (the input hidden,
+ * transparent or a few pixels wide), the label's box, as an offset from the input's: where a viewer sees the control,
  * and where a click sets it. Null for any other element. The same rule as `drawingLabel` in
  * collectInventory, which runs on its own in the page and so cannot share it.
  */
 export const labelBoxOffset = (el: Element): { dx: number; dy: number; width: number; height: number } | null => {
-  if (el.tagName !== "INPUT" || !["checkbox", "radio"].includes((el as HTMLInputElement).type)) return null;
+  if (el.tagName !== "INPUT" || !["checkbox", "radio", "file"].includes((el as HTMLInputElement).type)) return null;
   const r = el.getBoundingClientRect();
   if (Number(getComputedStyle(el).opacity) !== 0 && r.width >= 4 && r.height >= 4) return null;
   for (const label of Array.from((el as HTMLInputElement).labels ?? [])) {
