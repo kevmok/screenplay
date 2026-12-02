@@ -244,8 +244,15 @@ export class Session {
   /** The dev error overlays already warned about, so each is said once. */
   private devErrorsSeen = new Set<string>();
   /** Runs every step's program. One per session rather than one per call, so what the steps share is provided in one place. */
-  private readonly runtime = ManagedRuntime.make(Layer.empty);
+  private readonly runtime: ManagedRuntime.ManagedRuntime<never, never>;
+  /** The time the page's clock is read against: the wall clock, or a deterministic take's page time. */
+  private readonly wallNow: () => number;
 
+  /**
+   * `pace` is the clock the steps' pauses and waits run on, when it is not the wall clock: a
+   * deterministic take's page time, so a pause lasts as long in the video however slowly the
+   * frames are drawn. `clock` should read the same time.
+   */
   constructor(
     readonly page: Page,
     readonly config: ScenarioConfig,
@@ -253,7 +260,10 @@ export class Session {
     private mode: SessionMode = { dry: false },
     private hooks: SessionHooks = {},
     private onRecordingChange: (state: "start" | "pause" | "resume" | "stop") => Promise<void> = async () => {},
+    pace?: Clock.Clock,
   ) {
+    this.runtime = ManagedRuntime.make(pace ? Layer.succeed(Clock.Clock)(pace) : Layer.empty);
+    this.wallNow = pace ? () => pace.currentTimeMillisUnsafe() : Date.now;
     this.cursor = { x: config.viewport.width / 2, y: config.viewport.height / 2 };
     this.rng = mulberry32(1337);
     // The address the title bar shows. History API navigations count: they fire framenavigated too.
@@ -1414,7 +1424,7 @@ export class Session {
     // The page stamps its reports on its own clock. Taken as this process's, a pinned clock would
     // put every report months away, and each frame would hide where an element ended up.
     if (!this.loadListener) this.pageSkew = yield* clockSkew(this.page);
-    yield* trackRules(this.page, rules, (t, tracked) => this.logTracked(t - this.pageSkew - (Date.now() - this.now()), tracked)).pipe(
+    yield* trackRules(this.page, rules, (t, tracked) => this.logTracked(t - this.pageSkew - (this.wallNow() - this.now()), tracked)).pipe(
       Effect.catchTag("BrowserError", (e) => Effect.sync(() => this.note(`could not follow the redacted and called-out elements on this page: ${e.message}`))),
     );
     if (!this.loadListener) {
