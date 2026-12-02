@@ -7,6 +7,7 @@ import { resolveConfig } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import { currentSession, isSessionAlive, sessionMismatch, type SessionInfo } from "./session-store.js";
 import { screencast, sessionScreencast, type TakeCapture } from "./capture.js";
+import { applyClean } from "./clean.js";
 import { Session } from "./session.js";
 import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
 import { LAYOUT_FILE } from "../layout-log.js";
@@ -65,13 +66,17 @@ const openTarget = Effect.fnUntraced(function* (
       });
       if (!why) {
         log(`Using a new tab of the session browser (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x). --no-session launches a fresh one.`);
-        return { ...(yield* acquireSessionTab(info.cdpUrl, config.browser, viewport)), session: info };
+        const tab = yield* acquireSessionTab(info.cdpUrl, config.browser, viewport);
+        // On the tab: the session's context is the daemon's, and its page has the session's own.
+        yield* applyClean(tab.page, config);
+        return { ...tab, session: info };
       }
       log(`Not using the session browser: ${why}. Launching a fresh one.`);
     }
   }
   log(`Launching Chromium (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x)`);
   const open = yield* acquireBrowser(config.browser, viewport, log);
+  yield* applyClean(open.context, config);
   return { ...open, page: open.page ?? (yield* firstPage(open.context)) };
 });
 

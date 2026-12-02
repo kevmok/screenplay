@@ -394,6 +394,21 @@ The session, `record` and `dry-run` load the file before any setup runs, so a sc
 
 </details>
 
+## A clean page
+
+A real app shows things a viewer shouldn't see, and things that change from take to take: a framework's dev badge, a cookie banner, a blinking caret, "Updated 3 minutes ago". `clean: true` in a scenario's config takes them off before the page's own code runs, so the first frame is already clean:
+
+```ts
+export default defineScenario({ name: "deploys", clean: true }, async (s) => { /* … */ });
+```
+
+- **Dev tools.** The badges, toolbars and error overlays of Next.js, Vite (and Astro, SvelteKit, Nuxt and React Router, which show Vite's), Astro, Nuxt DevTools, Vue DevTools, the Svelte inspector and the TanStack devtools are hidden, each by the element name its framework gives it, so nothing the app owns is touched. A dev error overlay is hidden too, and the take warns about it, because the page behind it is broken.
+- **Cookie banners.** OneTrust, Cookiebot, Didomi, Usercentrics and Klaro are told no through their own APIs, so the choice is saved and the banner stays away; Osano's dialog is closed. These, TrustArc, Quantcast, CookieYes and Termly are all hidden by their own element ids until then.
+- **Caret.** It stays on without blinking (`caret-animation: manual`), so frames of a focused field match from take to take.
+- **Clock.** The page's clock starts at 2026-06-09 09:30 and runs on from there, so timers and animations still work. `clock: "2026-03-14T09:30:00"` starts it at another moment, read on the page's clock.
+
+An object turns on every part it doesn't set to false: `clean: { clock: false }` leaves the clock alone, for a take that shows times the server stamps on records it creates. `record`, `dry-run` and a session started with the scenario all get the same clean page, so a rehearsal waits for the text the take will show. Each `goto` in the session starts the clock again at the same moment. It is off by default.
+
 ## Run the examples
 
 The demo app is three static files with no dependencies. Serve it, then record any scenario in [`examples/`](examples):
