@@ -1,6 +1,7 @@
 import type { CameraTarget, Easing, FrameIndexEntry, Point, RecordedEvent, RecordingManifest, ScenarioConfig, WaitEdit } from "../types.js";
 import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
+import { typesCharacter } from "../keys.js";
 
 /**
  * Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never
@@ -689,9 +690,16 @@ const TILE_AFTER = 150;
  * The frame a step sheet shows for the step that ended at `t`, and what it hides. A page that has
  * not repainted since may have sent that frame long before the step, before a redact() even, so
  * a redaction is on or off by when the tile is shown, as it is in the video.
+ *
+ * That moment stays inside the step's recording segment, as the video does. A step just before a
+ * pause or stop is shown as the video leaves it: an unredact() off camera, a moment later, would
+ * otherwise uncover the last frame, which still holds what was redacted.
  */
-export function stepTile(manifest: Pick<RecordingManifest, "frames">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
-  const shown = t + TILE_AFTER;
+export function stepTile(manifest: Pick<RecordingManifest, "frames" | "events" | "duration">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
+  const segments = recordingSegments(manifest.events, manifest.duration);
+  // The segment the step is in, or the last before it: an off-camera step shows what the video last did.
+  const segment = segments.filter(([a]) => a <= t).at(-1) ?? segments[0];
+  const shown = segment ? clamp(t + TILE_AFTER, segment[0], segment[1]) : t;
   const frame = manifest.frames[frameIndexAt(manifest.frames, shown)];
   return { frame, rects: hidden.at(frame.t, shown) };
 }
@@ -724,8 +732,8 @@ const isSpecial = (key: string) => key.includes("+") || key.length > 1;
 
 /**
  * The key overlay's pills. `hidden` says when typing stays off it (see `typingHidden` in
- * redact.ts): a character typed or pressed then is left out, as a take recorded before the
- * session hid it logged it as typed.
+ * redact.ts): a character typed then is left out, and so is a key pressed that types one, such
+ * as "KeyS", as a take recorded before the session hid it logged it as pressed.
  */
 export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidden: (t: number) => boolean = () => false): KeyToast[] {
   const k = cfg.keys;
@@ -741,7 +749,7 @@ export function planKeyToasts(events: RecordedEvent[], cfg: ScenarioConfig, hidd
   for (const ev of events) {
     if (ev.type !== "key" || ev.key === "insertText") continue;
     const fromPress = ev.source !== "type";
-    if ((!fromPress || !isSpecial(ev.key)) && hidden(ev.t)) continue;
+    if ((!fromPress || typesCharacter(ev.key)) && hidden(ev.t)) continue;
     let show: boolean;
     if (ev.show !== undefined) show = ev.show;
     else if (k.mode === "manual") show = false;

@@ -13,7 +13,11 @@ import { measureNow } from "../src/runner/track.js";
 import { dryRunScenario } from "../src/runner/index.js";
 import { defineScenario } from "../src/scenario.js";
 import { resolveConfig } from "../src/config.js";
+import { planKeyToasts } from "../src/compositor/plan.js";
+import { typingHidden } from "../src/compositor/redact.js";
+import { silentKeys } from "../src/keys.js";
 import type { RecordedEvent, UserScenarioConfig } from "../src/types.js";
+import { manifest } from "./helpers.js";
 
 const app = pathToFileURL(resolve("test/fixtures/app.html")).href;
 let browser: Browser | undefined;
@@ -226,6 +230,58 @@ test("typing while anything is redacted reaches the page, but not the key overla
   await s.type(null, "ok", { wpm: 1200, settle: 0 });
   assert.equal(last("step").detail, "ok");
   assert.equal(last("key").key, "k");
+  await page.close();
+});
+
+test("a key pressed by its code while anything is redacted types into the page, but stays off the log, the overlay and the step's text", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session({ config: { keys: { mode: "all" } } });
+  await s.redact("h1");
+  await page.focus("#name");
+  const codes = ["KeyS", "KeyE", "KeyC", "KeyR", "KeyE", "KeyT", "Shift+Digit1", "Shift+KeyS", "Space"];
+  for (const key of codes) await s.press(key, { settle: 0 });
+  assert.equal(await page.inputValue("#name"), "secret!S ");
+  const keys = s.events.filter((e): e is Extract<RecordedEvent, { type: "key" }> => e.type === "key");
+  assert.deepEqual(keys.map((e) => [e.key, e.show]), codes.map(() => ["•", false]));
+  const steps = s.events.filter((e): e is Extract<RecordedEvent, { type: "step" }> => e.type === "step" && e.name === "press");
+  assert.deepEqual(steps.map((e) => e.detail), codes.map(() => "•"));
+  const m = manifest(s.events, { config: { keys: { mode: "all" } } });
+  assert.deepEqual(planKeyToasts(m.events, m.config, typingHidden(m, m.config)), []);
+  // A shortcut is no secret typed: it still shows.
+  await s.press("Control+KeyA", { settle: 0 });
+  assert.equal(s.events.filter((e) => e.type === "key").at(-1)!.key, "Control+KeyA");
+  await page.close();
+});
+
+test("every key the session leaves showing while anything is redacted types nothing in Playwright, alone or with Shift", async (t) => {
+  if (skip) return t.skip(skip);
+  const page = await browser!.newPage();
+  await page.setContent("<textarea></textarea>");
+  // What the page is given to insert as text, as a key that types a character gives it.
+  await page.evaluate(() => {
+    document.body.dataset.typed = "";
+    document.querySelector("textarea")!.addEventListener("beforeinput", (e) => {
+      if (e.inputType === "insertText") document.body.dataset.typed += e.data ?? "";
+    });
+  });
+  const typed = async (key: string) => {
+    await page.focus("textarea");
+    await page.keyboard.press(key);
+    return page.evaluate(() => {
+      const text = document.body.dataset.typed;
+      document.body.dataset.typed = "";
+      return text;
+    });
+  };
+  const chords = ["Control", "Alt", "Meta", "ControlOrMeta"].flatMap((m) => ["KeyS", "Digit1", "Space", "Slash"].map((k) => `${m}+${k}`));
+  const typing: string[] = [];
+  for (const key of [...[...silentKeys].flatMap((k) => [k, `Shift+${k}`]), ...chords]) {
+    const text = await typed(key);
+    if (text) typing.push(`${key} typed ${JSON.stringify(text)}`);
+  }
+  assert.deepEqual(typing, []);
+  // The check sees a key that does type.
+  assert.equal(await typed("Shift+KeyS"), "S");
   await page.close();
 });
 
