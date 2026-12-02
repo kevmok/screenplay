@@ -98,6 +98,30 @@ Write the beats down: three to six, each something the viewer sees change ("open
 - Rehearsals change real data. Use names that can't collide with an earlier take ("acme-prod-2"), or reset the app between takes. A second run otherwise fails on "name already taken".
 - Type what the viewer should read: realistic names and values, never "test123". They end up on screen.
 
+## A clean page
+
+Decide on `clean` before the first goto, because the session has to start with it: a rehearsal without it lists a cookie banner's buttons in the view, and waits for times the take won't show.
+
+```
+Does the page show any of: a framework dev badge (a dev server: next dev, vite, astro dev,
+nuxt dev), a cookie banner, a text field focused on camera, a relative date ("3 minutes ago")
+or a clock?
+├── No → leave clean off. It changes nothing on such a page.
+└── Yes → clean: true in the scenario's config, then pick the clock:
+    Does the take create a record whose time the server stamps, and show that time?
+    ├── Yes → clean: { clock: false }. A pinned clock is months from the server's, so the
+    │   new record reads "in 6 months".
+    └── No → Do the dates on screen come from seed data with fixed timestamps?
+        ├── Yes → clean: { clock: "<the newest seed time plus 10 minutes>" }, written as
+        │   "2026-03-14T09:30:00" on the page's clock. The newest record then reads
+        │   "10 minutes ago" instead of however long ago the seed was made.
+        └── No → clean: true. The clock starts at 2026-06-09 09:30 in every take.
+```
+
+- **Start the session with the scenario file** (`screenplay_start {scenario: "demo.ts"}`, or `--scenario demo.ts`), so the rehearsal gets the same `clean` as the take. A session started without it shows the banner and today's time, and a `wait-for "Updated 3 minutes ago"` that passed in it fails in the take.
+- The clock starts at the pinned moment and runs on, so timers, animations and spinners work. Every `goto` in the session starts it again at that moment, as a take does.
+- `clean` hides elements with `display: none`: the page's layout stays as it was, and the view never lists them.
+
 ## Reading the page
 
 A step that reaches a new page or opens a dialog replies with the **view**: every element on screen, numbered, grouped by region, with what its markup says it does.
