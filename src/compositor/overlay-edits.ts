@@ -1,15 +1,15 @@
 /**
  * Caption and spotlight edits: what is drawn over a take, changed at render time the way its
- * zooms are (see camera-edits.ts). Captions and spotlights are numbered in the order they come
+ * zooms are (see edits.ts). Captions and spotlights are numbered in the order they come
  * up, as the render's `captions` and `spotlights` lists number them.
  */
-import type { CameraEdit, PageBox, RecordedEvent, Rect } from "../types.js";
+import type { Edit, PageBox, RecordedEvent, Rect } from "../types.js";
 import { drawnBox, findIn, type LayoutElement } from "../layout-log.js";
 import { readingTime, sourceToOut } from "./plan.js";
 import { checkOverlaps, EditError, handOver, isNamed, round, seconds, type EditContext, type FixedSpan } from "./edit-context.js";
-import type { EventChanges } from "./camera-edits.js";
+import type { EventChanges } from "./edits.js";
 
-type Labelled = { e: CameraEdit; label: string };
+type Labelled = { e: Edit; label: string };
 type CaptionEvent = Extract<RecordedEvent, { type: "caption" }>;
 type SpotlightEvent = Extract<RecordedEvent, { type: "spotlight" }>;
 
@@ -87,7 +87,7 @@ export function captionEdits(ctx: EditContext, edits: Labelled[]): { list: Capti
   const removing = new Set(edits.flatMap(({ e }) => (e.remove && typeof e.caption === "number" ? [e.caption] : [])));
 
   /** The hold, in ms of video, for an edit's until or hold from `start` seconds, if it gives one. */
-  const holdOf = (e: CameraEdit, start: number, label: string): number | undefined => {
+  const holdOf = (e: Edit, start: number, label: string): number | undefined => {
     if (e.until !== undefined && e.hold !== undefined) throw new EditError(`${label} gives both until and hold. Give one.`);
     const until = e.until !== undefined ? seconds(e.until) : e.hold !== undefined ? start + e.hold : undefined;
     if (until === undefined) return undefined;
@@ -232,7 +232,7 @@ export function spotlightEdits(ctx: EditContext, edits: Labelled[], notes: strin
   const edited = new Map<number, string>();
   const removing = new Set(edits.flatMap(({ e }) => (e.remove && typeof e.spotlight === "number" ? [e.spotlight] : [])));
   /** When an edit starts. Next to another spotlight's end, as that one ends: its own times are checked for overlap after. */
-  const begin = (e: CameraEdit, label: string) => {
+  const begin = (e: Edit, label: string) => {
     const start = ctx.start(e, label);
     const others = spans.filter((_, i) => e.spotlight !== i + 1 && !removing.has(i + 1)).map((s) => ({ start: s.start.t, end: s.end }));
     return start === undefined ? undefined : handOver(start, others);
@@ -243,7 +243,7 @@ export function spotlightEdits(ctx: EditContext, edits: Labelled[], notes: strin
    * element, one each time the layout log has it somewhere else, as the recording follows a
    * spotlit element. The event that turns it off is the caller's.
    */
-  const light = (target: NonNullable<CameraEdit["box"]>, start: number, stop: number, label: string) => {
+  const light = (target: NonNullable<Edit["box"]>, start: number, stop: number, label: string) => {
     const { box, found } = ctx.target(target, start, label);
     const events: SpotlightEvent[] = [{ type: "spotlight", t: start, rect: box }];
     if (found && ctx.layout && isNamed(target)) {
