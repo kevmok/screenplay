@@ -63,7 +63,7 @@ function readTokens(file) {
 function parseColor(value) {
   const hex = value.match(/^#([0-9a-f]{3,8})$/i)?.[1];
   if (hex && (hex.length === 3 || hex.length === 4))
-    return [...hex.slice(0, 3)].map((c) => parseInt(c + c, 16));
+    return Array.from(hex.slice(0, 3), (c) => parseInt(c + c, 16));
   if (hex && (hex.length === 6 || hex.length === 8))
     return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
   const rgb = value.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
