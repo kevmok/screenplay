@@ -1,7 +1,8 @@
 /**
  * A native render worker: draws batches of frames on a Skia canvas and hands them back as
  * BT.709 YUV 4:2:0 for a video, or as RGBA for a GIF, ready for the encoder. The main thread puts batches back in order and feeds
- * one encoder, which uses every core far better than one encoder per worker.
+ * one encoder, which uses every core far better than one encoder per worker. A worker draws
+ * every look of a render, each in turn: the first batch of a look carries the look.
  */
 import { parentPort, workerData } from "node:worker_threads";
 import type { PlatformMessage as ToMain } from "effect/workers/Worker";
@@ -11,11 +12,18 @@ import { join } from "node:path";
 import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
 import { drawFrame, type CompositorSetup, type DrawEnv, type FrameInstruction } from "./draw.js";
 import { paintBackground, paintImage } from "./background.js";
-import { OVERLAY_FAMILY, overlayFontFiles } from "./fonts.js";
+import { OVERLAY_FAMILY } from "./fonts.js";
 
 export type BackgroundSpec = { css: string } | { image: string; fit?: "cover" | "contain" };
 
-export interface NativeWorkerInit {
+/** What a worker is started with, for every look it draws. */
+export interface NativeWorkerData {
+  /** The overlay font's files, with their weights. */
+  fonts: { weight: number; path: string }[];
+}
+
+/** One look of a render, as a worker draws it. */
+export interface NativeLook {
   setup: CompositorSetup;
   framesDir: string;
   background: BackgroundSpec;
@@ -29,6 +37,8 @@ export interface NativeWorkerInit {
 export interface NativeBatch {
   batch: number;
   instructions: FrameInstruction[];
+  /** The look to draw this batch and the ones after it in. A worker's first batch of a look has it. */
+  look?: NativeLook;
 }
 
 /**
@@ -91,9 +101,8 @@ export function rgbaToI420(src: Uint8Array, W: number, H: number, out: Uint8Arra
   }
 }
 
-/** Set up the canvas, fonts and background once, and return what draws one batch. */
-function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => { frames: ArrayBuffer[]; stats: DrawStats } {
-  for (const f of overlayFontFiles()) GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: String(f.weight) });
+/** Set up the canvas and background for a look, and return what draws one batch of it. */
+function start(init: NativeLook): (instructions: FrameInstruction[]) => { frames: ArrayBuffer[]; stats: DrawStats } {
   const { width: W, height: H } = init.setup;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext("2d");
@@ -167,15 +176,11 @@ function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => { 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 if (parentPort && workerData) {
-  // A setup that fails (a background it cannot draw) answers every batch with why, so the render
-  // stops with that message rather than with a worker that died.
+  for (const f of (workerData as NativeWorkerData).fonts) GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: String(f.weight) });
+  // A look whose setup fails (a background it cannot draw) answers each of its batches with why, so
+  // the render stops with that message rather than with a worker that died.
   let draw: ReturnType<typeof start> | undefined;
   let setupError = "";
-  try {
-    draw = start(workerData as NativeWorkerInit);
-  } catch (e) {
-    setupError = message(e);
-  }
   // The render's effect/workers pool talks to this worker in its runner protocol, spoken here by
   // hand: loading Effect's runner in each of six workers held up the first frame by about 0.1s.
   // The protocol's types come from effect/workers, so a change to it fails to build.
@@ -186,6 +191,14 @@ if (parentPort && workerData) {
     // Closing: the port goes, and with nothing else to do the worker exits.
     if (m[0] === 1) return port.close();
     const batch = m[1];
+    if (batch.look) {
+      try {
+        draw = start(batch.look);
+      } catch (e) {
+        draw = undefined;
+        setupError = message(e);
+      }
+    }
     if (!draw) return reply({ error: setupError });
     let drawn: ReturnType<typeof draw>;
     try {
