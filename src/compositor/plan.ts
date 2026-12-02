@@ -689,9 +689,16 @@ const TILE_AFTER = 150;
  * The frame a step sheet shows for the step that ended at `t`, and what it hides. A page that has
  * not repainted since may have sent that frame long before the step, before a redact() even, so
  * a redaction is on or off by when the tile is shown, as it is in the video.
+ *
+ * That moment stays inside the step's recording segment, as the video does. A step just before a
+ * pause or stop is shown as the video leaves it: an unredact() off camera, a moment later, would
+ * otherwise uncover the last frame, which still holds what was redacted.
  */
-export function stepTile(manifest: Pick<RecordingManifest, "frames">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
-  const shown = t + TILE_AFTER;
+export function stepTile(manifest: Pick<RecordingManifest, "frames" | "events" | "duration">, hidden: RedactPlan, t: number): { frame: FrameIndexEntry; rects: RedactRect[] } {
+  const segments = recordingSegments(manifest.events, manifest.duration);
+  // The segment the step is in, or the last before it: an off-camera step shows what the video last did.
+  const segment = segments.filter(([a]) => a <= t).at(-1) ?? segments[0];
+  const shown = segment ? clamp(t + TILE_AFTER, segment[0], segment[1]) : t;
   const frame = manifest.frames[frameIndexAt(manifest.frames, shown)];
   return { frame, rects: hidden.at(frame.t, shown) };
 }
