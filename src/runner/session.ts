@@ -214,6 +214,8 @@ interface Followed {
   locator?: Locator;
   /** A callout points at what of its element is drawn: this part of the element's box. */
   inset?: { dx: number; dy: number; width: number; height: number } | null;
+  /** A rect redaction: hidden where it is on screen, since there is no element to follow. */
+  rect?: Rect;
   /** A redaction from the config, which lasts the whole take. */
   fromConfig?: boolean;
 }
@@ -1468,7 +1470,7 @@ export class Session {
     if (!redacted.length) return [] as Rect[];
     yield* this.handFollowed();
     const now = yield* measureNow(this.page);
-    return redacted.flatMap((f) => now[f.id] ?? []);
+    return redacted.flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])));
   });
 
   /** Whether anything is redacted now. */
@@ -1526,11 +1528,12 @@ export class Session {
         if (misnamed) return yield* new TargetNotFound({ message: misnamed });
         if (!("width" in target)) return yield* new TargetNotFound({ message: `${describe(target)} is a point, which has nothing to hide. Pass a selector, { role, name }, { text } or a rect { x, y, width, height }.` });
         // A rect stays where it is on screen: there is no element for it to follow.
-        const rect = target as Rect;
+        const t = target as Rect;
+        const rect = { x: t.x, y: t.y, width: t.width, height: t.height };
         const id = `r${++this.followSeq.redact}`;
-        this.followed.set(id, { id, label: describe(target), kind: "redact" });
+        this.followed.set(id, { id, label: describe(target), kind: "redact", rect });
         this.log({ type: "redact", t: this.now(), id, target: unsaid(target), style: opts.style, amount: opts.amount });
-        this.log({ type: "track", t: this.now(), id, rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] });
+        this.log({ type: "track", t: this.now(), id, rects: [rect] });
         return yield* this.step("redact", unsaid(target));
       }
       if (typeof target === "string" && isHandle(target)) {
