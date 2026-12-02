@@ -106,9 +106,12 @@ const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)
  * render's `zooms`, `captions` and `spotlights` lists number them: `remove: true` takes it out,
  * and the other keys move or change it. Anything else adds one: a zoom or spotlight onto a
  * named element or a box, a caption with its text. Times are seconds into the video as it plays
- * without edits; `step` starts it at a step of the render's `timeline` instead.
+ * without edits; `step` starts it at a step of the render's `timeline` instead. In a take
+ * recorded in chapters, `chapter` names the chapter, and numbers and times count within it.
  */
 export const CameraEdit = Schema.Struct({
+  /** In a take recorded in chapters, the chapter: its name, or its number from 1. */
+  chapter: Schema.optional(Schema.Union([Schema.String, Nth])),
   /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
   zoom: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
   /** The spotlight to change, from 1, or the element or box to add one on. */
@@ -248,6 +251,17 @@ export const CardsConfig = Schema.Struct({
   outro: Schema.optional(Schema.Union([TitleCard, Schema.Literal(false)])),
 });
 export interface CardsConfig extends Types.DeepMutable<typeof CardsConfig.Type> {}
+
+export const ChaptersConfig = Schema.Struct({
+  /**
+   * How one chapter gives way to the next in a take recorded in chapters: `"cut"`, `"card"` (a
+   * title card naming the next chapter) or `"fade"` (a crossfade). Default "cut".
+   */
+  transition: Schema.Literals(["cut", "card", "fade"]),
+  /** How long a card or a fade lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
+  duration: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+});
+export interface ChaptersConfig extends Types.DeepMutable<typeof ChaptersConfig.Type> {}
 
 export const AudioConfig = Schema.Struct({
   /** Background music file, looped to the video's length and faded out at the end. */
@@ -539,6 +553,8 @@ export const ScenarioConfig = Schema.Struct({
   redact: Schema.optional(Schema.Union([Schema.Literal(false), Schema.mutable(Schema.Array(RedactTarget)), RedactConfig])),
   /** How every callout looks. */
   callouts: CalloutsConfig,
+  /** How a take recorded in chapters joins them. Saved with the look like any other. */
+  chapters: ChaptersConfig,
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 

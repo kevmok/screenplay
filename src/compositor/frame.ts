@@ -16,6 +16,7 @@ import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
 import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
 import { readManifest } from "./render.js";
 import { clip, drawPatch, makePatch, planRedactions } from "./redact.js";
+import { chapterSource, openChapters } from "./chapters.js";
 
 export interface FrameResult {
   image: string;
@@ -36,18 +37,22 @@ export interface FrameResult {
 /** Grid lines every this many CSS pixels, labelled every second one. */
 const GRID = 50;
 
-export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDir: string; at: number; out?: string }) {
+export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDir: string; at: number; out?: string; chapter?: string | number }) {
   const dir = resolve(opts.recordingDir);
+  // In a take recorded in chapters, `at` counts from the start of the chapter named.
+  const chaptered = yield* openChapters(dir);
+  const source = chaptered ? yield* chapterSource(chaptered, opts.chapter) : undefined;
+  if (!chaptered && opts.chapter !== undefined) return yield* new RenderError({ message: `${dir} was not recorded in chapters, so it takes no --chapter.`, recording: dir });
   const manifestPath = join(dir, "manifest.json");
-  if (!existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
-  const { manifest } = yield* readManifest(manifestPath);
-  const cfg = resolveConfig(manifest.config, manifest.renderConfig);
+  if (!source && !existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
+  const { manifest } = source ?? (yield* readManifest(manifestPath));
+  const cfg = source?.cfg ?? resolveConfig(manifest.config, manifest.renderConfig);
   const length = videoLength(manifest, cfg);
   if (opts.at > length) return yield* new RenderError({ message: `--at ${opts.at} is past the end of the video at ${length} s.`, recording: dir });
 
   const { width: vw, height: vh } = manifest.viewport;
   const tSrc = sourceAt(manifest, cfg, opts.at);
-  const layout = yield* readLayoutLog(dir);
+  const layout = source ? source.layout : yield* readLayoutLog(dir);
   const result = applyEdits(manifest, cfg, layout);
   if ("error" in result) return yield* new RenderError({ message: `The saved look's camera edits can't be made: ${result.error}`, recording: dir });
   const edited: Edited = result;
@@ -63,7 +68,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
   const { createCanvas, Image } = yield* nativeCanvas;
   const frame = manifest.frames[frameIndexAt(manifest.frames, tSrc)];
   const img = new Image();
-  img.src = readFileSync(join(dir, "frames", frame.file));
+  img.src = readFileSync(join(source?.dir ?? dir, "frames", frame.file));
   const canvas = createCanvas(vw, vh);
   const ctx = canvas.getContext("2d");
   ctx.drawImage(img, 0, 0, vw, vh);
@@ -128,7 +133,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
     ctx.stroke();
   }
 
-  const image = resolve(opts.out ?? join(dir, `frame-${opts.at}s.png`));
+  const image = resolve(opts.out ?? join(dir, `frame-${source ? `ch${source.chapter}-` : ""}${opts.at}s.png`));
   mkdirSync(dirname(image), { recursive: true });
   writeFileSync(image, canvas.toBuffer("image/png"));
   const snapshot = layout && snapshotAt(layout, tSrc);
