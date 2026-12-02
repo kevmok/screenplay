@@ -150,7 +150,7 @@ declare function sleep(ms: number): Promise<void>;
 
 | Value | In the export |
 |---|---|
-| `explore` | Left out: looking around before the first mark. The export opens the page `start` was marked on |
+| `explore` | Left out: looking around before the first mark. The export opens the page `start` was marked on. A `redact` or `unredact` before the first mark lands in `setup` instead, so the take still hides the data |
 | `setup` | Replayed before the recording starts, unrecorded |
 | `record` | A recorded step |
 | `detour` | Left out: it brought the page back to an earlier state. `journal.keep(id)` puts it back |

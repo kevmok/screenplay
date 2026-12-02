@@ -74,12 +74,10 @@ Where will it be watched?
 ├── Inline in a README, issue or pull request → 5 to 15 s, one or two beats. A GIF costs
 │   about 0.5 MB a second and GitHub refuses images over 10 MB. Up to 60 s only when the
 │   user accepts a WebP (screenplay-look, "Which file").
-├── A phone feed (Shorts, Reels, TikTok) or a phone video
-│   ├── The app has a phone layout → record at a phone size: a scenario with
-│   │   `viewport: viewports.phone` (screenplay-scenarios, "Phone and tablet takes"),
-│   │   and the session started with it (`--scenario phone.ts`, or
-│   │   `screenplay_start {viewport: "phone"}`), so you rehearse the phone layout.
-│   │   Render it with --preset phone.
+├── A phone feed (Shorts, Reels, TikTok, Stories) or a phone video → 20 to 60 s, and one
+│   9:16 file serves every one of those feeds
+│   ├── The app has a phone layout → record at a phone size, and start the session with
+│   │   the same scenario so you rehearse the phone layout (below). Render --preset phone.
 │   └── It doesn't → record the desktop page as usual; --preset vertical crops it.
 ├── A walkthrough or training video longer than 60 s → chapters (screenplay-scenarios,
 │   "Chapters"). A failure then records one chapter again, not the whole video.
@@ -89,7 +87,19 @@ Where will it be watched?
 
 Several places → one take, and one file per place from the same render (screenplay-look, "Which file").
 
-- **Decide on `clean` before the first goto** (screenplay-scenarios, "A clean page"): a dev badge, a cookie banner or a relative date on the page means the session must start with a scenario that sets it.
+A phone take starts from a scenario that only sets the browser. Write it before the first goto, start the session with it, and the export inherits its config:
+
+```ts
+// phone.ts
+import { defineScenario, viewports } from "screenplay-video";
+export default defineScenario({ name: "settings-phone", viewport: viewports.phone }, async () => {});
+```
+
+```bash
+npx screenplay session start --scenario phone.ts     # or screenplay_start {scenario: "phone.ts"}
+```
+
+- **Decide on `clean` before the first goto.** An app served by a dev server (next dev, vite, astro dev, nuxt dev), or one with a cookie banner or relative dates, gets `clean` in the scenario the session starts with (screenplay-scenarios, "A clean page"). If the first view shows one you didn't expect, add `clean`, stop the session and start it again, because a session keeps the settings it started with.
 - **Start on a settled page.** Navigation and loading go before `mark start`, so the first frame isn't a spinner.
 - **Create the data the video needs before rehearsing**, in setup steps or through the app's API. Create it on camera only when creating it is the point.
 - **Use names that can't collide with an earlier take** ("acme-prod-2"), or reset the app between takes, because rehearsals change real data and a second run fails on "name already taken".
@@ -208,7 +218,7 @@ await s.lapse(8, async () => {
 
 ## Mark, tidy, export
 
-0. **Redact real customer data in the first script that shows it**: `await s.redact("css=.customer-name")`, or `"text=Acme Corp"`. A selector hides every match, rows that load later included, in the views and in the take; a redaction sent before `mark("start")` runs in the setup, so the take still hides it. What to redact, and why, is screenplay-scenarios ("Private data").
+0. **Redact real customer data in the first script that shows it, by CSS selector**: `await s.redact("css=.customer-name")`. A selector hides every match, rows that load later included, in the views and in the take; a redaction sent before `mark("start")` lands in the setup, so the take still hides it. Never redact by `text=Acme Corp` or by name, because the export writes the hidden name into a file that gets committed. The view lists roles and names, not classes: read the selector from the app's source, or ask the user. What to redact is screenplay-scenarios ("Private data").
 1. **`s.mark("start")` where the video begins.** Everything before it is looking around and stays out. Put `s.mark("setup")` before it for preparation the export should replay unfilmed, such as opening a project.
 2. **Leave detours alone.** Steps that bring the page back to an earlier state, like opening a menu and closing it, are dropped automatically.
 3. **Check the journal, then export, from one script:**
@@ -219,7 +229,7 @@ await s.lapse(8, async () => {
    ```
    `journal.keep(ids)` rescues a step wrongly taken for a detour, and `journal.setup(ids)` moves steps to the unrecorded setup.
 
-The export writes a beat between steps (`s.wait(800)`, 600 after typing) and a pause before the end, so never add waits in the rehearsal for pacing. Into an existing file it replaces only the steps block (screenplay-scenarios, "The exported file"), and refuses a block edited by hand: export to a new file, or pass `force: true` (`--force`), which overwrites the whole file.
+The export inherits the config and login of the scenario the session started with (`from` overrides it). It writes a beat between steps (`s.wait(800)`, 600 after typing) and a pause before the end, so never add waits in the rehearsal for pacing. Into an existing file it replaces only the steps block (screenplay-scenarios, "The exported file"), and refuses a block edited by hand: export to a new file, or pass `force: true` (`--force`), which overwrites the whole file.
 
 ## Record and review the take
 
