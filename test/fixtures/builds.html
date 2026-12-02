@@ -37,5 +37,12 @@
     };
     table.append(row);
   }
+  // The nav marks the page it is on, as an app's does, so following a link changes what a view shows.
+  addEventListener("hashchange", () => {
+    for (const a of document.querySelectorAll("nav a")) {
+      if (a.hash === location.hash) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    }
+  });
 </script>
 </body></html>

@@ -68,7 +68,10 @@ describe("a rehearsal", () => {
   test("a rehearsal skips the pauses but still waits for the page", (t) => {
     if (skip) return t.skip(skip);
     assert.deepEqual(run.steps.map((s) => s.name), stepNames);
-    for (const name of ["wait", "zoom", "zoomOut", "spotlight", "press", "caption"]) assert.ok(ms(run, name) < 150, `${name} took ${ms(run, name)}`);
+    // Each took less than the pause a recording takes on it, so it skipped it, however busy the
+    // machine. A caption pauses in neither, and is held to the shortest of them.
+    const pauses = { wait: 400, zoom: cfg.zoom.duration, zoomOut: cfg.zoom.duration, spotlight: 300, press: 150, caption: 150 };
+    for (const [name, pause] of Object.entries(pauses)) assert.ok(ms(run, name) < pause, `${name} took ${ms(run, name)}, its pause ${pause}`);
     // Text goes in as one insert.
     assert.equal(keys(run, "type"), 1);
     assert.ok(ms(run, "waitFor deployed") >= 1000);

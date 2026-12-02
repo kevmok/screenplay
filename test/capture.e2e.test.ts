@@ -3,7 +3,8 @@ import { Effect, Layer } from "effect";
 import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
+import { tabOfTarget } from "../src/browser.js";
 import { resolveConfig } from "../src/config.js";
 import { framesOnDisk, screencast, sessionScreencast } from "../src/runner/capture.js";
 import type { FrameIndexEntry as Frame } from "../src/schema/manifest.js";
@@ -160,5 +161,34 @@ describe("a session take's stop", () => {
       { t: 29, file: "f000001-t29.jpg" },
     ]);
     assert.deepStrictEqual(stop.frameSize, { width: 320, height: 200 });
+  });
+});
+
+// `screenplay record` makes its tab over a connection of its own, then asks the daemon for the
+// tab's screencast. Chromium answers the record before the daemon's Playwright has set the tab up.
+describe("a tab made over another connection", () => {
+  let found: { asked: string; got?: string; listed: boolean };
+  let unknown: string | undefined;
+  beforeAll(() =>
+    Effect.gen(function* () {
+      if (!hasChromium) return;
+      const browser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (b) => Effect.promise(() => b.close()),
+      );
+      const context = yield* Effect.promise(() => browser.newContext());
+      const targetOf = (page: Page) => Effect.promise(async () => (await (await context.newCDPSession(page)).send("Target.getTargetInfo")).targetInfo);
+      const { browserContextId } = yield* targetOf(yield* Effect.promise(() => context.newPage()));
+      const other = yield* Effect.promise(() => browser.newBrowserCDPSession());
+      const { targetId } = yield* Effect.promise(() => other.send("Target.createTarget", { url: "about:blank", browserContextId }));
+      const tab = yield* tabOfTarget(context, targetId);
+      found = { asked: targetId, got: tab && (yield* targetOf(tab)).targetId, listed: Boolean(tab && context.pages().includes(tab)) };
+      unknown = (yield* tabOfTarget(context, "0".repeat(32), 200))?.url();
+    }), 30_000);
+
+  it.skipIf(!hasChromium)("is found once this connection lists it, and a tab that never comes is not", () => {
+    assert.strictEqual(found.got, found.asked);
+    assert.isTrue(found.listed);
+    assert.strictEqual(unknown, undefined);
   });
 });
