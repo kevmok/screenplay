@@ -16,7 +16,7 @@
 
 So CI never starts a browser or the CLI: **run `bun run validate` and see it pass before anything merges into `main`**, and before a release ([releasing.md](releasing.md)). A merge that CI passed has not run the e2e files.
 
-The e2e files are the slow ones (an e2e file takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others), and run side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
+The e2e files are the slow ones: one takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others, and side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
 ## One test file at a time
 
@@ -69,3 +69,19 @@ Before 9da7b04, Linux ran test files side by side (and so did macOS before b7831
 - **macOS waited 5 minutes for a runner** in two of four runs. No other job of the account was running then, so that is GitHub's queue for macOS runners, not this repository's concurrency.
 - **Setup took 28 s on Linux**: Node 22.19 download 4.3 s, Bun 1.2 s, Bun's package cache 3.1 s, `bun install` with the `prepare` build 4.0 s, Chromium cache 3.2 s, and Chromium's system libraries 10.4 s (`apt-get update`, then nine font packages). On macOS a cold Bun cache once stalled `bun install` on the npm registry for 6 minutes.
 - **Every cache belonged to the pull request.** Nothing had run on `main`, so all six cache entries were scoped to `refs/pull/10/merge`, and a new pull request starts with none of them. 70fbb07, the first run of pull request #11, found no cache: installing Chromium with its system libraries took 153 s of its 2m46s Linux setup.
+
+## What a run should take now
+
+Estimated from run 46852639517's steps, until runs of this pipeline replace it (`node scripts/ci-audit.mjs`):
+
+| | Linux | macOS |
+|---|--:|--:|
+| waiting for a runner | 2 to 4 s | 3 s, or 5 minutes when GitHub's macOS queue is long |
+| setup, caches warm | about 9 s | about 15 s |
+| lint, typecheck, build | 5.2 s | 6.3 s |
+| tests, one file at a time | about 52 s | about 66 s |
+| job | about 67 s | about 88 s |
+| before (9da7b04, 70fbb07) | 7m04s, 8m12s | 9m27s, 9m49s |
+
+The tests are most of what is left. Run side by side they would take about 20 s on Linux (see above); until then, Linux stays just over a minute.
+
