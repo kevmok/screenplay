@@ -2,9 +2,14 @@
  * Callouts: a label pointing at an element, with an arrow or a box round it, following the
  * element as the page moves. The plan picks each label's side once and keeps it while it fits,
  * so a label does not jump sides as its element scrolls; the drawing measures the real text and
- * keeps the label inside the frame.
+ * keeps the label inside the frame. Where the take has a layout log, a label picks the side that
+ * covers the least of the page: the named elements the log has, and, for what it does not name
+ * (a logo, a heading in plain text), how busy that part of the frame is.
  */
-import type { RecordedEvent, Rect, ScenarioConfig } from "../types.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Point, RecordedEvent, Rect, ScenarioConfig } from "../types.js";
+import type { LayoutSnapshot } from "../layout-log.js";
 import { clamp, resolveEasing } from "../motion.js";
 
 export type Side = "top" | "bottom" | "left" | "right";
@@ -101,22 +106,65 @@ export function labelBox(side: Side, el: { x: number; y: number; w: number; h: n
   return { x: el.x + el.w + gap, y: cy - size.h / 2 + shift, w: size.w, h: size.h };
 }
 
-const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }, m = 0) =>
-  a.x < b.x + b.w + m && b.x < a.x + a.w + m && a.y < b.y + b.h + m && b.y < a.y + a.h + m;
+type Box = { x: number; y: number; w: number; h: number };
+
+const overlaps = (a: Box, b: Box, m = 0) => a.x < b.x + b.w + m && b.x < a.x + a.w + m && a.y < b.y + b.h + m && b.y < a.y + a.h + m;
+const overlapArea = (a: Box, b: Box) =>
+  Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+const contains = (outer: Box, inner: Box, m: number) =>
+  outer.x <= inner.x + m && outer.y <= inner.y + m && outer.x + outer.w >= inner.x + inner.w - m && outer.y + outer.h >= inner.y + inner.h - m;
 
 const ORDER: Side[] = ["top", "bottom", "right", "left"];
+/** How far a label slides along its side to clear what is in the way, in steps: unmoved first, then out either way. */
+const SHIFTS = [0, 1, -1, 2, -2, 3, -3, 4, -4];
+
+/** What a label keeps off on one frame, in output px. */
+export interface Surroundings {
+  /** The caption and the key pill on screen. A label never covers them, as it never covers another label. */
+  overlays: Box[];
+  /**
+   * What the page shows there, from the take's layout log; absent for a take without one, whose
+   * labels go where there is room, as they always have. Asked for only when a label picks a side.
+   */
+  page?: () => PageView;
+}
+
+/** The page under a frame, in output px. */
+export interface PageView {
+  /** The named elements on screen: each one's whole box, and what of it is drawn. */
+  elements: { box: Box; ink: Box }[];
+  /** The share, 0 to 1, of a box over which the source frame shows something; absent when its frames can't be read. */
+  busy?: (b: Box) => number;
+}
+
+/**
+ * A side that covers less than this share of what is round its label counts as clear of the
+ * page. The repro's header text under a label measured 0.049, open page 0; a hairline border
+ * alone stays under it.
+ */
+const CLEAN = 0.02;
+
+/** Room round a label that counts as under it: text right up against a label reads as covered. */
+const PAD = 0.3;
 
 /**
  * Picks each callout's side frame by frame, keeping the side it had while it still fits, so the
  * label stays put as its element moves. A side fits when the label has room there inside the
- * frame and stays clear of the other labels and called-out elements. Where two labels would
- * still meet, the later one moves along its side until it clears.
+ * frame and stays clear of the other labels, the called-out elements, the caption and the key
+ * pill. Where two labels would still meet, the later one moves along its side until it clears.
+ *
+ * A label without a side, or whose side no longer fits, picks one. An author's `side` is tried
+ * first, and so is every side in turn when the take has no layout log. With one, the label goes
+ * where it covers least of the page: unmoved before moved along a side, and in the order top,
+ * bottom, right, left among sides that cover as little. The page is only read then, so a label
+ * that keeps its side costs nothing.
  */
 export function calloutPlacer(W: number, H: number, fs: number, maxW: number) {
   const sides = new Map<string, Side>();
-  return (items: { span: Span; box: { x: number; y: number; w: number; h: number } }[]): { side: Side; shift: number }[] => {
-    const placed: { x: number; y: number; w: number; h: number }[] = [];
+  return (items: { span: Span; box: Box }[], around: Surroundings = { overlays: [] }): { side: Side; shift: number }[] => {
+    const placed: Box[] = [];
     const m = fs * EDGE;
+    let page: PageView | undefined;
     return items.map(({ span, box }, i) => {
       const size = estimate(span.text, fs, maxW);
       const gap = gapOf(span.style, fs);
@@ -125,33 +173,202 @@ export function calloutPlacer(W: number, H: number, fs: number, maxW: number) {
         const b = labelBox(side, box, size, gap, 0);
         return side === "top" ? b.y >= m : side === "bottom" ? b.y + b.h <= H - m : side === "left" ? b.x >= m : b.x + b.w <= W - m;
       };
-      const clear = (b: { x: number; y: number; w: number; h: number }) => !placed.some((p) => overlaps(p, b, fs * 0.3)) && !others.some((o) => overlaps(o, b));
+      const clear = (b: Box) =>
+        !placed.some((p) => overlaps(p, b, fs * 0.3)) && !around.overlays.some((o) => overlaps(o, b, fs * 0.3)) && !others.some((o) => overlaps(o, b));
       const kept = (side: Side, shift: number) => {
         const b = labelBox(side, box, size, gap, shift);
         return { x: clamp(b.x, m, W - m - b.w), y: clamp(b.y, m, H - m - b.h), w: b.w, h: b.h };
       };
+      // Slide along the side, a label's height or width at a time, to clear what is in the way.
+      const step = (side: Side) => (side === "top" || side === "bottom" ? size.w * 0.55 : size.h * 1.15);
+      /** The first place along `side` that is clear, unmoved first. */
+      const along = (side: Side) => {
+        if (!room(side)) return null;
+        for (const k of SHIFTS) if (clear(kept(side, k * step(side)))) return { side, shift: k * step(side) };
+        return null;
+      };
       const prev = sides.get(span.id);
-      // The side it already has comes first, then the one the author asked for.
-      const wanted = [...new Set([...(prev ? [prev] : []), ...(span.side ? [span.side] : []), ...ORDER])];
-      let pick: { side: Side; shift: number } | null = null;
-      for (const side of wanted) {
-        if (!room(side)) continue;
-        if (clear(kept(side, 0))) { pick = { side, shift: 0 }; break; }
-        // Slide along the side, a label's height or width at a time, to clear what is in the way.
-        const step = side === "top" || side === "bottom" ? size.w * 0.55 : size.h * 1.15;
-        for (let k = 1; k <= 4 && !pick; k++) {
-          for (const dir of [1, -1]) {
-            if (clear(kept(side, dir * k * step))) { pick = { side, shift: dir * k * step }; break; }
-          }
-        }
+      let pick = prev ? along(prev) : null;
+      if (!pick && around.page && !span.side) {
+        page ??= around.page();
+        pick = leastCovering(page, box, fs, (side, k) => (room(side) && clear(kept(side, k * step(side))) ? kept(side, k * step(side)) : null), step);
+      }
+      // The side it already has came first; then the one the author asked for, then the rest.
+      for (const side of pick ? [] : [...new Set([...(span.side ? [span.side] : []), ...ORDER])]) {
+        pick = along(side);
         if (pick) break;
       }
-      pick ??= { side: wanted.find(room) ?? prev ?? span.side ?? "top", shift: 0 };
+      pick ??= { side: [...(prev ? [prev] : []), ...(span.side ? [span.side] : []), ...ORDER].find(room) ?? prev ?? span.side ?? "top", shift: 0 };
       sides.set(span.id, pick.side);
       placed.push(kept(pick.side, pick.shift));
       return pick;
     });
   };
+}
+
+/**
+ * Of the places a label fits, the one that covers least of the page round it: the named
+ * elements other than its own and those holding it, and the busy share of the frame. The first
+ * that is clean wins, unmoved places before moved ones.
+ */
+function leastCovering(page: PageView, own: Box, fs: number, at: (side: Side, k: number) => Box | null, step: (side: Side) => number) {
+  // A label sits inside the elements that hold its own (the page's main region, its card), so they don't count.
+  const content = page.elements.filter((e) => !contains(e.box, own, fs * 0.15)).map((e) => e.ink);
+  const cost = (b: Box) => {
+    const r = { x: b.x - fs * PAD, y: b.y - fs * PAD, w: b.w + 2 * fs * PAD, h: b.h + 2 * fs * PAD };
+    const area = r.w * r.h;
+    const named = Math.min(1, content.reduce((n, e) => n + overlapArea(r, e) / area, 0));
+    return named + (page.busy?.(r) ?? 0);
+  };
+  let best: { side: Side; shift: number; cost: number } | null = null;
+  for (const k of SHIFTS) {
+    for (const side of ORDER) {
+      const b = at(side, k);
+      if (!b) continue;
+      const c = cost(b);
+      if (c < CLEAN) return { side, shift: k * step(side) };
+      if (!best || c < best.cost) best = { side, shift: k * step(side), cost: c };
+    }
+  }
+  return best && { side: best.side, shift: best.shift };
+}
+
+// ---------------------------------------------------------------------------
+// What is under a label
+// ---------------------------------------------------------------------------
+
+/**
+ * How busy a source frame is, measured on a grid of 8 CSS px cells: a cell is busy when its
+ * lightest and darkest pixels differ by more than BUSY_RANGE, as text, an icon, a picture or
+ * a strong edge make them. Open page and a hairline border do not. Summed, so the busy share of
+ * any box is four lookups.
+ */
+export interface BusyGrid {
+  cols: number;
+  rows: number;
+  /** CSS px per cell. */
+  cell: number;
+  /** `sum[r * (cols + 1) + c]`: busy cells above row r and left of column c. */
+  sum: Uint32Array;
+}
+
+/** Levels out of 255. Text measured 128 to 255 on the repro, a light grey card border under 40. */
+const BUSY_RANGE = 40;
+
+/** The grid of an RGBA image of the page at `scale` image px per CSS px, `px` image px to a cell. */
+export function busyGrid(rgba: Uint8Array | Uint8ClampedArray, w: number, h: number, scale: number, px = 4): BusyGrid {
+  const cols = Math.ceil(w / px), rows = Math.ceil(h / px);
+  const lo = new Uint8Array(cols * rows).fill(255), hi = new Uint8Array(cols * rows);
+  for (let y = 0; y < h; y++) {
+    const row = ((y / px) | 0) * cols;
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const l = (rgba[i] * 54 + rgba[i + 1] * 183 + rgba[i + 2] * 19) >> 8;
+      const k = row + ((x / px) | 0);
+      if (l < lo[k]) lo[k] = l;
+      if (l > hi[k]) hi[k] = l;
+    }
+  }
+  const sum = new Uint32Array((cols + 1) * (rows + 1));
+  for (let r = 0; r < rows; r++) {
+    let line = 0;
+    for (let c = 0; c < cols; c++) {
+      line += hi[r * cols + c] - lo[r * cols + c] > BUSY_RANGE ? 1 : 0;
+      sum[(r + 1) * (cols + 1) + c + 1] = sum[r * (cols + 1) + c + 1] + line;
+    }
+  }
+  return { cols, rows, cell: px / scale, sum };
+}
+
+/** The busy share of a box in CSS px; what of it is off the page counts as open. */
+export function busyShare(g: BusyGrid, b: Box): number {
+  const area = (b.w / g.cell) * (b.h / g.cell);
+  if (area <= 0) return 0;
+  const c0 = clamp(Math.floor(b.x / g.cell), 0, g.cols), c1 = clamp(Math.ceil((b.x + b.w) / g.cell), 0, g.cols);
+  const r0 = clamp(Math.floor(b.y / g.cell), 0, g.rows), r1 = clamp(Math.ceil((b.y + b.h) / g.cell), 0, g.rows);
+  const at = (r: number, c: number) => g.sum[r * (g.cols + 1) + c];
+  const busy = at(r1, c1) - at(r0, c1) - at(r1, c0) + at(r0, c0);
+  return Math.min(1, busy / Math.max(area, 1));
+}
+
+type Canvas = typeof import("@napi-rs/canvas");
+
+/**
+ * Reads a take's source frames into busy grids, at half the page's CSS size: enough to tell
+ * text from open page, and about 10 ms a frame. Only the few frames a label picks a side on
+ * are read, and the last few are kept. A frame that can't be read reads as open page.
+ */
+export function frameReader(canvas: Canvas, framesDir: string, vw: number, vh: number): (file: string) => BusyGrid | null {
+  const scale = 0.5;
+  const w = Math.round(vw * scale), h = Math.round(vh * scale);
+  const small = canvas.createCanvas(w, h);
+  const ctx = small.getContext("2d");
+  const grids = new Map<string, BusyGrid | null>();
+  return (file) => {
+    if (grids.has(file)) return grids.get(file)!;
+    let grid: BusyGrid | null = null;
+    try {
+      const im = new canvas.Image();
+      im.src = readFileSync(join(framesDir, file));
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(im, 0, 0, w, h);
+      grid = busyGrid(ctx.getImageData(0, 0, w, h).data, w, h, scale);
+    } catch {
+      // A frame missing or unreadable only costs the label its measure of the page: the video
+      // still draws, and the named elements still count.
+      grid = null;
+    }
+    grids.set(file, grid);
+    if (grids.size > 4) grids.delete(grids.keys().next().value!);
+    return grid;
+  };
+}
+
+/**
+ * The page under a frame in output px: the snapshot's named elements, and the frame's busy
+ * grid. `toOut` takes a point in viewport CSS px to output px, the camera included.
+ */
+export function pageView(snapshot: LayoutSnapshot | null, toOut: (p: Point) => Point, grid: BusyGrid | null): PageView {
+  const o = toOut({ x: 0, y: 0 }), u = toOut({ x: 1, y: 1 });
+  const sx = u.x - o.x, sy = u.y - o.y;
+  const out = (b: { x: number; y: number; width: number; height: number }): Box => ({ x: o.x + b.x * sx, y: o.y + b.y * sy, w: b.width * sx, h: b.height * sy });
+  return {
+    elements: (snapshot?.elements ?? []).map((e) => ({ box: out(e.box), ink: out(e.ink ?? e.box) })),
+    ...(grid ? { busy: (b: Box) => busyShare(grid, { x: (b.x - o.x) / sx, y: (b.y - o.y) / sy, w: b.w / sx, h: b.h / sy }) } : {}),
+  };
+}
+
+/**
+ * Where the caption and the key pill are drawn, roughly, in output px: what a label keeps off.
+ * Sized as `estimate` sizes a label, from the text, as draw.ts lays them out.
+ */
+export function overlayBoxes(
+  caption: { text: string | null; alpha: number } | null | undefined,
+  hud: { groups: string[][] } | null | undefined,
+  look: { captions: { fontSize: number; position: "top" | "bottom"; offset: number; maxWidth: number }; keys: { fontSize: number; position: "top" | "bottom"; offset: number } },
+  W: number,
+  H: number,
+): Box[] {
+  const out: Box[] = [];
+  let above: number | null = null;
+  if (caption?.text && caption.alpha > 0.001) {
+    const fs = look.captions.fontSize, padX = fs * 0.8;
+    const textW = caption.text.length * fs * 0.56, maxW = Math.max(fs, W * look.captions.maxWidth - 2 * padX);
+    const bw = Math.min(textW, maxW) + 2 * padX, bh = Math.ceil(textW / maxW) * fs * 1.3 + fs;
+    const y = look.captions.position === "top" ? H * look.captions.offset : H - H * look.captions.offset - bh;
+    out.push({ x: (W - bw) / 2, y, w: bw, h: bh });
+    if (look.captions.position === "bottom") above = y;
+  }
+  if (hud?.groups.length) {
+    const fs = look.keys.fontSize;
+    const chars = hud.groups.flat().reduce((n, k) => n + k.length, 0);
+    const keys = hud.groups.flat().length;
+    const pillW = chars * fs * 0.6 + keys * fs * 1.6 + hud.groups.length * fs * 0.8 + fs * 1.6, pillH = fs * 3.3;
+    let y = look.keys.position === "top" ? H * look.keys.offset : H - H * look.keys.offset - pillH;
+    if (above !== null && look.keys.position === "bottom") y = Math.min(y, above - pillH - fs * 0.5);
+    out.push({ x: (W - pillW) / 2, y, w: pillW, h: pillH });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
