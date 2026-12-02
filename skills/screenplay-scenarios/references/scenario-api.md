@@ -87,7 +87,7 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `autoZoom(on)` | Automatic zoom toward clicks and typing, from here on. Not awaited |
 | `spotlight(target, { wait })` | Dims everything but the target until `spotlightOff()`, and follows it when the page moves. `wait` (300) ms after. A second `spotlight()` glides to the new target |
 | `spotlightOff()` | |
-| `callout(target, text, { style, side, wait })` | A label pointing at the target until `calloutOff()`, following it as the page moves. `style`: `arrow` (the look's default) or `box`. `side`: `top`, `bottom`, `left` or `right`, kept when it fits; default the side with room. `wait` (300) ms after. Several can be on at once |
+| `callout(target, text, { style, side, wait })` | A label pointing at the target until `calloutOff()`, following it as the page moves. `style`: `arrow` (the look's default) or `box`. `side`: `top`, `bottom`, `left` or `right`, kept when it fits; without one, the render puts the label where it covers the least of the page (the named elements in the take's layout log, and how busy the frame is under it), keeps it there while it fits, and keeps it off other labels, the caption and the key pill. `wait` (300) ms after. Several can be on at once. A look's `edits` change or add callouts after the take, and `callouts: false` renders without them |
 | `calloutOff(target?)` | Ends the callout on `target`, or every callout |
 | `redact(target, { style, amount })` | Hides the target in every video, GIF and sheet from now on, following it frame by frame. A selector or `{ text }` covers every match, including ones that appear later; a `{ role, name }` every element with that role and name. A selector is CSS, with or without `css=`, or `text=…`; `xpath=`, `role=` or a `>>` chain fails the step. A rect hides that box of the viewport. `style` and `amount` override the look's `redact` |
 | `unredact(target?)` | Shows `target` again from now on, or everything `redact()` hid. The config's `redact` targets stay hidden |
@@ -164,7 +164,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   outputs:  [{ preset /* readme | webp | github | landscape | vertical | square | portrait | phone */, file }],
   redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
-  callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
+  callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 }, // or false: none drawn
   chapters: { transition: "cut" /* or "card", "fade" */, duration /* ms: a card 2400, a fade 500 */ },
   clean:    false /* or true, or { devTools, cookieBanners, caret, clock: true | "2026-03-14T09:30:00" | false } */,
   voiceover: false, // or true, or { voice, rate /* wpm */, command /* "piper … --output_file {out}" */, volume: 1, captions: true }
