@@ -15,7 +15,8 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The checks CI runs on Linux, about 1.5 minutes from cold caches.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,10 +33,15 @@ jobs:
           fi
           node scripts/release-notes.mjs "$version" > /dev/null
 
+      # The same checks as CI, with no browser: the e2e files run on the maintainer's machine, in
+      # `bun run validate`, before the release is cut (docs/releasing.md).
       - uses: ./.github/actions/setup
+        with:
+          chromium: "false"
+          build: "false"
 
       - name: Lint, typecheck, test and build
-        run: bun run validate
+        run: bun run validate:ci
 
   publish:
     needs: validate
