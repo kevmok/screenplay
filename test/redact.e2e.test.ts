@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvas, Image } from "@napi-rs/canvas";
 import { Session } from "../src/runner/session.js";
+import { measureNow } from "../src/runner/track.js";
 import { dryRunScenario } from "../src/runner/index.js";
 import { defineScenario } from "../src/scenario.js";
 import { resolveConfig } from "../src/config.js";
@@ -145,6 +146,54 @@ test("a point cannot be redacted, and a rect is hidden where it is", async (t) =
   assert.deepEqual(await Effect.runPromise(s.redactedRectsEffect()), [{ x: 10, y: 20, width: 300, height: 40 }]);
   await s.unredact();
   assert.deepEqual(await Effect.runPromise(s.redactedRectsEffect()), []);
+  await page.close();
+});
+
+test("a css= redaction is matched by the page itself, so an element that appears later is hidden from its first frame", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await s.redact("css=.secret");
+  const prefixed = idOf(s, "redact");
+  await s.redact(".secret");
+  const bare = idOf(s, "redact");
+  await page.evaluate(() => {
+    const el = document.createElement("div");
+    el.className = "secret";
+    el.textContent = "4242 4242 4242 4242";
+    document.body.prepend(el);
+  });
+  // What the page finds on its own, with nothing handed in from Node since the element appeared.
+  const found = await Effect.runPromise(measureNow(page));
+  assert.equal(found[prefixed]?.length, 1, `css=.secret found ${JSON.stringify(found[prefixed])}`);
+  assert.deepEqual(found[prefixed], found[bare]);
+  await page.close();
+});
+
+test("a selector the page cannot follow on its own fails the redaction, rather than leaving an element showing", async (t) => {
+  if (skip) return t.skip(skip);
+  const { s, page } = await session();
+  await assert.rejects(s.redact(".list >> li"), /the page cannot follow on its own/);
+  await assert.rejects(s.redact("xpath=//h1"), /the page cannot follow on its own/);
+  await assert.rejects(s.redact("h1["), /not a CSS selector the page can match/);
+  assert.equal(s.redacting, false);
+  // text= is matched by the page as { text } is, and its words stay out of the log.
+  await s.redact("text=Project 7");
+  assert.equal(tracks(s, idOf(s, "redact")).at(-1)!.rects.length, 1);
+  assert.equal((s.events.filter((e) => e.type === "redact").at(-1) as { target: string }).target, "text=•••");
+  await s.unredact("text=Project 7");
+  assert.ok(s.events.some((e) => e.type === "unredact" && e.id === idOf(s, "redact")));
+  await page.close();
+});
+
+test("the config's redaction of a selector the page cannot follow fails the first step", async (t) => {
+  if (skip) return t.skip(skip);
+  const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 }, redact: [".list >> li"] });
+  const page = await browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
+  await page.addInitScript("globalThis.__name = (f) => f");
+  const s = new Session(page, cfg, () => 0, { dry: true, fast: true });
+  await assert.rejects(s.goto(app), /the page cannot follow on its own/);
+  // Again on the next step: a take never runs without the redactions its config asked for.
+  await assert.rejects(s.startRecording(), /the page cannot follow on its own/);
   await page.close();
 });
 

@@ -12,7 +12,7 @@
  * What is followed is a rule: a CSS selector or a text, matched in the page whenever the DOM
  * changes, so an element that appears later is covered from its first frame; or elements Node
  * resolved (a `{ role, name }`, a handle, a Playwright locator), handed in after each step and
- * page load.
+ * page load. A selector string is one of the rules or nothing: see {@link pageSelector}.
  */
 import type { Locator, Page } from "playwright";
 import { Effect } from "effect";
@@ -69,7 +69,8 @@ export const installTracker = (rules: PageRule[]) => {
         try {
           return Array.from(document.querySelectorAll(rule.css));
         } catch {
-          // Not CSS (a Playwright selector such as text=…): Node resolves it and hands the elements in.
+          // The redaction checked that the page parses it (cssProblem), so this is a page that
+          // broke querySelectorAll. The other rules still run, and Node hands in what it finds.
           return [];
         }
       }
@@ -205,6 +206,52 @@ export const installTracker = (rules: PageRule[]) => {
   }
   T.setRules(rules);
 };
+
+/** A text rule, as a `{ text }` target gives it. */
+export type TextRule = { text: string | RegExp; exact?: boolean };
+
+/**
+ * A selector string as the page follows it: CSS, with or without Playwright's `css=`, or a text
+ * (`text=…`, or a quoted string), as `{ text }` matches it. `null`: a Playwright selector the page
+ * has no matcher for, such as `xpath=`, `role=` or a `>>` chain. Node could find its elements only
+ * after each step, so one that appeared between steps would show until the next.
+ */
+export function pageSelector(selector: string): string | TextRule | null {
+  const s = selector.trim();
+  // A chain, outside any quoted part.
+  if (s.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, "").includes(">>")) return null;
+  // Playwright reads `engine=body` when the part before the first `=` is a bare name.
+  const eq = s.indexOf("=");
+  const engine = eq > 0 && /^[a-zA-Z_0-9+:*-]+$/.test(s.slice(0, eq).trim()) ? s.slice(0, eq).trim() : null;
+  if (engine === "css") return s.slice(eq + 1).trim();
+  if (engine === "text") return textRule(s.slice(eq + 1).trim());
+  if (engine) return null;
+  if (s.length > 1 && (s[0] === '"' || s[0] === "'") && s.at(-1) === s[0]) return textRule(s);
+  // XPath, which Playwright reads from a leading `//` or `..`.
+  if (/^\(*\/\//.test(s) || s.startsWith("..")) return null;
+  return s;
+}
+
+/** Playwright's `text=` body: a quoted string matches the whole text, `/re/flags` a RegExp, anything else a part of it in any case. */
+const textRule = (body: string): TextRule => {
+  const re = /^\/(.+)\/([dgimsuvy]*)$/s.exec(body);
+  if (re) return { text: new RegExp(re[1], re[2]) };
+  if (body.length > 1 && (body[0] === '"' || body[0] === "'") && body.at(-1) === body[0]) return { text: body.slice(1, -1).replace(/\\(.)/g, "$1"), exact: true };
+  return { text: body, exact: false };
+};
+
+/** Why the page cannot match a CSS selector, or `null` when it can. Checked on an empty fragment, so nothing is matched. */
+export const cssProblem = (page: Page, css: string) =>
+  tryPage(() =>
+    page.evaluate((css) => {
+      try {
+        document.createDocumentFragment().querySelector(css);
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    }, css),
+  );
 
 /** One page's tracker, shared by every session on the page. */
 interface Tracker {

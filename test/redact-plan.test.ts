@@ -9,6 +9,7 @@ import { resolveConfig } from "../src/config.js";
 import { decodeUserConfigSync } from "../src/schema/config.js";
 import { decodeManifestSync } from "../src/schema/manifest.js";
 import type { RecordedEvent } from "../src/types.js";
+import { pageSelector } from "../src/runner/track.js";
 import { boxMisses, manifest } from "./helpers.js";
 
 const row = (y: number) => ({ x: 100, y, width: 200, height: 20 });
@@ -108,6 +109,18 @@ test("layers' redaction targets add up, and false turns it off", () => {
   assert.throws(() => decodeUserConfigSync({ redact: { style: "smudge" } }), /redact/);
   assert.throws(() => decodeUserConfigSync({ redact: { boxes: [{ box: { x: 0, y: 0, width: 0, height: 4 } }] } }), /redact/);
   decodeUserConfigSync({ redact: [".a", { role: "cell", name: "Acme" }, { text: /acme/i }] });
+});
+
+test("a redaction's selector is read as the page can follow it, and a Playwright-only one as nothing", () => {
+  assert.equal(pageSelector("css=.customer-name"), ".customer-name");
+  assert.equal(pageSelector(" .list li "), ".list li");
+  assert.equal(pageSelector('a[href="x=y"]'), 'a[href="x=y"]');
+  assert.equal(pageSelector('[title=">>"]'), '[title=">>"]');
+  assert.deepEqual(pageSelector("text=Acme Corp"), { text: "Acme Corp", exact: false });
+  assert.deepEqual(pageSelector('text="Acme Corp"'), { text: "Acme Corp", exact: true });
+  assert.deepEqual(pageSelector("'Acme'"), { text: "Acme", exact: true });
+  assert.deepEqual(pageSelector("text=/acme/i"), { text: /acme/i });
+  for (const s of [".list >> li", "css=.a >> text=b", "xpath=//h1", "//h1", "role=button[name=Pay]", "data-testid=total", "nth=0"]) assert.equal(pageSelector(s), null, s);
 });
 
 test("the manifest takes the new events", () => {
