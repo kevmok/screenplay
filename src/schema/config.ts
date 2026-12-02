@@ -34,16 +34,59 @@ export const MotionBlurConfig = Schema.Struct({
 });
 export interface MotionBlurConfig extends Types.DeepMutable<typeof MotionBlurConfig.Type> {}
 
+/**
+ * A file size: bytes as a number, or a string with a unit, `"10MB"`, `"800KB"`. The units are
+ * decimal (1 MB is 1,000,000 bytes), which keeps a file under a limit given in either kind.
+ */
+export const ByteSize = Schema.Union([
+  Schema.Finite.check(Schema.isGreaterThan(0)),
+  Schema.String.check(Schema.isPattern(/^\s*\d+(\.\d+)?\s*(B|KB|MB|GB)\s*$/i, { expected: 'a size such as "10MB", "800KB" or a number of bytes' })),
+]);
+export type ByteSize = typeof ByteSize.Type;
+
+export const PresetName = Schema.Literals(["readme", "github", "landscape", "vertical", "square", "portrait"]);
+export type PresetName = typeof PresetName.Type;
+
+/** One file a render writes. */
+export const OutputSpec = Schema.Struct({
+  /** A built-in preset whose settings this file takes on top of the render's. */
+  preset: Schema.optional(PresetName),
+  /** The file, from the folder the render runs in. Its extension picks the format. Default `<take>/<preset or "output">.<format>`. */
+  file: Schema.optional(Schema.String),
+});
+export interface OutputSpec extends Types.DeepMutable<typeof OutputSpec.Type> {}
+
+export const GifConfig = Schema.Struct({
+  /**
+   * The GIF's longer side in pixels; the other side follows the video's shape. It is never larger
+   * than the video. Default 960, so a 1920x1080 video makes a 960x540 GIF.
+   */
+  size: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(16)),
+  /**
+   * Frames per second, at most 50: browsers play a GIF frame shorter than 2/100 s for 1/10 s, which
+   * slows the whole GIF down. Default 20, whose frames last exactly 5/100 s.
+   */
+  fps: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 50 })),
+  /** Colours in the palette, shared by every frame. Fewer makes a smaller file. Default 256. */
+  colors: Schema.Finite.check(Schema.isInt(), Schema.isBetween({ minimum: 2, maximum: 256 })),
+  /** Play over and over. `false` plays once and stops on the last frame. Default true. */
+  loop: Schema.Boolean,
+});
+export interface GifConfig extends Types.DeepMutable<typeof GifConfig.Type> {}
+
 export const OutputConfig = Schema.Struct({
   /** Output video width in pixels. Default 1920. */
   width: Schema.Finite,
   /** Output video height in pixels. Default 1080. */
   height: Schema.Finite,
-  /** Output frames per second. Default 60. */
+  /** Output frames per second. Default 60. A GIF uses `gif.fps` instead. */
   fps: Schema.Finite,
-  /** Container/codec. Default mp4 (H.264). */
-  format: Schema.Literals(["mp4", "webm"]),
-  /** Constant rate factor for the encoder. Lower is better quality. Default 18. */
+  /**
+   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`.
+   * An output file ending in `.mp4`, `.webm` or `.gif` picks the format itself.
+   */
+  format: Schema.Literals(["mp4", "webm", "gif"]),
+  /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
   crf: Schema.Finite,
   /**
    * Encode without loss: x264 at `-qp 0`, or lossless VP9, so the video holds exactly the frames
@@ -52,6 +95,14 @@ export const OutputConfig = Schema.Struct({
    * (High 4:4:4 Predictive): it is a master for an editor, not for sharing. Default false.
    */
   lossless: Schema.Boolean,
+  /** The GIF a `gif` render writes: its size, frame rate, palette and looping. */
+  gif: GifConfig,
+  /**
+   * The most the file may weigh. A video's bitrate is capped to fit; a GIF that comes out larger
+   * is made again at a lower frame rate and size until it fits. Not with `lossless`. A GIF is held
+   * to 10 MB, GitHub's image limit, unless this says otherwise; `false` lifts every limit.
+   */
+  maxBytes: Schema.optional(Schema.Union([ByteSize, Schema.Literal(false)])),
   /** Parallel render workers. Default: CPU count minus 2, capped at 6. */
   workers: Schema.optional(Schema.Finite),
   /** Blur fast camera and cursor moves the way a real camera's shutter would. */
@@ -354,6 +405,11 @@ export const ScenarioConfig = Schema.Struct({
   explore: ExploreConfig,
   /** Path to the inventory index used to resolve @eNN handles. Default ".screenplay/inventory.json". */
   indexPath: Schema.optional(Schema.String),
+  /**
+   * The files a render writes when it is not told which: each its own preset and file. Default
+   * one file, `<take>/output.<format>`.
+   */
+  outputs: Schema.optional(Schema.mutable(Schema.Array(OutputSpec))),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 

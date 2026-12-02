@@ -16,7 +16,9 @@ import { JournalRequest } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { LastWords, PlaywrightSignals, StoppedBy, secondSignal, signalExitCode, type LastWord } from "./signals.js";
-import type { UserScenarioConfig } from "./types.js";
+import type { OutputSpec, UserScenarioConfig } from "./types.js";
+import type { RenderResult } from "./compositor/render.js";
+import { isPresetName, presetNames, presets } from "./presets.js";
 
 /*
  * Every command's work lives in modules that load Playwright, tsx or the renderer. They are
@@ -123,12 +125,41 @@ const shared = {
   dpr: numeric("dpr", "n", "device scale factor (2 = retina)", Positive).pipe(Flag.optional),
   width: numeric("width", "px", "output width", Count).pipe(Flag.optional),
   height: numeric("height", "px", "output height", Count).pipe(Flag.optional),
-  fps: numeric("fps", "n", "output frame rate", Positive).pipe(Flag.optional),
+  fps: numeric("fps", "n", "output frame rate (a GIF uses output.gif.fps)", Positive).pipe(Flag.optional),
   chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
   headed: on("headed", "show the browser window"),
   state: value("state", "file", "Playwright storage state file (cookies, localStorage, IndexedDB)"),
   profile: value("profile", "dir", "persistent Chromium user data dir"),
 };
+
+/** `--preset name` or `--preset name=file`, as often as wanted: one output each. */
+const presetFlag = (what: string) =>
+  Flag.String("preset").pipe(
+    Flag.withMetavar("name[=file]"),
+    Flag.withDescription(`${what} with a preset's size and format, named <take>/<name>.<format> unless =file names it. Repeatable. Presets: ${presetNames.join(", ")}`),
+    Flag.atLeast(0),
+  );
+
+const parsePresets = Effect.fnUntraced(function* (flags: ReadonlyArray<string>): Effect.fn.Return<OutputSpec[], UsageError> {
+  const specs: OutputSpec[] = [];
+  for (const flag of flags) {
+    const at = flag.indexOf("=");
+    const name = (at < 0 ? flag : flag.slice(0, at)).trim();
+    if (!isPresetName(name)) return yield* new UsageError({ message: `No preset named "${name}". The presets: ${presetNames.map((n) => `${n} (${presets[n].description})`).join("; ")}.` });
+    specs.push(at < 0 ? { preset: name } : { preset: name, file: flag.slice(at + 1) });
+  }
+  return specs;
+});
+
+/** A render's result as the CLI prints it: the first file as before, and every file when there are several. */
+const renderedJson = (res: RenderResult) => ({
+  video: res.outFile,
+  keyframes: res.contactSheet,
+  durationMs: res.durationMs,
+  ...(res.outputs.length > 1
+    ? { outputs: res.outputs.map((o) => ({ video: o.file, keyframes: o.contactSheet, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) }
+    : { bytes: res.outputs[0].bytes }),
+});
 
 const scenarioLogin = value("scenario", "file", "when no session is running, start one with this scenario's browser config and login setup");
 
@@ -164,6 +195,7 @@ const record = command(
     scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
     ...shared,
     out: value("out", "dir", "output directory", "o"),
+    preset: presetFlag("after the take's own video, also write a file"),
     noRender: off("no-render", "only capture raw frames + manifest; render later with `screenplay render`"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
@@ -174,12 +206,15 @@ const record = command(
       const file = o.scenario;
       const scenario = yield* importScenario(file);
       const overrides = yield* parseOverrides(o);
+      const outputs = yield* parsePresets(o.preset);
       const outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
       const rec = yield* runner.record(scenario, { outDir, config: overrides, log, session: !o.noSession });
       if (!o.noRender) {
         // The overrides are already in manifest.config, so passing them again would only save a duplicate look.
-        const res = yield* render({ recordingDir: rec.outDir, contactSheet: !o.noContactSheet, log, onProgress: progress });
-        console.log(JSON.stringify({ outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...warn(rec.warnings) }, null, 2));
+        // With presets, the take's own files come first, then one file per preset.
+        const res = yield* render({ recordingDir: rec.outDir, outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+        const { video, keyframes, ...rest } = renderedJson(res);
+        console.log(JSON.stringify({ outDir: rec.outDir, video, steps: rec.stepSheet, keyframes, ...rest, ...warn([...rec.warnings, ...res.warnings]) }, null, 2));
       } else {
         console.log(JSON.stringify({ outDir: rec.outDir, manifest: rec.manifestPath, steps: rec.stepSheet, frames: rec.manifest.frames.length, ...warn(rec.warnings) }, null, 2));
       }
@@ -552,7 +587,13 @@ const render = command(
   {
     recordingDir: Argument.String("recordingDir").pipe(Argument.withDescription("directory containing manifest.json")),
     ...shared,
-    out: value("out", "file", "output video file", "o"),
+    out: Flag.String("out").pipe(
+      Flag.withMetavar("file"),
+      Flag.withDescription("output file; .mp4, .webm or .gif picks the format. Repeatable: each -o is one more file from the same render"),
+      Flag.withAlias("o"),
+      Flag.atLeast(0),
+    ),
+    preset: presetFlag("write a file"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
   },
@@ -560,8 +601,9 @@ const render = command(
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
-      const res = yield* renderTake({ recordingDir: o.recordingDir, outFile: o.out, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
-      console.log(JSON.stringify({ video: res.outFile, keyframes: res.contactSheet, durationMs: res.durationMs }, null, 2));
+      const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
+      const res = yield* renderTake({ recordingDir: o.recordingDir, outputs: outputs.length ? outputs : undefined, config, resetLook: o.resetLook || undefined, contactSheet: !o.noContactSheet, log, onProgress: progress });
+      console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
     }),
 );
 
@@ -906,6 +948,10 @@ THE LOOK (after the export works)
   fps), frame (padding, background, radius), cursor, zoom, keys. \`screenplay render <dir>\` restyles
   an existing capture without recording again, and the capture keeps that look for later renders
   (--reset-look drops it). For a sharp 4K output, capture at dpr 3.
+  Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, github,
+  landscape, vertical, square or portrait for a file shaped for where it goes. output.maxBytes
+  ("10MB") keeps a file under a size limit; a GIF has 10 MB unless it says otherwise, and false
+  lifts it.
   Waits play in real time unless wrapped: s.lapse(8, () => ...) or s.trim(() => ...).
 `;
 

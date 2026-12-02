@@ -2,14 +2,14 @@ import { afterAll } from "vitest";
 import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { execFileSync } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Worker } from "node:worker_threads";
 import { createCanvas } from "@napi-rs/canvas";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
-import { render, RenderLayer } from "../src/compositor/render.js";
+import { render, RenderLayer, type RenderedOutput, type RenderResult } from "../src/compositor/render.js";
 import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
@@ -143,6 +143,78 @@ describe("render", () => {
     }
   });
 
+  describe("a GIF", () => {
+    /** Every frame of a GIF as RGB. */
+    const decodeGif = (file: string) =>
+      execFileSync(resolveFfmpeg(), ["-v", "error", "-i", file, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { maxBuffer: 1 << 26 });
+    /** What ffmpeg says it read from a file. */
+    const probe = (file: string) => {
+      try {
+        execFileSync(resolveFfmpeg(), ["-hide_banner", "-i", file], { stdio: ["ignore", "pipe", "pipe"] });
+      } catch (e) {
+        // ffmpeg with no output file exits 1 after printing what it read.
+        return String((e as { stderr: Buffer }).stderr);
+      }
+      return "";
+    };
+
+    /** A GIF rendered with `-o demo.gif`, and what ffmpeg reads back from it. */
+    let gif: { dir: string; out: string; res: RenderResult; info: string; rgb: Buffer };
+    beforeAll(
+      () =>
+        Effect.gen(function* () {
+          const dir = recording("gif", 2);
+          const out = join(dir, "demo.gif");
+          const res = yield* render({ recordingDir: dir, outFile: out, config: { output: { gif: { size: 160 } }, frame: { background: "#2563eb" } }, log: () => {} });
+          gif = { dir, out, res, info: probe(out), rgb: decodeGif(out) };
+        }).pipe(Effect.provide(RenderLayer)),
+      30_000,
+    );
+
+    it("-o demo.gif draws it at gif.fps, scales it to gif.size and keeps the colours", () => {
+      const { dir, out, res, info, rgb } = gif;
+      assert.strictEqual(res.outFile, out);
+      assert.strictEqual(res.frames, 40, "2 s at the default 20 fps, not the video's 30");
+      assert.include(info, "gif, bgra, 160x90");
+      assert.strictEqual(rgb.length, 40 * 160 * 90 * 3);
+      // The corner is the background. A saturated blue, since BT.601 shifts it far more than a grey.
+      const [r, g, b] = rgb.subarray(0, 3);
+      assert.ok(Math.abs(r - 0x25) <= 4 && Math.abs(g - 0x63) <= 4 && Math.abs(b - 0xeb) <= 4, `corner is ${r},${g},${b}`);
+      assert.ok(res.contactSheet && existsSync(res.contactSheet));
+      assert.isFalse(existsSync(join(dir, ".segments")));
+      // The format came from the file name, so it is not part of the saved look.
+      const saved = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
+      assert.deepStrictEqual(saved, { output: { gif: { size: 160 } }, frame: { background: "#2563eb" } });
+    });
+
+    it.live("loops unless gif.loop is false", () =>
+      Effect.gen(function* () {
+        const dir = recording("gif-loop", 1);
+        const looped = yield* render({ recordingDir: dir, outFile: join(dir, "a.gif"), contactSheet: false, log: () => {} });
+        const once = yield* render({ recordingDir: dir, outFile: join(dir, "b.gif"), config: { output: { gif: { loop: false } } }, contactSheet: false, log: () => {} });
+        // The NETSCAPE2.0 block is what makes a GIF repeat.
+        assert.include(readFileSync(looped.outFile).toString("latin1"), "NETSCAPE2.0");
+        assert.notInclude(readFileSync(once.outFile).toString("latin1"), "NETSCAPE2.0");
+      }).pipe(Effect.provide(RenderLayer)));
+
+    it.live("output.format gif leaves the sound out instead of failing on it", () =>
+      Effect.gen(function* () {
+        const dir = recording("gif-music", 1);
+        const lines: string[] = [];
+        const res = yield* render({ recordingDir: dir, config: { output: { format: "gif" }, audio: { music: "missing.mp3" } }, contactSheet: false, log: (m) => void lines.push(m) });
+        assert.strictEqual(res.outFile, join(dir, "output.gif"));
+        assert.ok(lines.some((l) => l.includes("A GIF has no sound")));
+      }).pipe(Effect.provide(RenderLayer)));
+  });
+
+  it.live("-o demo.webm writes VP9, though the config says mp4", () =>
+    Effect.gen(function* () {
+      const dir = recording("webm-by-name", 1);
+      const res = yield* render({ recordingDir: dir, outFile: join(dir, "demo.webm"), contactSheet: false, log: () => {} });
+      // A WebM names its video codec in its track header.
+      assert.include(readFileSync(res.outFile).toString("latin1"), "V_VP9");
+    }).pipe(Effect.provide(RenderLayer)));
+
   it.live("a manifest that does not decode fails with a RenderError naming the key", () =>
     Effect.gen(function* () {
       const dir = recording("bad", 1, (m) => {
@@ -152,6 +224,125 @@ describe("render", () => {
       assert.strictEqual(error._tag, "RenderError");
       assert.include(error.message, "manifest.json is not valid: frames[2].t");
       assert.isFalse(existsSync(join(dir, ".segments")));
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
+/** No padding, so the page fills the small test output: the default 96 px leaves it a speck. */
+const fillWindow = (m: Record<string, unknown>) => void ((m.config as { frame: { padding: number } }).frame.padding = 0);
+
+/** Overwrite a recording's frames with noise, which no encoder can squeeze, so a size limit has to cut in. */
+function noisy(dir: string) {
+  const canvas = createCanvas(192, 108);
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(192, 108);
+  const files = readdirSync(join(dir, "frames"));
+  for (const file of files) {
+    for (let i = 0; i < img.data.length; i++) img.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256);
+    ctx.putImageData(img, 0, 0);
+    writeFileSync(join(dir, "frames", file), canvas.toBuffer("image/jpeg"));
+  }
+}
+
+describe("several outputs", () => {
+  it.live("draws outputs that look the same once, and the others on their own", () =>
+    Effect.gen(function* () {
+      const dir = recording("many", 1);
+      const outputs = [{ file: join(dir, "a.mp4") }, { file: join(dir, "a.webm") }, { file: join(dir, "a.gif") }];
+      const res = yield* render({ recordingDir: dir, outputs, contactSheet: false, log: () => {} });
+      // The MP4 and WebM share 30 frames at 30 fps; the GIF draws its own 20.
+      assert.strictEqual(res.frames, 50);
+      assert.deepStrictEqual(res.outputs.map((o) => [basename(o.file), o.format, o.fps]), [["a.mp4", "mp4", 30], ["a.webm", "webm", 30], ["a.gif", "gif", 20]]);
+      for (const o of res.outputs) assert.ok(existsSync(o.file) && o.bytes > 0);
+      assert.strictEqual(res.outFile, outputs[0].file);
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("outputs drawn alike share a keyframe sheet, and a sheet never lands on another's", () =>
+    Effect.gen(function* () {
+      const dir = recording("sheets", 1);
+      const res = yield* render({ recordingDir: dir, outputs: [{ file: join(dir, "a.mp4") }, { file: join(dir, "a.webm") }, { file: join(dir, "a.gif") }, { file: join(dir, "b.gif") }], log: () => {} });
+      assert.deepStrictEqual(res.outputs.map((o) => basename(o.contactSheet ?? "none")), ["a-mp4-keyframes.jpg", "a-mp4-keyframes.jpg", "a-gif-keyframes.jpg", "a-gif-keyframes.jpg"]);
+      for (const o of res.outputs) assert.ok(existsSync(o.contactSheet!));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("a preset shapes only its own file, is named after itself, and is not saved as the look", () =>
+    Effect.gen(function* () {
+      const dir = recording("preset", 1);
+      const res = yield* render({ recordingDir: dir, outputs: [{}, { preset: "vertical" }, { preset: "readme" }], config: { frame: { padding: 10 } }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(res.outputs.map((o) => [basename(o.file), `${o.width}x${o.height}`]), [["output.mp4", "320x180"], ["vertical.mp4", "1080x1920"], ["readme.gif", "320x180"]]);
+      const saved = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
+      assert.deepStrictEqual(saved, { frame: { padding: 10 } });
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("writes the config's outputs when it is not told which", () =>
+    Effect.gen(function* () {
+      const dir = recording("config-outputs", 1);
+      const file = join(dir, "manifest.json");
+      const m = JSON.parse(readFileSync(file, "utf8"));
+      m.config.outputs = [{ preset: "square" }, { file: join(dir, "docs.gif") }];
+      writeFileSync(file, JSON.stringify(m));
+      const res = yield* render({ recordingDir: dir, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(res.outputs.map((o) => basename(o.file)), ["square.mp4", "docs.gif"]);
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("refuses two outputs to one file, and a size limit on a lossless video", () =>
+    Effect.gen(function* () {
+      const dir = recording("refused", 1);
+      const twice = yield* Effect.flip(render({ recordingDir: dir, outputs: [{ file: join(dir, "x.mp4") }, { file: join(dir, "x.mp4"), preset: "github" }], log: () => {} }));
+      assert.include(twice.message, "Two outputs write");
+      const lossless = yield* Effect.flip(render({ recordingDir: dir, config: { output: { lossless: true, maxBytes: "1MB" } }, log: () => {} }));
+      assert.include(lossless.message, "lossless");
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
+describe("output.maxBytes", () => {
+  it.live("caps a video's bitrate so the file fits", () =>
+    Effect.gen(function* () {
+      const dir = recording("cap-mp4", 2, fillWindow);
+      noisy(dir);
+      const free = yield* render({ recordingDir: dir, outFile: join(dir, "free.mp4"), contactSheet: false, log: () => {} });
+      const limit = Math.floor(free.outputs[0].bytes / 3);
+      const capped = yield* render({ recordingDir: dir, outFile: join(dir, "capped.mp4"), config: { output: { maxBytes: limit } }, contactSheet: false, log: () => {} });
+      assert.isAtMost(capped.outputs[0].bytes, limit);
+      assert.deepStrictEqual(capped.warnings, []);
+    }).pipe(Effect.provide(RenderLayer)));
+
+  describe("a GIF over its limit", () => {
+    /** A GIF with no limit, then the same take held to half its size, and what that render logged. */
+    let ladder: { limit: number; out: RenderedOutput; lines: string[] };
+    beforeAll(
+      () =>
+        Effect.gen(function* () {
+          const dir = recording("cap-gif", 2, fillWindow);
+          noisy(dir);
+          const big = { width: 640, height: 360 };
+          const free = yield* render({ recordingDir: dir, outFile: join(dir, "free.gif"), config: { output: { ...big, maxBytes: false } }, contactSheet: false, log: () => {} });
+          const limit = Math.floor(free.outputs[0].bytes / 2);
+          const lines: string[] = [];
+          const fitted = yield* render({ recordingDir: dir, outFile: join(dir, "fitted.gif"), config: { output: { ...big, maxBytes: limit } }, contactSheet: false, log: (l) => void lines.push(l) });
+          ladder = { limit, out: fitted.outputs[0], lines };
+        }).pipe(Effect.provide(RenderLayer)),
+      30_000,
+    );
+
+    it("is made again, slower and smaller, until it fits", () => {
+      const { limit, out, lines } = ladder;
+      assert.isAtMost(out.bytes, limit);
+      assert.isBelow(out.fps, 20);
+      assert.isBelow(out.width, 640);
+      assert.ok(lines.some((l) => l.includes("over its")), "it says why it tried again");
+      // Every frame lasts a whole number of hundredths of a second, as a GIF stores it.
+      assert.strictEqual(Math.round(100 / out.fps) * out.fps, 100);
+    });
+  });
+
+  it.live("keeps the smallest GIF it can make, with a warning, when none fits", () =>
+    Effect.gen(function* () {
+      const dir = recording("cap-gif-tiny", 1, fillWindow);
+      noisy(dir);
+      const res = yield* render({ recordingDir: dir, outFile: join(dir, "tiny.gif"), config: { output: { maxBytes: "2KB" } }, contactSheet: false, log: () => {} });
+      assert.ok(existsSync(res.outFile));
+      assert.strictEqual(res.warnings.length, 1);
+      assert.include(res.warnings[0], "over its 2 KB limit");
     }).pipe(Effect.provide(RenderLayer)));
 });
 
