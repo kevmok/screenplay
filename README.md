@@ -357,6 +357,8 @@ node dist/cli.js record examples/hero.ts
 
 The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.localhost` name to your own machine, so the window bar reads `harbor.localhost`. A build takes 20 seconds; `?build=5` in the URL makes it 5 while you rehearse. All the examples share one browser size, set in [`examples/harbor.ts`](examples/harbor.ts): a 1280x720 page at 2x, so the text stays readable in a small GIF.
 
+`bun run examples:record` records every example and renders the README's files in [`docs/media`](docs/media) from the takes, serving the demo app itself. It writes a summary of each take and its warnings to `recordings/examples/summary.md`, and exits 1 when a take fails, with that take's `steps.jpg` showing the failing step. A workflow runs it after each release and opens a pull request with the new media: see [docs/releasing.md](docs/releasing.md).
+
 ## How it works
 
 Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
