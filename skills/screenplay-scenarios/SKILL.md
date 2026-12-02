@@ -171,6 +171,27 @@ export default withExplore(defineScenario({ name: "login" }, async () => {}), {
 - `npx screenplay login --url <app> -o state.json` opens a visible browser, so it needs a display: run it on a laptop. Log in, then press Enter or close the window. An agent can't press Enter, so add `--wait-for-url <regex>` to save once a tab reaches a logged-in URL, and `--timeout <seconds>` to give up instead of waiting forever. Then set `browser: { storageState: "state.json" }`. A relative path is read from the folder screenplay runs in, and a missing file is an error.
 - `browser.colorScheme: "dark"` sets only the browser's `prefers-color-scheme`. If the app stores its own theme, set it in `setup`, as above.
 
+## A clean page
+
+`clean` in the config takes off what a viewer shouldn't see and what changes between takes. Edit it with this tree:
+
+```
+What does the take show?
+├── A framework dev badge, a cookie banner, a focused text field, or a relative date
+│   or clock → clean: true. Without it, a dev badge and a banner are in every frame,
+│   the caret blinks so two takes never match, and "3 minutes ago" reads differently
+│   in each take.
+├── Times of records the take itself creates, stamped by the server → clean: { clock: false }.
+│   A pinned clock is months from the server's, so "just now" reads "in 6 months".
+├── Dates from seed data with fixed timestamps → clean: { clock: "<newest seed time
+│   plus 10 minutes>" }, as "2026-03-14T09:30:00" on the page's clock. It then reads
+│   "10 minutes ago" in every take.
+└── None of these → leave clean out. The default is off, and it changes nothing here.
+```
+
+- A take that warns `clean hid a … error overlay` shows a broken page. Never keep it: fix the error the dev server reports, then record again.
+- After changing `clean`, stop the session and start it again with the scenario (`--scenario demo.ts`). A running session keeps the `clean` it started with, so its rehearsal would no longer match the take.
+
 ## Check the edit
 
 ```

@@ -154,6 +154,7 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
             // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
   callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
+  clean:    false /* or true, or { devTools, cookieBanners, caret, clock: true | "2026-03-14T09:30:00" | false } */,
 }
 ```
 
@@ -168,6 +169,7 @@ Notes on the keys a scenario author changes most:
 - `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.
 - `outputs` lists the files `record` and a plain `render` write, one entry each: `[{}, { preset: "readme", file: "docs/media/demo.gif" }]`, where `{}` is the default `output.<format>`. It is not a look key, so a render never saves it. The presets are in the screenplay-look skill.
 - `redact` hides its targets for the whole take, as `s.redact()` would from the first step. Its targets add up across layers: a `--config` with `redact: { style: "solid" }` keeps the scenario's targets. `amount` is the blur radius or block size in CSS px, never less than a third of the hidden box's height.
+- `clean: true` hides framework dev badges and overlays and consent banners, keeps the caret on without blinking, and starts the page's clock at 2026-06-09 09:30, from which it runs on. An object turns on every part it doesn't set to `false`; `clock` takes a date and time on the page's clock (`browser.timezoneId`, or the machine's). A dev error overlay is hidden and also warned about. The session started with the scenario gets the same `clean`.
 - Unknown keys are dropped, and a wrong type fails with the key's path.
 
 ## record and dry-run flags

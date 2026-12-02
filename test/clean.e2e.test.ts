@@ -8,7 +8,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import { resolveConfig } from "../src/config.js";
 import { observe } from "../src/observe.js";
 import { NAME_HELPER_SCRIPT } from "../src/browser.js";
-import { applyClean, cleanClockStart, cleanPlan, DEFAULT_CLOCK, devErrorNote } from "../src/runner/clean.js";
+import { applyClean, cleanClockStart, cleanPlan, DEFAULT_CLOCK, devErrorNote, restartCleanClock } from "../src/runner/clean.js";
 import { decodeUserConfig } from "../src/schema/config.js";
 import type { UserScenarioConfig } from "../src/types.js";
 
@@ -69,6 +69,10 @@ const readPage = (page: Page) =>
     };
   });
 
+/** Wait until the fixture's 100 ms timer has ticked `n` times and its Date-timed 500 ms wait is over. */
+const ticked = (page: Page, n: number) =>
+  page.waitForFunction((n) => Number(document.getElementById("ticks")?.textContent) >= n && document.getElementById("waited")?.textContent === "yes", n);
+
 describe.skipIf(!hasChromium)("a clean page", () => {
   let browser: Browser;
   beforeAll(async () => {
@@ -78,7 +82,10 @@ describe.skipIf(!hasChromium)("a clean page", () => {
     await browser?.close();
   });
 
-  /** The fixture in a fresh context with `clean` applied, on the context or on the tab, after 700 ms. */
+  /**
+   * The fixture in a fresh context with `clean` applied, on the context or on the tab, once its
+   * timed wait has passed and its timers have ticked 7 times: about 700 ms of the page's time.
+   */
   const open = async (clean: UserScenarioConfig["clean"], on: "context" | "page" = "context") => {
     const config = resolveConfig({ clean, browser: { timezoneId: "UTC" } });
     const context = await browser.newContext({ timezoneId: "UTC", viewport: { width: 800, height: 500 } });
@@ -86,7 +93,7 @@ describe.skipIf(!hasChromium)("a clean page", () => {
     const page = await context.newPage();
     await Effect.runPromise(applyClean(on === "context" ? context : page, config));
     await page.goto(FIXTURE);
-    await page.waitForTimeout(700);
+    await ticked(page, 7);
     return { page, config, close: () => context.close() };
   };
 
@@ -104,11 +111,13 @@ describe.skipIf(!hasChromium)("a clean page", () => {
 
   test("clean hides the dev tools and the banner, rejects consent, steadies the caret and starts the clock at 09:30", async () => {
     const { page, config, close } = await open(true);
+    // OneTrust's API loads 300 ms in, and is looked for every 250 ms.
+    await page.waitForFunction(() => document.body.dataset.consent === "rejected");
     const seen = await readPage(page);
     const view = await observe(page);
     const note = await Effect.runPromise(devErrorNote(page, config, new Set(), "goto"));
     await page.reload();
-    await page.waitForTimeout(400);
+    await ticked(page, 5);
     const reloaded = await readPage(page);
     await close();
 
@@ -144,5 +153,19 @@ describe.skipIf(!hasChromium)("a clean page", () => {
     assert.equal(seen.nextBadge, false);
     assert.equal(seen.banner, true);
     assert.equal(seen.clock, "2026-03-14 09:30");
+  });
+
+  test("restarting the clock makes the next page load at the pinned moment again, as a take's does", async () => {
+    const { page, config, close } = await open({ clock: "2026-03-14T09:30:00" }, "page");
+    const start = cleanClockStart("2026-03-14T09:30:00", "UTC");
+    // Twelve ticks of a 100 ms timer started at load: at least 1.1 s of the page's time.
+    await ticked(page, 12);
+    const ranOn = (await page.evaluate(() => Date.now())) - start;
+    await Effect.runPromise(restartCleanClock(page, config));
+    await page.reload();
+    const restarted = (await page.evaluate(() => Date.now())) - start;
+    await close();
+    assert.ok(ranOn >= 1000, `ran on ${ranOn} ms`);
+    assert.ok(restarted < ranOn - 500, `restarted at ${restarted} ms, had run on ${ranOn} ms`);
   });
 });

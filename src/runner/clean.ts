@@ -177,11 +177,14 @@ const cleanPage = (o: { css: string; consent: boolean }) => {
   const once = (name: string, ready: boolean, act: () => unknown) => {
     if (done.has(name) || !ready) return;
     done.add(name);
+    // A platform whose API changed keeps its banner hidden, which is all a take needs; the console
+    // says why it was not told no, for anyone looking at the page.
+    const failed = (e: unknown) => console.debug(`screenplay clean: ${name} did not take the answer`, e);
     try {
       const r = act();
-      if (r && typeof (r as Promise<unknown>).catch === "function") (r as Promise<unknown>).catch(() => {});
-    } catch {
-      // A platform whose API changed keeps its banner hidden, which is all a take needs.
+      if (r && typeof (r as Promise<unknown>).catch === "function") (r as Promise<unknown>).catch(failed);
+    } catch (e) {
+      failed(e);
     }
   };
   w.didomiOnReady = w.didomiOnReady || [];
