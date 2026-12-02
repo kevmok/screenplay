@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs, animated WebPs, gifski, subtitle files (WebVTT, SRT) and file-size limits, the frame (background, padding, browser window, a phone or tablet device frame, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, how fast loading spinners play, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF or WebP, subtitles of the captions, a social or vertical cut, a file under a size limit, a sharper or lossless file, a loading spinner that plays too fast or too slow, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
@@ -16,8 +16,9 @@ What do you want to change?
 ├── Background, padding, corners, shadow, browser window, device frame, fit
 │   cursor, key overlay, caption and callout style, title cards, music
 │   output size, fps, aspect ratio, format (MP4, WebM, GIF, WebP), subtitles, size limit,
-│   quality, lossless, motion blur, automatic zoom settings, how trimmed waits are cut
-│   → render the take again (output, frame, cursor, zoom, idleTrim, keys,
+│   quality, lossless, motion blur, automatic zoom settings, how trimmed waits are cut,
+│   how fast loading spinners play
+│   → render the take again (output, frame, cursor, zoom, idleTrim, loading, keys,
 │     captions, callouts, cards, audio)
 ├── A zoom, caption or spotlight: in the wrong place, at the wrong moment, the wrong
 │   words, not wanted, or one a moment lacks
@@ -162,7 +163,7 @@ When the user says a zoom, caption or spotlight is wrong, fix it with a render-t
 `frame` writes `<take>/frame-<at>s.png`, the page as captured with a grid in CSS pixels, what the video shows dashed in cyan, the spotlight dashed in yellow and the cursor in a yellow ring, and prints the lists every render prints too:
 
 - **`zooms`, `captions`, `spotlights`**: each numbered (`zoom: 2`, `caption: 1`, `spotlight: 3`), with `at` and `until` in seconds into the video. A zoom has the `box` the view shows and its `scale`, a spotlight the `box` it lights, a caption its `text`. With edits on, an edited one names its `edit`, a removed one says `removed: true`, and an added one comes last, without a number.
-- **`timeline`**: the take's steps, numbered on the same clock (`{ "step": 2, "at": 4.32, "name": "click role=button name=\"Promote to production\"" }`), and its time-lapses and trimmed waits, unnumbered, with their `until`.
+- **`timeline`**: the take's steps, numbered on the same clock (`{ "step": 2, "at": 4.32, "name": "click role=button name=\"Promote to production\"" }`), and its time-lapses, trimmed waits and sped-up loading spans (`loading x4 (.spinner)`), unnumbered, with their `until`.
 - **`elements`** (frame only): every named element on screen at that moment, as an edit names it, with its box: `group "Live deployment" 295,223 566x70`. A take without a layout log has none.
 
 ```
@@ -230,6 +231,27 @@ What is showing that must not?
 - **Box the text with 10 px to spare on each side**, because the grid is read by eye and a box 2 px short leaves the edge of a letter. Give it `from` 0.5 s before the first frame the data shows and `until` 0.5 s after the last, read with `frame --at` at both ends.
 - **`solid` for figures whose size is private** (balances, P&L): a blur keeps the width of the digits, which shows the order of magnitude. Blur, the default, suits names and emails.
 - **Never share the take folder.** `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted; the videos, GIFs, sheets and `frame` images are redacted.
+
+## Loading spinners
+
+A take logs when a loading indicator was on screen, and the render plays each span of 1 s or more 4x faster, easing into and out of the pace, because a spinner tells the viewer "working" in a fraction of a second and seconds of it read as the video stalling. The render log says `Sped up N loading spans 4x: …` when it did.
+
+```
+How does the sped-up spinner look?
+├── Fine → leave it
+├── It still sits there too long → "loading": { "speed": 8 }
+├── It whips by so fast the result looks like a jump → "loading": { "speed": 2 }
+├── The pace change is visible as a lurch → "loading": { "ramp": 400 }
+├── The loading is the point of the beat (a build the viewer watches) → "loading": false,
+│   or s.keep(() => …) around that wait in the scenario and record again, to keep the
+│   speed-up everywhere else (the screenplay-scenarios skill)
+└── It lasts over 5 s → s.lapse(factor, …) or s.trim(…) around the wait in the scenario
+    (the screenplay-scenarios skill): at 4x a 20 s build is still 5 s of spinner
+```
+
+- **Keep `speed` at 8 or less.** At 60 fps a spinner turning once in 0.8 s moves 60° a frame at 8x; past that its turns blur into flicker rather than speed.
+- **A spinner under 1 s plays in real time on purpose** (`minDuration`), because speeding it up saves a few hundred ms and makes the page look like it skipped. Lower `minDuration` only when a take has many of them back to back.
+- **A wait the scenario edited keeps its edit**: `s.lapse`, `s.trim` and `s.keep` win over `loading`, so nothing is sped up twice.
 
 ## Frame, cursor, keys and captions
 

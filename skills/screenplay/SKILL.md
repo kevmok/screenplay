@@ -219,6 +219,7 @@ A wait plays in real time in the video unless it is wrapped. Wrap it in the rehe
 ```
 How long did the waitFor take? Its reply says "met after N s".
 ├── Under 4 s → no wrapper. A take warns at 4 s of nothing moving; below that it is pacing.
+│   A spinner in it of 1 s or more plays 4x faster in the video on its own.
 └── 4 s or more
     ├── The viewer watches it happen: a build log, a progress bar, stages ticking off
     │   → s.lapse(factor, async () => { … }), factor = seconds ÷ 2.5, at least 2:
