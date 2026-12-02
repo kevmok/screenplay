@@ -300,6 +300,7 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
     request: (t, o) => (t === undefined ? step("callout-off", []) : aimed("callout-off", t, [], o)),
   },
   { name: "caption", doc: "Put text over the video. null, or no text, clears it.", params: [p("text", Caption, true)], request: (text) => step("caption", [text]) },
+  { name: "say", doc: "A line the voiceover speaks from here, with no caption. Silent unless the look turns voiceover on.", params: [p("text", Str)], request: (text) => step("say", [text]) },
   { name: "sound", doc: "Play a sound file at this point.", params: [p("file", Str)], request: (file) => step("sound", [file]) },
   { name: "dblclick", doc: "Double-click an element.", params: [p("target", Target), p("opts", Pick, true)], request: (t, o) => aimed("dblclick", t, [], o) },
   { name: "drag", doc: "Press on one element, drag to another, and release there.", params: [p("from", Target), p("to", Target)], request: dragged },

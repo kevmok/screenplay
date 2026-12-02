@@ -332,7 +332,7 @@ function printReply(reply: { ok: boolean; lines: string[] }) {
 
 const doCmd = command(
   "do",
-  "Act in the live session and see what changed: goto, click, dblclick, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps",
+  "Act in the live session and see what changed: goto, click, dblclick, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, say, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps",
   {
     verb: Argument.String("verb").pipe(Argument.withDescription("what to do")),
     args: Argument.String("args").pipe(Argument.withDescription('the target in plain words ("new project"), then any text. Also role:name, text=…, css=…, or x,y'), Argument.variadic()),
@@ -640,11 +640,14 @@ const render = command(
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
     resetLook: on("reset-look", "drop the look saved by earlier renders and start again from the recorded config"),
     draft: on("draft", "render a quick draft to check a look: <recordingDir>/draft.mp4 (or one -o or --preset), half size, at most 30 fps, no motion blur. It never saves the look"),
+    voiceover: on("voiceover", "speak the captions and s.say() lines with macOS say, or the look's voiceover.command, on this machine. Saved with the look; -c '{\"voiceover\":false}' turns it off"),
+    voice: value("voice", "name", "the voiceover's voice (a name `say -v '?'` lists); turns the voiceover on"),
   },
   (o) =>
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
+      if (o.voiceover || o.voice) config.voiceover = { ...(typeof config.voiceover === "object" ? config.voiceover : {}), ...(o.voice ? { voice: o.voice } : {}) };
       const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
       const res = yield* renderTake({
         recordingDir: o.recordingDir,

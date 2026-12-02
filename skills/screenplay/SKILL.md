@@ -285,7 +285,7 @@ What needs to change?
 ├── Timing, typing speed, a sound, a pause
 │   → edit the scenario (the screenplay-scenarios skill), then record again
 └── The look, the file, or a zoom, caption or spotlight: background, window, cursor,
-    title cards, music, size, aspect ratio, a GIF, a file-size limit; a zoom, caption or
+    title cards, music, a voiceover, size, aspect ratio, a GIF, a file-size limit; a zoom, caption or
     spotlight in the wrong place, at the wrong moment, with the wrong words, one too many
     or one missing
     → `npx screenplay render <take>` (the screenplay-look skill). For a zoom, caption or

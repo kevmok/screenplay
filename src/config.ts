@@ -1,4 +1,4 @@
-import type { DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, WindowConfig } from "./types.js";
+import type { DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
@@ -58,6 +58,7 @@ export const defaultConfig: ScenarioConfig = {
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },
   callouts: { style: "arrow", color: "#ffb020", fontSize: 28 },
+  voiceover: false,
 };
 
 /** A window frame setting, filled out. */
@@ -65,6 +66,12 @@ export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfi
   if (!w) return null;
   const base: WindowConfig = { style: "macos", dark: false, url: true };
   return typeof w === "string" ? { ...base, style: w } : { ...base, ...w };
+}
+
+/** A voiceover setting, filled out, or null when it is off. */
+export function resolveVoiceover(v: ScenarioConfig["voiceover"]): VoiceoverConfig & { volume: number; captions: boolean } | null {
+  if (!v) return null;
+  return { volume: 1, captions: true, ...(v === true ? {} : v) };
 }
 
 /** A device frame setting, filled out. `fit: "fill"` draws none, as it draws no window. */
@@ -138,6 +145,8 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
   const cfg = patches.reduce<ScenarioConfig>((acc, p) => {
     const merged = deepMerge(acc, p);
     if (p && "redact" in p) merged.redact = mergeRedact(acc.redact, p.redact as ScenarioConfig["redact"]);
+    // `true` turns a voiceover on, and keeps the voice and rate a layer below set.
+    if (p?.voiceover === true && typeof acc.voiceover === "object") merged.voiceover = acc.voiceover;
     return merged;
   }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.

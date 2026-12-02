@@ -39,6 +39,7 @@ export type Step =
   | { verb: "spotlight"; target: PlainTarget }
   | { verb: "spotlightOff" }
   | { verb: "caption"; text: string | null }
+  | { verb: "say"; text: string }
   | { verb: "sound"; file: string }
   | { verb: "dblclick"; target: PlainTarget }
   | { verb: "drag"; from: PlainTarget; to: PlainTarget }
@@ -62,12 +63,12 @@ export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim"
 /** Steps that only move the camera or the clock. They never change page state. */
 export const isCameraStep = (s: Step) =>
   s.verb === "zoom" || s.verb === "zoomOut" || s.verb === "wait" || s.verb === "mark" || s.verb === "hover" ||
-  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "sound" || opensGroup(s) ||
+  s.verb === "spotlight" || s.verb === "spotlightOff" || s.verb === "caption" || s.verb === "say" || s.verb === "sound" || opensGroup(s) ||
   s.verb === "redact" || s.verb === "unredact" || s.verb === "callout" || s.verb === "calloutOff";
 
 /** Steps that only add something drawn over the video, and need no beat of their own. */
 const isOverlayStep = (s: Step) =>
-  s.verb === "caption" || s.verb === "sound" || s.verb === "spotlightOff" || s.verb === "redact" || s.verb === "unredact" || s.verb === "calloutOff";
+  s.verb === "caption" || s.verb === "say" || s.verb === "sound" || s.verb === "spotlightOff" || s.verb === "redact" || s.verb === "unredact" || s.verb === "calloutOff";
 
 export interface JournalEntry {
   id: number;
@@ -334,6 +335,8 @@ const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | Br
       return s.spotlightOffEffect();
     case "caption":
       return s.captionEffect(step.text);
+    case "say":
+      return s.sayEffect(step.text);
     case "sound":
       return s.soundEffect(step.file);
     case "dblclick":
@@ -424,6 +427,8 @@ export function stepToCode(step: Step, opts: { dir?: string } = {}): string {
       return `await s.spotlightOff();`;
     case "caption":
       return `await s.caption(${JSON.stringify(step.text)});`;
+    case "say":
+      return `await s.say(${JSON.stringify(step.text)});`;
     case "sound":
       return `await s.sound(${JSON.stringify(step.file)});`;
     case "dblclick":

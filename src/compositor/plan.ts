@@ -40,6 +40,11 @@ export interface KeptRange {
   outStart: number;
   rate: number;
   rateEnd?: number;
+  /**
+   * A hold: the video stays on the frame at `srcStart` for this many ms of output, with `rate` 0
+   * and `srcEnd` equal to `srcStart`. Only a voiceover adds them, so a line can finish.
+   */
+  still?: number;
 }
 
 /**
@@ -98,6 +103,44 @@ function clipPiece(p: Piece, from: number, to: number): Piece {
   const len = outLength(p);
   const rateAt = (src: number) => rate + ((rateEnd - rate) * outInto(p, src - p.srcStart)) / len;
   return { srcStart: from, srcEnd: to, rate: rateAt(from), rateEnd: rateAt(to) };
+}
+
+/** How long a range lasts in the output, a hold included. */
+const rangeLength = (r: KeptRange) => (r.rate === 0 ? (r.still ?? 0) : outLength(r));
+
+/**
+ * The timeline with the video held still at each of `holds`: `at` is ms of output on the timeline
+ * as given, and the frame there stays up for `ms` before the video goes on. Holds at one moment
+ * add up. A hold at or past the end holds the last frame.
+ */
+export function holdStill(ranges: KeptRange[], holds: { at: number; ms: number }[]): { ranges: KeptRange[]; added: number } {
+  const queue = holds.filter((h) => h.ms > 0).sort((a, b) => a.at - b.at);
+  if (!queue.length || !ranges.length) return { ranges, added: 0 };
+  const out: KeptRange[] = [];
+  let shift = 0;
+  let q = 0;
+  for (const r of ranges) {
+    const end = r.outStart + rangeLength(r);
+    let piece = { ...r };
+    while (q < queue.length && queue[q].at < end) {
+      const at = Math.max(queue[q].at, piece.outStart);
+      const src = piece.rate === 0 ? piece.srcStart : Math.min(piece.srcEnd, piece.srcStart + srcInto(piece, at - piece.outStart));
+      // Each part keeps the pace the whole range has there, so a hold inside a ramp doesn't change it.
+      if (at > piece.outStart) out.push({ ...piece, ...clipPiece(piece, piece.srcStart, src), outStart: piece.outStart + shift });
+      out.push({ srcStart: src, srcEnd: src, outStart: at + shift, rate: 0, still: queue[q].ms });
+      shift += queue[q].ms;
+      piece = { ...piece, ...clipPiece(piece, src, piece.srcEnd), outStart: at };
+      q++;
+    }
+    if (end > piece.outStart || piece.rate === 0) out.push({ ...piece, outStart: piece.outStart + shift });
+  }
+  const last = ranges[ranges.length - 1];
+  const total = last.outStart + rangeLength(last);
+  for (; q < queue.length; q++) {
+    out.push({ srcStart: last.srcEnd, srcEnd: last.srcEnd, outStart: total + shift, rate: 0, still: queue[q].ms });
+    shift += queue[q].ms;
+  }
+  return { ranges: out, added: shift };
 }
 
 /**
@@ -350,9 +393,13 @@ export function outToSource(ranges: KeptRange[], tOut: number): number {
  */
 export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
   if (!ranges.length || tSrc < ranges[0].srcStart) return null;
-  for (const r of ranges) {
+  for (const [i, r] of ranges.entries()) {
     if (tSrc < r.srcStart) return r.outStart;
-    if (tSrc <= r.srcEnd) return r.outStart + outInto(r, tSrc - r.srcStart);
+    if (tSrc > r.srcEnd) continue;
+    // A moment where the video holds still plays as the hold ends: the hold waits for it.
+    if (r.rate === 0) return r.outStart + (r.still ?? 0);
+    if (tSrc === r.srcEnd && ranges[i + 1]?.rate === 0) continue;
+    return r.outStart + outInto(r, tSrc - r.srcStart);
   }
   return null;
 }

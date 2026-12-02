@@ -11,10 +11,10 @@ import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, Reco
 import { presets } from "../presets.js";
 import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
-import { chapterEdits, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
+import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { captionCues, formatSubtitles, sidecarFile, subtitleFormatOfFile, subtitleFormats, type SubtitleFormat } from "./subtitles.js";
-import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveWindow } from "../config.js";
+import { deepMerge, resolveConfig, resolveCursorSize, resolveCursorStyle, resolveDevice, resolveVoiceover, resolveWindow } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -32,8 +32,13 @@ import { collapseRepeats } from "./repeats.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
-  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, readingTime, touchAt, type KeptRange, type LoadingSpeedUp,
+  frameIndexAt, crossesCut, holdStill, planKeyToasts, keyHudAt, readingTime, touchAt, type KeptRange, type LoadingSpeedUp,
 } from "./plan.js";
+import { duckedVolume, linesToSpeak, planSpeech, speakLines, type SpeechPlan, type VoiceClips } from "./voiceover.js";
+import type { ChildProcessSpawner } from "effect/process";
+import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
 
 export { readingTime };
 
@@ -131,8 +136,8 @@ export interface RenderPlan {
   instructions: FrameInstruction[];
   /** Output length in ms, title cards included. */
   outDuration: number;
-  /** Sound cues, in output ms. */
-  sounds: { at: number; file: string; volume: number }[];
+  /** Sound cues, in output ms. A voiceover line has `speech`, its length in ms, which the music ducks under. */
+  sounds: { at: number; file: string; volume: number; speech?: number }[];
   /** The loading spans the look plays faster. */
   loading: LoadingSpeedUp[];
 }
@@ -175,8 +180,10 @@ export function displayUrl(url: string): string {
 /**
  * Plan every output frame up front: which source frame, where the camera and cursor are, and
  * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
+ * `voice` is the voiceover's clip for each line; without it, a look with `voiceover` on plans as
+ * if it were off.
  */
-export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null): RenderPlan {
+export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null, voice: VoiceClips | null = null): RenderPlan {
   const edited = applyCameraEdits(recorded, cfg, layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new Error(edited.error);
@@ -185,7 +192,16 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const vw = manifest.viewport.width, vh = manifest.viewport.height;
   const cameraKeys = planCamera(manifest, cfg);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
-  const { ranges, outDuration: bodyDuration, loading } = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
+  const timeline = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
+  const { loading } = timeline;
+  const events = [...manifest.events].sort((a, b) => a.t - b.t);
+  // The voiceover holds the video still where a line needs longer than the take gave it.
+  const vo = voice && resolveVoiceover(cfg.voiceover);
+  // A hold only has to miss the camera's moves themselves, not the margin a cut keeps round them.
+  const speech = vo ? planSpeech(events, timeline.ranges, timeline.outDuration, vo, voice, cameraBusyWindows(cameraKeys, 0)) : null;
+  const held = speech ? holdStill(timeline.ranges, speech.holds) : { ranges: timeline.ranges, added: 0 };
+  const ranges = held.ranges;
+  const bodyDuration = timeline.outDuration + held.added;
   const introMs = introLength(cfg);
   const outroMs = cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0;
   const outDuration = introMs + bodyDuration + outroMs;
@@ -193,9 +209,8 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
   const keyToasts = planKeyToasts(manifest.events, cfg);
-  const events = [...manifest.events].sort((a, b) => a.t - b.t);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
-  const captions = planCaptions(events, ranges);
+  const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
   const redactions = planRedactions(manifest, cfg);
   const callouts = planCallouts(events, cfg);
@@ -300,12 +315,13 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
 
-  const sounds = events
+  const sounds: RenderPlan["sounds"] = events
     .filter((e): e is Extract<RecordedEvent, { type: "sound" }> => e.type === "sound")
     .flatMap((e) => {
       const at = sourceToOut(ranges, e.t);
       return at === null ? [] : [{ at: introMs + at, file: e.file, volume: e.volume ?? 1 }];
     });
+  for (const line of speech?.lines ?? []) sounds.push({ at: introMs + line.start, file: line.file, volume: vo!.volume, speech: line.end - line.start });
 
   const setup: CompositorSetup = {
     width: W, height: H, content, window, bar, device,
@@ -347,21 +363,24 @@ interface CaptionSpan { start: number; end: number; text: string }
 
 /**
  * Captions in video time: a hold and a reading time are time the viewer has to read, so a
- * time-lapse or a cut under a caption must not shorten it.
+ * time-lapse or a cut under a caption must not shorten it. A spoken caption comes up with its
+ * line and stays until the line ends, even past a clear.
  */
-function planCaptions(events: RecordedEvent[], ranges: KeptRange[]): CaptionSpan[] {
+function planCaptions(events: RecordedEvent[], ranges: KeptRange[], speech: SpeechPlan | null): CaptionSpan[] {
+  const spoken = new Map<RecordedEvent, SpeechPlan["lines"][number]>(speech?.lines.map((l) => [l.event, l]) ?? []);
   const caps = events.flatMap((e) => {
     if (e.type !== "caption") return [];
+    const line = spoken.get(e);
     // One set before the recording starts comes up with its first frame; one after it ends never does.
-    const at = ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t);
-    return at === null ? [] : [{ ...e, at }];
+    const at = line ? line.start : ranges.length && e.t < ranges[0].srcStart ? 0 : sourceToOut(ranges, e.t);
+    return at === null ? [] : [{ ...e, at, spokenUntil: line?.end }];
   });
   const out: CaptionSpan[] = [];
   caps.forEach((c, i) => {
     if (!c.text) return;
     const next = caps[i + 1];
     const end = Math.min(c.at + (c.hold ?? readingTime(c.text)), next ? next.at : Infinity);
-    out.push({ start: c.at, end, text: c.text });
+    out.push({ start: c.at, end: Math.max(end, c.spokenUntil ?? end), text: c.text });
   });
   return out;
 }
@@ -481,6 +500,8 @@ interface Target {
   readonly file: string;
   /** Encoded for speed: see `RenderOptions.draft`. */
   readonly draft: boolean;
+  /** A GIF or WebP of a look with a voiceover, which the render has already said it leaves out. */
+  readonly voiced?: boolean;
 }
 
 /**
@@ -496,7 +517,7 @@ interface Target {
  */
 export const render = Effect.fn("render.render")(function* (
   opts: RenderOptions,
-): Effect.fn.Return<RenderResult, RenderError | FfmpegError | BrowserError, Ffmpeg | Worker.WorkerPlatform> {
+): Effect.fn.Return<RenderResult, RenderError | FfmpegError | BrowserError, Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner> {
   const log = opts.log ?? (() => {});
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
@@ -525,17 +546,22 @@ export const render = Effect.fn("render.render")(function* (
   const targets: Target[] = [];
   // Subtitle files asked for with `-o x.vtt`: no frames are drawn for them.
   const subtitleTargets: (Target & { format: SubtitleFormat })[] = [];
+  const silentImages: string[] = [];
   for (const spec of specs) {
     const resolved = resolveConfig(manifest.config, saved, opts.config, spec.preset && presets[spec.preset].config);
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
     const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
-    const cfg = opts.draft ? draftDrawing(resolved) : drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    const drawn = opts.draft ? draftDrawing(resolved) : drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    // A GIF or WebP has no sound, so it plays without the voiceover and without the holds made for it.
+    const cfg = isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
     const subtitles = spec.file && subtitleFormatOfFile(spec.file);
     if (subtitles) {
       subtitleTargets.push({ spec, cfg, file: resolve(spec.file!), format: subtitles, draft: false });
       continue;
     }
     const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
+    const voiced = cfg !== drawn;
+    if (voiced) silentImages.push(basename(file));
     const { width: W, height: H } = cfg.output;
     if (W % 2 || H % 2) return yield* new RenderError({ message: `Output size ${W}x${H} must be even in both directions (${file}).`, recording: dir });
     if (!isImage(format) && cfg.output.lossless && sizeLimit(cfg) !== undefined) {
@@ -543,14 +569,13 @@ export const render = Effect.fn("render.render")(function* (
     }
     const twin = targets.find((t) => t.file === file);
     if (twin) return yield* new RenderError({ message: `Two outputs write ${file}. Give one of them its own file.`, recording: dir });
-    targets.push({ spec, cfg, file, draft: !!opts.draft });
+    targets.push({ spec, cfg, file, draft: !!opts.draft, ...(voiced ? { voiced } : {}) });
   }
 
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
   // drawn. An edit that names an element finds it in the take's layout log.
   const all = [...targets, ...subtitleTargets];
   const layoutLog = !chaptered && all.some((t) => t.cfg.camera?.length) ? yield* readLayoutLog(dir) : null;
-  const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan => (chaptered ? planChapters(chaptered, cfg, planRender) : planRender(manifest, cfg, layoutLog));
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
@@ -559,6 +584,29 @@ export const render = Effect.fn("render.render")(function* (
     edits.push(check);
   }
   for (const t of targets) yield* checkEncoder(t.cfg);
+
+  if (silentImages.length) {
+    const one = silentImages.length === 1;
+    const kind = silentImages.every((f) => /\.gif$/i.test(f)) ? "GIF" : silentImages.every((f) => /\.webp$/i.test(f)) ? "WebP" : "GIF or WebP";
+    log(`A ${kind} has no sound, so ${silentImages.join(", ")} leave${one ? "s" : ""} the voiceover and any music and sound cues out, and play${one ? "s" : ""} without the pauses made for the voiceover`);
+  }
+  // A plan needs each line's length, so every line is spoken first, once for each voice asked for.
+  // Subtitles on their own are timed as the video of their look plays, holds and all.
+  const voices = new Map<string, Set<string>>();
+  for (const [i, t] of all.entries()) {
+    const key = voiceKey(t.cfg);
+    if (!key) continue;
+    const lines = linesToSpeak(chaptered ? editedChapters(chaptered, t.cfg) : [edits[i].manifest], t.cfg);
+    voices.set(key, new Set([...(voices.get(key) ?? []), ...lines]));
+  }
+  const clips = new Map<string, VoiceClips>();
+  for (const [key, lines] of voices) {
+    const t = all.find((x) => voiceKey(x.cfg) === key)!;
+    clips.set(key, yield* speakLines([...lines], resolveVoiceover(t.cfg.voiceover)!, join(dir, "voiceover"), log));
+  }
+  const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
+  const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
+    chaptered ? planChapters(chaptered, cfg, (m, c) => planRender(m, c, null, clipsFor(c))) : planRender(manifest, cfg, layoutLog, clipsFor(cfg));
 
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
@@ -713,7 +761,7 @@ const encodeTarget = Effect.fnUntraced(function* (
   const base = { file, preset: t.spec.preset, format };
   if (isImage(format)) {
     const image = format === "gif" ? yield* encodeGif(raw, frames, file, cfg, segDir, log) : yield* encodeWebp(raw, frames, file, cfg, segDir, log);
-    if (hasAudio) log(`A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`);
+    if (hasAudio && !t.voiced) log(`A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`);
     return { output: { ...base, width: image.width, height: image.height, fps: image.fps, bytes: image.bytes }, warning: image.warning };
   }
   const seconds = plan.outDuration / 1000;
@@ -743,8 +791,18 @@ const keyframeSheet = Effect.fnUntraced(function* (file: string, sheet: string, 
   );
 });
 
-/** What `render` needs: ffmpeg, and worker threads to draw in. */
-export const RenderLayer = Layer.mergeAll(Ffmpeg.layer, NodeWorkerPlatform.layerPlatform);
+/** The settings that change how a voiceover sounds, or null when it is off. */
+const voiceKey = (cfg: ScenarioConfig) => {
+  const vo = resolveVoiceover(cfg.voiceover);
+  return vo && JSON.stringify([vo.voice, vo.rate, vo.command]);
+};
+
+/** What `render` needs: ffmpeg, worker threads to draw in, and processes for a voiceover's speech engine. */
+export const RenderLayer = Layer.mergeAll(
+  Ffmpeg.layer,
+  NodeWorkerPlatform.layerPlatform,
+  NodeChildProcessSpawner.layer.pipe(Layer.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer))),
+);
 
 let runtime: ManagedRuntime.ManagedRuntime<Layer.Success<typeof RenderLayer>, never> | undefined;
 
@@ -943,7 +1001,9 @@ const mixAudio = Effect.fnUntraced(function* (
   if (cfg.audio.music) {
     inputs.push("-stream_loop", "-1", "-i", yield* find(cfg.audio.music));
     const fo = Math.min(cfg.audio.fadeOut / 1000, dur / 2);
-    chains.push(`[${n}:a]atrim=0:${dur.toFixed(3)},volume=${cfg.audio.musicVolume},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`);
+    // Under a voiceover the music ducks while each line speaks.
+    const speech = plan.sounds.flatMap((s) => (s.speech ? [{ at: s.at, ms: s.speech }] : []));
+    chains.push(`[${n}:a]atrim=0:${dur.toFixed(3)},${duckedVolume(cfg.audio.musicVolume, speech)},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`);
     labels.push("[m]");
     n++;
   }
@@ -961,7 +1021,8 @@ const mixAudio = Effect.fnUntraced(function* (
     "-c:v", "copy", "-c:a", isWebm ? "libopus" : "aac", "-b:a", "192k", "-t", dur.toFixed(3),
     ...(isWebm ? [] : ["-movflags", "+faststart"]), outFile,
   ]);
-  log(`Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video`);
+  const lines = plan.sounds.filter((s) => s.speech).length;
+  log(`Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video${lines ? `, ${lines} of them voiceover lines${cfg.audio.music ? ", with the music ducked under them" : ""}` : ""}`);
 });
 
 /** The render log's line about the loading spans it sped up, so the author knows the pace was edited. */
@@ -974,7 +1035,7 @@ export function loadingLine(spans: LoadingSpeedUp[]): string {
 }
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "camera", "redact", "callouts", "chapters"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "camera", "redact", "callouts", "chapters", "voiceover"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
@@ -986,6 +1047,9 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   // Loading spans in real time is a look like any other, so later renders keep it.
   if (config?.loading === false) picked.loading = false;
   const look = picked as UserScenarioConfig;
+  // A voiceover turned on or off is the look either way. `true` is kept as `{}`, so it merges
+  // with the voice saved before rather than replacing it.
+  if (config?.voiceover !== undefined) look.voiceover = config.voiceover === true ? {} : config.voiceover;
   // What a take hides was recorded with it; at render time only the style and the boxes are the look.
   // `redact: false` never gets this far: a render without redaction is a check, not a look to keep.
   if (Array.isArray(look.redact)) delete look.redact;
