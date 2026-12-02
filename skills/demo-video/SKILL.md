@@ -90,7 +90,7 @@ demo-video/               this skill
 videos/                   the videos workspace, in the user's repo
   AGENTS.md, README.md    routing, and the index of every demo video
   ideas.md                the idea backlog
-  package.json            screenplay, the recorder, and `npm run signin`
+  package.json            screenplay, the recorder, which setup installs, and `npm run signin`
   config.example.json     every config key, with placeholders
   config.local.json       the user's values: name, files, identity, browser, sign-in sites, app URLs
   taste.md                the user's taste file, at config `personal.tasteFile`
