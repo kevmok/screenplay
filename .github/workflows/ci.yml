@@ -21,9 +21,17 @@ jobs:
       matrix:
         # @napi-rs/canvas loads a different native binary on each OS, and the native and render
         # tests draw with it. Most people record on a Mac, so both are checked.
-        os: [ubuntu-latest, macos-latest]
+        #
+        # A job that runs out of its budget fails. Each budget is over 2.5 times what a run from
+        # cold caches should take, estimated from run 46852639517's steps: Linux about 67 s warm
+        # and 92 s cold, macOS about 88 s warm and 134 s cold. Measure again and tighten them.
+        include:
+          - os: ubuntu-latest
+            budget: 4
+          - os: macos-latest
+            budget: 6
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.budget }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
