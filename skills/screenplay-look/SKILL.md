@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style, title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption or spotlight moved, reworded, removed or added (the look's edits, screenplay frame); a name or figure hidden after the fact; loading spinners played faster or slower; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
+description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style, brand fonts and colours (theme), title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption or spotlight moved, reworded, removed or added (the look's edits, screenplay frame); a name or figure hidden after the fact; loading spinners played faster or slower; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
 ---
 
 # screenplay looks
@@ -242,7 +242,30 @@ How does the spinner look in the video?
 - **Cursor `large` for any video watched on a phone**, because the default 36 px at 1080p is a speck there. The crop presets already set it.
 - **Keys `platform: "windows"` when the app's users are on Windows**, so the overlay reads Ctrl and Alt, not ⌘ and ⌥.
 - **Captions `position: "top"` when the action sits in the bottom third**, because a bottom caption covers it. Caption and callout text are scenario steps, not look keys.
-- **Callouts `color` to the brand's accent when the user names one**, else the amber, which reads on light and dark pages. `fontSize` 34 or more for a phone, because 28 px at 1080p is about 8 px tall there.
+- **Callouts `fontSize` 34 or more for a phone**, because 28 px at 1080p is about 8 px tall there.
+
+## A brand's font and colours
+
+`theme` sets one brand for every overlay (keys and defaults in `references/look-config.md`, "theme"). Set it from what the user gives:
+
+```
+What did the user give?
+├── A brand guide, a font file or brand colours → theme. Put each value in its own key:
+│   the font file in font, the primary or link colour in accent, the label background in
+│   surface, its text in text, the guide's button or card radius in radius
+├── A colour for one overlay only ("make the arrows blue") → that overlay's key
+│   (callouts.color), because the theme would change the others too
+├── A font name, no file → ask for the file (.ttf, .otf, .woff, .woff2), because a render
+│   never reads installed fonts: it would differ from machine to machine
+└── Nothing about a brand → leave theme out. Inter, white on dark glass and the amber
+    arrow read on light and dark pages
+```
+
+- **Keep the font file in the project and give a relative path in the scenario's config**, because a scenario's path is found from its own folder, so the take renders the same in CI.
+- **A light `surface` needs a dark `text`**, and the other way round. Read the render's `warnings`: a contrast warning means viewers will struggle to read the labels, so change one colour and render again.
+- **A font warning that names symbols is fine; one that fails on letters is not**: give a font that covers the take's language, or drop `font`.
+- **Title cards keep white text** on `frame.background`. With a light background, tell the user, because the card's text can't change colour yet.
+- **Render a `--draft` to try a theme** and read `draft-keyframes.jpg` for the labels, then the full render to save it.
 
 ## Title cards, music and chapter transitions
 

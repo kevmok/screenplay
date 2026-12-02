@@ -17,6 +17,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [keys](#keys)
 - [captions](#captions)
 - [callouts](#callouts)
+- [theme](#theme)
 - [redact](#redact)
 - [cards](#cards)
 - [chapters](#chapters)
@@ -251,8 +252,24 @@ The labels come from `s.callout()` steps in the scenario. These set how every on
 | Key | Default | Notes |
 |---|---|---|
 | `style` | `"arrow"` | An arrow from the label to the element, or `"box"`: a box round the element with the label on its edge. A step's own `style` wins |
-| `color` | `"#ffb020"` | The arrow's or the box's colour. The label is always the caption's dark pill with white text |
+| `color` | `theme.accent` | The arrow's or the box's colour. Unset, the theme's `accent`, which defaults to `"#ffb020"`. The label's surface, text and corners come from `theme` |
 | `fontSize` | 28 | px at 1080p |
+
+## theme
+
+One brand for every overlay: callouts, captions, key pills, title cards and the window bar's address. Every key is optional, and an overlay's own key wins over it (`callouts.color` over `accent`). Saved with the look like any other.
+
+| Key | Default | Notes |
+|---|---|---|
+| `font` | the bundled Inter | A `.ttf`, `.otf`, `.woff` or `.woff2` file for every overlay's text. Relative: from the scenario's folder in a scenario's config, and from the folder screenplay runs in for `--config`, a daemon's `--config` and the SDK. Saved absolute in `manifest.json`, so a later render finds it from any folder; a moved font needs `--config` again |
+| `accent` | `"#ffb020"` | The callout's arrow or box |
+| `surface` | each label's dark glass, about `rgba(14,14,18,0.84)` | Behind a callout's, a caption's and the key pill's text. Any CSS colour; one with alpha lets the page show through |
+| `text` | `"#ffffff"` | The labels' text. A key cap is this colour at 14% with an outline at 18%, so it shows on a light surface too |
+| `radius` | round ends | The labels' corner radius, px at 1080p, at most half the label's height. `0` is square. A key cap and a callout's box are never rounder |
+
+The font is checked before a frame is drawn. The render fails, naming `theme.font` and the path, when the file is missing, isn't a font, or lacks a letter or digit the take's overlays show. A symbol it lacks (`⌘`, `⇧`, an emoji) is drawn in Inter, with a warning. Overlays ask for weight 500 (card subtitles, the address), 600 (captions, callouts, keys) and 700 (card titles): a variable font draws each from its weight axis, and a file with one weight draws all three in that weight, never a faked bold. A colour that isn't CSS fails, naming its key. Label `text` under 4.5:1 contrast on its `surface` (a see-through surface judged over a white page and a black one) adds a warning and still renders.
+
+Title cards take `font` and keep white text, because they sit on `frame.background`, not on a label surface.
 
 ## redact
 
