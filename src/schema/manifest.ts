@@ -113,20 +113,9 @@ export interface FrameIndexEntry extends Types.DeepMutable<typeof FrameIndexEntr
 export const ManifestConfig = UserScenarioConfig.pipe(
   Schema.decodeTo(
     ScenarioConfig,
-    SchemaTransformation.transform({ decode: (config) => resolveConfig(withoutOldDefaults(config)), encode: (config) => config }),
+    SchemaTransformation.transform({ decode: (config) => resolveConfig(config), encode: (config) => config }),
   ),
 );
-
-/**
- * A manifest keeps its config filled out with the defaults of the build that recorded it. A
- * default that later gave way to the theme would outrank the theme: `callouts.color` was
- * "#ffb020" before `theme.accent` existed, so that value is read as unset.
- */
-function withoutOldDefaults(config: UserScenarioConfig): UserScenarioConfig {
-  if (config.callouts?.color !== "#ffb020") return config;
-  const { color: _color, ...callouts } = config.callouts;
-  return { ...config, callouts };
-}
 
 export const RecordingManifest = Schema.Struct({
   version: Schema.Literal(1),

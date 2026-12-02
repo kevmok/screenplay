@@ -9,7 +9,6 @@ import { createCanvas } from "@napi-rs/canvas";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Effect, Stream } from "effect";
 import { decodeUserConfigSync } from "../src/schema/config.js";
-import { decodeManifestSync } from "../src/schema/manifest.js";
 import { resolveConfig, withThemeFontFrom } from "../src/config.js";
 import { importScenario } from "../src/load-scenario.js";
 import { fontsDir, themeFace } from "../src/compositor/fonts.js";
@@ -47,16 +46,6 @@ describe("the theme key", () => {
     assert.strictEqual(plan({}), "#ffb020");
     assert.strictEqual(plan({ theme: { accent: "#2563eb" } }), "#2563eb");
     assert.strictEqual(plan({ theme: { accent: "#2563eb" }, callouts: { color: "#e11d48" } }), "#e11d48", "the callout's own colour wins");
-  });
-
-  it("reads a take's recorded default callout colour as unset, and keeps any other", () => {
-    const decoded = (color: string) => {
-      const m = JSON.parse(JSON.stringify(manifest([])));
-      m.config.callouts.color = color;
-      return decodeManifestSync(m).config.callouts.color;
-    };
-    assert.strictEqual(decoded("#ffb020"), undefined, "recorded before the theme, as every default was");
-    assert.strictEqual(decoded("#e11d48"), "#e11d48");
   });
 });
 
