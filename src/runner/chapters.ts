@@ -118,7 +118,7 @@ const shifted = (e: RecordedEvent, by: number): RecordedEvent =>
  * showed them, after the session's events, so they are not in any chapter's run of events, and one
  * may run across two chapters.
  */
-const loadingIn = (events: readonly RecordedEvent[], start: number, end: number): RecordedEvent[] =>
+export const loadingIn = (events: readonly RecordedEvent[], start: number, end: number): RecordedEvent[] =>
   events.flatMap((e) => (e.type === "loading" && e.end > start && e.t < end ? [{ ...e, t: Math.max(e.t, start), end: Math.min(e.end, end) }] : []));
 
 /**
