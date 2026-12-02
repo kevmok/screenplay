@@ -22,7 +22,9 @@ afterAll(async () => browser?.close());
 
 async function session(fast: boolean, rehearsal = fast): Promise<{ s: Session; page: Page }> {
   const cfg = resolveConfig({ viewport: { deviceScaleFactor: 1 } });
-  const page = await browser!.newPage({ viewport: { width: cfg.viewport.width, height: cfg.viewport.height } });
+  const page = await browser!.newPage({
+    viewport: { width: cfg.viewport.width, height: cfg.viewport.height },
+  });
   // tsx wraps named functions in a __name() helper, which the page does not have. The built package is plain tsc output.
   await page.addInitScript("globalThis.__name = (f) => f");
   const t0 = Date.now();
@@ -32,7 +34,9 @@ async function session(fast: boolean, rehearsal = fast): Promise<{ s: Session; p
 }
 
 const last = <T extends RecordedEvent["type"]>(events: RecordedEvent[], type: T) =>
-  [...events].reverse().find((e) => e.type === type) as Extract<RecordedEvent, { type: T }> | undefined;
+  [...events].reverse().find((e) => e.type === type) as
+    | Extract<RecordedEvent, { type: T }>
+    | undefined;
 
 test("zooming onto a full-width paragraph frames its text, not its box", async (t) => {
   if (skip) return t.skip(skip);
@@ -61,7 +65,10 @@ test("zooming onto something too big to fit warns and uses the usual scale", asy
 test("typing into something that is not a text field fails a rehearsal", async (t) => {
   if (skip) return t.skip(skip);
   const { s, page } = await session(true);
-  await assert.rejects(s.type({ role: "heading", name: "Create a project" }, "x"), /is not a text field/);
+  await assert.rejects(
+    s.type({ role: "heading", name: "Create a project" }, "x"),
+    /is not a text field/,
+  );
   await page.close();
 });
 
@@ -110,7 +117,10 @@ test("spotlights, captions and the address are logged for the renderer", async (
   await s.caption("Create a project");
   await s.spotlightOff();
   await page.evaluate(() => history.pushState({}, "", "#projects"));
-  const spot = s.events.find((e) => e.type === "spotlight") as Extract<RecordedEvent, { type: "spotlight" }>;
+  const spot = s.events.find((e) => e.type === "spotlight") as Extract<
+    RecordedEvent,
+    { type: "spotlight" }
+  >;
   assert.ok(spot.rect && spot.rect.width > 20 && spot.rect.width < 300);
   assert.equal(last(s.events, "spotlight")!.rect, null);
   assert.equal(last(s.events, "caption")!.text, "Create a project");
@@ -133,22 +143,40 @@ const cards = `<!doctype html><body style="margin:0;font:16px system-ui,sans-ser
 </body>`;
 
 const union = (rs: { x: number; y: number; width: number; height: number }[]) => {
-  const x = Math.min(...rs.map((r) => r.x)), y = Math.min(...rs.map((r) => r.y));
-  return { x, y, width: Math.max(...rs.map((r) => r.x + r.width)) - x, height: Math.max(...rs.map((r) => r.y + r.height)) - y };
+  const x = Math.min(...rs.map((r) => r.x)),
+    y = Math.min(...rs.map((r) => r.y));
+  return {
+    x,
+    y,
+    width: Math.max(...rs.map((r) => r.x + r.width)) - x,
+    height: Math.max(...rs.map((r) => r.y + r.height)) - y,
+  };
 };
 
 test("a spotlight and a zoom on a row of cards take in the cards' edges", async (t) => {
   if (skip) return t.skip(skip);
   const { s, page } = await session(true);
   await page.setContent(cards);
-  const want = union(await page.locator("#cards > *").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON())));
+  const want = union(
+    await page
+      .locator("#cards > *")
+      .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON())),
+  );
   await s.spotlight("#cards");
   const r = last(s.events, "spotlight")!.rect!;
-  for (const k of ["x", "y", "width", "height"] as const) assert.ok(Math.abs(r[k] - want[k]) < 1, `spotlight ${k} ${r[k]}, the cards ${want[k]}`);
+  for (const k of ["x", "y", "width", "height"] as const)
+    assert.ok(Math.abs(r[k] - want[k]) < 1, `spotlight ${k} ${r[k]}, the cards ${want[k]}`);
   await s.zoom("#cards");
   const z = last(s.events, "zoom")!.target;
-  assert.ok(Math.abs(z.cx - (want.x + want.width / 2)) < 1 && Math.abs(z.cy - (want.y + want.height / 2)) < 1, `zoom centred at ${z.cx},${z.cy}`);
-  assert.ok(Math.abs(z.scale - fitScale(want, s.config.viewport, s.config.zoom.margin)) < 1e-6, `zoom x${z.scale}`);
+  assert.ok(
+    Math.abs(z.cx - (want.x + want.width / 2)) < 1 &&
+      Math.abs(z.cy - (want.y + want.height / 2)) < 1,
+    `zoom centred at ${z.cx},${z.cy}`,
+  );
+  assert.ok(
+    Math.abs(z.scale - fitScale(want, s.config.viewport, s.config.zoom.margin)) < 1e-6,
+    `zoom x${z.scale}`,
+  );
   await page.close();
 });
 

@@ -8,7 +8,14 @@ import { chromium, type Browser, type Page } from "playwright";
 import { resolveConfig } from "../src/config.js";
 import { observe } from "../src/observe.js";
 import { NAME_HELPER_SCRIPT } from "../src/browser.js";
-import { applyClean, cleanClockStart, cleanPlan, DEFAULT_CLOCK, devErrorNote, restartCleanClock } from "../src/runner/clean.js";
+import {
+  applyClean,
+  cleanClockStart,
+  cleanPlan,
+  DEFAULT_CLOCK,
+  devErrorNote,
+  restartCleanClock,
+} from "../src/runner/clean.js";
 import { decodeUserConfig } from "../src/schema/config.js";
 import type { UserScenarioConfig } from "../src/types.js";
 
@@ -20,29 +27,58 @@ describe("clean config", () => {
     const at = cleanClockStart(true);
     assert.equal(cleanPlan(resolveConfig()), null);
     assert.equal(cleanPlan(resolveConfig({ clean: false })), null);
-    assert.deepEqual(cleanPlan(resolveConfig({ clean: true })), { devTools: true, cookieBanners: true, caret: true, clock: at });
-    assert.deepEqual(cleanPlan(resolveConfig({ clean: { caret: false, clock: false } })), { devTools: true, cookieBanners: true, caret: false, clock: undefined });
+    assert.deepEqual(cleanPlan(resolveConfig({ clean: true })), {
+      devTools: true,
+      cookieBanners: true,
+      caret: true,
+      clock: at,
+    });
+    assert.deepEqual(cleanPlan(resolveConfig({ clean: { caret: false, clock: false } })), {
+      devTools: true,
+      cookieBanners: true,
+      caret: false,
+      clock: undefined,
+    });
     // A later layer's object goes over an earlier `true`, as any value over a non-object does.
-    assert.deepEqual(cleanPlan(resolveConfig({ clean: true }, { clean: { cookieBanners: false } }))?.cookieBanners, false);
+    assert.deepEqual(
+      cleanPlan(resolveConfig({ clean: true }, { clean: { cookieBanners: false } }))?.cookieBanners,
+      false,
+    );
   });
 
   test("a time without a zone is read on the page's clock", () => {
     // New York is on daylight time from 8 March 2026, four hours behind UTC.
-    assert.equal(cleanClockStart("2026-03-14T09:30:00", "America/New_York"), Date.parse("2026-03-14T13:30:00Z"));
-    assert.equal(cleanClockStart("2026-01-14T09:30", "America/New_York"), Date.parse("2026-01-14T14:30:00Z"));
+    assert.equal(
+      cleanClockStart("2026-03-14T09:30:00", "America/New_York"),
+      Date.parse("2026-03-14T13:30:00Z"),
+    );
+    assert.equal(
+      cleanClockStart("2026-01-14T09:30", "America/New_York"),
+      Date.parse("2026-01-14T14:30:00Z"),
+    );
     assert.equal(cleanClockStart("2026-06-09", "Asia/Tokyo"), Date.parse("2026-06-08T15:00:00Z"));
-    assert.equal(cleanClockStart("2026-03-14T09:30:00Z", "Asia/Tokyo"), Date.parse("2026-03-14T09:30:00Z"));
+    assert.equal(
+      cleanClockStart("2026-03-14T09:30:00Z", "Asia/Tokyo"),
+      Date.parse("2026-03-14T09:30:00Z"),
+    );
     assert.equal(cleanClockStart("2026-03-14T09:30:00+01:00"), Date.parse("2026-03-14T08:30:00Z"));
     assert.equal(cleanClockStart(true, "UTC"), Date.parse(`${DEFAULT_CLOCK}Z`));
   });
 
   test("a bad clean value names its key", async () => {
-    const error = await Effect.runPromise(Effect.flip(decodeUserConfig({ clean: { clock: "tomorrow" } })));
+    const error = await Effect.runPromise(
+      Effect.flip(decodeUserConfig({ clean: { clock: "tomorrow" } })),
+    );
     assert.equal(error.path, "clean.clock");
     assert.match(error.message, /clean\.clock must be .*"2026-03-14T09:30:00"/);
-    assert.deepEqual(await Effect.runPromise(decodeUserConfig({ clean: { clock: "2026-03-14T09:30:00", caret: false } })), {
-      clean: { clock: "2026-03-14T09:30:00", caret: false },
-    });
+    assert.deepEqual(
+      await Effect.runPromise(
+        decodeUserConfig({ clean: { clock: "2026-03-14T09:30:00", caret: false } }),
+      ),
+      {
+        clean: { clock: "2026-03-14T09:30:00", caret: false },
+      },
+    );
   });
 });
 
@@ -59,7 +95,9 @@ const readPage = (page: Page) =>
       viteOverlay: shown("vite-error-overlay"),
       banner: shown("#onetrust-banner-sdk"),
       consent: document.body.dataset.consent ?? null,
-      caret: getComputedStyle(document.getElementById("search")!).getPropertyValue("caret-animation"),
+      caret: getComputedStyle(document.getElementById("search")!).getPropertyValue(
+        "caret-animation",
+      ),
       updated: document.getElementById("updated")!.textContent,
       clock: document.getElementById("clock")!.textContent,
       ticks: Number(document.getElementById("ticks")!.textContent),
@@ -71,7 +109,12 @@ const readPage = (page: Page) =>
 
 /** Wait until the fixture's 100 ms timer has ticked `n` times and its Date-timed 500 ms wait is over. */
 const ticked = (page: Page, n: number) =>
-  page.waitForFunction((n) => Number(document.getElementById("ticks")?.textContent) >= n && document.getElementById("waited")?.textContent === "yes", n);
+  page.waitForFunction(
+    (n) =>
+      Number(document.getElementById("ticks")?.textContent) >= n &&
+      document.getElementById("waited")?.textContent === "yes",
+    n,
+  );
 
 describe.skipIf(!hasChromium)("a clean page", () => {
   let browser: Browser;
@@ -88,7 +131,10 @@ describe.skipIf(!hasChromium)("a clean page", () => {
    */
   const open = async (clean: UserScenarioConfig["clean"], on: "context" | "page" = "context") => {
     const config = resolveConfig({ clean, browser: { timezoneId: "UTC" } });
-    const context = await browser.newContext({ timezoneId: "UTC", viewport: { width: 800, height: 500 } });
+    const context = await browser.newContext({
+      timezoneId: "UTC",
+      viewport: { width: 800, height: 500 },
+    });
     await context.addInitScript(NAME_HELPER_SCRIPT);
     const page = await context.newPage();
     await Effect.runPromise(applyClean(on === "context" ? context : page, config));
@@ -138,7 +184,10 @@ describe.skipIf(!hasChromium)("a clean page", () => {
     const names = view.elements.map((e) => e.name).join(" | ");
     assert.doesNotMatch(names, /cookies|Reject all/i);
     // A dev error overlay is hidden, and said.
-    assert.match(note ?? "", /^clean hid a Vite error overlay after goto, but the page behind it has an error\./);
+    assert.match(
+      note ?? "",
+      /^clean hid a Vite error overlay after goto, but the page behind it has an error\./,
+    );
     // A navigation gets the same clean page; the clock has run on, not started again.
     assert.equal(reloaded.viteOverlay, false);
     assert.equal(reloaded.nextBadge, false);
@@ -147,7 +196,10 @@ describe.skipIf(!hasChromium)("a clean page", () => {
   });
 
   test("a tab of a shared context gets the same clean page as a context", async () => {
-    const { page, close } = await open({ cookieBanners: false, clock: "2026-03-14T09:30:00" }, "page");
+    const { page, close } = await open(
+      { cookieBanners: false, clock: "2026-03-14T09:30:00" },
+      "page",
+    );
     const seen = await readPage(page);
     await close();
     assert.equal(seen.nextBadge, false);

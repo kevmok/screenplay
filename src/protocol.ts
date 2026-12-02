@@ -37,25 +37,66 @@ export type Reply = typeof Reply.Type;
  * A wait in milliseconds. The daemon gives a command its timeout plus its budget, so NaN or a
  * negative in either would stop the command as soon as it starts, and blame the page.
  */
-export const Millis = Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThanOrEqualTo(0));
+export const Millis = Schema.Number.check(
+  Schema.isFinite().abort(),
+  Schema.isGreaterThanOrEqualTo(0),
+);
 
 /** Which of several equally good matches: 1 is the best one. */
 export const Nth = Schema.Number.check(Schema.isInt().abort(), Schema.isGreaterThanOrEqualTo(1));
 
 /** Milliseconds the command may take, on top of its own wait. */
-const budget = Schema.optional(Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThan(0)));
+const budget = Schema.optional(
+  Schema.Number.check(Schema.isFinite().abort(), Schema.isGreaterThan(0)),
+);
 
 /** The verbs `screenplay do` takes, in the order its "Unknown verb" message lists them. */
-export const DO_VERBS = ["goto", "click", "type", "press", "hover", "scroll", "scroll-to", "wait-for", "wait-url", "wait", "zoom", "zoom-out", "spotlight", "spotlight-off", "caption", "say", "sound", "mark", "dblclick", "drag", "select", "upload", "lapse", "trim", "end", "redact", "unredact", "callout", "callout-off"] as const;
+export const DO_VERBS = [
+  "goto",
+  "click",
+  "type",
+  "press",
+  "hover",
+  "scroll",
+  "scroll-to",
+  "wait-for",
+  "wait-url",
+  "wait",
+  "zoom",
+  "zoom-out",
+  "spotlight",
+  "spotlight-off",
+  "caption",
+  "say",
+  "sound",
+  "mark",
+  "dblclick",
+  "drag",
+  "select",
+  "upload",
+  "lapse",
+  "trim",
+  "end",
+  "redact",
+  "unredact",
+  "callout",
+  "callout-off",
+] as const;
 export type DoVerb = (typeof DO_VERBS)[number];
-export const isDoVerb = (verb: string): verb is DoVerb => (DO_VERBS as readonly string[]).includes(verb);
+export const isDoVerb = (verb: string): verb is DoVerb =>
+  (DO_VERBS as readonly string[]).includes(verb);
 
 /**
  * An element a code-mode script took from a look, as a step's target. It is found again by role
  * and name, nearest where it was, so it holds when the page has changed since. Its number is not
  * sent: numbers change from view to view, and a step never journals one.
  */
-export const ElementRef = Schema.Struct({ role: Schema.String, name: Schema.String, x: Schema.Finite, y: Schema.Finite });
+export const ElementRef = Schema.Struct({
+  role: Schema.String,
+  name: Schema.String,
+  x: Schema.Finite,
+  y: Schema.Finite,
+});
 export type ElementRef = typeof ElementRef.Type;
 
 /** A scenario's `{ role, name }` target, as a code-mode script writes it. */
@@ -134,7 +175,12 @@ export const PageElement = Schema.Struct({
   name: Schema.String,
   /** The landmark it sits in, as the view groups it: `nav "Project"`, `main`, `dialog "Create"`, or `page`. */
   region: Schema.String,
-  box: Schema.Struct({ x: Schema.Finite, y: Schema.Finite, width: Schema.Finite, height: Schema.Finite }),
+  box: Schema.Struct({
+    x: Schema.Finite,
+    y: Schema.Finite,
+    width: Schema.Finite,
+    height: Schema.Finite,
+  }),
   disabled: Schema.Boolean,
   /** A field's value or a select's choice, cut to 30 characters as the view shows it. A password reads "••••". */
   value: Schema.optional(Schema.String),
@@ -176,7 +222,15 @@ export const JournalRequest = Schema.Struct({
 export type JournalRequest = typeof JournalRequest.Type;
 
 /** Where a journaled step lands in the export, as `screenplay journal` lists it. */
-export const JOURNAL_LANDS = ["explore", "setup", "record", "detour", "drop", "failed", "mark"] as const;
+export const JOURNAL_LANDS = [
+  "explore",
+  "setup",
+  "record",
+  "detour",
+  "drop",
+  "failed",
+  "mark",
+] as const;
 
 /** One journaled step, as data: the line `screenplay journal` prints for it, in fields. */
 export const JournalLine = Schema.Struct({
@@ -189,7 +243,10 @@ export const JournalLine = Schema.Struct({
 export type JournalLine = typeof JournalLine.Type;
 
 /** The journal's reply: its lines, and the same steps as data, which older clients do not read. */
-export const JournalReply = Schema.Struct({ ...Reply.fields, entries: Schema.optional(Schema.Array(JournalLine)) });
+export const JournalReply = Schema.Struct({
+  ...Reply.fields,
+  entries: Schema.optional(Schema.Array(JournalLine)),
+});
 export type JournalReply = typeof JournalReply.Type;
 
 export const ExportRequest = Schema.Struct({
@@ -205,10 +262,18 @@ export const ExportRequest = Schema.Struct({
 export type ExportRequest = typeof ExportRequest.Type;
 
 /** The file an export wrote, and how many steps went into its setup and its recording. */
-export const ExportWritten = Schema.Struct({ file: Schema.String, setup: Schema.Finite, steps: Schema.Finite, verified: Schema.Boolean });
+export const ExportWritten = Schema.Struct({
+  file: Schema.String,
+  setup: Schema.Finite,
+  steps: Schema.Finite,
+  verified: Schema.Boolean,
+});
 
 /** An export's reply: its lines, and what it wrote, when it wrote a file. */
-export const ExportReply = Schema.Struct({ ...Reply.fields, written: Schema.optional(ExportWritten) });
+export const ExportReply = Schema.Struct({
+  ...Reply.fields,
+  written: Schema.optional(ExportWritten),
+});
 export type ExportReply = typeof ExportReply.Type;
 
 /** `screenplay mark <name>`: a `do mark`, journaled the same way. */
@@ -243,9 +308,21 @@ export class SessionRpcs extends RpcGroup.make(
   Rpc.make("Journal", { payload: JournalRequest, success: JournalReply, error: SessionError }),
   Rpc.make("Export", { payload: ExportRequest, success: ExportReply, error: SessionError }),
   Rpc.make("Mark", { payload: MarkRequest, success: Reply, error: SessionError }),
-  Rpc.make("CaptureStart", { payload: CaptureStartRequest, success: CaptureStarted, error: BrowserError }),
-  Rpc.make("CaptureWritten", { payload: CaptureRequest, success: CaptureWritten, error: BrowserError }),
-  Rpc.make("CaptureStop", { payload: CaptureRequest, success: CaptureStopped, error: BrowserError }),
+  Rpc.make("CaptureStart", {
+    payload: CaptureStartRequest,
+    success: CaptureStarted,
+    error: BrowserError,
+  }),
+  Rpc.make("CaptureWritten", {
+    payload: CaptureRequest,
+    success: CaptureWritten,
+    error: BrowserError,
+  }),
+  Rpc.make("CaptureStop", {
+    payload: CaptureRequest,
+    success: CaptureStopped,
+    error: BrowserError,
+  }),
 ) {}
 
 // ---------------------------------------------------------------------------
@@ -255,7 +332,9 @@ export class SessionRpcs extends RpcGroup.make(
 export type SessionRpcClient = RpcClient.FromGroup<typeof SessionRpcs, RpcClientError>;
 
 /** A typed client for the daemon on `controlPort`. */
-export class SessionClient extends Context.Service<SessionClient, SessionRpcClient>()("screenplay/protocol/SessionClient") {
+export class SessionClient extends Context.Service<SessionClient, SessionRpcClient>()(
+  "screenplay/protocol/SessionClient",
+) {
   static readonly layer = (controlPort: number): Layer.Layer<SessionClient> =>
     Layer.effect(SessionClient, RpcClient.make(SessionRpcs, { disableTracing: true })).pipe(
       Layer.provide(
@@ -264,7 +343,9 @@ export class SessionClient extends Context.Service<SessionClient, SessionRpcClie
           Effect.flatMap(HttpClient.HttpClient, (client) =>
             RpcClient.makeProtocolHttp(
               client.pipe(
-                HttpClient.mapRequest(HttpClientRequest.prependUrl(`http://127.0.0.1:${controlPort}${RPC_PATH}`)),
+                HttpClient.mapRequest(
+                  HttpClientRequest.prependUrl(`http://127.0.0.1:${controlPort}${RPC_PATH}`),
+                ),
                 // A daemon only answers with an error status as it stops: the reply never comes.
                 HttpClient.filterStatusOk,
               ),
@@ -281,5 +362,7 @@ export class SessionClient extends Context.Service<SessionClient, SessionRpcClie
 }
 
 /** A client for one call, in the caller's scope. */
-export const makeSessionClient = (controlPort: number): Effect.Effect<SessionRpcClient, never, Scope.Scope> =>
+export const makeSessionClient = (
+  controlPort: number,
+): Effect.Effect<SessionRpcClient, never, Scope.Scope> =>
   Effect.map(Layer.build(SessionClient.layer(controlPort)), Context.get(SessionClient));

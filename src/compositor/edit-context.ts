@@ -4,16 +4,41 @@
  * same moment however many others are made with it. Also where an edit's start, end and named
  * element are worked out, the same way for every kind.
  */
-import type { Edit, EditSeconds, NamedElement, PageBox, RecordingManifest, ScenarioConfig } from "../types.js";
+import type {
+  Edit,
+  EditSeconds,
+  NamedElement,
+  PageBox,
+  RecordingManifest,
+  ScenarioConfig,
+} from "../types.js";
 import { clamp } from "../motion.js";
-import { closestNames, describeElement, drawnBox, findIn, snapshotAt, type LayoutElement, type LayoutLog } from "../layout-log.js";
-import { buildTimeline, cameraBusyWindows, outToSource, planZooms, sourceToOut, type KeptRange, type LoadingSpeedUp, type ZoomSpan } from "./plan.js";
+import {
+  closestNames,
+  describeElement,
+  drawnBox,
+  findIn,
+  snapshotAt,
+  type LayoutElement,
+  type LayoutLog,
+} from "../layout-log.js";
+import {
+  buildTimeline,
+  cameraBusyWindows,
+  outToSource,
+  planZooms,
+  sourceToOut,
+  type KeptRange,
+  type LoadingSpeedUp,
+  type ZoomSpan,
+} from "./plan.js";
 
 /** An edit that can't be made. Its message names the edit and says what to do. */
 export class EditError extends Error {}
 
 /** How long the intro card plays before the take, in ms. */
-export const introLength = (cfg: ScenarioConfig) => (cfg.cards.intro ? cfg.cards.intro.duration ?? 2400 : 0);
+export const introLength = (cfg: ScenarioConfig) =>
+  cfg.cards.intro ? (cfg.cards.intro.duration ?? 2400) : 0;
 
 export const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
 
@@ -57,28 +82,55 @@ export function videoTime(ref: Reference, tSrc: number): number {
 const stepName = (name: string, detail?: string) => (detail ? `${name} ${detail}` : name);
 
 /** Steps the render lists as zooms, captions, spotlights and callouts, rather than in the timeline. */
-const LISTED_ELSEWHERE = new Set(["zoom", "zoomOut", "caption", "spotlight", "spotlightOff", "callout", "calloutOff"]);
+const LISTED_ELSEWHERE = new Set([
+  "zoom",
+  "zoomOut",
+  "caption",
+  "spotlight",
+  "spotlightOff",
+  "callout",
+  "calloutOff",
+]);
 
 /**
  * The take's steps on camera, numbered, and its time-lapses, trimmed waits and sped-up loading
  * spans, leaving out the zoom, caption, spotlight and callout steps, which have lists of their own. `t` is
  * each one's source time.
  */
-export function takeSteps(manifest: RecordingManifest, ref: Reference): (StepInfo & { t: number; mark?: string })[] {
+export function takeSteps(
+  manifest: RecordingManifest,
+  ref: Reference,
+): (StepInfo & { t: number; mark?: string })[] {
   const steps: (StepInfo & { t: number; mark?: string })[] = [];
   for (const e of manifest.events) {
     if (sourceToOut(ref.ranges, e.t) === null) continue;
     if (e.type === "step" && !LISTED_ELSEWHERE.has(e.name)) {
-      steps.push({ t: e.t, at: videoTime(ref, e.t), name: stepName(e.name, e.detail), ...(e.name === "mark" && e.detail ? { mark: e.detail } : {}) });
+      steps.push({
+        t: e.t,
+        at: videoTime(ref, e.t),
+        name: stepName(e.name, e.detail),
+        ...(e.name === "mark" && e.detail ? { mark: e.detail } : {}),
+      });
     }
     // Inside a time-lapse, a second of this clock is many of the take's, and an added zoom's moves play in real time.
     const edit = e.type === "idle" ? e.edit : undefined;
     if (e.type === "idle" && (typeof edit === "number" ? edit > 1 : edit === "trim")) {
-      steps.push({ t: e.t, at: videoTime(ref, e.t), name: typeof edit === "number" ? `time-lapse x${edit}` : "trimmed wait", until: videoTime(ref, e.end) });
+      steps.push({
+        t: e.t,
+        at: videoTime(ref, e.t),
+        name: typeof edit === "number" ? `time-lapse x${edit}` : "trimmed wait",
+        until: videoTime(ref, e.end),
+      });
     }
   }
   // A sped-up loading span runs that clock faster too.
-  for (const s of ref.loading) steps.push({ t: s.t, at: videoTime(ref, s.t), name: `loading x${s.speed} (${s.what})`, until: videoTime(ref, s.end) });
+  for (const s of ref.loading)
+    steps.push({
+      t: s.t,
+      at: videoTime(ref, s.t),
+      name: `loading x${s.speed} (${s.what})`,
+      until: videoTime(ref, s.end),
+    });
   steps.sort((a, b) => a.t - b.t);
   let n = 0;
   for (const s of steps) if (s.until === undefined) s.step = ++n;
@@ -129,17 +181,27 @@ export class EditContext {
 
   /** The source moment that plays at `at` seconds into the video. */
   toSource(at: number, label: string): number {
-    if (at > this.end) throw new EditError(`${label} is at ${at} s, past the end of the take at ${this.end.toFixed(1)} s.`);
+    if (at > this.end)
+      throw new EditError(
+        `${label} is at ${at} s, past the end of the take at ${this.end.toFixed(1)} s.`,
+      );
     return outToSource(this.ref.ranges, clamp(at * 1000 - this.ref.intro, 0, this.ref.body));
   }
 
   /** The step an edit's `step` names: its number in the timeline, a mark's name, or words of the step. */
   step(which: number | string, label: string) {
     const numbered = this.steps.filter((s) => s.step !== undefined);
-    const list = () => numbered.slice(0, 12).map((s) => `${s.step}. ${s.name}`).join("; ");
+    const list = () =>
+      numbered
+        .slice(0, 12)
+        .map((s) => `${s.step}. ${s.name}`)
+        .join("; ");
     if (typeof which === "number") {
       const found = numbered.find((s) => s.step === which);
-      if (!found) throw new EditError(`${label} starts at step ${which}, but the take has ${numbered.length} step${numbered.length === 1 ? "" : "s"} on camera, numbered in the render's timeline: ${list()}.`);
+      if (!found)
+        throw new EditError(
+          `${label} starts at step ${which}, but the take has ${numbered.length} step${numbered.length === 1 ? "" : "s"} on camera, numbered in the render's timeline: ${list()}.`,
+        );
       return found;
     }
     const want = which.trim().toLowerCase();
@@ -148,13 +210,22 @@ export class EditContext {
     const words = numbered.filter((s) => s.name.toLowerCase().includes(want));
     const matches = marks.length ? marks : exact.length ? exact : words;
     if (matches.length === 1) return matches[0];
-    if (!matches.length) throw new EditError(`${label} starts at step ${JSON.stringify(which)}, which no step on camera matches. Give its number from the render's timeline: ${list()}.`);
-    throw new EditError(`${label} starts at step ${JSON.stringify(which)}, which ${matches.length} steps match: ${matches.slice(0, 6).map((s) => `${s.step}. ${s.name}`).join("; ")}. Give its number instead.`);
+    if (!matches.length)
+      throw new EditError(
+        `${label} starts at step ${JSON.stringify(which)}, which no step on camera matches. Give its number from the render's timeline: ${list()}.`,
+      );
+    throw new EditError(
+      `${label} starts at step ${JSON.stringify(which)}, which ${matches.length} steps match: ${matches
+        .slice(0, 6)
+        .map((s) => `${s.step}. ${s.name}`)
+        .join("; ")}. Give its number instead.`,
+    );
   }
 
   /** The source moment an edit starts at, from its `at` or its `step`, or undefined when it gives neither. */
   start(e: Edit, label: string): number | undefined {
-    if (e.at !== undefined && e.step !== undefined) throw new EditError(`${label} gives both at and step. Give one.`);
+    if (e.at !== undefined && e.step !== undefined)
+      throw new EditError(`${label} gives both at and step. Give one.`);
     if (e.step !== undefined) return this.step(e.step, label).t;
     return e.at !== undefined ? this.toSource(seconds(e.at), label) : undefined;
   }
@@ -164,10 +235,19 @@ export class EditContext {
    * video time, or undefined when it gives neither.
    */
   stop(e: Edit, start: number, label: string): number | undefined {
-    if (e.until !== undefined && e.hold !== undefined) throw new EditError(`${label} gives both until and hold. Give one.`);
-    const until = e.until !== undefined ? seconds(e.until) : e.hold !== undefined ? this.videoTime(start) + e.hold : undefined;
+    if (e.until !== undefined && e.hold !== undefined)
+      throw new EditError(`${label} gives both until and hold. Give one.`);
+    const until =
+      e.until !== undefined
+        ? seconds(e.until)
+        : e.hold !== undefined
+          ? this.videoTime(start) + e.hold
+          : undefined;
     if (until === undefined) return undefined;
-    if (until <= this.videoTime(start)) throw new EditError(`${label} ends at ${round(until)} s, before it starts at ${this.secs(start)}.`);
+    if (until <= this.videoTime(start))
+      throw new EditError(
+        `${label} ends at ${round(until)} s, before it starts at ${this.secs(start)}.`,
+      );
     return this.toSource(round(until, 3), label);
   }
 
@@ -175,7 +255,9 @@ export class EditContext {
   onPage(box: PageBox, label: string): PageBox {
     const { vw, vh } = this;
     if (box.x >= vw || box.y >= vh || box.x + box.width <= 0 || box.y + box.height <= 0) {
-      throw new EditError(`${label}'s box is off the ${vw}x${vh} page. Boxes are in viewport CSS pixels, as screenplay frame draws them.`);
+      throw new EditError(
+        `${label}'s box is off the ${vw}x${vh} page. Boxes are in viewport CSS pixels, as screenplay frame draws them.`,
+      );
     }
     return box;
   }
@@ -194,16 +276,31 @@ export class EditContext {
     }
     const snapshot = snapshotAt(this.layout, tSrc);
     const found = snapshot && findIn(snapshot, target);
-    if (found) return { box: drawnBox(found), element: found, label: describeElement({ ...found, nth: target.nth }) };
+    if (found)
+      return {
+        box: drawnBox(found),
+        element: found,
+        label: describeElement({ ...found, nth: target.nth }),
+      };
     const when = this.secs(tSrc);
-    if (!snapshot) throw new EditError(`${label} names ${named}, but the take's layout log is empty.`);
+    if (!snapshot)
+      throw new EditError(`${label} names ${named}, but the take's layout log is empty.`);
     // The element may be on screen a moment earlier or later: say when.
     const seen = this.layout.snapshots.filter((s) => findIn(s, target)).map((s) => s.t);
     const nearest = seen.sort((a, b) => Math.abs(a - tSrc) - Math.abs(b - tSrc))[0];
     const elsewhere = nearest !== undefined ? ` It is on screen at ${this.secs(nearest)}.` : "";
-    const several = snapshot.elements.filter((e) => e.role === target.role && e.name.toLowerCase().includes(target.name.trim().toLowerCase())).length > 1;
-    const what = several && target.nth === undefined ? `${named} matches several elements on screen at ${when}; add nth to pick one` : `there is no ${named} on screen at ${when}`;
-    throw new EditError(`${label} names ${named}, but ${what}.${elsewhere} Closest there: ${closestNames(snapshot, target).join(", ")}.`);
+    const several =
+      snapshot.elements.filter(
+        (e) =>
+          e.role === target.role && e.name.toLowerCase().includes(target.name.trim().toLowerCase()),
+      ).length > 1;
+    const what =
+      several && target.nth === undefined
+        ? `${named} matches several elements on screen at ${when}; add nth to pick one`
+        : `there is no ${named} on screen at ${when}`;
+    throw new EditError(
+      `${label} names ${named}, but ${what}.${elsewhere} Closest there: ${closestNames(snapshot, target).join(", ")}.`,
+    );
   }
 
   /** What an edit's target frames at `tSrc`: its box, or its element's drawn box. */

@@ -28,7 +28,11 @@ export const nativeCanvas: Effect.Effect<Canvas, RenderError> = Effect.flatMap(
   (r) =>
     "canvas" in r
       ? Effect.succeed(r.canvas)
-      : Effect.fail(new RenderError({ message: `The native renderer is not available on this machine: ${r.error}` })),
+      : Effect.fail(
+          new RenderError({
+            message: `The native renderer is not available on this machine: ${r.error}`,
+          }),
+        ),
 );
 
 /** Null when the native canvas module loads here, otherwise why it does not. */

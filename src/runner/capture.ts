@@ -68,7 +68,8 @@ const byTime = (frames: FrameIndexEntry[]) => [...frames].sort((a, b) => a.t - b
  * A frame's file: its place in the order and its time, so the folder alone can be read back as
  * the index ({@link framesOnDisk}) when the capture that wrote it cannot be asked.
  */
-const frameFile = (index: number, t: number, ext: string) => `f${String(index).padStart(6, "0")}-t${t}.${ext}`;
+const frameFile = (index: number, t: number, ext: string) =>
+  `f${String(index).padStart(6, "0")}-t${t}.${ext}`;
 const FRAME_FILE = /^f(\d+)-t(-?\d+)\.(?:jpg|png)$/;
 
 /**
@@ -86,7 +87,11 @@ export const STOP_MS = 1_500;
  * thread pool instead, one at a time, and each frame is named and placed when it arrives, so the
  * index stays exact.
  */
-const frameWriter = Effect.fnUntraced(function* (dir: string, cfg: CaptureConfig, writingAtStart: boolean) {
+const frameWriter = Effect.fnUntraced(function* (
+  dir: string,
+  cfg: CaptureConfig,
+  writingAtStart: boolean,
+) {
   const ext = cfg.format === "jpeg" ? "jpg" : "png";
   const pending = yield* Queue.unbounded<PendingFrame, Cause.Done>();
   const frames: FrameIndexEntry[] = [];
@@ -108,11 +113,19 @@ const frameWriter = Effect.fnUntraced(function* (dir: string, cfg: CaptureConfig
     const buf = Buffer.from(data, "base64");
     frameSize ??= yield* Effect.try({
       try: () => readImageSize(buf, cfg.format),
-      catch: (cause) => new CaptureError({ message: `Frame ${entry.file} is not a ${cfg.format}: ${messageOf(cause)}`, cause }),
+      catch: (cause) =>
+        new CaptureError({
+          message: `Frame ${entry.file} is not a ${cfg.format}: ${messageOf(cause)}`,
+          cause,
+        }),
     });
     yield* Effect.tryPromise({
       try: () => writeFile(join(dir, entry.file), buf),
-      catch: (cause) => new CaptureError({ message: `Could not write frame ${entry.file} to ${dir}: ${messageOf(cause)}`, cause }),
+      catch: (cause) =>
+        new CaptureError({
+          message: `Could not write frame ${entry.file} to ${dir}: ${messageOf(cause)}`,
+          cause,
+        }),
     });
     frames.push(entry);
   });
@@ -169,7 +182,14 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
 
   const cdp = yield* tryBrowser(() => page.context().newCDPSession(page));
   // A tab that closed took its screencast and CDP session with it: there is nothing left to stop.
-  const unlessClosed = <A>(call: Effect.Effect<A, BrowserError>) => call.pipe(Effect.asVoid, Effect.catchIf(() => page.isClosed(), () => Effect.void));
+  const unlessClosed = <A>(call: Effect.Effect<A, BrowserError>) =>
+    call.pipe(
+      Effect.asVoid,
+      Effect.catchIf(
+        () => page.isClosed(),
+        () => Effect.void,
+      ),
+    );
   cdp.on("Page.screencastFrame", (ev) => {
     const t = (ev.metadata.timestamp ?? Date.now() / 1000) * 1000 - origin;
     // Ack immediately so Chrome keeps producing frames.
@@ -191,9 +211,19 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
       // Detached, the session delivers no more frames, so the writer can finish the ones queued. A
       // screencast that would not stop may still send some, after the take ended; the queue takes no more.
       const drained = yield* frames.finish;
-      if (Option.isNone(answered)) return yield* new BrowserError({ message: `Chromium did not answer the screencast's stop within ${STOP_MS / 1000}s.` });
-      if (Option.isNone(drained)) return yield* new CaptureError({ message: `The frames still queued were not written to ${dir} within ${STOP_MS / 1000}s.` });
-      if (lost !== undefined) return yield* new BrowserError({ message: `The screencast stopped delivering frames: ${messageOf(lost)}`, cause: lost });
+      if (Option.isNone(answered))
+        return yield* new BrowserError({
+          message: `Chromium did not answer the screencast's stop within ${STOP_MS / 1000}s.`,
+        });
+      if (Option.isNone(drained))
+        return yield* new CaptureError({
+          message: `The frames still queued were not written to ${dir} within ${STOP_MS / 1000}s.`,
+        });
+      if (lost !== undefined)
+        return yield* new BrowserError({
+          message: `The screencast stopped delivering frames: ${messageOf(lost)}`,
+          cause: lost,
+        });
       return drained.value;
     }),
   );
@@ -257,12 +287,19 @@ export const deterministicUnsupported = (browser: BrowserConfig): string | undef
 /** What a begin-frame command's failure means, said so the fix is clear. */
 const beginFrameFailure = (cause: unknown) => {
   // Playwright says "cdpSession.send: Protocol error (Method): reason"; the method and reason are what matter.
-  const why = messageOf(cause).split("\n")[0].replace(/^cdpSession\.send: Protocol error \(([\w.]+)\): /, "$1: ");
-  const refused = (fix: string) => `Deterministic capture needs Chromium's begin-frame control, and this Chromium refused it (${why}). ${fix}`;
+  const why = messageOf(cause)
+    .split("\n")[0]
+    .replace(/^cdpSession\.send: Protocol error \(([\w.]+)\): /, "$1: ");
+  const refused = (fix: string) =>
+    `Deterministic capture needs Chromium's begin-frame control, and this Chromium refused it (${why}). ${fix}`;
   const message = /wasn't found/i.test(why)
-    ? refused("It needs Playwright's headless shell, which `headless: true` launches; a browser.executablePath or SCREENPLAY_CHROMIUM_PATH pointing at Chrome or Chromium cannot do it.")
+    ? refused(
+        "It needs Playwright's headless shell, which `headless: true` launches; a browser.executablePath or SCREENPLAY_CHROMIUM_PATH pointing at Chrome or Chromium cannot do it.",
+      )
     : /MacOS/i.test(why)
-      ? refused('Record the take on Linux, such as in a Docker container, or use capture.mode "screencast".')
+      ? refused(
+          'Record the take on Linux, such as in a Docker container, or use capture.mode "screencast".',
+        )
       : `Deterministic capture could not start: ${why}. Use capture.mode "screencast" for this take.`;
   return new CaptureError({ message, cause });
 };
@@ -274,7 +311,9 @@ const beginFrameFailure = (cause: unknown) => {
  * context's pages, so input, locators and waits work on it as on any other. The tabs already
  * open (a persistent context starts with one) are closed: a take has one tab.
  */
-export const beginFrameTab = Effect.fn("Capture.beginFrameTab")(function* (context: BrowserContext): Effect.fn.Return<Page, BrowserError | CaptureError> {
+export const beginFrameTab = Effect.fn("Capture.beginFrameTab")(function* (
+  context: BrowserContext,
+): Effect.fn.Return<Page, BrowserError | CaptureError> {
   const open = context.pages();
   const first = open[0] ?? (yield* tryBrowser(() => context.newPage()));
   const page = yield* Effect.tryPromise({
@@ -284,7 +323,11 @@ export const beginFrameTab = Effect.fn("Capture.beginFrameTab")(function* (conte
       // Waited on together, so a tab Chromium refuses fails here and the wait for it goes quietly.
       const [page] = await Promise.all([
         context.waitForEvent("page"),
-        cdp.send("Target.createTarget", { url: "about:blank", browserContextId: targetInfo.browserContextId, enableBeginFrameControl: true }),
+        cdp.send("Target.createTarget", {
+          url: "about:blank",
+          browserContextId: targetInfo.browserContextId,
+          enableBeginFrameControl: true,
+        }),
       ]);
       await cdp.detach();
       return page;
@@ -340,7 +383,11 @@ class FrameClock implements Clock.Clock {
     if (ms <= 0) return Effect.yieldNow;
     if (!Number.isFinite(ms)) return Effect.never;
     return Effect.callback<void>((resume) => {
-      const sleeper: Sleeper = { at: this.now() + ms, wake: () => resume(Effect.void), cancel: () => {} };
+      const sleeper: Sleeper = {
+        at: this.now() + ms,
+        wake: () => resume(Effect.void),
+        cancel: () => {},
+      };
       this.wait(sleeper);
       return Effect.sync(() => sleeper.cancel());
     });
@@ -409,11 +456,21 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
 ): Effect.fn.Return<DeterministicCapture, BrowserError | CaptureError, Scope.Scope> {
   mkdirSync(dir, { recursive: true });
   const interval = 1000 / cfg.fps;
-  const screenshot = { format: cfg.format, quality: cfg.format === "jpeg" ? cfg.quality : undefined };
+  const screenshot = {
+    format: cfg.format,
+    quality: cfg.format === "jpeg" ? cfg.quality : undefined,
+  };
   const frames = yield* frameWriter(dir, cfg, true);
   const cdp = yield* tryBrowser(() => page.context().newCDPSession(page));
   // A tab that closed took its CDP session with it: there is nothing left to detach.
-  const unlessClosed = <A>(call: Effect.Effect<A, BrowserError>) => call.pipe(Effect.asVoid, Effect.catchIf(() => page.isClosed(), () => Effect.void));
+  const unlessClosed = <A>(call: Effect.Effect<A, BrowserError>) =>
+    call.pipe(
+      Effect.asVoid,
+      Effect.catchIf(
+        () => page.isClosed(),
+        () => Effect.void,
+      ),
+    );
 
   // Page time stands still from here until the first frame. Chromium gives a frame's time on its
   // own clock (ms of uptime), counted from this base. The page's `Date` starts at a whole ms known
@@ -422,7 +479,10 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
   // instead, the two clocks' difference is off by half a frame when a frame is drawn during the call.
   const origin = startAt ?? Date.now();
   const { virtualTimeTicksBase } = yield* tryBrowser(() =>
-    cdp.send("Emulation.setVirtualTimePolicy", { policy: "pause", initialVirtualTime: origin / 1000 }),
+    cdp.send("Emulation.setVirtualTimePolicy", {
+      policy: "pause",
+      initialVirtualTime: origin / 1000,
+    }),
   ).pipe(Effect.mapError(beginFrameFailure));
   const clock = new FrameClock(origin);
   /** Frames drawn, and those drawn with something new on them that brought back no image. */
@@ -437,17 +497,49 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
   /** Run the page's clock for one frame: its timers, animations and video, as fast as it can. */
   const runPageClock = Effect.callback<void, BrowserError>((resume) => {
     budgetSpent = () => resume(Effect.void);
-    cdp.send("Emulation.setVirtualTimePolicy", { policy: "advance", budget: interval, maxVirtualTimeTaskStarvationCount: 100 }).catch((cause: unknown) => resume(Effect.fail(new BrowserError({ message: messageOf(cause), cause }))));
+    cdp
+      .send("Emulation.setVirtualTimePolicy", {
+        policy: "advance",
+        budget: interval,
+        maxVirtualTimeTaskStarvationCount: 100,
+      })
+      .catch((cause: unknown) =>
+        resume(Effect.fail(new BrowserError({ message: messageOf(cause), cause }))),
+      );
     return Effect.sync(() => void (budgetSpent = undefined));
-  }).pipe(Effect.timeoutOrElse({ duration: FRAME_MS, orElse: () => Effect.fail(new BrowserError({ message: `Chromium did not run the page's clock for a frame within ${FRAME_MS / 1000}s.` })) }));
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: FRAME_MS,
+      orElse: () =>
+        Effect.fail(
+          new BrowserError({
+            message: `Chromium did not run the page's clock for a frame within ${FRAME_MS / 1000}s.`,
+          }),
+        ),
+    }),
+  );
 
   /** When a frame of page time is due on the wall clock. Frames keep to it, and never hurry to catch up after falling behind. */
   let pace = { real: Date.now(), page: 0 };
   const drawFrame = Effect.gen(function* () {
     yield* runPageClock;
     const at = (tick + 1) * interval;
-    const frame = yield* tryBrowser(() => cdp.send("HeadlessExperimental.beginFrame", { frameTimeTicks: virtualTimeTicksBase + at, interval, screenshot })).pipe(
-      Effect.timeoutOrElse({ duration: FRAME_MS, orElse: () => Effect.fail(new BrowserError({ message: `Chromium did not draw a frame within ${FRAME_MS / 1000}s.` })) }),
+    const frame = yield* tryBrowser(() =>
+      cdp.send("HeadlessExperimental.beginFrame", {
+        frameTimeTicks: virtualTimeTicksBase + at,
+        interval,
+        screenshot,
+      }),
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: FRAME_MS,
+        orElse: () =>
+          Effect.fail(
+            new BrowserError({
+              message: `Chromium did not draw a frame within ${FRAME_MS / 1000}s.`,
+            }),
+          ),
+      }),
     );
     tick++;
     // Floored: a frame named a fraction of a millisecond after its time would be shown a frame late.
@@ -469,7 +561,9 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
       if (pump) yield* Fiber.interrupt(pump);
       clock.stop();
       const wallSeconds = (Date.now() - started) / 1000;
-      const detached = yield* unlessClosed(tryBrowser(() => cdp.detach())).pipe(Effect.timeoutOption(STOP_MS));
+      const detached = yield* unlessClosed(tryBrowser(() => cdp.detach())).pipe(
+        Effect.timeoutOption(STOP_MS),
+      );
       const drained = yield* frames.finish;
       log(
         `Deterministic capture: ${tick} frames for ${((tick * interval) / 1000).toFixed(1)}s of page time, drawn in ${wallSeconds.toFixed(1)}s (${(tick / Math.max(wallSeconds, 0.001)).toFixed(0)} fps on the wall clock)${missing ? `; ${missing} changed but brought back no image` : ""}.`,
@@ -479,9 +573,19 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
         notes.push(
           `Deterministic capture: Chromium drew ${missing} of the take's ${tick} frames without an image, so the video holds the frame before at those moments. Record the take again; if it happens again, use capture.mode "screencast".`,
         );
-      if (Option.isNone(detached)) return yield* new BrowserError({ message: `Chromium did not answer the capture's stop within ${STOP_MS / 1000}s.` });
-      if (Option.isNone(drained)) return yield* new CaptureError({ message: `The frames still queued were not written to ${dir} within ${STOP_MS / 1000}s.` });
-      if (lost !== undefined) return yield* new BrowserError({ message: `Chromium stopped drawing frames: ${messageOf(lost)}`, cause: lost });
+      if (Option.isNone(detached))
+        return yield* new BrowserError({
+          message: `Chromium did not answer the capture's stop within ${STOP_MS / 1000}s.`,
+        });
+      if (Option.isNone(drained))
+        return yield* new CaptureError({
+          message: `The frames still queued were not written to ${dir} within ${STOP_MS / 1000}s.`,
+        });
+      if (lost !== undefined)
+        return yield* new BrowserError({
+          message: `Chromium stopped drawing frames: ${messageOf(lost)}`,
+          cause: lost,
+        });
       return drained.value;
     }),
   );
@@ -527,17 +631,25 @@ export const deterministicProbe = (cfg: BrowserConfig): Effect.Effect<string | u
   Effect.gen(function* () {
     const exe = yield* executablePath(cfg);
     yield* Effect.acquireUseRelease(
-      tryBrowser(() => chromium.launch({ headless: true, executablePath: exe, args: DETERMINISTIC_ARGS })),
+      tryBrowser(() =>
+        chromium.launch({ headless: true, executablePath: exe, args: DETERMINISTIC_ARGS }),
+      ),
       (browser) =>
         Effect.gen(function* () {
           const page = yield* beginFrameTab(yield* tryBrowser(() => browser.newContext()));
           const cdp = yield* tryBrowser(() => page.context().newCDPSession(page));
-          yield* tryBrowser(() => cdp.send("HeadlessExperimental.beginFrame", {})).pipe(Effect.mapError(beginFrameFailure));
+          yield* tryBrowser(() => cdp.send("HeadlessExperimental.beginFrame", {})).pipe(
+            Effect.mapError(beginFrameFailure),
+          );
         }),
       (browser) => Effect.promise(() => browser.close()).pipe(Effect.timeoutOption(2_000)),
     );
   }).pipe(
-    Effect.timeoutOrElse({ duration: 20_000, orElse: () => Effect.fail(new BrowserError({ message: "Chromium did not answer within 20s." })) }),
+    Effect.timeoutOrElse({
+      duration: 20_000,
+      orElse: () =>
+        Effect.fail(new BrowserError({ message: "Chromium did not answer within 20s." })),
+    }),
     Effect.as(undefined),
     // The reason is the answer: doctor reports it.
     Effect.catchTag(["BrowserError", "CaptureError"], (e) => Effect.succeed(e.message)),
@@ -550,7 +662,10 @@ function readImageSize(buf: Buffer, format: "jpeg" | "png"): { width: number; he
   // JPEG: walk markers until SOF0/SOF2
   let i = 2;
   while (i < buf.length) {
-    if (buf[i] !== 0xff) { i++; continue; }
+    if (buf[i] !== 0xff) {
+      i++;
+      continue;
+    }
     const marker = buf[i + 1];
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
@@ -563,7 +678,9 @@ function readImageSize(buf: Buffer, format: "jpeg" | "png"): { width: number; he
 
 /** Whether an image was written to its end: a JPEG closes with its EOI marker, a PNG with its IEND chunk. */
 const imageEnds = (buf: Buffer, format: "jpeg" | "png") =>
-  format === "png" ? buf.subarray(-8, -4).toString("latin1") === "IEND" : buf.length > 2 && buf[buf.length - 2] === 0xff && buf[buf.length - 1] === 0xd9;
+  format === "png"
+    ? buf.subarray(-8, -4).toString("latin1") === "IEND"
+    : buf.length > 2 && buf[buf.length - 2] === 0xff && buf[buf.length - 1] === 0xd9;
 
 /**
  * The frames in `dir`, read back from their names, for a capture that cannot be asked for its
@@ -587,7 +704,11 @@ export const framesOnDisk = (dir: string, format: "jpeg" | "png") =>
         frameSize: first ? readImageSize(readFileSync(join(dir, first.entry.file)), format) : null,
       };
     },
-    catch: (cause) => new CaptureError({ message: `Could not read back the frames in ${dir}: ${messageOf(cause)}`, cause }),
+    catch: (cause) =>
+      new CaptureError({
+        message: `Could not read back the frames in ${dir}: ${messageOf(cause)}`,
+        cause,
+      }),
   });
 
 /** {@link screencast} for code outside Effect, such as the session daemon's capture command. */
@@ -676,13 +797,26 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
   });
   const client = yield* sessionClient(info);
   /** One capture call. The daemon refusing it (its tab or capture is gone) fails the capture. */
-  const call = <A>(what: string, rpc: Effect.Effect<A, BrowserError | RpcClientError>, within = CAPTURE_CALL_MS) =>
+  const call = <A>(
+    what: string,
+    rpc: Effect.Effect<A, BrowserError | RpcClientError>,
+    within = CAPTURE_CALL_MS,
+  ) =>
     rpc.pipe(
       reaching(info),
-      Effect.catchTag("BrowserError", (e) => Effect.fail(new CaptureError({ message: `Session capture failed: ${e.message}`, cause: e }))),
+      Effect.catchTag("BrowserError", (e) =>
+        Effect.fail(
+          new CaptureError({ message: `Session capture failed: ${e.message}`, cause: e }),
+        ),
+      ),
       Effect.timeoutOrElse({
         duration: within,
-        orElse: () => Effect.fail(new CaptureError({ message: `Session capture failed: the session did not answer the capture's ${what} within ${within / 1000}s.` })),
+        orElse: () =>
+          Effect.fail(
+            new CaptureError({
+              message: `Session capture failed: the session did not answer the capture's ${what} within ${within / 1000}s.`,
+            }),
+          ),
       }),
     );
   const { id, origin } = yield* call("start", client.CaptureStart({ target, dir, cfg }));

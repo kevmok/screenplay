@@ -17,17 +17,19 @@ let hasEncoder: boolean | undefined;
  * screenplay installs has `libwebp_anim`; an ffmpeg from FFMPEG_PATH or PATH may not (Homebrew's
  * has no libwebp). Checked before a frame is drawn.
  */
-export const checkWebpEncoder: Effect.Effect<void, FfmpegError> = Effect.flatMap(findFfmpeg, (bin) =>
-  Effect.suspend(() => {
-    hasEncoder ??= encoders(bin).includes(" libwebp_anim ");
-    return hasEncoder
-      ? Effect.void
-      : Effect.fail(
-          new FfmpegError({
-            message: `${bin} has no libwebp_anim encoder, so it cannot write an animated WebP. Unset FFMPEG_PATH to use the ffmpeg screenplay installs, point it at an ffmpeg built with --enable-libwebp, or render a GIF.`,
-          }),
-        );
-  }),
+export const checkWebpEncoder: Effect.Effect<void, FfmpegError> = Effect.flatMap(
+  findFfmpeg,
+  (bin) =>
+    Effect.suspend(() => {
+      hasEncoder ??= encoders(bin).includes(" libwebp_anim ");
+      return hasEncoder
+        ? Effect.void
+        : Effect.fail(
+            new FfmpegError({
+              message: `${bin} has no libwebp_anim encoder, so it cannot write an animated WebP. Unset FFMPEG_PATH to use the ffmpeg screenplay installs, point it at an ffmpeg built with --enable-libwebp, or render a GIF.`,
+            }),
+          );
+    }),
 );
 
 function encoders(bin: string): string {
@@ -45,8 +47,12 @@ function encoders(bin: string): string {
 export const webpEncoder = (cfg: ScenarioConfig): string[] => {
   const { quality, lossless, loop } = cfg.output.webp;
   return [
-    "-c:v", "libwebp_anim", "-pix_fmt", "bgra",
+    "-c:v",
+    "libwebp_anim",
+    "-pix_fmt",
+    "bgra",
     ...(lossless ? ["-lossless", "1"] : ["-lossless", "0", "-quality", String(quality)]),
-    "-loop", loop ? "0" : "1",
+    "-loop",
+    loop ? "0" : "1",
   ];
 };

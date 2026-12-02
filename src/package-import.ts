@@ -13,7 +13,13 @@ const PackageName = Schema.Struct({ name: Schema.String });
 
 /** The `name` in a package.json, or nothing when the file is not there or does not read. */
 const nameIn = (file: string): string | undefined =>
-  existsSync(file) ? Option.getOrUndefined(Schema.decodeUnknownOption(PackageName)(Result.getOrUndefined(Result.try(() => JSON.parse(readFileSync(file, "utf8"))))))?.name : undefined;
+  existsSync(file)
+    ? Option.getOrUndefined(
+        Schema.decodeUnknownOption(PackageName)(
+          Result.getOrUndefined(Result.try(() => JSON.parse(readFileSync(file, "utf8")))),
+        ),
+      )?.name
+    : undefined;
 
 /** The package, or this repo's source when run from inside it. */
 export function packageImport(fromFile: string): string {
@@ -41,7 +47,12 @@ export const EXPORT_BUDGET_MS = 180_000;
 export function exportRequest(o: ExportOptions): ExportRequest {
   const file = resolve(o.file);
   return {
-    file, name: o.name ?? basename(file).replace(/\.[^.]+$/, ""), from: o.from ? resolve(o.from) : undefined,
-    verify: o.verify, force: o.force, pkg: packageImport(o.file), budget: EXPORT_BUDGET_MS,
+    file,
+    name: o.name ?? basename(file).replace(/\.[^.]+$/, ""),
+    from: o.from ? resolve(o.from) : undefined,
+    verify: o.verify,
+    force: o.force,
+    pkg: packageImport(o.file),
+    budget: EXPORT_BUDGET_MS,
   };
 }

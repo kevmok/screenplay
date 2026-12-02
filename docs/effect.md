@@ -10,14 +10,15 @@ screenplay is moving to Effect 4 (`effect` and `@effect/platform-node`, both pin
 - **Handling errors.** Catch a specific tag (`Effect.catchTag`, or `Effect.catchReason("SessionError", "SessionTimeout", ...)`), and add a comment saying why that error is fine to handle there. Never swallow an error without a word.
 - **Untrusted data.** Parse it with `Schema`. Never write `JSON.parse(...) as T`. The decoders already exist:
 
-  | Input | Decoder | Fails with |
-  |---|---|---|
-  | `--config` JSON, a daemon's `--config` argument, a scenario's `config` | `decodeUserConfig` in `src/schema/config.ts` | `ConfigError` |
-  | `manifest.json` | `decodeManifest` in `src/schema/manifest.ts` | `RenderError` |
-  | `.screenplay/session.json` | `decodeSessionInfo` in `src/schema/session.ts` | `SessionError` (`SessionFileInvalid`) |
-  | the inventory `screenplay explore` writes | `decodeIndex` and `readIndex` in `src/resolver.ts` | `InventoryError` |
+  | Input                                                                  | Decoder                                            | Fails with                            |
+  | ---------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------- |
+  | `--config` JSON, a daemon's `--config` argument, a scenario's `config` | `decodeUserConfig` in `src/schema/config.ts`       | `ConfigError`                         |
+  | `manifest.json`                                                        | `decodeManifest` in `src/schema/manifest.ts`       | `RenderError`                         |
+  | `.screenplay/session.json`                                             | `decodeSessionInfo` in `src/schema/session.ts`     | `SessionError` (`SessionFileInvalid`) |
+  | the inventory `screenplay explore` writes                              | `decodeIndex` and `readIndex` in `src/resolver.ts` | `InventoryError`                      |
 
   The first three also have a `…Sync` form for code that is not in Effect yet, and an optional last argument that names the input in the message (`"--config"`, the file path). Daemon messages and MCP inputs get schemas next to the code that owns them.
+
 - **Types.** The config, manifest and session types are derived from the schemas (`Types.DeepMutable<typeof X.Type>`), and `src/types.ts` re-exports them under their old names. To add a field, add it to the schema. Use `Schema.optional` for an optional key, and `Schema.mutable(Schema.Array(...))` for an array, so a decoded value can be assigned to the exported type without a cast.
 - **Type guards.** Use `Predicate` (`Predicate.isObject`, `Predicate.isString`, …) instead of writing your own.
 - **Resources.** Acquire them with `Effect.acquireRelease` inside a `Scope`: browsers, tabs, screencasts, ffmpeg, workers. A finalizer does the saving and closing that a signal handler or `finally` does today. It runs on success, on failure and on interruption.
@@ -48,7 +49,14 @@ const ready = Effect.never.pipe(
   Effect.timeoutOrElse({
     duration: "90 seconds",
     orElse: () =>
-      Effect.fail(new SessionError({ reason: new SessionTimeout({ message: "Session did not become ready within 90s.", timeoutMs: 90_000 }) })),
+      Effect.fail(
+        new SessionError({
+          reason: new SessionTimeout({
+            message: "Session did not become ready within 90s.",
+            timeoutMs: 90_000,
+          }),
+        }),
+      ),
   }),
 );
 
@@ -58,7 +66,8 @@ it.effect("gives up on a session that never gets ready", () =>
     yield* TestClock.adjust("90 seconds");
     const error = yield* Fiber.join(fiber);
     assert.strictEqual(error.reason._tag, "SessionTimeout");
-  }));
+  }),
+);
 ```
 
 - `Effect.flip` turns the expected failure into the value, so you can assert on its fields and message.

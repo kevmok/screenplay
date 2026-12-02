@@ -2,37 +2,28 @@
   "name": "screenplay-video",
   "version": "0.3.0",
   "description": "Scripted, agent-friendly screen recordings of web apps with Screen Studio style cursor, zoom and framing. Runs headless.",
-  "type": "module",
+  "keywords": [
+    "agent",
+    "demo",
+    "mcp",
+    "playwright",
+    "screen-recording",
+    "screen-studio",
+    "screencast",
+    "video"
+  ],
+  "homepage": "https://github.com/kevmok/screenplay#readme",
+  "bugs": {
+    "url": "https://github.com/kevmok/screenplay/issues"
+  },
   "license": "MIT",
   "author": "Kevin Mok",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kevmok/screenplay.git"
   },
-  "homepage": "https://github.com/kevmok/screenplay#readme",
-  "bugs": {
-    "url": "https://github.com/kevmok/screenplay/issues"
-  },
-  "keywords": [
-    "screen-recording",
-    "video",
-    "playwright",
-    "demo",
-    "agent",
-    "mcp",
-    "screencast",
-    "screen-studio"
-  ],
   "bin": {
     "screenplay": "dist/cli.js"
-  },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
   },
   "files": [
     "dist",
@@ -41,6 +32,15 @@
     "README.md",
     "LICENSE"
   ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node scripts/bundle.mjs",
     "dev": "tsc -p tsconfig.json --watch",
@@ -57,10 +57,6 @@
     "prepublishOnly": "bun run build",
     "prepare": "bun run build"
   },
-  "engines": {
-    "node": ">=22.19"
-  },
-  "packageManager": "bun@1.4.5",
   "dependencies": {
     "@effect/platform-node": "4.1.7",
     "@napi-rs/canvas": "^1.2.1",
@@ -79,5 +75,9 @@
     "oxlint": "1.96.0",
     "typescript": "^7.0.2",
     "vitest": "5.1.2"
-  }
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "packageManager": "bun@1.4.5"
 }

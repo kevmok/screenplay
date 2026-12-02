@@ -15,13 +15,17 @@ const require = createRequire(import.meta.url);
 export const findFfmpeg: Effect.Effect<string, FfmpegError> = Effect.suspend(() => {
   const fromEnv = process.env.FFMPEG_PATH ?? process.env.SCREENPLAY_FFMPEG_PATH;
   if (fromEnv) {
-    return existsSync(fromEnv) ? Effect.succeed(fromEnv) : Effect.fail(new FfmpegError({ message: `ffmpeg not found at ${fromEnv}` }));
+    return existsSync(fromEnv)
+      ? Effect.succeed(fromEnv)
+      : Effect.fail(new FfmpegError({ message: `ffmpeg not found at ${fromEnv}` }));
   }
   const bundled = ffmpegStatic();
   if (bundled && existsSync(bundled)) return Effect.succeed(bundled);
   const onPath = whichFfmpeg();
   if (onPath && existsSync(onPath)) return Effect.succeed(onPath);
-  return Effect.fail(new FfmpegError({ message: "ffmpeg not found. Install ffmpeg or set FFMPEG_PATH." }));
+  return Effect.fail(
+    new FfmpegError({ message: "ffmpeg not found. Install ffmpeg or set FFMPEG_PATH." }),
+  );
 });
 
 function ffmpegStatic(): string | undefined {
@@ -36,7 +40,9 @@ function ffmpegStatic(): string | undefined {
 
 function whichFfmpeg(): string | undefined {
   // `which` exits non-zero when there is none, which is an answer, not a failure.
-  const r = spawnSync(process.platform === "win32" ? "where" : "which", ["ffmpeg"], { encoding: "utf8" });
+  const r = spawnSync(process.platform === "win32" ? "where" : "which", ["ffmpeg"], {
+    encoding: "utf8",
+  });
   return r.status === 0 ? r.stdout.trim().split("\n")[0] : undefined;
 }
 
@@ -45,11 +51,13 @@ export function resolveFfmpeg(): string {
 }
 
 /** The first line of `ffmpeg -version`. */
-export const ffmpegVersionLine: Effect.Effect<string, FfmpegError> = Effect.flatMap(findFfmpeg, (bin) =>
-  Effect.try({
-    try: () => execFileSync(bin, ["-version"], { encoding: "utf8" }).split("\n")[0],
-    catch: (cause) => new FfmpegError({ message: `${bin} -version failed`, cause }),
-  }),
+export const ffmpegVersionLine: Effect.Effect<string, FfmpegError> = Effect.flatMap(
+  findFfmpeg,
+  (bin) =>
+    Effect.try({
+      try: () => execFileSync(bin, ["-version"], { encoding: "utf8" }).split("\n")[0],
+      catch: (cause) => new FfmpegError({ message: `${bin} -version failed`, cause }),
+    }),
 );
 
 /** How much of ffmpeg's stderr an error keeps: the end, where it says why it stopped. */
@@ -63,14 +71,20 @@ const STDERR_TAIL = 4000;
 export class Ffmpeg extends Context.Service<
   Ffmpeg,
   {
-    run<E = never, R = never>(args: ReadonlyArray<string>, input?: Stream.Stream<Uint8Array, E, R>): Effect.Effect<void, FfmpegError | E, R>;
+    run<E = never, R = never>(
+      args: ReadonlyArray<string>,
+      input?: Stream.Stream<Uint8Array, E, R>,
+    ): Effect.Effect<void, FfmpegError | E, R>;
   }
 >()("screenplay/ffmpeg/Ffmpeg") {
   static readonly layer = Layer.effect(
     Ffmpeg,
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const run = <E = never, R = never>(args: ReadonlyArray<string>, input?: Stream.Stream<Uint8Array, E, R>) =>
+      const run = <E = never, R = never>(
+        args: ReadonlyArray<string>,
+        input?: Stream.Stream<Uint8Array, E, R>,
+      ) =>
         Effect.gen(function* () {
           const bin = yield* findFfmpeg;
           const handle = yield* spawner
@@ -82,10 +96,18 @@ export class Ffmpeg extends Context.Service<
                 forceKillAfter: "3 seconds",
               }),
             )
-            .pipe(Effect.mapError((cause) => new FfmpegError({ message: `Could not start ffmpeg: ${cause.message}`, cause })));
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new FfmpegError({ message: `Could not start ffmpeg: ${cause.message}`, cause }),
+              ),
+            );
           const stderr = yield* handle.stderr.pipe(
             Stream.decodeText(),
-            Stream.runFold(() => "", (acc, s) => (acc + s).slice(-STDERR_TAIL)),
+            Stream.runFold(
+              () => "",
+              (acc, s) => (acc + s).slice(-STDERR_TAIL),
+            ),
             Effect.forkScoped,
           );
           const fed = input
@@ -95,16 +117,36 @@ export class Ffmpeg extends Context.Service<
               )
             : undefined;
           const code = yield* handle.exitCode.pipe(
-            Effect.mapError((cause) => new FfmpegError({ message: `ffmpeg stopped: ${cause.message}`, exitCode: null, cause })),
+            Effect.mapError(
+              (cause) =>
+                new FfmpegError({
+                  message: `ffmpeg stopped: ${cause.message}`,
+                  exitCode: null,
+                  cause,
+                }),
+            ),
           );
           const log = yield* Fiber.join(stderr).pipe(
             // The exit code is the verdict; stderr only explains it, so a broken pipe there leaves it empty.
             Effect.catchIf(isPlatformError, () => Effect.succeed("")),
           );
-          if (code !== 0) return yield* new FfmpegError({ message: `ffmpeg exited with ${code}\n${log}`, exitCode: code, stderr: log });
-          if (fed) return yield* new FfmpegError({ message: `Could not write to ffmpeg: ${fed.message}`, stderr: log, cause: fed });
+          if (code !== 0)
+            return yield* new FfmpegError({
+              message: `ffmpeg exited with ${code}\n${log}`,
+              exitCode: code,
+              stderr: log,
+            });
+          if (fed)
+            return yield* new FfmpegError({
+              message: `Could not write to ffmpeg: ${fed.message}`,
+              stderr: log,
+              cause: fed,
+            });
         }).pipe(Effect.scoped);
       return Ffmpeg.of({ run });
     }),
-  ).pipe(Layer.provide(NodeChildProcessSpawner.layer), Layer.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)));
+  ).pipe(
+    Layer.provide(NodeChildProcessSpawner.layer),
+    Layer.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)),
+  );
 }

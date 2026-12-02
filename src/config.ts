@@ -1,10 +1,25 @@
 import { isAbsolute, resolve } from "node:path";
-import type { CalloutsConfig, DeviceConfig, LoadingConfig, RedactConfig, ScenarioConfig, UserScenarioConfig, ViewportConfig, VoiceoverConfig, WindowConfig } from "./types.js";
+import type {
+  CalloutsConfig,
+  DeviceConfig,
+  LoadingConfig,
+  RedactConfig,
+  ScenarioConfig,
+  UserScenarioConfig,
+  ViewportConfig,
+  VoiceoverConfig,
+  WindowConfig,
+} from "./types.js";
 
 export const defaultConfig: ScenarioConfig = {
   viewport: { width: 1920, height: 1080, deviceScaleFactor: 2 },
   output: {
-    width: 1920, height: 1080, fps: 60, format: "mp4", crf: 18, lossless: false,
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    format: "mp4",
+    crf: 18,
+    lossless: false,
     gif: { size: 960, fps: 20, colors: 256, loop: true, encoder: "ffmpeg" },
     webp: { size: 960, fps: 20, quality: 85, lossless: false, loop: true },
     motionBlur: { enabled: true, samples: 16, shutter: 0.35 },
@@ -51,7 +66,15 @@ export const defaultConfig: ScenarioConfig = {
   loading: { speed: 4, minDuration: 1000, ramp: 250 },
   browser: { headless: true, timeout: 15000, sameTabLinks: true },
   capture: { format: "jpeg", quality: 92, mode: "screencast", fps: 60 },
-  keys: { mode: "shortcuts", hold: 1200, gap: 900, platform: "mac", position: "bottom", offset: 0.1, fontSize: 34 },
+  keys: {
+    mode: "shortcuts",
+    hold: 1200,
+    gap: 900,
+    platform: "mac",
+    position: "bottom",
+    offset: 0.1,
+    fontSize: 34,
+  },
   captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
   cards: {},
   chapters: { transition: "cut" },
@@ -71,7 +94,9 @@ export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfi
 }
 
 /** A voiceover setting, filled out, or null when it is off. */
-export function resolveVoiceover(v: ScenarioConfig["voiceover"]): VoiceoverConfig & { volume: number; captions: boolean } | null {
+export function resolveVoiceover(
+  v: ScenarioConfig["voiceover"],
+): (VoiceoverConfig & { volume: number; captions: boolean }) | null {
   if (!v) return null;
   return { volume: 1, captions: true, ...(v === true ? {} : v) };
 }
@@ -80,7 +105,14 @@ export function resolveVoiceover(v: ScenarioConfig["voiceover"]): VoiceoverConfi
 export function resolveDevice(frame: ScenarioConfig["frame"]): DeviceConfig | null {
   const d = frame.device;
   if (!d || frame.fit === "fill") return null;
-  const base: DeviceConfig = { kind: "phone", color: "dark", statusBar: true, time: "9:30", camera: "hole", homeIndicator: true };
+  const base: DeviceConfig = {
+    kind: "phone",
+    color: "dark",
+    statusBar: true,
+    time: "9:30",
+    camera: "hole",
+    homeIndicator: true,
+  };
   return typeof d === "string" ? { ...base, kind: d } : { ...base, ...d };
 }
 
@@ -96,7 +128,10 @@ export const viewports = {
 } as const satisfies Record<string, ViewportConfig>;
 
 /** The cursor a take is drawn with: `auto` is a touch indicator for a touch take and an arrow otherwise. */
-export function resolveCursorStyle(style: ScenarioConfig["cursor"]["style"], viewport: Pick<ViewportConfig, "hasTouch">): "arrow" | "dot" | "touch" {
+export function resolveCursorStyle(
+  style: ScenarioConfig["cursor"]["style"],
+  viewport: Pick<ViewportConfig, "hasTouch">,
+): "arrow" | "dot" | "touch" {
   return style === "auto" ? (viewport.hasTouch ? "touch" : "arrow") : style;
 }
 
@@ -104,13 +139,19 @@ export const cursorSizePresets = { small: 24, default: 36, large: 48, xl: 64 } a
 export const cursorSpeedPresets = { slow: 0.6, normal: 0.9, fast: 1.6 } as const;
 
 /** Cursor height in output pixels for a given output height. */
-export function resolveCursorSize(size: ScenarioConfig["cursor"]["size"], outputHeight: number): number {
-  const base = typeof size === "number" ? size : cursorSizePresets[size] ?? cursorSizePresets.default;
+export function resolveCursorSize(
+  size: ScenarioConfig["cursor"]["size"],
+  outputHeight: number,
+): number {
+  const base =
+    typeof size === "number" ? size : (cursorSizePresets[size] ?? cursorSizePresets.default);
   return base * (outputHeight / 1080);
 }
 
 export function resolveCursorSpeed(speed: ScenarioConfig["motion"]["cursorSpeed"]): number {
-  return typeof speed === "number" ? speed : cursorSpeedPresets[speed] ?? cursorSpeedPresets.normal;
+  return typeof speed === "number"
+    ? speed
+    : (cursorSpeedPresets[speed] ?? cursorSpeedPresets.normal);
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -118,7 +159,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 export function deepMerge<T>(base: T, patch: unknown): T {
-  if (!isPlainObject(patch)) return (patch === undefined ? base : (patch as T));
+  if (!isPlainObject(patch)) return patch === undefined ? base : (patch as T);
   const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue;
@@ -132,10 +173,14 @@ export function deepMerge<T>(base: T, patch: unknown): T {
  * Two layers' redactions as one. Targets add up: a `--config` that sets the style must not drop
  * what the scenario hides. `false` turns redaction off, and a later object turns it on again.
  */
-function mergeRedact(below: ScenarioConfig["redact"], above: ScenarioConfig["redact"] | undefined): ScenarioConfig["redact"] {
+function mergeRedact(
+  below: ScenarioConfig["redact"],
+  above: ScenarioConfig["redact"] | undefined,
+): ScenarioConfig["redact"] {
   if (above === undefined) return below;
   if (above === false) return false;
-  const base: RedactConfig = below && !Array.isArray(below) ? below : { targets: Array.isArray(below) ? below : undefined };
+  const base: RedactConfig =
+    below && !Array.isArray(below) ? below : { targets: Array.isArray(below) ? below : undefined };
   const next: RedactConfig = Array.isArray(above) ? { targets: above } : above;
   const targets = [...(base.targets ?? []), ...(next.targets ?? [])];
   return { ...base, ...next, targets: targets.length ? targets : undefined };
@@ -146,16 +191,19 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
   // the result would otherwise edit the defaults.
   const cfg = patches.reduce<ScenarioConfig>((acc, p) => {
     const merged = deepMerge(acc, p);
-    if (p && "redact" in p) merged.redact = mergeRedact(acc.redact, p.redact as ScenarioConfig["redact"]);
+    if (p && "redact" in p)
+      merged.redact = mergeRedact(acc.redact, p.redact as ScenarioConfig["redact"]);
     // `true` turns a voiceover on, and keeps the voice and rate a layer below set.
-    if (p?.voiceover === true && typeof acc.voiceover === "object") merged.voiceover = acc.voiceover;
+    if (p?.voiceover === true && typeof acc.voiceover === "object")
+      merged.voiceover = acc.voiceover;
     return merged;
   }, structuredClone(defaultConfig));
   // A shadow given in part over `shadow: false` has nothing below it to merge into.
   if (cfg.frame.shadow) cfg.frame.shadow = { ...defaultConfig.frame.shadow, ...cfg.frame.shadow };
   // Likewise a loading setting given in part over `loading: false`, and callouts over `callouts: false`.
   if (cfg.loading) cfg.loading = { ...(defaultConfig.loading as LoadingConfig), ...cfg.loading };
-  if (cfg.callouts) cfg.callouts = { ...(defaultConfig.callouts as CalloutsConfig), ...cfg.callouts };
+  if (cfg.callouts)
+    cfg.callouts = { ...(defaultConfig.callouts as CalloutsConfig), ...cfg.callouts };
   return cfg;
 }
 
@@ -164,7 +212,12 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
  * any folder. For a scenario's config `base` is the scenario's folder; for any other config, the
  * folder screenplay runs in.
  */
-export function withThemeFontFrom<T extends { theme?: { font?: string } }>(cfg: T, base = process.cwd()): T {
+export function withThemeFontFrom<T extends { theme?: { font?: string } }>(
+  cfg: T,
+  base = process.cwd(),
+): T {
   const font = cfg.theme?.font;
-  return font && !isAbsolute(font) ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } } : cfg;
+  return font && !isAbsolute(font)
+    ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } }
+    : cfg;
 }
