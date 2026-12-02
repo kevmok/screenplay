@@ -7,7 +7,7 @@
 import type { CameraEdit, EditSeconds, NamedElement, PageBox, RecordingManifest, ScenarioConfig } from "../types.js";
 import { clamp } from "../motion.js";
 import { closestNames, describeElement, drawnBox, findIn, snapshotAt, type LayoutElement, type LayoutLog } from "../layout-log.js";
-import { buildTimeline, cameraBusyWindows, outToSource, planZooms, sourceToOut, type KeptRange, type ZoomSpan } from "./plan.js";
+import { buildTimeline, cameraBusyWindows, outToSource, planZooms, sourceToOut, type KeptRange, type LoadingSpeedUp, type ZoomSpan } from "./plan.js";
 
 /** An edit that can't be made. Its message names the edit and says what to do. */
 export class EditError extends Error {}
@@ -22,8 +22,8 @@ export const seconds = (v: EditSeconds): number => (typeof v === "number" ? v : 
 
 /**
  * A step of the take, timed in seconds into the video: where to put an edit the take lacks. The
- * steps are numbered from 1, as an edit's `step` names them. A time-lapse or a trimmed wait is
- * listed too, unnumbered, with the moment it ends.
+ * steps are numbered from 1, as an edit's `step` names them. A time-lapse, a trimmed wait or a
+ * sped-up loading span is listed too, unnumbered, with the moment it ends.
  */
 export interface StepInfo {
   step?: number;
@@ -35,14 +35,15 @@ export interface StepInfo {
 export interface Reference {
   zooms: ZoomSpan[];
   ranges: KeptRange[];
+  loading: LoadingSpeedUp[];
   intro: number;
   body: number;
 }
 
 export function reference(manifest: RecordingManifest, cfg: ScenarioConfig): Reference {
   const { keys, zooms } = planZooms(manifest, cfg);
-  const { ranges, outDuration } = buildTimeline(manifest, cfg, cameraBusyWindows(keys));
-  return { zooms, ranges, intro: introLength(cfg), body: outDuration };
+  const { ranges, outDuration, loading } = buildTimeline(manifest, cfg, cameraBusyWindows(keys));
+  return { zooms, ranges, loading, intro: introLength(cfg), body: outDuration };
 }
 
 /** Seconds into the video at which a source moment plays. Before the recording is its start; after it, its end. */
@@ -59,8 +60,9 @@ const stepName = (name: string, detail?: string) => (detail ? `${name} ${detail}
 const LISTED_ELSEWHERE = new Set(["zoom", "zoomOut", "caption", "spotlight", "spotlightOff"]);
 
 /**
- * The take's steps on camera, numbered, and its time-lapses and trimmed waits, leaving out the
- * zoom, caption and spotlight steps, which have lists of their own. `t` is each one's source time.
+ * The take's steps on camera, numbered, and its time-lapses, trimmed waits and sped-up loading
+ * spans, leaving out the zoom, caption and spotlight steps, which have lists of their own. `t` is
+ * each one's source time.
  */
 export function takeSteps(manifest: RecordingManifest, ref: Reference): (StepInfo & { t: number; mark?: string })[] {
   const steps: (StepInfo & { t: number; mark?: string })[] = [];
@@ -75,6 +77,8 @@ export function takeSteps(manifest: RecordingManifest, ref: Reference): (StepInf
       steps.push({ t: e.t, at: videoTime(ref, e.t), name: typeof edit === "number" ? `time-lapse x${edit}` : "trimmed wait", until: videoTime(ref, e.end) });
     }
   }
+  // A sped-up loading span runs that clock faster too.
+  for (const s of ref.loading) steps.push({ t: s.t, at: videoTime(ref, s.t), name: `loading x${s.speed} (${s.what})`, until: videoTime(ref, s.end) });
   steps.sort((a, b) => a.t - b.t);
   let n = 0;
   for (const s of steps) if (s.until === undefined) s.step = ++n;

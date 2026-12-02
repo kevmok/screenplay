@@ -90,13 +90,18 @@ A role target always needs `name`, because a role alone doesn't say which elemen
 
 ```
 Is the wait part of the story?
-├── Yes, and under 4 s → leave it: waits play in real time by default
+├── Yes, and under 4 s → leave it: waits play in real time by default. A loading
+│   spinner in it of 1 s or more plays 4x faster on its own (below)
 ├── Yes, and 4 s or longer (a deploy, a build) → s.lapse(8, () => s.waitFor(…)):
 │   an 8x time-lapse. 4 s is where a take warns that nothing moves.
+├── Yes, and the spinner itself is the point (a progress demo) → s.keep(() => s.waitFor(…)):
+│   real time, spinner and all
 └── No, it's dead time → s.trim(() => s.waitFor(…)): cut to idleTrim.keep (600 ms)
 ```
 
-A cut never lands inside a zoom, and a time-lapse slows to normal speed for one, so a camera move is never broken. A rehearsal writes these wrappers itself (the screenplay skill, "Wrap slow steps"), so add one by hand only to a wait the rehearsal left bare.
+A cut never lands inside a zoom, and a time-lapse slows to normal speed for one, so a camera move is never broken.
+
+The take logs every moment a loading indicator was on screen (a spinner, a skeleton, `aria-busy`, a progress bar still short of its maximum), and the render plays each span of 1 s or more 4x faster, easing into and out of the pace. That speeds up a bare wait's spinner, and one that shows between two steps. A wrapper wins where it overlaps a span: `s.lapse`, `s.trim` and `s.keep` keep their own edit, so a wait is never sped up twice. So wrap a wait only for the cases in the tree; never wrap one only to hide its spinner. The look's `loading` key tunes or turns off the speed-up at render time (the screenplay-look skill). A rehearsal writes these wrappers itself (the screenplay skill, "Wrap slow steps"), so add one by hand only to a wait the rehearsal left bare.
 
 ## Camera and overlays
 

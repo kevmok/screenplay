@@ -31,7 +31,7 @@ import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline, cameraBusyWindows, outToSource, sourceToOut, planCamera, makeCameraEvaluator, extractCursor, cursorAt,
-  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, readingTime, touchAt, type KeptRange,
+  frameIndexAt, crossesCut, planKeyToasts, keyHudAt, readingTime, touchAt, type KeptRange, type LoadingSpeedUp,
 } from "./plan.js";
 
 export { readingTime };
@@ -123,6 +123,8 @@ export interface RenderPlan {
   outDuration: number;
   /** Sound cues, in output ms. */
   sounds: { at: number; file: string; volume: number }[];
+  /** The loading spans the look plays faster. */
+  loading: LoadingSpeedUp[];
 }
 
 /** Where the page and its window, or its device, sit in the output. */
@@ -173,7 +175,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const vw = manifest.viewport.width, vh = manifest.viewport.height;
   const cameraKeys = planCamera(manifest, cfg);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
-  const { ranges, outDuration: bodyDuration } = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
+  const { ranges, outDuration: bodyDuration, loading } = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
   const introMs = introLength(cfg);
   const outroMs = cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0;
   const outDuration = introMs + bodyDuration + outroMs;
@@ -307,7 +309,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
     callouts: { fontSize: calloutFont, color: cfg.callouts.color, maxWidth: calloutMaxW },
     font: OVERLAY_FONT,
   };
-  return { setup, instructions, outDuration, sounds };
+  return { setup, instructions, outDuration, sounds, loading };
 }
 
 /** Centre of a window of size `vis` kept inside [lo, lo + size]. A window larger than the bounds centres on them. */
@@ -571,6 +573,7 @@ export const render = Effect.fn("render.render")(function* (
     const workers = clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
     const names = group.map((t) => basename(t.file)).join(", ");
     log(`Rendering ${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`);
+    if (plan.loading.length) log(loadingLine(plan.loading));
     const segDir = join(root, `draw-${g}`);
     mkdirSync(segDir, { recursive: true });
     const background = yield* nativeBackground(cfg, segDir);
@@ -922,8 +925,17 @@ const mixAudio = Effect.fnUntraced(function* (
   log(`Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video`);
 });
 
+/** The render log's line about the loading spans it sped up, so the author knows the pace was edited. */
+export function loadingLine(spans: LoadingSpeedUp[]): string {
+  const shown = spans.reduce((n, s) => n + s.shown, 0) / 1000;
+  const out = spans.reduce((n, s) => n + s.out, 0) / 1000;
+  const speeds = [...new Set(spans.map((s) => `${s.speed}x`))].join(", ");
+  const n = spans.length;
+  return `Sped up ${n} loading span${n > 1 ? "s" : ""} ${speeds}: ${shown.toFixed(1)}s of loading indicators play in ${out.toFixed(1)}s. --config '{"loading":false}' plays ${n > 1 ? "them" : "it"} in real time`;
+}
+
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio", "camera", "redact", "callouts", "chapters"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "loading", "keys", "captions", "cards", "audio", "camera", "redact", "callouts", "chapters"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
@@ -932,6 +944,8 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
     // `camera: []` is kept, so it replaces the saved edits with none.
     if (section && (Array.isArray(section) || Object.keys(section).length)) picked[key] = section;
   }
+  // Loading spans in real time is a look like any other, so later renders keep it.
+  if (config?.loading === false) picked.loading = false;
   const look = picked as UserScenarioConfig;
   // What a take hides was recorded with it; at render time only the style and the boxes are the look.
   // `redact: false` never gets this far: a render without redaction is a check, not a look to keep.

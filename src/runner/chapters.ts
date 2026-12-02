@@ -110,7 +110,16 @@ function endCursor(manifestPath: string): Point | undefined {
 }
 
 /** An event moved to a chapter's clock. */
-const shifted = (e: RecordedEvent, by: number): RecordedEvent => (e.type === "idle" ? { ...e, t: e.t - by, end: e.end - by } : { ...e, t: e.t - by });
+const shifted = (e: RecordedEvent, by: number): RecordedEvent =>
+  e.type === "idle" || e.type === "loading" ? { ...e, t: e.t - by, end: e.end - by } : { ...e, t: e.t - by };
+
+/**
+ * The loading spans on screen during a chapter, cut to it. The take logs them by the time the page
+ * showed them, after the session's events, so they are not in any chapter's run of events, and one
+ * may run across two chapters.
+ */
+export const loadingIn = (events: readonly RecordedEvent[], start: number, end: number): RecordedEvent[] =>
+  events.flatMap((e) => (e.type === "loading" && e.end > start && e.t < end ? [{ ...e, t: Math.max(e.t, start), end: Math.min(e.end, end) }] : []));
 
 /**
  * The redactions still on as the event at `from` is logged, with where their elements last were.
@@ -327,7 +336,8 @@ export class ChapterRecorder {
     const plans = recorded.map((run) => {
       const start = run.start!;
       const end = run.end ?? duration;
-      const evs = [...redactionsOn(events, run.eventsFrom ?? 0), ...events.slice(run.eventsFrom, run.eventsTo ?? events.length)].map((e) => shifted(e, start));
+      const own = events.slice(run.eventsFrom, run.eventsTo ?? events.length).filter((e) => e.type !== "loading");
+      const evs = [...redactionsOn(events, run.eventsFrom ?? 0), ...own, ...loadingIn(events, start, end)].map((e) => shifted(e, start));
       const length = end - start;
       // As for a single take: the frames inside the recording, and the one on screen as each part starts.
       const segments = recordingSegments(evs, length);

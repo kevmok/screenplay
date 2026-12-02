@@ -13,6 +13,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [zoom](#zoom)
 - [camera](#camera)
 - [idleTrim](#idletrim)
+- [loading](#loading)
 - [keys](#keys)
 - [captions](#captions)
 - [callouts](#callouts)
@@ -192,7 +193,19 @@ A render refuses an edit that names one the take lacks, changes one twice, ends 
 | `enabled` | true | Applies only to waits wrapped in `s.trim()` or given `edit: "trim"` |
 | `threshold` | 1500 | ms; shorter idle stretches are left alone |
 | `keep` | 600 | ms a trimmed stretch is cut down to |
-| `protectCamera` | true | Never cut inside a zoom, or speed one up in a time-lapse |
+| `protectCamera` | true | Never cut inside a zoom, or speed one up in a time-lapse or a loading span |
+
+## loading
+
+How the render plays the loading spans a take logged: the time a spinner, a skeleton, an `aria-busy` element or a progress bar with no value (or below its maximum) was on screen. The page watches for them on every frame it draws, so a load that starts and ends between two steps is logged too. An indicator at opacity 0, hidden, with no size or off screen doesn't count. `false` plays every span in real time, and is saved with the look like any other key. A take recorded before this release has no spans and renders as it did.
+
+| Key | Default | Notes |
+|---|---|---|
+| `speed` | 4 | How many times faster a span plays. 1 or less plays it in real time |
+| `minDuration` | 1000 | ms of the take; a shorter span plays in real time |
+| `ramp` | 250 | ms of video the pace takes to rise from real time to `speed` as the span starts, and to fall back as it ends. A span too short for both peaks lower. 0 switches at once |
+
+A camera move inside a span plays in real time (with `idleTrim.protectCamera`), and the pace eases down to it and back up after. A wait the scenario edits itself (`s.lapse`, `s.trim`, `s.keep`, `s.hold`, or an `edit` option) keeps its own edit where it overlaps a span. Captions hold for video time, as they do in a time-lapse. The render logs `Sped up N loading spans 4x: …`, and its `timeline` lists each span as `loading x4 (.spinner)` with its `until`.
 
 ## keys
 
