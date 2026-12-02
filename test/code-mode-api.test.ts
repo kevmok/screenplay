@@ -42,6 +42,7 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   callout: { good: ['7, "Your balance"', '{ role: "button", name: "Deploy" }, "Ships it"'], bad: ["7", '"x", 3'] },
   calloutOff: { good: ["", "7"], bad: ["true"] },
   caption: { good: ['"Deploys in seconds"', "", "null"], bad: ["1"] },
+  say: { good: ['"Deploys take seconds"'], bad: ["", "1"] },
   sound: { good: ['"click.wav"'], bad: [""] },
   dblclick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
   drag: { good: ['"card a", "done"', `${EL}, { role: "region", name: "Done" }`, "3, 7"], bad: ['"card a"', '"a", null'] },

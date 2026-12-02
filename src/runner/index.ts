@@ -323,7 +323,7 @@ const shootTake = Effect.fnUntraced(function* (
           if (name === "mark") return;
           const t = capture.now();
           // A camera move or an overlay leaves the page as it was.
-          const busy = /^(zoom|zoomOut|caption|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow(page);
+          const busy = /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|move)$/.test(name) ? null : yield* loadingNow(page);
           steps.push({ t, name, detail, loading: busy ?? undefined });
         }),
       ),

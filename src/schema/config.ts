@@ -341,6 +341,39 @@ export const ChaptersConfig = Schema.Struct({
 });
 export interface ChaptersConfig extends Types.DeepMutable<typeof ChaptersConfig.Type> {}
 
+/**
+ * A local text-to-speech command: one string, split into words as a shell would split it but never
+ * run by one, or the words themselves. It must write its audio to `{out}`.
+ */
+export const VoiceCommand = Schema.Union([
+  Schema.String,
+  Schema.mutable(Schema.Array(Schema.String)),
+]).check(
+  Schema.makeFilter((c) => (typeof c === "string" ? c : c.join(" ")).includes("{out}"), {
+    expected: "a command that writes its audio to {out}, such as \"piper --model en.onnx --output_file {out}\"",
+  }),
+);
+export type VoiceCommand = Types.DeepMutable<typeof VoiceCommand.Type>;
+
+export const VoiceoverConfig = Schema.Struct({
+  /** The voice: a name `say -v '?'` lists, or what a command's `{voice}` gets. Default the system's. */
+  voice: Schema.optional(Schema.String),
+  /** Speaking rate in words per minute, as `say -r` takes it, or what a command's `{rate}` gets. Default the engine's. */
+  rate: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 50, maximum: 600 }))),
+  /**
+   * A local text-to-speech command to speak with instead of macOS `say`, such as Piper or
+   * espeak-ng. It is run without a shell. `{out}` is the file it writes; `{text}` is the line, as
+   * one argument, and without `{text}` the line goes to its stdin; `{voice}` and `{rate}` are the
+   * settings above.
+   */
+  command: Schema.optional(VoiceCommand),
+  /** Speech volume, 0 to 4. Default 1. */
+  volume: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 4 }))),
+  /** Speak each caption's words. `false` speaks only the `s.say()` lines. Default true. */
+  captions: Schema.optional(Schema.Boolean),
+});
+export interface VoiceoverConfig extends Types.DeepMutable<typeof VoiceoverConfig.Type> {}
+
 export const AudioConfig = Schema.Struct({
   /** Background music file, looped to the video's length and faded out at the end. */
   music: Schema.optional(Schema.Union([Schema.String, Schema.Literal(false)])),
@@ -697,6 +730,11 @@ export const ScenarioConfig = Schema.Struct({
    * all four; an object turns on the ones it does not set to false. Default off.
    */
   clean: Schema.optional(Schema.Union([Schema.Boolean, CleanConfig.mapFields(Struct.map(Schema.optional))])),
+  /**
+   * Speak the take's captions and `s.say()` lines, made on this machine at render time and mixed
+   * under the video. `true` or an object turns it on. Nothing is sent anywhere. Default false.
+   */
+  voiceover: Schema.Union([Schema.Boolean, VoiceoverConfig]),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 
