@@ -39,6 +39,16 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   spotlightOff: { good: [""], bad: ['"x"'] },
   caption: { good: ['"Deploys in seconds"', "", "null"], bad: ["1"] },
   sound: { good: ['"click.wav"'], bad: [""] },
+  dblclick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
+  drag: { good: ['"card a", "done"', `${EL}, { role: "region", name: "Done" }`, "3, 7"], bad: ['"card a"', '"a", null'] },
+  select: {
+    good: ['"region", "Frankfurt"', '{ role: "combobox", name: "Region" }, { label: "Frankfurt" }', "9, { index: 2 }", `${EL}, { value: "fra" }`],
+    bad: ['"region"', '"region", 2', '"region", { nth: 1 }'],
+  },
+  upload: { good: ['"upload logo", "./logo.png"', '7, ["a.png", "b.png"]'], bad: ['"upload logo"', '"x", 3'] },
+  // The steps are a function, which the script's thread keeps: the check sees the arguments before it.
+  lapse: { good: ["8, async () => {}", '8, () => s.waitFor("Deployed")'], bad: ["8", "async () => {}", '"8", async () => {}'] },
+  trim: { good: ["async () => {}"], bad: ["", "8, async () => {}"] },
   mark: { good: ['"start"'], bad: [""] },
   look: { good: ["", '{ filter: "save", all: true }'], bad: ['"save"'] },
   find: { good: ['"button", "retry"', '"row", /failed/i', `"button", "Retry", { within: ${EL} }`, '"link", "docs", { region: /nav/ }'], bad: ['"button"', '"button", 3', '"row", "x", { within: 3 }'] },
@@ -68,7 +78,7 @@ test("the journal interface lists exactly the methods journal has, and a misspel
 
 test("the s interface lists exactly the methods s has", () => {
   const s = /^interface S \{\n([\s\S]*?)^\}/m.exec(apiInterface())![1];
-  const declared = [...s.matchAll(/^ {2}(\w+)\(/gm)].map((m) => m[1]);
+  const declared = [...s.matchAll(/^ {2}(\w+)(?:<T>)?\(/gm)].map((m) => m[1]);
   // The script's thread makes one method of s per verb (test/code-mode.test.ts runs Object.keys(s)).
   const implemented = VERBS.map((v) => v.name);
   assert.deepEqual(declared, implemented);
@@ -78,13 +88,23 @@ test("the s interface lists exactly the methods s has", () => {
     assert.ok(implemented.includes(verb), verb);
 });
 
+/**
+ * A call as the main thread gets it. For a method that wraps steps, the script's thread keeps the
+ * function and sends the arguments before it; a call without one it refuses itself.
+ */
+const checkCall = (verb: (typeof VERBS)[number], args: unknown[]): ReturnType<typeof requestFor> => {
+  if (!verb.wraps) return requestFor(verb, args);
+  if (typeof args.at(-1) !== "function") return { error: `s.${verb.name} takes its steps last, as a function` };
+  return requestFor(verb, args.slice(0, -1));
+};
+
 test("each step is a verb the daemon knows", () => {
   // The verbs `screenplay do` passes through. The daemon's buildStep has a case for each, or it does not compile.
   const known = new Set<string>(DO_VERBS);
   for (const verb of VERBS) {
     const sample = CALLS[verb.name].good[0];
     const args = sample ? (Function(`return [${sample}]`)() as unknown[]) : [];
-    const checked = requestFor(verb, args);
+    const checked = checkCall(verb, args);
     assert.ok("request" in checked, `${verb.name}: ${"error" in checked ? checked.error : ""}`);
     if (checked.request.path === "/do") assert.ok(known.has(String(checked.request.body.verb)), `daemon has no ${checked.request.body.verb}`);
   }
@@ -173,10 +193,10 @@ describe("the generated interface", () => {
     const parse = (args: string) => (args ? (Function(`return [${args}]`)() as unknown[]) : []);
     for (const verb of VERBS) {
       for (const args of CALLS[verb.name].good) {
-        const checked = requestFor(verb, parse(args));
+        const checked = checkCall(verb, parse(args));
         assert.ok("request" in checked, `s.${verb.name}(${args}) should be accepted: ${"error" in checked ? checked.error : ""}`);
       }
-      for (const args of CALLS[verb.name].bad) assert.ok("error" in requestFor(verb, parse(args)), `s.${verb.name}(${args}) should be refused`);
+      for (const args of CALLS[verb.name].bad) assert.ok("error" in checkCall(verb, parse(args)), `s.${verb.name}(${args}) should be refused`);
     }
     for (const verb of JOURNAL) {
       for (const args of JOURNAL_CALLS[verb.name].good) {

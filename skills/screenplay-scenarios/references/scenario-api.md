@@ -72,9 +72,11 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `waitForURL(urlOrRegExp, { timeout, edit })` | |
 | `waitForNetworkIdle({ timeout, edit })` | |
 | `click(target, { button, hold, clickCount, offset, settle, duration, easing })` | Scrolls the target into view first when needed. `settle` (150) is the pause after. `offset` is px, or a fraction -0.5..0.5 of the element's size |
-| `dblclick(target, opts)` | As `click` |
+| `dblclick(target, opts)` | As `click`. The second press is a double-click to the page |
 | `move(target, { duration, easing, offset })`, `hover(…)` | Eased cursor travel on a slight curve. Hover states show |
-| `drag(from, to, opts)` | |
+| `drag(from, to, opts)` | Presses on `from`, moves to `to` and releases there. `opts` as `move` |
+| `select(target, option, opts)` | `option`: a value or a label, `{ label }`, `{ value }` or `{ index }` (from 0). A native `<select>` is set directly, with the cursor moving to it and a click shown, because its dropdown never shows in a headless capture. A listbox, a combobox, or a button with `aria-haspopup="listbox"` is opened with a click and the option clicked. An option it lacks fails at once, listing the ones it has |
+| `upload(target, files, opts)` | `files`: a path or a list. `target`: the file input, or what shows for it: its label, a dropzone with the input inside, a control whose `aria-controls` names it, or a button that opens a file chooser. The cursor moves to what shows and a click is shown. A relative path is read from the scenario file's folder |
 | `type(target, text, { wpm, jitter, mistakes, instant, click, settle, showKeys })` | `target: null` types into whatever has focus (editors, terminals). `click` (true with a target) clicks first. `mistakes: 0.03` adds corrected typos. `settle` (200) is the pause after |
 | `press(key, { settle, showKeys })` | `"Enter"`, `"Control+K"`, `"Meta+Shift+P"` |
 | `scroll({ dy, dx, duration, easing, within })` | Scrolls the page, or the container given by `within` |

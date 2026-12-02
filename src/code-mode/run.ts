@@ -23,7 +23,7 @@ import { exportRequest } from "../package-import.js";
 import { DoRequest, JournalRequest, LookRequest } from "../protocol.js";
 import { answered, reaching, sessionClient, type CommandReply, type SessionInfo } from "../runner/session-store.js";
 import { describeIssue } from "../schema/issue.js";
-import { API, nearest, requestFor, type Owner, type Request, type Verb } from "./api.js";
+import { API, END_GROUP, nearest, requestFor, type Owner, type Request, type Verb } from "./api.js";
 import type { Failure, FromScript, ScriptInit, Site, ToScript } from "./worker.js";
 
 /** Where the script's commands go: the session daemon. */
@@ -197,6 +197,12 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
   const running = new Map<number, Site | undefined>();
   /** What each failed step said first, by the line that called it. */
   const refusedAt = new Map<number, string>();
+  /**
+   * The lapses and trims this run opened and has not closed, and the ones still on their way to
+   * the daemon. A run stopped inside one closes it, so a later step does not join it.
+   */
+  let groupsOpen = 0;
+  const groupsSent = new Set<number>();
 
   /** The script is done: what it left on `state` is kept, unless it cannot be. */
   const ended = (end: End): Outcome => {
@@ -213,6 +219,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
     const init: ScriptInit = {
       code: compiled.success.code, map: compiled.success.map, file: FILE, source: code,
       methods: { s: API.s.map((v) => v.name), journal: API.journal.map((v) => v.name) },
+      wraps: API.s.filter((v) => v.wraps).map((v) => v.name),
       state: stateBefore,
     };
     let thread: NodeWorker | undefined;
@@ -248,13 +255,33 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
       return { _tag: "Refusal", id: m.id, message: text, detail: reply.lines.slice(1).filter((l) => l && !l.startsWith("view: ")), wrongCall: false };
     };
 
+    /** The steps of a lapse or trim are done: its group ends. Not a step, so not counted as one. */
+    const close = (m: Call): Effect.Effect<unknown> =>
+      rehearsal.send(END_GROUP).pipe(
+        Effect.map((reply): ToScript | undefined => {
+          if (reply.ok) groupsOpen--;
+          if (over) return undefined;
+          lines.push(reported(reply.lines.find(Boolean) ?? ""));
+          const text = reply.lines.join("\n");
+          return reply.ok ? { _tag: "Answer", id: m.id, value: text } : { _tag: "Refusal", id: m.id, message: text, detail: reply.lines, wrongCall: false };
+        }),
+        Effect.catchTag("SessionError", (e) => Effect.succeed<ToScript>({ _tag: "Refusal", id: m.id, message: e.message, detail: [e.message], wrongCall: false })),
+        Effect.flatMap((a) => (a ? answer(a) : Effect.void)),
+        Effect.forkDetach,
+      );
+
     const call = (m: Call): Effect.Effect<unknown> => {
+      if (m.closes) return close(m);
       const verb = API[m.of].find((v) => v.name === m.verb)!;
       const checked = requestFor(verb, [...m.args]);
       if ("error" in checked) return answer({ _tag: "Refusal", id: m.id, message: checked.error, detail: [checked.error], wrongCall: true });
       running.set(m.id, m.site);
+      if (verb.wraps) groupsSent.add(m.id);
       return rehearsal.send(checked.request).pipe(
-        Effect.map((reply) => replied(verb, m, reply)),
+        Effect.map((reply) => {
+          if (groupsSent.delete(m.id) && reply.ok) groupsOpen++;
+          return replied(verb, m, reply);
+        }),
         // The session did not answer: to the script, this call failed, at its line.
         Effect.catchTag("SessionError", (e) => {
           running.delete(m.id);
@@ -315,6 +342,14 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (code: string, op
 
   const outcome: Outcome = yield* script;
   over = true;
+  // A run stopped inside s.lapse or s.trim leaves the group open; the next step would join it. An
+  // open still on its way is closed too: the daemon takes commands in order, so it opens first.
+  for (let n = groupsOpen + groupsSent.size; n > 0; n--)
+    yield* rehearsal.send(END_GROUP).pipe(
+      Effect.timeoutOrElse({ duration: VIEW_TIMEOUT_MS, orElse: () => Effect.void }),
+      // The group stays open; the closing view below says why the session did not answer.
+      Effect.catchTag("SessionError", () => Effect.void),
+    );
 
   const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
   const ran = steps.length - failedSteps;

@@ -168,6 +168,8 @@ export function fmtLabeled(e: InventoryElement, opts: { number?: boolean } = {})
   if (e.state) bits.push(`[${e.state}]`);
   if (e.href) bits.push(`→ ${shortHref(e.href)}`);
   if (e.opens) bits.push(`(opens ${e.opens})`);
+  if (e.options !== undefined) bits.push(`(${e.options} option${e.options === 1 ? "" : "s"})`);
+  if (e.upload) bits.push("(file upload)");
   if (e.disabled) bits.push("(disabled)");
   if (e.covered) bits.push(`(covered by ${e.covered})`);
   if (e.offscreen) bits.push(e.offscreen === "below" ? "↓" : e.offscreen === "above" ? "↑" : e.offscreen === "left" ? "←" : "→offscreen");

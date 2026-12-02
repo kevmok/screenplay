@@ -11,6 +11,8 @@ const FRAMEWORKS = {
   remix: { label: "Remix", short: "R", cls: "fw-remix" },
 };
 
+const REGIONS = ["Frankfurt", "Washington, D.C.", "Singapore", "São Paulo", "Sydney"];
+
 const STAGES = [
   { name: "Clone", share: 0.06 },
   { name: "Install", share: 0.3 },
@@ -301,7 +303,7 @@ function renderProject(slug) {
   $("#view").innerHTML = `
     <div class="page-head">
       <div class="project-title">
-        ${fwChip(p.fw)}
+        ${p.logo ? `<img class="fw logo" src="${p.logo}" alt="">` : fwChip(p.fw)}
         <div>
           <h1>${esc(p.name)}</h1>
           <p>${esc(p.repo)} · ${esc(FRAMEWORKS[p.fw].label)} · ${esc(p.region)}</p>
@@ -538,7 +540,7 @@ function toggleMenu() {
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Project settings");
   menu.innerHTML = `
-    <button role="menuitem" type="button">${icon.settings}General</button>
+    <button role="menuitem" type="button" data-open="general">${icon.settings}General</button>
     <button role="menuitem" type="button">${icon.env}Environment variables</button>
     <button role="menuitem" type="button">${icon.globe}Domains</button>
     <hr>
@@ -547,7 +549,12 @@ function toggleMenu() {
   nextFrame(() => { menu.dataset.open = ""; });
   btn.setAttribute("aria-expanded", "true");
   for (const item of menu.querySelectorAll("[role=menuitem]")) {
-    item.addEventListener("click", () => { closeMenu(); toast(`${item.textContent.trim()} is not part of this demo`); });
+    item.addEventListener("click", () => {
+      closeMenu();
+      const p = projects.find((x) => location.hash === `#/p/${x.slug}`);
+      if (item.dataset.open === "general" && p) openGeneral(p);
+      else toast(`${item.textContent.trim()} is not part of this demo`);
+    });
   }
   setTimeout(() => document.addEventListener("click", outside), 0);
   document.addEventListener("keydown", escClose);
@@ -565,6 +572,84 @@ function closeMenu() {
   $("#more")?.setAttribute("aria-expanded", "false");
   document.removeEventListener("click", outside);
   document.removeEventListener("keydown", escClose);
+}
+
+// ---------- General settings ----------
+// The region is a listbox that opens under its button, as most design systems draw a select, and
+// the logo is a file input its label draws as a button: the two kinds of control a recording sees.
+
+function openGeneral(p) {
+  let region = p.region;
+  let logo = p.logo;
+  openDialog(`
+    <header>
+      <h2 id="gs-title">General settings</h2>
+      <p>Where ${esc(p.name)} runs, and the logo the dashboard shows for it.</p>
+    </header>
+    <form novalidate>
+      <div class="field">
+        <span class="label" id="gs-region-label">Region</span>
+        <div class="combo">
+          <button type="button" class="combo-button" id="gs-region" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="gs-region-label" aria-controls="gs-regions">
+            <span id="gs-region-value">${esc(region)}</span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
+          </button>
+          <ul class="listbox" id="gs-regions" role="listbox" aria-labelledby="gs-region-label" tabindex="-1">
+            ${REGIONS.map((r) => `<li role="option" aria-selected="${r === region}">${icon.check}${esc(r)}</li>`).join("")}
+          </ul>
+        </div>
+        <span class="hint">New deployments build and serve from here.</span>
+      </div>
+      <div class="field">
+        <span class="label">Logo</span>
+        <div class="logo-row">
+          <span class="logo-preview" id="gs-logo-preview">${logo ? `<img src="${logo}" alt="">` : fwChip(p.fw)}</span>
+          <label class="btn btn-small" for="gs-logo">Upload logo</label>
+          <input id="gs-logo" type="file" accept="image/*" hidden>
+          <span class="hint" id="gs-logo-name">PNG or SVG, square</span>
+        </div>
+      </div>
+      <footer>
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit">Save</button>
+      </footer>
+    </form>`, {
+    label: "gs-title",
+    onOpen(dialog, close) {
+      const button = $("#gs-region", dialog);
+      const list = $("#gs-regions", dialog);
+      const setOpen = (open) => {
+        button.setAttribute("aria-expanded", String(open));
+        if (open) list.dataset.open = "";
+        else delete list.dataset.open;
+      };
+      button.addEventListener("click", () => setOpen(button.getAttribute("aria-expanded") !== "true"));
+      for (const option of list.querySelectorAll("[role=option]")) {
+        option.addEventListener("click", () => {
+          region = option.textContent.trim();
+          for (const o of list.querySelectorAll("[role=option]")) o.setAttribute("aria-selected", String(o === option));
+          $("#gs-region-value", dialog).textContent = region;
+          setOpen(false);
+          button.focus();
+        });
+      }
+      $("#gs-logo", dialog).addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        logo = URL.createObjectURL(file);
+        $("#gs-logo-preview", dialog).innerHTML = `<img src="${logo}" alt="">`;
+        $("#gs-logo-name", dialog).textContent = file.name;
+      });
+      $("form", dialog).addEventListener("submit", (e) => {
+        e.preventDefault();
+        p.region = region;
+        p.logo = logo;
+        close({ restoreFocus: false });
+        renderProject(p.slug);
+        toast("Saved general settings");
+      });
+    },
+  });
 }
 
 // ---------- Toast ----------
