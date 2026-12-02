@@ -216,6 +216,7 @@ await s.lapse(8, async () => {
 
 ## Mark, tidy, export
 
+0. **Redact any real customer data in the first script that shows it**: `await s.redact("css=.customer-name")`, or `"text=Acme Corp"`. Always, because a video gets copied where no one can take it back. A selector hides every match, rows that load later included, in the views from then on and in the take; a redaction sent before `mark("start")` runs in the setup, so the take still hides the data. Rules for what to redact are in the screenplay-scenarios skill.
 1. **`s.mark("start")` where the video begins.** Everything before it is looking around and stays out. Put `s.mark("setup")` before it for preparation the export should replay unfilmed, such as opening a project or clearing a form.
 2. **Leave detours alone.** Steps that bring the page back to an earlier state, like opening a menu and closing it, are dropped automatically.
 3. **Check the journal, then export, from one script:**
@@ -238,8 +239,8 @@ What the export writes:
 Review every take in this order:
 
 1. **`warnings`.** Each one names what happened and what to change. Fix them unless the video meant it (a loading bar that is the point of the beat). `references/troubleshooting.md` gives the fix for each.
-2. **`output-keyframes.jpg`**, about one frame a second of the finished video, and the sheet of every other file in `outputs`. It is the only sheet that shows zooms, spotlights, captions and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off, on each sheet, because a vertical cut can crop away what the 16:9 sheet shows.
-3. **`steps.jpg`**, the raw page after each step. Check that each step landed and that nothing on the page is loading or broken.
+2. **`output-keyframes.jpg`**, about one frame a second of the finished video, and the sheet of every other file in `outputs`. It is the only sheet that shows zooms, spotlights, callouts, captions and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off, on each sheet, because a vertical cut can crop away what the 16:9 sheet shows.
+3. **`steps.jpg`**, the page after each step, with redactions drawn. Check that each step landed, that nothing on the page is loading or broken, and that no customer name or figure shows.
 
 Fix everything the three show in one pass, then record again, because each take costs a full run. A take is done when its warnings are gone or intended, every beat shows on the keyframe sheet, and nothing is cut off.
 

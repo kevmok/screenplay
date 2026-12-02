@@ -1,6 +1,6 @@
 ---
 name: screenplay-scenarios
-description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, captions, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight or pause, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
+description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Covers targets, pacing, waits and typing speed, zoom and auto zoom, spotlight, callouts, captions, redacting private data, sound cues, time-lapse and trim, marks, logins (withExplore, storage state, screenplay login), checking an edit with a dry run, the recordScenario, renderRecording and dryRunScenario SDK, and every config key. Use when changing an exported scenario's timing, camera or overlays, adding a caption, spotlight, callout or pause, hiding customer data, writing a scenario from scratch, recording from code, or looking up a scenario method or option. Rehearsing and exporting in a live browser is the screenplay skill. Restyling a finished take is the screenplay-look skill.
 ---
 
 # screenplay scenarios
@@ -13,8 +13,8 @@ A scenario is a TypeScript module that screenplay replays to record a take. Ever
 What has to change?
 ├── Which elements, or their order → rehearse that part again and export.
 │   A rehearsed target is proven by the export's replay, and a typed one is a guess.
-├── Timing, typing speed, sound, a pause, a time-lapse, or the zooms, captions
-│   and spotlights of takes still to record
+├── Timing, typing speed, sound, a pause, a time-lapse, a callout, what is redacted,
+│   or the zooms, captions and spotlights of takes still to record
 │   → edit the file (this skill), then record again
 └── Only background, window, cursor, size, aspect ratio, a GIF, cards or music,
     or a zoom, caption or spotlight on a finished take
@@ -108,16 +108,39 @@ What should the viewer notice?
 │   → s.zoom(target); s.wait(1500); s.zoomOut()
 ├── A large region a zoom would crop: a panel, a table, a form
 │   → s.spotlight(target) … s.spotlightOff()
-├── What the beat means → s.caption("Deploys in seconds")
+├── One element they must find and know the name of: where to click, what a figure is
+│   → s.callout(target, "Your balance"); s.wait(1400) … s.calloutOff()
+├── What the beat means, wherever it happens → s.caption("Deploys in seconds")
 ├── A click or typing they already follow → nothing: auto zoom follows clicks and typing
 └── A moment to hear → s.sound("chime.wav")
 ```
 
+Spotlight, callout or caption: a spotlight says where by dimming everything else, so it suits a region; a callout says where and what, with a label at the element, so it suits one control or value; a caption says what without saying where, so it suits the beat as a whole. Never put a callout and a caption up at once with the same words, because the viewer reads the same thing twice.
+
 - **Zoom two to four times a minute.** Constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. A zoom fits what is drawn, so zoom onto the text itself, not its full-width row. The take warns when the target is too big to fit. `s.autoZoom(false)` before three or more clicks less than 2 s apart, and `s.autoZoom(true)` after, because the automatic zoom holds each click for 1.5 s and closer clicks keep the camera moving.
 - **A spotlight** dims everything else and stays on through the following steps, following its element when the page scrolls, until `spotlightOff()`. A second `spotlight()` glides to the new target. Spotlight what stays on the page: if the page removes the element, the spotlight ends and the take warns.
 - **A caption** is one line of eight words or fewer. It stays until the next caption, for `{ hold: ms }`, or for its reading time: 900 ms plus 320 ms a word, at least 1800 ms and at most 8000 (eight words is 3460 ms). `s.caption(null)` clears it. Those times count in the video, so a caption over `s.lapse()` or `s.trim()` stays up as long as it says. It doesn't wait: the next steps play under it. On a page where nothing else happens, follow it with `s.wait(900 + 320 * words)`, and at least `s.wait(1800)`, so the video doesn't move on under it.
+- **A callout** label is two to five words, because it sits at the element at 28 px and a longer one wraps over the page. Hold it with `s.wait(1400)` before the next step, as the export does. Keep at most two on at once: each label needs a free side of its element, and a third covers the page it explains. It follows its element as the page scrolls and goes when the element leaves the screen. `{ style: "box" }` draws round the element instead of pointing, for an element smaller than its label. `calloutOff(target)` ends one, `calloutOff()` every one.
 - **A sound** plays from that moment. A relative path is read from the folder screenplay runs in, not the scenario's folder. `{ volume: 0.5 }` mixes it lower. A music bed for the whole video is a look setting: see the screenplay-look skill.
 - **`s.mark("name")`** labels a beat in the dry-run sheet and in `manifest.json`. It changes nothing in the video and is left off a take's `steps.jpg`.
+
+## Private data
+
+```
+Is any real person's or customer's data on screen: a name, an email, an address,
+an account number, a balance, a P&L figure? A staging copy of production data counts.
+├── No (seeded demo data you made up) → nothing to do
+└── Yes → redact it. Always, before the first take.
+    ├── For the whole take → the config: redact: [".customer-name", { text: "Acme Corp" }]
+    ├── Only until the video reveals it → s.redact(target) … s.unredact(target)
+    └── On a take already recorded → redact.boxes at render time (the screenplay-look skill)
+```
+
+- **Redact by CSS selector or `{ text }`, and use `{ role, name }` only when neither fits.** A selector or text is matched on every frame, so an element that appears is hidden from its first frame. A role target is found again only after each step and page load, so a row that loads between two steps shows until the next step.
+- **Redact the column, not the value**: `.amount`, not `{ text: "$12,400" }`. A selector covers every row, the ones that load later included, while a text covers only the value you saw in rehearsal.
+- **Use `redact: { style: "solid" }` for figures whose size is private** (balances, P&L), because a blur keeps the width of the digits, which shows the order of magnitude. The default blur suits names and emails.
+- **Check `steps.jpg` after every take** for a name or figure left showing; each tile is redacted as the video is. Add its selector to `redact` and record again.
+- **Never share the take folder**: `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted. Share the video, the GIF or the sheets, which are redacted.
 
 ## Logged-in apps
 
@@ -159,7 +182,7 @@ Which run?
     as proof: it skips waits and types instantly, so a timing problem passes.
 ```
 
-`npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `recordings/<name>-<time>/dry-run/contact-sheet.jpg`, one screenshot per step. `--scale 0.35` makes a cheaper sheet. The sheet shows the raw page only: zooms, spotlights and captions appear only on a recorded take's `output-keyframes.jpg`, so check overlays there. With a session running, a dry run or take uses a tab of the session's browser; `--no-session` launches a fresh one. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
+`npx screenplay dry-run demo.ts` (or `screenplay_dry_run {file}`) writes `recordings/<name>-<time>/dry-run/contact-sheet.jpg`, one screenshot per step. `--scale 0.35` makes a cheaper sheet. The sheet shows the page as captured, with what the scenario redacts hidden: zooms, spotlights, callouts and captions appear only on a recorded take's `output-keyframes.jpg`, so check overlays there. With a session running, a dry run or take uses a tab of the session's browser; `--no-session` launches a fresh one. Set the session's `SCREENPLAY_SESSION_PORT` on the command too, or it won't find the session.
 
 ## Recording from code
 

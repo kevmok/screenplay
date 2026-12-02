@@ -55,7 +55,7 @@ export default defineScenario(
 | selector | `".monaco-editor"`, `'[data-testid="row"] >> nth=0'` | Elements with no accessible name |
 | Locator | `s.page.getByTestId("chart")` | Anything Playwright can find |
 | point | `{ x: "50%", y: 200 }` | Canvas and video |
-| rect | `{ x, y, width, height }` | Zooming or spotlighting an area |
+| rect | `{ x, y, width, height }` | Zooming, spotlighting or redacting an area |
 
 A named target waits up to `browser.timeout` for the element to appear. If a name matches several elements, the error lists what sets each apart and suggests `near`. A string text target prefers an element with exactly that text, and otherwise matches any element containing it, ignoring case: `{ text: "Deployed" }` also matches "Not deployed yet". For exact status text, add `exact: true` or use an anchored RegExp such as `/^Deployed$/`.
 
@@ -86,6 +86,10 @@ Every action and wait returns a Promise. Defaults in parentheses.
 | `autoZoom(on)` | Automatic zoom toward clicks and typing, from here on. Not awaited |
 | `spotlight(target, { wait })` | Dims everything but the target until `spotlightOff()`, and follows it when the page moves. `wait` (300) ms after. A second `spotlight()` glides to the new target |
 | `spotlightOff()` | |
+| `callout(target, text, { style, side, wait })` | A label pointing at the target until `calloutOff()`, following it as the page moves. `style`: `arrow` (the look's default) or `box`. `side`: `top`, `bottom`, `left` or `right`, kept when it fits; default the side with room. `wait` (300) ms after. Several can be on at once |
+| `calloutOff(target?)` | Ends the callout on `target`, or every callout |
+| `redact(target, { style, amount })` | Hides the target in every video, GIF and sheet from now on, following it frame by frame. A selector or `{ text }` covers every match, including ones that appear later; a `{ role, name }` every element with that role and name. A rect hides that box of the viewport. `style` and `amount` override the look's `redact` |
+| `unredact(target?)` | Shows `target` again from now on, or everything `redact()` hid. The config's `redact` targets stay hidden |
 | `caption(text, { hold })` | Text over the video until the next caption, `hold` ms, or its reading time: 900 ms plus 320 ms a word, from 1800 to 8000 ms. Both count time in the video, so a lapse or trim under the caption doesn't cut it short. `caption(null)` clears it. Does not wait |
 | `sound(file, { volume })` | Plays an audio file from this moment. A relative path is read from the folder screenplay runs in |
 | `keep(fn)`, `lapse(n, fn)`, `trim(fn)`, `hold(edit, fn)` | How the waits inside `fn` play in the video. `hold` takes `"keep"`, `"trim"` or a speed-up number |
@@ -114,7 +118,7 @@ A wait that times out or throws is edited the same way as one that passes. When 
 
 ## Config
 
-Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`) can also change at render time without recording again: the screenplay-look skill covers them.
+Set config in the scenario's first argument, with `--config '{…}'`, or with CLI flags. Every key is optional, and nested objects merge into the defaults below. The look keys (`output`, `frame`, `cursor`, `zoom`, `idleTrim`, `keys`, `captions`, `cards`, `audio`, `redact`'s style, `callouts`) can also change at render time without recording again: the screenplay-look skill covers them.
 
 ```ts
 {
@@ -147,6 +151,9 @@ Set config in the scenario's first argument, with `--config '{…}'`, or with CL
   dryRun:   { scale: 0.5, contactSheet: true, columns: 3 },
   explore:  { index: ".screenplay/inventory.json", max: 250, scroll: true },
   outputs:  [{ preset /* readme | github | landscape | vertical | square | portrait */, file }],
+  redact:   [/* ".customer-name", { text: "Acme Corp" }, { role: "cell", name: /@/ } */],
+            // or { targets: [...], style: "blur" /* | "pixelate" | "solid" */, amount: 12, boxes: [...] }
+  callouts: { style: "arrow" /* or "box" */, color: "#ffb020", fontSize: 28 },
 }
 ```
 
@@ -160,6 +167,7 @@ Notes on the keys a scenario author changes most:
 - `browser.sameTabLinks` rewrites `target=_blank` links so navigation stays in the recorded tab.
 - `keys.mode`: `shortcuts` shows chords and special keys from `press()`; `all` also shows typed text; `manual` shows only steps given `showKeys: true`.
 - `outputs` lists the files `record` and a plain `render` write, one entry each: `[{}, { preset: "readme", file: "docs/media/demo.gif" }]`, where `{}` is the default `output.<format>`. It is not a look key, so a render never saves it. The presets are in the screenplay-look skill.
+- `redact` hides its targets for the whole take, as `s.redact()` would from the first step. Its targets add up across layers: a `--config` with `redact: { style: "solid" }` keeps the scenario's targets. `amount` is the blur radius or block size in CSS px, never less than a third of the hidden box's height.
 - Unknown keys are dropped, and a wrong type fails with the key's path.
 
 ## record and dry-run flags

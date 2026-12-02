@@ -1,0 +1,149 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { createCanvas } from "@napi-rs/canvas";
+import { layout, planRender } from "../src/compositor/render.js";
+import { makePatch, planRedactions } from "../src/compositor/redact.js";
+import { calloutPlacer, calloutsAt, planCallouts } from "../src/compositor/callouts.js";
+import { resolveConfig } from "../src/config.js";
+import { decodeUserConfigSync } from "../src/schema/config.js";
+import { decodeManifestSync } from "../src/schema/manifest.js";
+import type { RecordedEvent } from "../src/types.js";
+import { manifest } from "./helpers.js";
+
+const row = (y: number) => ({ x: 100, y, width: 200, height: 20 });
+
+test("a redaction hides where its element was over the last 50 ms, so a scroll can only over-cover", () => {
+  const cfg = resolveConfig();
+  const m = manifest([
+    { type: "redact", t: 100, id: "r1", target: ".name" },
+    { type: "track", t: 100, id: "r1", rects: [row(500)] },
+    { type: "track", t: 1000, id: "r1", rects: [row(480)] },
+    { type: "track", t: 1016, id: "r1", rects: [row(450)] },
+    { type: "track", t: 1033, id: "r1", rects: [row(420)] },
+  ], { config: cfg });
+  const at = planRedactions(m, cfg).at;
+  // Before the element moved, it is where it was first reported.
+  assert.deepEqual(at(500, 500).map((r) => r.y), [497]);
+  // Mid-scroll, every place it held in the window, padded by 3 px: where it was as the window
+  // opened (from t=100 until it moved at 1000), and each place since.
+  assert.deepEqual(at(1040, 1040).map((r) => r.y), [497, 477, 447, 417]);
+  assert.equal(at(1040, 1040)[0].style, "blur");
+  assert.equal(at(1040, 1040)[0].amount, 12);
+});
+
+test("a redaction starts and ends by when the frame is shown, not when it was captured", () => {
+  const cfg = resolveConfig();
+  const m = manifest([
+    { type: "redact", t: 1000, id: "r1", target: ".pnl", style: "solid" },
+    { type: "track", t: 1010, id: "r1", rects: [row(300)] },
+    { type: "unredact", t: 3000, id: "r1" },
+  ], { config: cfg });
+  const at = planRedactions(m, cfg).at;
+  // A page that has not repainted shows a frame from before redact(): it is hidden all the same.
+  assert.deepEqual(at(200, 1500).map((r) => [r.y, r.style]), [[297, "solid"]]);
+  assert.equal(at(200, 900).length, 0);
+  assert.equal(at(200, 3100).length, 0);
+});
+
+test("the look's boxes hide part of any take between their times, and redact: false shows everything", () => {
+  const base = { redact: { boxes: [{ box: { x: 10, y: 20, width: 300, height: 40 }, from: 1, until: 2 }] } };
+  const cfg = resolveConfig(base);
+  const m = manifest([{ type: "redact", t: 0, id: "r1", target: "h1" }, { type: "track", t: 0, id: "r1", rects: [row(50)] }], { config: cfg });
+  const plan = planRedactions(m, cfg);
+  assert.equal(plan.at(1500, 1500).length, 2);
+  assert.equal(plan.at(2500, 2500).length, 1);
+  assert.equal(planRedactions(m, resolveConfig(base, { redact: false })).at(1500, 1500).length, 0);
+});
+
+test("the frames to draw carry the redaction in composition px", () => {
+  const cfg = resolveConfig({ redact: { style: "pixelate", amount: 20 } });
+  const m = manifest([{ type: "redact", t: 0, id: "r1", target: "h1" }, { type: "track", t: 0, id: "r1", rects: [row(50)] }], { config: cfg });
+  const f = planRender(m, cfg).instructions[30];
+  const k = layout(cfg, 1920, 1080).content.w / 1920;
+  assert.equal(f.redact!.length, 1);
+  assert.equal(f.redact![0].style, "pixelate");
+  assert.ok(Math.abs(f.redact![0].w - 206 * k) < 1e-6);
+  assert.ok(Math.abs(f.redact![0].amount - 20 * k) < 1e-6);
+});
+
+test("layers' redaction targets add up, and false turns it off", () => {
+  const scenario = resolveConfig({ redact: [".name"] }, { redact: { style: "solid" } });
+  assert.deepEqual(scenario.redact, { targets: [".name"], style: "solid" });
+  assert.deepEqual(resolveConfig({ redact: [".name"] }, { redact: [{ text: "Acme" }] }).redact, { targets: [".name", { text: "Acme" }] });
+  assert.equal(resolveConfig({ redact: [".name"] }, { redact: false }).redact, false);
+  assert.throws(() => decodeUserConfigSync({ redact: { style: "smudge" } }), /redact/);
+  assert.throws(() => decodeUserConfigSync({ redact: { boxes: [{ box: { x: 0, y: 0, width: 0, height: 4 } }] } }), /redact/);
+  decodeUserConfigSync({ redact: [".a", { role: "cell", name: "Acme" }, { text: /acme/i }] });
+});
+
+test("the manifest takes the new events", () => {
+  const m = manifest([
+    { type: "redact", t: 1, id: "r1", target: ".a", amount: 8 },
+    { type: "track", t: 2, id: "r1", rects: [row(1)] },
+    { type: "unredact", t: 3, id: "r1" },
+    { type: "callout", t: 4, id: "c1", target: "#b", text: "Here", style: "box", side: "left" },
+    { type: "calloutOff", t: 5, id: "c1" },
+  ]);
+  assert.equal(decodeManifestSync(JSON.parse(JSON.stringify(m))).events.length, m.events.length);
+});
+
+test("a blurred, pixelated or solid patch keeps no detail finer than its amount", () => {
+  // Black and white stripes one pixel wide: text at its finest.
+  const img = createCanvas(400, 100);
+  const g = img.getContext("2d");
+  for (let x = 0; x < 400; x++) {
+    g.fillStyle = x % 2 ? "#000" : "#fff";
+    g.fillRect(x, 0, 1, 100);
+  }
+  for (const style of ["blur", "pixelate", "solid"] as const) {
+    const patch = makePatch(img, { x: 50, y: 20, w: 300, h: 60 }, style, 24, (w, h) => createCanvas(w, h))!;
+    const out = createCanvas(300, 60);
+    const o = out.getContext("2d");
+    o.imageSmoothingEnabled = patch.smooth;
+    o.drawImage(patch.canvas, 0, 0, 300, 60);
+    const px = o.getImageData(0, 0, 300, 60).data;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < px.length; i += 4) { lo = Math.min(lo, px[i]); hi = Math.max(hi, px[i]); }
+    assert.ok(hi - lo < 24, `${style}: values from ${lo} to ${hi}`);
+  }
+});
+
+const callout = (id: string, t: number, text: string, rect: { x: number; y: number; width: number; height: number } | null, extra: Partial<Extract<RecordedEvent, { type: "callout" }>> = {}): RecordedEvent[] => [
+  { type: "callout", t, id, target: id, text, ...extra },
+  { type: "track", t, id, rects: rect ? [rect] : [] },
+];
+
+test("a callout fades in, follows its element, and goes when its element does", () => {
+  const cfg = resolveConfig();
+  const events: RecordedEvent[] = [
+    ...callout("c1", 1000, "Here", { x: 100, y: 100, width: 50, height: 20 }),
+    { type: "track", t: 2000, id: "c1", rects: [{ x: 100, y: 60, width: 50, height: 20 }] },
+    { type: "track", t: 3000, id: "c1", rects: [] },
+  ];
+  const spans = planCallouts(events, cfg);
+  assert.equal(calloutsAt(spans, 500, 500).length, 0);
+  const fading = calloutsAt(spans, 1050, 1050)[0];
+  assert.ok(fading.alpha > 0 && fading.alpha < 1);
+  assert.equal(calloutsAt(spans, 1500, 1500)[0].alpha, 1);
+  assert.equal(calloutsAt(spans, 2020, 2020)[0].rect.y, 60);
+  // Scrolled away: no label pointing at nothing.
+  assert.equal(calloutsAt(spans, 3020, 3020).length, 0);
+});
+
+test("labels go on the side with room, keep it while it fits, and stay clear of each other", () => {
+  const cfg = resolveConfig();
+  const spans = planCallouts([...callout("c1", 0, "First label", null), ...callout("c2", 0, "Second label", null, { side: "top" })], cfg);
+  const place = calloutPlacer(1920, 1080, 28, 600);
+  // Near the top edge, a label cannot go above.
+  const [a] = place([{ span: spans[0], box: { x: 900, y: 10, w: 120, h: 40 } }]);
+  assert.equal(a.side, "bottom");
+  // Moved down the frame, it keeps its side rather than jumping to the top.
+  assert.equal(place([{ span: spans[0], box: { x: 900, y: 500, w: 120, h: 40 } }])[0].side, "bottom");
+  // Two elements side by side, both asking for the top: the second label moves along until clear.
+  const two = calloutPlacer(1920, 1080, 28, 600)([
+    { span: spans[1], box: { x: 900, y: 500, w: 60, h: 30 } },
+    { span: { ...spans[1], id: "c3" }, box: { x: 980, y: 500, w: 60, h: 30 } },
+  ]);
+  assert.equal(two[0].side, "top");
+  assert.ok(two[1].side !== "top" || two[1].shift !== 0, JSON.stringify(two));
+});

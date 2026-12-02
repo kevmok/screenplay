@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
 import { Cause, Effect, Exit, Scope } from "effect";
@@ -321,8 +321,7 @@ function save(
   const manifest: RecordingManifest = {
     version: 1,
     createdAt: new Date().toISOString(),
-    // A storage state given as an object holds the login's cookies, and a take folder gets shared.
-    config: typeof config.browser.storageState === "object" ? { ...config, browser: { ...config.browser, storageState: undefined } } : config,
+    config: storedConfig(config),
     viewport: config.viewport,
     frameSize: capture.frameSize ?? {
       width: config.viewport.width * config.viewport.deviceScaleFactor,
@@ -335,7 +334,23 @@ function save(
   const manifestPath = join(outDir, "manifest.json");
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
   log(`Captured ${kept.length} frames over ${(duration / 1000).toFixed(1)}s -> ${manifestPath}`);
+  const redactions = events.filter((e) => e.type === "redact").length;
+  if (redactions)
+    log(`Redacted ${redactions} target${redactions > 1 ? "s" : ""} in every video, GIF and sheet made from this take; its raw frames and layout log in ${outDir} are not, so share what you render, never the take folder`);
   return { manifest, manifestPath };
+}
+
+/**
+ * The config as the manifest keeps it. A storage state given as an object holds the login's
+ * cookies, and a take folder gets shared. The redaction targets are in the events, as what each
+ * one hid; a RegExp among them would not survive JSON.
+ */
+function storedConfig(config: ScenarioConfig): ScenarioConfig {
+  const out = typeof config.browser.storageState === "object" ? { ...config, browser: { ...config.browser, storageState: undefined } } : config;
+  const r = out.redact;
+  if (!r || (!Array.isArray(r) && !r.targets)) return out;
+  const { targets: _targets, ...look } = Array.isArray(r) ? { targets: r } : r;
+  return { ...out, redact: Object.keys(look).length ? look : undefined };
 }
 
 /**
@@ -451,9 +466,17 @@ const takeSheet = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string | undefined, RenderError> {
   if (!steps.length || !config.dryRun.contactSheet || !manifest.frames.length) return undefined;
   const { frameIndexAt } = yield* Effect.promise(() => import("../compositor/plan.js"));
+  const { planRedactions } = yield* Effect.promise(() => import("../compositor/redact.js"));
+  // The sheet shows the page as the video does, with what the take redacted hidden.
+  const hidden = planRedactions(manifest, config);
   const items = steps.map((st, i) => {
     const f = manifest.frames[frameIndexAt(manifest.frames, st.t + 150)];
-    return { file: join(outDir, "frames", f.file), label: `${i + 1}. ${st.name}${st.detail ? " · " + st.detail : ""}` };
+    const rects = hidden.at(f.t, f.t);
+    return {
+      file: join(outDir, "frames", f.file),
+      label: `${i + 1}. ${st.name}${st.detail ? " · " + st.detail : ""}`,
+      ...(rects.length ? { redact: { rects, cssWidth: manifest.viewport.width } } : {}),
+    };
   });
   const sheet = join(outDir, "steps.jpg");
   yield* contactSheet(items, sheet, {
@@ -504,6 +527,16 @@ const stepShot = (page: Page, path: string, attempt = 0): Effect.Effect<void, Br
           ),
     ),
   );
+
+/** Hide what the session redacts on a screenshot it took, in place. */
+const redactShot = Effect.fnUntraced(function* (session: Session, file: string, config: ScenarioConfig) {
+  const rects = yield* session.redactedRectsEffect();
+  if (!rects.length) return;
+  const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
+  const { redactJpeg, stillRects } = yield* Effect.promise(() => import("../compositor/redact.js"));
+  const native = yield* nativeCanvas;
+  writeFileSync(file, redactJpeg(native, readFileSync(file), stillRects(rects, config), config.viewport.width));
+});
 
 /**
  * Execute the scenario exactly as a recording would (same typing cadence, waits, cursor
@@ -573,6 +606,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
               index++;
               const file = `step-${String(index).padStart(3, "0")}.jpg`;
               yield* stepShot(page, join(shotsDir, file));
+              if (session.redacting) yield* redactShot(session, join(shotsDir, file), config);
               steps.push({ index, name, detail, file });
               log(`  ${index}. ${name}${detail ? ` ${detail}` : ""}`);
             }),

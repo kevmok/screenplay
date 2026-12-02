@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
 import type { BrowserContext, Page } from "playwright";
-import type { BrowserError } from "../errors.js";
+import { BrowserError as BrowserErrorCtor, type BrowserError } from "../errors.js";
+import type { RedactRect } from "../compositor/redact.js";
 import type { Observation } from "../observe.js";
 import { browserCall } from "./browser-call.js";
 
@@ -55,8 +56,11 @@ export class Views extends Context.Service<
   Views,
   {
     readonly dir: string;
-    /** Screenshot the page and draw the observation's numbers on it. Succeeds with the file path. */
-    readonly write: (context: BrowserContext, page: Page, obs: Observation, name: string) => Effect.Effect<string, BrowserError>;
+    /**
+     * Screenshot the page and draw the observation's numbers on it. Succeeds with the file path.
+     * `redact` hides what the session redacts, in page CSS px, before anything is drawn on it.
+     */
+    readonly write: (context: BrowserContext, page: Page, obs: Observation, name: string, redact?: RedactRect[]) => Effect.Effect<string, BrowserError>;
   }
 >()("screenplay/runner/view/Views") {
   static readonly layer = (port: number): Layer.Layer<Views> =>
@@ -77,9 +81,18 @@ export class Views extends Context.Service<
           const files = readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort();
           for (const f of files.slice(0, Math.max(0, files.length - KEEP))) rmSync(join(dir, f), { force: true });
         };
-        const write = Effect.fnUntraced(function* (context: BrowserContext, page: Page, obs: Observation, name: string) {
+        const write = Effect.fnUntraced(function* (context: BrowserContext, page: Page, obs: Observation, name: string, redact: RedactRect[] = []) {
           const vp = page.viewportSize() ?? { width: 1920, height: 1080 };
-          const raw = yield* browserCall(() => page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 }));
+          let raw = yield* browserCall(() => page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 }));
+          if (redact.length) {
+            const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
+            const { redactJpeg } = yield* Effect.promise(() => import("../compositor/redact.js"));
+            const native = yield* nativeCanvas.pipe(
+              // A view the canvas cannot redact is not shown at all: it would show what is meant to be hidden.
+              Effect.mapError((e) => new BrowserErrorCtor({ message: `The view was not drawn, because the redaction could not be: ${e.message}` })),
+            );
+            raw = redactJpeg(native, raw, redact, vp.width);
+          }
           const { html, height } = viewHtml(obs, raw, vp);
           const file = join(dir, `${String(++seq).padStart(3, "0")}-${name}.jpg`);
           yield* Effect.acquireUseRelease(

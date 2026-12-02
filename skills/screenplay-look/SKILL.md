@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, shadow, fit), cursor, key overlay, caption style, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, shadow, fit), cursor, key overlay, caption and callout style, redaction style and boxes that hide private data on a finished take, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, a name or figure left showing in a take, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
@@ -14,18 +14,19 @@ GIFs, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay 
 ```
 What do you want to change?
 ├── Background, padding, corners, shadow, browser window, fit
-│   cursor, key overlay, caption style, title cards, music
+│   cursor, key overlay, caption and callout style, title cards, music
 │   output size, fps, aspect ratio, format (MP4, WebM, GIF), size limit,
 │   quality, lossless, motion blur, automatic zoom settings, how trimmed waits are cut
 │   → render the take again (output, frame, cursor, zoom, idleTrim, keys,
-│     captions, cards, audio)
+│     captions, callouts, cards, audio)
 ├── A zoom, caption or spotlight: in the wrong place, at the wrong moment, the wrong
 │   words, not wanted, or one a moment lacks
 │   → render with edits (Fix a zoom, caption or spotlight, below)
+├── Private data showing, or the redaction's style → render with redact (Hide private data, below)
 ├── The capture: viewport size, device scale (sharpness, 4K), browser settings,
 │   cursor speed and typing pace (motion)
 │   → record again with the new config
-└── What happens on the page: a step, a sound cue, a pause, and the zooms,
+└── What happens on the page: a step, a callout, a sound cue, a pause, and the zooms,
     captions and spotlights of takes still to record
     → edit the scenario, then record again (the screenplay-scenarios skill)
 ```
@@ -158,6 +159,27 @@ Boxes, times and the list:
 
 **Check the edits.** Run `screenplay frame --at` in the middle of each zoom's hold (`at` + 0.7 s or later; inside a time-lapse, `at` + 0.1 s) and of each spotlight: the cyan box is what the video shows then, the yellow box what is lit. `frame` follows the take's clock, so inside a time-lapse a camera move takes a fraction of a second on it. Captions show only on the keyframe sheet, which has about one tile a second and blurs camera moves. Then look over the keyframe sheet for the video as a whole.
 
+## Hide private data
+
+Any real person's or customer's data on screen gets hidden before the video leaves the machine: names, emails, account numbers, balances, P&L figures. Always, because a video is copied and kept where no one can take it back.
+
+```
+What is showing that must not?
+├── An element the take followed: its redaction is too weak, or the wrong style
+│   → "redact": { "style": "solid" } or a higher "amount"
+├── Something the take never redacted → hide a box of the page at render time:
+│   "redact": { "boxes": [{ "box": { "x", "y", "width", "height" }, "from": 2, "until": 9 }] }
+│   read off `screenplay frame <take> --at <s>`. Only while it stays put: a box
+│   does not follow a scroll, so for anything that moves, add the target to the
+│   scenario's redact and record again (the screenplay-scenarios skill)
+└── Not sure what is covered → render once with "redact": false to a file of its
+    own (-o check.mp4), look, and delete that file. It is never saved as the look.
+```
+
+- **Box the text with 10 px to spare on each side**, because the grid is read by eye and a box 2 px short leaves the edge of a letter. Give it `from` 0.5 s before the first frame the data shows and `until` 0.5 s after the last, read with `frame --at` at both ends.
+- **`solid` for figures whose size is private** (balances, P&L): a blur keeps the width of the digits, which shows the order of magnitude. Blur, the default, suits names and emails.
+- **Never share the take folder.** `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted; the videos, GIFs, sheets and `frame` images are redacted.
+
 ## Frame, cursor, keys and captions
 
 - **Window** `"macos"` when the video visits more than one page, because the address in its bar tells the viewer where they are. Otherwise leave it off: the bar takes 4% of the height.
@@ -165,6 +187,7 @@ Boxes, times and the list:
 - **Cursor** `large` for any video watched on a phone, because the default 36 px at 1080p is a speck on a phone screen. The cut presets already set it.
 - **Keys** `platform: "windows"` when the app's users are on Windows, so the overlay reads Ctrl and Alt, not ⌘ and ⌥.
 - **Captions** `position: "top"` when the action sits in the bottom third of the page, because a bottom caption covers it. Caption text is a scenario step, not a look.
+- **Callouts** `color` matches the brand's accent when the user names one; otherwise leave the amber, which reads on light and dark pages. `fontSize` 34 or more for a video watched on a phone, because 28 px at 1080p is about 8 px tall there. Callout text is a scenario step, not a look.
 
 ## Title cards and music
 
