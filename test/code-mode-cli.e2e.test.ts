@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { MAX_TIMEOUT_MS } from "../src/code-mode/run.js";
+import { dropProfile, sessionPort } from "./e2e.js";
 
 // The built CLI, as an agent runs it: the bundle has to find the script's thread in dist.
 const cli = resolve("dist/cli.js");
@@ -14,7 +15,8 @@ const built = existsSync(cli) && existsSync(resolve("dist/code-mode/worker.js"))
 const hasChromium = existsSync(chromium.executablePath());
 const dir = mkdtempSync(join(tmpdir(), "screenplay-run-"));
 // A session of its own, so the test never drives another one, and its files in a folder of its own.
-const env = { ...process.env, SCREENPLAY_SESSION_PORT: String(9600 + (process.pid % 300)) };
+// The port is picked before the tests run.
+const env: NodeJS.ProcessEnv = { ...process.env };
 
 const script = (name: string, code: string) => {
   writeFileSync(join(dir, name), code);
@@ -52,6 +54,7 @@ function screenplay(args: string[], signal?: { name: NodeJS.Signals; when: Promi
 }
 
 beforeAll(async () => {
+  env.SCREENPLAY_SESSION_PORT = String(await sessionPort());
   pages = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" }).end("<title>looping</title>");
     res.on("finish", () => waiting.get(req.url ?? "")?.());
@@ -65,6 +68,7 @@ afterAll(async () => {
   if (built) execFileSync(process.execPath, [cli, "session", "stop"], { cwd: dir, env, stdio: "ignore" });
   await new Promise<void>((done) => pages.close(() => done()));
   rmSync(dir, { recursive: true, force: true });
+  dropProfile(env.SCREENPLAY_SESSION_PORT!);
 });
 
 describe.skipIf(!built)("screenplay run, refused", () => {

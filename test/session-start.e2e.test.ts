@@ -8,16 +8,16 @@ import { join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { chromium } from "playwright";
 import { callTool, TOOLS } from "../src/mcp.js";
-import { CLI } from "./e2e.js";
+import { CLI, dropProfile, sessionPort } from "./e2e.js";
 
 const hasChromium = existsSync(chromium.executablePath());
 // The session daemon runs the build, even from source.
 const built = existsSync(resolve("dist/runner/session-daemon.js"));
 const dir = mkdtempSync(join(tmpdir(), "screenplay-session-start-"));
 // A session of its own, so the test never drives another one on this machine. The MCP tools run
-// in this process, and read the port and the session file from its environment.
-const SESSION = { SCREENPLAY_SESSION_PORT: "9432", SCREENPLAY_SESSION_FILE: join(dir, "session.json") };
-Object.assign(process.env, SESSION);
+// in this process, and read the port and the session file from its environment. The port is
+// picked before the tests run.
+const SESSION = { SCREENPLAY_SESSION_PORT: "", SCREENPLAY_SESSION_FILE: join(dir, "session.json") };
 
 const viewport = { width: 640, height: 400, deviceScaleFactor: 1 };
 const scenario = (name: string, body: string) => {
@@ -45,6 +45,8 @@ const cli = (...args: string[]) =>
 let fixtures: Server;
 let app = "";
 beforeAll(async () => {
+  SESSION.SCREENPLAY_SESSION_PORT = String(await sessionPort());
+  Object.assign(process.env, SESSION);
   fixtures = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
     createReadStream(resolve("test/fixtures/app.html")).pipe(res);
@@ -54,7 +56,10 @@ beforeAll(async () => {
   app = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/app.html`;
   process.env.SCREENPLAY_TEST_URL = app;
 });
-afterAll(() => new Promise<void>((done) => fixtures.close(() => done())));
+afterAll(async () => {
+  await new Promise<void>((done) => fixtures.close(() => done()));
+  dropProfile(SESSION.SCREENPLAY_SESSION_PORT);
+});
 
 const cannotStart = !built || !hasChromium;
 type Ran = Awaited<ReturnType<typeof cli>>;
