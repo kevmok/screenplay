@@ -37,6 +37,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "false"
+          build: "false"
 
       - name: Lint, typecheck, test and build
         run: bun run validate:ci

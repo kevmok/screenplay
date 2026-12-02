@@ -1,15 +1,21 @@
 name: Set up screenplay
 description: >-
   Node (the lowest package.json engines allows, unless node-version says otherwise), Bun from
-  packageManager, the dependencies from bun.lock, which also builds dist/, and Playwright's Chromium
-  with the system libraries it needs.
+  packageManager, the dependencies from bun.lock, dist/, and Playwright's Chromium with the system
+  libraries it needs.
 inputs:
   node-version:
     description: A Node version to use instead of the lowest one engines.node allows.
     required: false
     default: ""
   chromium:
-    description: Whether to install Playwright's Chromium. Publishing only builds, so it needs none.
+    description: Whether to install Playwright's Chromium. CI and publishing need none.
+    required: false
+    default: "true"
+  build:
+    description: >-
+      Whether to build dist/. CI builds it as one of its checks, after the tests, which must not
+      need it.
     required: false
     default: "true"
 runs:
@@ -25,16 +31,30 @@ runs:
         floor=$(jq -r '.engines.node' package.json | sed -E 's/^>=[[:space:]]*//')
         echo "version=${WANTED:-$floor}" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+    - id: setup-node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.node.outputs.version }}
         package-manager-cache: false
 
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+    - id: setup-bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version-file: package.json
 
-    - name: Cache Bun's package cache
+    # node_modules itself, with what the dependencies' install scripts left there (ffmpeg-static's
+    # ffmpeg). The entries saved by runs on main are the ones every pull request starts from.
+    - name: Restore node_modules
+      id: modules
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup-node.outputs.node-version }}-bun${{ steps.setup-bun.outputs.bun-version }}-${{ hashFiles('bun.lock') }}
+
+    # Only for an install from scratch: it saves fetching every package from the registry, where a
+    # cold install once stalled for 6 minutes on macOS.
+    - name: Restore Bun's package cache
+      if: steps.modules.outputs.cache-hit != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/install/cache
@@ -43,7 +63,19 @@ runs:
 
     - name: Install dependencies
       shell: bash
-      run: bun install --frozen-lockfile
+      env:
+        RESTORED: ${{ steps.modules.outputs.cache-hit }}
+        BUILD: ${{ inputs.build }}
+      run: |
+        if [ "$RESTORED" = true ]; then
+          # Nothing to install: this only fails when package.json no longer matches bun.lock.
+          bun install --frozen-lockfile --ignore-scripts
+          if [ "$BUILD" = true ]; then bun run build; fi
+        else
+          # The package's prepare script builds dist/ as part of the install.
+          bun install --frozen-lockfile
+          if [ "$BUILD" != true ]; then rm -rf dist; fi
+        fi
 
     - name: Read the Playwright version
       id: playwright
