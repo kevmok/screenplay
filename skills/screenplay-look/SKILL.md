@@ -1,13 +1,13 @@
 ---
 name: screenplay-look
-description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, shadow, fit), cursor, key overlay, caption style, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and camera edits that remove, move, retarget or add a zoom on a finished take, with screenplay frame to read a box off the page. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom fixed or taken out, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, spotlights or captions, or the zooms of future takes, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
+description: Restyle and re-output screenplay takes without recording again. Covers `screenplay render <take>` with other config, the look a take saves and --reset-look, several files from one render, presets for where the video goes (a README GIF, a GitHub attachment under 10 MB, 16:9, 9:16 for Shorts, Reels and TikTok, 1:1, 4:5 for Instagram and LinkedIn), GIFs and file-size limits, the frame (background, padding, browser window, shadow, fit), cursor, key overlay, caption style, intro and outro title cards, a music bed, output size and fps, 4K capture at a higher device scale, lossless masters for an editor, motion blur, and edits that remove, move, retime, reword or add a zoom, caption or spotlight on a finished take, onto an element by its role and name or onto a box, with screenplay frame to look at a moment. Use when a screenplay recording needs a different background, window, cursor, cards, music, size, aspect ratio or format, a GIF, a social or vertical cut, a file under a size limit, a sharper or lossless file, a zoom, caption or spotlight the user says is wrong, or when choosing those settings before a take. Recording a take is the screenplay skill; changing its steps, or the zooms, captions and spotlights of takes still to record, is the screenplay-scenarios skill. Editing footage in a video editor is outside both.
 ---
 
 # screenplay looks
 
 A take keeps its raw frames and an event log (`manifest.json`), and the cursor, camera, frame and overlays are drawn from them at render time. Every look key with its default is in `references/look-config.md`.
 
-GIFs, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay frame` need the release after 0.3.0. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
+GIFs, presets, a repeated `-o`, `output.maxBytes`, camera edits and `screenplay frame` need the release after 0.3.0, and edits that name an element need a take recorded with it. Run `npx screenplay --version` first. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
 
 ## Render or record again
 
@@ -19,12 +19,14 @@ What do you want to change?
 │   quality, lossless, motion blur, automatic zoom settings, how trimmed waits are cut
 │   → render the take again (output, frame, cursor, zoom, idleTrim, keys,
 │     captions, cards, audio)
-├── A zoom: in the wrong place, at the wrong moment, too tight, or not wanted,
-│   or a moment that needs one → render with camera edits (Fix a zoom, below)
+├── A zoom, caption or spotlight: in the wrong place, at the wrong moment, the wrong
+│   words, not wanted, or one a moment lacks
+│   → render with edits (Fix a zoom, caption or spotlight, below)
 ├── The capture: viewport size, device scale (sharpness, 4K), browser settings,
 │   cursor speed and typing pace (motion)
 │   → record again with the new config
-└── What happens: a spotlight, caption text, sound cue, a pause
+└── What happens on the page: a step, a sound cue, a pause, and the zooms,
+    captions and spotlights of takes still to record
     → edit the scenario, then record again (the screenplay-scenarios skill)
 ```
 
@@ -98,43 +100,63 @@ Which vertical?
 
 A fill cut shows only a column around the cursor, so text wider than the column is cut off, and its first frame shows the viewport's centre, where the cursor starts. Check its keyframe sheet for both.
 
-## Fix a zoom
+## Fix a zoom, caption or spotlight
 
-The frames hold the whole page, so a zoom can go anywhere on it at render time. Every render's JSON, and `screenplay frame`'s, lists the take's `zooms` and its `timeline`:
+When the user says a zoom, caption or spotlight is wrong, fix it with a render-time edit. Never record again for it: the frames hold the whole page, and the take's layout log (`layout.jsonl`) says where every named element on screen was after each step. Always these three steps:
 
-- **`zooms`**: each has a number, `at` and `until` in seconds into the video, the `box` of page the view shows (not the box an edit passed), its `scale`, and whether it came from `s.zoom()` (`manual`) or a click (`auto`). With edits on, each edited zoom names its `edit`, a removed one says `removed: true`, and an added one comes last, without a number.
-- **`timeline`**: the take's steps on the same clock, such as `{ "at": 4.0, "step": "click role=button name=\"Promote to production\"" }`, and its time-lapses and trimmed waits with their `until`. Use it to find the moment for a zoom the take lacks.
+1. **Look.** `npx screenplay frame <take> --at <seconds>` at the moment the user means.
+2. **Edit.** One entry in the look's `camera` list for each change (the tree below).
+3. **Render again**, then check each edit (Check the edits, below).
 
-Find the zoom the user means by its time, or the moment by its step, then:
+`frame` writes `<take>/frame-<at>s.png`, the page as captured with a grid in CSS pixels, what the video shows dashed in cyan, the spotlight dashed in yellow and the cursor in a yellow ring, and prints the lists every render prints too:
+
+- **`zooms`, `captions`, `spotlights`**: each numbered (`zoom: 2`, `caption: 1`, `spotlight: 3`), with `at` and `until` in seconds into the video. A zoom has the `box` the view shows and its `scale`, a spotlight the `box` it lights, a caption its `text`. With edits on, an edited one names its `edit`, a removed one says `removed: true`, and an added one comes last, without a number.
+- **`timeline`**: the take's steps, numbered on the same clock (`{ "step": 2, "at": 4.32, "name": "click role=button name=\"Promote to production\"" }`), and its time-lapses and trimmed waits, unnumbered, with their `until`.
+- **`elements`** (frame only): every named element on screen at that moment, as an edit names it, with its box: `group "Live deployment" 295,223 566x70`. A take without a layout log has none.
 
 ```
 What is wrong?
-├── A zoom shouldn't be there    → { "zoom": 2, "remove": true }
-├── It frames the wrong thing    → { "zoom": 2, "box": { "x", "y", "width", "height" } } (read the box below)
-├── Too tight or too loose       → { "zoom": 2, "scale": 1.8 }. Lower shows more of the page;
-│                                   "slightly" is 10 to 15% (2.07 → 1.8)
-├── Too early, late, short, long → { "zoom": 2, "at": 4.0, "until": 6.5 }
-└── A moment needs one it lacks  → { "at": 4.3, "until": 7.0, "box": { … } }: `at` 0.5 s before the
-                                    first frame the thing is on screen (find it with frame --at,
-                                    starting from the step that brings it), so the camera arrives
-                                    as it happens
+├── A zoom
+│   ├── shouldn't be there         → { "zoom": 2, "remove": true }
+│   ├── frames the wrong thing     → { "zoom": 2, "box": { "role": "group", "name": "Live deployment" } }
+│   ├── too tight or too loose     → { "zoom": 2, "scale": 1.8 }. Lower shows more of the page;
+│   │                                 "slightly" is 10 to 15% (2.07 → 1.8)
+│   ├── wrong moment or length     → { "zoom": 2, "step": 3, "hold": 2.5 }, or "at" and "until"
+│   └── missing                    → { "zoom": { "role": "group", "name": "Build results" }, "step": 3, "hold": 2.5 }
+├── A caption
+│   ├── wrong words                → { "caption": 1, "text": "Every branch gets a preview" }
+│   ├── wrong moment or length     → { "caption": 1, "step": 2, "hold": 3 }, or "at" and "until"
+│   ├── shouldn't be there         → { "caption": 1, "remove": true }
+│   └── missing                    → { "caption": "Promote a preview to production", "step": 1 }
+└── A spotlight
+    ├── lights the wrong thing     → { "spotlight": 2, "box": { "role": "region", "name": "Preview deployments" } }
+    ├── wrong moment or length     → { "spotlight": 2, "at": 5, "until": 7.4 }
+    ├── shouldn't be there         → { "spotlight": 2, "remove": true }
+    └── missing                    → { "spotlight": { "role": "group", "name": "Build results" }, "at": 5.2, "until": 7.5 }
 ```
 
 ```bash
-npx screenplay frame <take> --at 4.5
-npx screenplay render <take> --config '{"camera":[{"zoom":2,"remove":true},{"at":4.3,"until":7.0,"box":{"x":1130,"y":478,"width":100,"height":28}}]}'
+npx screenplay frame <take> --at 8
+npx screenplay render <take> --config '{"camera":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},"at":8,"until":10.5}]}'
 ```
 
-- **Read a box from `screenplay frame`, never guess one.** It writes `<take>/frame-<at>s.png`: the page as captured, uncropped, with a grid in CSS pixels (labelled every 100), what the video shows dashed in cyan, and the cursor in a yellow ring. Box the element itself, edge to edge. Within 10 px is close enough, because the camera adds `zoom.margin` around the box. For a thin element (a progress bar, one line of text), the width sets the scale. It caps the scale at `zoom.maxScale` (3), and the view never leaves the page, so a small box near an edge sits off-centre in the view.
+- **Name an element, never a box, when `frame` lists `elements`.** A named zoom is fitted the way `s.zoom()` fits one, onto what of the element is drawn, and a named spotlight follows its element when it moves, as a recorded one does. A box is a measurement you can get wrong. Copy the role and name from `elements` exactly, with its `nth` when it has one. A box is for a take without a layout log, or for part of an element.
+- **Start at a `step` when the moment is a step** of the timeline (its number, a mark's name, or words of it, such as `"step": "Promote to production"`), because the step's time is exact. Use `at` for a moment inside a wait.
+- **`hold` is seconds of video, in an edit.** `s.caption()`'s hold is ms; an edit's is not. A zoom or spotlight added needs `until` or `hold`; a caption added without one stays its reading time (900 ms plus 320 ms a word).
+- **An element the render can't find fails it**, with the closest names on screen then and the moment it is on screen, if ever: `there is no dialog "Promote…" on screen at 9.0 s. It is on screen at 3.5 s.` Take a name from that list, or move the edit to the moment it gives. Record again only when the element is never on screen.
+- **A take recorded before the layout log** (0.3.0 and earlier, or without `layout.jsonl` in its folder) takes only boxes, and a named edit says so. Read the box from `frame` (next list), or record again when the user wants the edit by name.
+
+Boxes, times and the list:
+
+- **Read a box from `screenplay frame`, never guess one.** Box the element itself, edge to edge, within 10 px, because the camera adds `zoom.margin` around it. For a thin element (a progress bar, one line of text), the width sets the scale. It caps the scale at `zoom.maxScale` (3), and the view never leaves the page, so a small box near an edge sits off-centre in the view.
 - **A zoom the user wants for N seconds** gets `until` = `at` + 0.7 + N: `until` is when the camera starts moving out, and it takes 0.7 s (`zoom.duration`) to move in. Never set `until` less than 1.5 s after `at`, or the camera never holds still. Inside a time-lapse in `timeline`, use `until` = `at` + N: the render adds the moves in real time on top, so the video grows by about 1.4 s.
-- **Times are on the take's own clock**, without camera edits: the clock `zooms`, `timeline` and `frame --at` use, which stays the same however many edits are on. An edited video can run longer than that clock, because a zoom added inside a time-lapse plays its moves in real time (one added zoom made a 10.5 s take 12.2 s). So read times from the JSON, never from an edited video's keyframe sheet.
+- **Times are on the take's own clock**, without edits: the clock the lists and `frame --at` use, which stays the same however many edits are on. An edited video can run longer than that clock, because a zoom added inside a time-lapse plays its moves in real time (one added zoom made a 10.5 s take 12.2 s). So read times from the JSON, never from an edited video's keyframe sheet.
 - **`camera` replaces the whole saved list**, because a render merges objects but replaces lists. Pass every edit the take should keep in each render, and `"camera": []` to drop them all.
-- Two zooms can't overlap, because each would end the other early. A zoom may start while the one before it moves out (after its `until`); the camera moves straight on. The render names any two that overlap; remove or move one in the same render. An automatic zoom gives way to a manual one.
+- Two zooms, or two spotlights, can't overlap, because each would end the other early. A zoom may start while the one before it moves out (after its `until`). The render names any two that overlap; remove or move one in the same render. An automatic zoom gives way to a manual one. A caption replaces the one on screen, so an added caption ends the caption before it; one given an `until` the next caption would cut short fails.
 - An edited `auto` zoom holds still on its box, like an `s.zoom()`: it no longer pans with the cursor.
 - Changing `zoom.auto`, `autoHold` or `autoLead` renumbers the automatic zooms. Set those first, then the edits.
-- **Record again** only to zoom onto something that wasn't on screen at that moment (scrolled away, not open yet), or to make a moment last longer than the take did: the frames have nothing else to show.
 
-**Check each edit with `screenplay frame --at`** in the middle of its hold (`at` + 0.7 s or later; inside a time-lapse, `at` + 0.1 s): the cyan box is what the video shows then. `frame` follows the take's clock, so inside a time-lapse a camera move takes a fraction of a second on it. The keyframe sheet has about one tile a second and blurs camera moves, so a two-second zoom can show on only one sharp tile. Then look over the keyframe sheet for the video as a whole.
+**Check the edits.** Run `screenplay frame --at` in the middle of each zoom's hold (`at` + 0.7 s or later; inside a time-lapse, `at` + 0.1 s) and of each spotlight: the cyan box is what the video shows then, the yellow box what is lit. `frame` follows the take's clock, so inside a time-lapse a camera move takes a fraction of a second on it. Captions show only on the keyframe sheet, which has about one tile a second and blurs camera moves. Then look over the keyframe sheet for the video as a whole.
 
 ## Frame, cursor, keys and captions
 
