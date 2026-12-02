@@ -511,7 +511,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         const extra = (a.presets ?? []).map((preset) => ({ preset }));
         const res = yield* render({ recordingDir: rec.outDir, outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined, contactSheet: true, log: job.say, onProgress: job.progress });
         const files = res.outputs.length > 1 ? { outputs: res.outputs.map((o) => ({ video: o.file, preset: o.preset, size: `${o.width}x${o.height}`, fps: o.fps, bytes: o.bytes })) } : {};
-        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...warn([...rec.warnings, ...res.warnings]) };
+        const zooms = { ...(res.zooms.length ? { zooms: res.zooms } : {}), ...(res.timeline.length ? { timeline: res.timeline } : {}) };
+        return { outDir: rec.outDir, video: res.outFile, steps: rec.stepSheet, keyframes: res.contactSheet, durationMs: res.durationMs, ...files, ...zooms, ...warn([...rec.warnings, ...res.warnings]) };
       }).pipe(job.capture, Effect.result);
       // A take that failed is still saved; its error says so, under what it logged.
       if (Result.isFailure(took)) return text(`✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`);

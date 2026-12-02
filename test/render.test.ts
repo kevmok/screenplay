@@ -10,6 +10,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { render, RenderLayer, type RenderedOutput, type RenderResult } from "../src/compositor/render.js";
+import { frameAt } from "../src/compositor/frame.js";
 import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
@@ -343,6 +344,53 @@ describe("output.maxBytes", () => {
       assert.ok(existsSync(res.outFile));
       assert.strictEqual(res.warnings.length, 1);
       assert.include(res.warnings[0], "over its 2 KB limit");
+    }).pipe(Effect.provide(RenderLayer)));
+});
+
+describe("camera edits", () => {
+  /** A 2 s take with one `s.zoom()` from 0.5 s to 1.5 s. */
+  const zoomed = (name: string) =>
+    recording(name, 2, (m) => {
+      const events = m.events as Record<string, unknown>[];
+      events.splice(2, 0,
+        { type: "zoom", t: 500, target: { cx: 960, cy: 540, scale: 2 }, duration: 300, easing: "smooth", source: "manual" },
+        { type: "zoomOut", t: 1500, duration: 300, easing: "smooth", source: "manual" },
+      );
+    });
+  const savedLook = (dir: string) => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig;
+
+  it.live("are kept with the look until camera: [] drops them, and the render lists the zooms", () =>
+    Effect.gen(function* () {
+      const dir = zoomed("camera-saved");
+      const first = yield* render({ recordingDir: dir, config: { camera: [{ zoom: 1, remove: true }] }, contactSheet: false, log: () => {} });
+      assert.deepStrictEqual(first.zooms.map((z) => [z.zoom, z.kind, z.at, z.until]), [[1, "manual", 0.5, 1.5]]);
+      assert.deepStrictEqual(savedLook(dir), { camera: [{ zoom: 1, remove: true }] });
+      yield* render({ recordingDir: dir, config: { camera: [] }, contactSheet: false, log: () => {} });
+      assert.isUndefined(savedLook(dir));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("that can't be made fail before a frame is drawn, and leave the look as it was", () =>
+    Effect.gen(function* () {
+      const dir = zoomed("camera-bad");
+      const error = yield* Effect.flip(render({ recordingDir: dir, config: { camera: [{ zoom: 2, remove: true }] }, log: () => {} }));
+      assert.strictEqual(error._tag, "RenderError");
+      assert.include(error.message, "camera[0] names zoom 2, but the take has 1 zoom,");
+      assert.isFalse(existsSync(join(dir, "output.mp4")));
+      assert.isUndefined(savedLook(dir));
+    }).pipe(Effect.provide(RenderLayer)));
+
+  it.live("screenplay frame draws the page at its CSS size, with the camera's view at that moment", () =>
+    Effect.gen(function* () {
+      const dir = zoomed("camera-frame");
+      const inZoom = yield* frameAt({ recordingDir: dir, at: 1 });
+      const before = yield* frameAt({ recordingDir: dir, at: 0.1, out: join(dir, "early.png") });
+      assert.strictEqual(inZoom.image, join(dir, "frame-1s.png"));
+      // A PNG's width and height are the first two numbers of its header chunk.
+      const png = readFileSync(inZoom.image);
+      assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1920, 1080]);
+      assert.deepStrictEqual(inZoom.camera, { zoom: 1, box: { x: 480, y: 270, width: 960, height: 540 }, scale: 2 });
+      assert.isNull(before.camera);
+      assert.strictEqual(inZoom.zooms.length, 1);
     }).pipe(Effect.provide(RenderLayer)));
 });
 

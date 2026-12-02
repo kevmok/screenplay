@@ -48,6 +48,13 @@ export function resolveEasing(e: Easing | undefined): (t: number) => number {
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
+/** The scale at which a rectangle, with a margin around it, fills the viewport. */
+export function fitScale(rect: { width: number; height: number }, vp: { width: number; height: number }, margin: number): number {
+  const fitW = vp.width / (rect.width * (1 + 2 * margin));
+  const fitH = vp.height / (rect.height * (1 + 2 * margin));
+  return Math.min(fitW, fitH);
+}
+
 /**
  * A gently curved path from a to b. Control point is offset perpendicular to the
  * segment so long moves arc slightly instead of tracking a ruler.

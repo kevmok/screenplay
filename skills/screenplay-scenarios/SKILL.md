@@ -13,11 +13,13 @@ A scenario is a TypeScript module that screenplay replays to record a take. Ever
 What has to change?
 ├── Which elements, or their order → rehearse that part again and export.
 │   A rehearsed target is proven by the export's replay, and a typed one is a guess.
-├── Timing, typing speed, zoom, spotlight, caption, sound, a pause, a time-lapse
+├── Timing, typing speed, spotlight, caption, sound, a pause, a time-lapse,
+│   or the zooms of takes still to record
 │   → edit the file (this skill), then record again
-└── Only background, window, cursor, size, aspect ratio, a GIF, cards or music
-    → `npx screenplay render <take>` with other config (the screenplay-look skill).
-      Never edit and re-record for these: the take keeps its raw frames.
+└── Only background, window, cursor, size, aspect ratio, a GIF, cards or music,
+    or a zoom on a finished take
+    → `npx screenplay render <take>` with other config or camera edits (the
+      screenplay-look skill). Never edit and re-record for these: the take keeps its raw frames.
 ```
 
 Write a scenario from scratch only when you already know every target as a role and name, as in a scenario for CI or a page you control. Otherwise rehearse it, because the export checks each step against the real page.

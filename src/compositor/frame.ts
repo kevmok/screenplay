@@ -1,0 +1,109 @@
+/**
+ * One moment of a take as the page was captured, uncropped, with a grid in viewport CSS pixels:
+ * what a camera edit's `box` is read from. The camera's view and the cursor are drawn over it.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { Effect } from "effect";
+import { RenderError } from "../errors.js";
+import { resolveConfig } from "../config.js";
+import type { PageBox } from "../types.js";
+import { nativeCanvas } from "./canvas.js";
+import { applyCameraEdits, boxOf, listSteps, listZooms, sourceAt, videoLength, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
+import { readManifest } from "./render.js";
+
+export interface FrameResult {
+  image: string;
+  /** Seconds into the video. */
+  at: number;
+  /** The page's size in CSS pixels, which the image and every box share. */
+  page: { width: number; height: number };
+  /** What the video shows at that moment, camera edits made, when the camera is zoomed in. */
+  camera: { zoom?: number; edit?: string; box: PageBox; scale: number } | null;
+  zooms: ZoomInfo[];
+  timeline: StepInfo[];
+}
+
+/** Grid lines every this many CSS pixels, labelled every second one. */
+const GRID = 50;
+
+export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDir: string; at: number; out?: string }) {
+  const dir = resolve(opts.recordingDir);
+  const manifestPath = join(dir, "manifest.json");
+  if (!existsSync(manifestPath)) return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
+  const { manifest } = yield* readManifest(manifestPath);
+  const cfg = resolveConfig(manifest.config, manifest.renderConfig);
+  const length = videoLength(manifest, cfg);
+  if (opts.at > length) return yield* new RenderError({ message: `--at ${opts.at} is past the end of the video at ${length} s.`, recording: dir });
+
+  const { width: vw, height: vh } = manifest.viewport;
+  const tSrc = sourceAt(manifest, cfg, opts.at);
+  const zooms = listZooms(manifest, cfg);
+  const edited = applyCameraEdits(manifest, cfg);
+  if ("error" in edited) return yield* new RenderError({ message: `The saved look's camera edits can't be made: ${edited.error}`, recording: dir });
+  const cam = makeCameraEvaluator(planZooms(edited.manifest, cfg).keys, vw, vh)(tSrc);
+  const zoomedIn = cam.scale > 1.01;
+  // The zoom on screen, through its move back out; the later one while one zoom hands over to the next.
+  const out = cfg.zoom.duration / 1000;
+  const current = zooms.filter((z) => !z.removed && opts.at >= z.at && opts.at < z.until + out).sort((a, b) => b.at - a.at)[0];
+  const which = current ? { ...(current.zoom ? { zoom: current.zoom } : {}), ...(current.edit ? { edit: current.edit } : {}) } : {};
+  const camera = zoomedIn ? { ...which, box: boxOf(cam, vw, vh), scale: Math.round(cam.scale * 100) / 100 } : null;
+
+  const { createCanvas, Image } = yield* nativeCanvas;
+  const frame = manifest.frames[frameIndexAt(manifest.frames, tSrc)];
+  const img = new Image();
+  img.src = readFileSync(join(dir, "frames", frame.file));
+  const canvas = createCanvas(vw, vh);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0, vw, vh);
+
+  // Magenta reads against most interfaces, light or dark.
+  for (let x = GRID; x < vw; x += GRID) line(x, 0, x, vh, x % (2 * GRID) ? 0.18 : 0.5);
+  for (let y = GRID; y < vh; y += GRID) line(0, y, vw, y, y % (2 * GRID) ? 0.18 : 0.5);
+  function line(x0: number, y0: number, x1: number, y1: number, alpha: number) {
+    ctx.strokeStyle = `rgba(236, 0, 140, ${alpha})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x0 + 0.5, y0 + 0.5);
+    ctx.lineTo(x1 + 0.5, y1 + 0.5);
+    ctx.stroke();
+  }
+  ctx.font = "bold 12px sans-serif";
+  const label = (text: string, x: number, y: number) => {
+    const w = ctx.measureText(text).width + 8;
+    const lx = Math.min(Math.max(0, x - w / 2), vw - w), ly = Math.min(Math.max(0, y - 9), vh - 18);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.fillRect(lx, ly, w, 18);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(text, lx + 4, ly + 13);
+  };
+  // On all four edges, so a label is near whatever is being measured.
+  for (let x = 2 * GRID; x < vw; x += 2 * GRID) for (const y of [9, vh - 9]) label(String(x), x, y);
+  for (let y = 2 * GRID; y < vh; y += 2 * GRID) for (const x of [0, vw]) label(String(y), x, y);
+
+  if (camera) {
+    const b = camera.box;
+    ctx.strokeStyle = "#00e5ff";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 6]);
+    ctx.strokeRect(b.x + 1.5, b.y + 1.5, b.width - 3, b.height - 3);
+    ctx.setLineDash([]);
+    const name = camera.zoom ? `zoom ${camera.zoom}, ` : camera.edit ? `${camera.edit}, ` : "";
+    label(`${name}x${camera.scale}: what the video shows`, b.x + b.width / 2, b.y + 22);
+  }
+  const { samples } = extractCursor(manifest.events);
+  if (samples.length) {
+    const p = cursorAt(samples, tSrc);
+    ctx.strokeStyle = "#ffd400";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const image = resolve(opts.out ?? join(dir, `frame-${opts.at}s.png`));
+  mkdirSync(dirname(image), { recursive: true });
+  writeFileSync(image, canvas.toBuffer("image/png"));
+  return { image, at: opts.at, page: { width: vw, height: vh }, camera, zooms, timeline: listSteps(manifest, cfg) } satisfies FrameResult;
+});

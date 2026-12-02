@@ -9,6 +9,7 @@ import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
+import { applyCameraEdits, introLength, listSteps, listZooms, type StepInfo, type ZoomInfo } from "./camera-edits.js";
 import { COLOR, drawingKey, encodeGif, formatBytes, formatOfFile, gifDrawing, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
 import { deepMerge, resolveConfig, resolveCursorSize, resolveWindow } from "../config.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
@@ -78,6 +79,10 @@ export interface RenderResult {
   outputs: RenderedOutput[];
   /** What a file could not keep to, such as a GIF still over its size limit. */
   warnings: string[];
+  /** The take's zooms, numbered as `camera` edits name them, with the edits made. */
+  zooms: ZoomInfo[];
+  /** The take's steps, timed like its zooms. */
+  timeline: StepInfo[];
 }
 
 /** The font every overlay uses: the bundled Inter, then the system UI face if it is missing. */
@@ -133,13 +138,17 @@ export function displayUrl(url: string): string {
  * Plan every output frame up front: which source frame, where the camera and cursor are, and
  * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
  */
-export function planRender(manifest: RecordingManifest, cfg: ScenarioConfig): RenderPlan {
+export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig): RenderPlan {
+  const edited = applyCameraEdits(recorded, cfg);
+  // render checks the edits before it plans, so this is for callers that don't.
+  if ("error" in edited) throw new Error(edited.error);
+  const manifest = edited.manifest;
   const { width: W, height: H, fps } = cfg.output;
   const vw = manifest.viewport.width, vh = manifest.viewport.height;
   const cameraKeys = planCamera(manifest, cfg);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
   const { ranges, outDuration: bodyDuration } = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
-  const introMs = cfg.cards.intro ? cfg.cards.intro.duration ?? 2400 : 0;
+  const introMs = introLength(cfg);
   const outroMs = cfg.cards.outro ? cfg.cards.outro.duration ?? 2400 : 0;
   const outDuration = introMs + bodyDuration + outroMs;
   const totalFrames = Math.max(1, Math.ceil((outDuration / 1000) * fps));
@@ -451,6 +460,12 @@ export const render = Effect.fn("render.render")(function* (
     targets.push({ spec, cfg, file });
   }
 
+  // Edits that can't be made fail here, naming the edit, before any frame is drawn.
+  for (const t of targets) {
+    const check = applyCameraEdits(manifest, t.cfg);
+    if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
+  }
+
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
   for (const t of targets) {
@@ -507,6 +522,8 @@ export const render = Effect.fn("render.render")(function* (
   // Remember this look, so a later render without overrides still looks like this one. A
   // preset's settings belong to its file and are never part of it.
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
+  // `camera: []` has done its job of replacing the saved edits.
+  if (look.camera?.length === 0) delete look.camera;
   if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     yield* saveLook(manifestPath, look);
     log(Object.keys(look).length ? `Saved the look in ${manifestPath}; later renders start from it` : `Dropped the saved look from ${manifestPath}`);
@@ -528,7 +545,9 @@ export const render = Effect.fn("render.render")(function* (
     }
   }
   for (const w of warnings) log(`! ${w}`);
-  return { outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs, warnings };
+  const zooms = listZooms(manifest, targets[0].cfg);
+  const timeline = listSteps(manifest, targets[0].cfg);
+  return { outFile: outputs[0].file, contactSheet: outputs[0].contactSheet, durationMs: plans[0].plan.outDuration, frames: totalFrames, renderer: "native", outputs, warnings, zooms, timeline };
 });
 
 /**
@@ -603,7 +622,7 @@ const readManifestJson = (file: string) =>
  * The manifest, checked: one that does not decode fails with a `RenderError` that names the key.
  * `withoutLook` drops the saved look first, so `--reset-look` gets past one that no longer decodes.
  */
-const readManifest = (file: string, withoutLook = false) =>
+export const readManifest = (file: string, withoutLook = false) =>
   Effect.flatMap(readManifestJson(file), (json) => {
     const hadLook = Predicate.isObject(json) && json.renderConfig !== undefined;
     return Effect.map(decodeManifest(withoutLook ? dropLook(json) : json, file), (manifest) => ({ manifest, dropped: withoutLook && hadLook }));
@@ -789,13 +808,14 @@ const mixAudio = Effect.fnUntraced(function* (
 });
 
 /** Config sections that change the rendered video. Capture settings (viewport, browser, motion...) are never saved as the look. */
-const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio"] as const;
+const LOOK_KEYS = ["output", "frame", "cursor", "zoom", "idleTrim", "keys", "captions", "cards", "audio", "camera"] as const;
 
 function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
   for (const key of LOOK_KEYS) {
     const section = config?.[key];
-    if (section && Object.keys(section).length) picked[key] = section;
+    // `camera: []` is kept, so it replaces the saved edits with none.
+    if (section && (Array.isArray(section) || Object.keys(section).length)) picked[key] = section;
   }
   const look = picked as UserScenarioConfig;
   // A relative image is found from wherever render runs; saved absolute, a later render from elsewhere still finds it.

@@ -202,12 +202,13 @@ Fix everything the three show in one pass, then record again, because each take 
 What needs to change?
 ├── The path: a different click order, a missing or wrong step
 │   → rehearse that part again and export (to a new file if you edited the steps block)
-├── Timing, typing speed, a zoom, a spotlight, a caption, a sound, a pause
+├── Timing, typing speed, a spotlight, a caption, a sound, a pause
 │   → edit the scenario (the screenplay-scenarios skill), then record again
-└── Only the look or the file: background, window, cursor, title cards, music, size,
-    aspect ratio, a GIF, a file-size limit
-    → `npx screenplay render <take>` (the screenplay-look skill). Never record again
-      for these: the take keeps its raw frames, and a render takes seconds.
+└── Only the look, the file or a zoom: background, window, cursor, title cards, music,
+    size, aspect ratio, a GIF, a file-size limit, a zoom in the wrong place or at the
+    wrong moment, a zoom too many or too few
+    → `npx screenplay render <take>` (the screenplay-look skill; camera edits for zooms).
+      Never record again for these: the take keeps its raw frames, and a render takes seconds.
 ```
 
 ## Logged-in apps
