@@ -6,7 +6,7 @@ import type { CameraTarget, Easing, Point, Rect, RecordedEvent, RedactStyle, Sce
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
 
-import { cssProblem, dropRule, giveElements, measureNow, pageSelector, trackRules, type PageRule, type Tracked } from "./track.js";
+import { cssProblem, dropRule, giveElements, measure, measureNow, pageSelector, trackRules, type PageRule, type Tracked } from "./track.js";
 import { clockSkew } from "./loading.js";
 
 export { fitScale };
@@ -1476,13 +1476,16 @@ export class Session {
     for (const id of ids) if (now[id]) this.log({ type: "track", t, id, rects: now[id] });
   });
 
-  /** Where every redacted element is now, for a screenshot of the page that must not show them. */
+  /**
+   * Where every redacted element is now, for a screenshot of the page that must not show them. A
+   * page that cannot be measured fails it: the screenshot would hide nothing.
+   */
   readonly redactedRectsEffect = Effect.fnUntraced({ self: this }, function* () {
     yield* this.armConfigRedactions();
     const redacted = [...this.followed.values()].filter((f) => f.kind === "redact");
     if (!redacted.length) return [] as Rect[];
     yield* this.handFollowed();
-    const now = yield* measureNow(this.page);
+    const now: Tracked = redacted.some((f) => !f.rect) ? yield* measure(this.page) : {};
     return redacted.flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])));
   });
 

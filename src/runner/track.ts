@@ -324,8 +324,9 @@ export const dropRule = (page: Page, id: string) =>
     Effect.catchTag("BrowserError", () => Effect.void),
   );
 
+/** Where every followed element is now. Fails when the page cannot be asked. */
+export const measure = (page: Page) =>
+  tryPage(() => page.evaluate(() => (window as unknown as { __screenplayTrack?: { measure: () => Tracked } }).__screenplayTrack?.measure() ?? {}));
+
 /** Where every followed element is now. A page that cannot be asked has none on screen. */
-export const measureNow = (page: Page): Effect.Effect<Tracked> =>
-  tryPage(() => page.evaluate(() => (window as unknown as { __screenplayTrack?: { measure: () => Tracked } }).__screenplayTrack?.measure() ?? {})).pipe(
-    Effect.catchTag("BrowserError", () => Effect.succeed({} as Tracked)),
-  );
+export const measureNow = (page: Page): Effect.Effect<Tracked> => measure(page).pipe(Effect.catchTag("BrowserError", () => Effect.succeed({} as Tracked)));
