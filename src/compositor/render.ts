@@ -9,7 +9,7 @@ import * as Worker from "effect/workers/Worker";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import type { RecordingManifest, ScenarioConfig, UserScenarioConfig, Point, RecordedEvent, OutputSpec, PresetName } from "../types.js";
 import { presets } from "../presets.js";
-import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./camera-edits.js";
+import { applyCameraEdits, applyEdits, introLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type Unedited, type ZoomInfo } from "./camera-edits.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
 import { chapterEdits, editedChapters, openChapters, planChapters, saveTakeLook, seconds, singleTakeEditError, writeYoutubeChapters, type ChapteredPlan, type ChapterStart, type YoutubeChapters } from "./chapters.js";
 import { checkEncoder, COLOR, draftDrawing, draftEncoder, drawingKey, drawingOf, encodeGif, encodeWebp, formatBytes, formatOfFile, isImage, sizeLimit, videoEncoder, type OutputFormat } from "./outputs.js";
@@ -181,9 +181,10 @@ export function displayUrl(url: string): string {
  * Plan every output frame up front: which source frame, where the camera and cursor are, and
  * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
  * `voice` is the voiceover's clip for each line; without it, a look with `voiceover` on plans as
- * if it were off.
+ * if it were off. `unedited` is the clock the look's redaction boxes are timed on: `recorded`
+ * with `cfg`, unless `recorded` is a chapter whose edits are already made.
  */
-export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null, voice: VoiceClips | null = null): RenderPlan {
+export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, layoutLog: LayoutLog | null = null, voice: VoiceClips | null = null, unedited: Unedited = { manifest: recorded, cfg }): RenderPlan {
   const edited = applyCameraEdits(recorded, cfg, layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new Error(edited.error);
@@ -212,7 +213,7 @@ export function planRender(recorded: RecordingManifest, cfg: ScenarioConfig, lay
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
-  const redactions = planRedactions(manifest, cfg);
+  const redactions = planRedactions(unedited.manifest, unedited.cfg);
   const callouts = planCallouts(events, cfg);
   const calloutFont = cfg.callouts.fontSize * (H / 1080);
   const calloutMaxW = W * 0.32;
@@ -606,7 +607,7 @@ export const render = Effect.fn("render.render")(function* (
   }
   const clipsFor = (cfg: ScenarioConfig) => clips.get(voiceKey(cfg) ?? "") ?? null;
   const planOf = (cfg: ScenarioConfig): RenderPlan | ChapteredPlan =>
-    chaptered ? planChapters(chaptered, cfg, (m, c) => planRender(m, c, null, clipsFor(c))) : planRender(manifest, cfg, layoutLog, clipsFor(cfg));
+    chaptered ? planChapters(chaptered, cfg, (m, c, unedited) => planRender(m, c, null, clipsFor(c), unedited)) : planRender(manifest, cfg, layoutLog, clipsFor(cfg));
 
   // Outputs that draw the same frames, in the order they were first asked for.
   const groups = new Map<string, Target[]>();
