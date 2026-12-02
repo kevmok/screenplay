@@ -18,6 +18,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [callouts](#callouts)
 - [redact](#redact)
 - [cards](#cards)
+- [chapters](#chapters)
 - [audio](#audio)
 - [Capture keys](#capture-keys)
 
@@ -155,9 +156,11 @@ When and how long, for every kind:
 | `{ spotlight: n, at, until }` | Moves it. Without a box it follows its element as the take did |
 | `{ spotlight: { role, name } \| { x, y, width, height }, step \| at, hold \| until }` | Adds a spotlight |
 
+In a take recorded in chapters, every edit names its chapter, by name or number: `{ chapter: "Promote a preview", zoom: 1, remove: true }`. Zooms are numbered within the chapter, and `at` and `until` count seconds into it, without title cards, as the render's `zooms` list gives them with each zoom's `chapter`. An edit without `chapter` there, or with one in a single take, is refused.
+
 A render refuses an edit that names one the take lacks, changes one twice, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom or another spotlight, keeps a zoom past the moment the next one took over from it, keeps a caption past the next one, or names an element the layout log doesn't have at that moment. It names the edit (`camera[1]`) and draws nothing; for an element, it lists the closest names on screen then and when the element is on screen. A take recorded without a layout log (`layout.jsonl`) takes boxes only.
 
-`npx screenplay frame <take> --at <seconds> [-o file.png]` writes the page as captured at that moment, at its CSS size, with a grid every 50 px (labelled every 100), what the video shows dashed in cyan, the spotlight dashed in yellow, and the cursor in a yellow ring. It prints `{ image, at, page, camera, elements, zooms, captions, spotlights, timeline }`, where `camera` is the box and scale on screen then, with the `zoom` or `edit` it belongs to, through the move back out, or null when the camera is all the way out, and `elements` lists the named elements on screen then from the layout log, as `group "Live deployment" 295,223 566x70` (what of it is drawn). The default file is `<take>/frame-<at>s.png`.
+`npx screenplay frame <take> --at <seconds> [-o file.png]` (and `--chapter <name|n>` in a take recorded in chapters, where `--at` counts within the chapter) writes the page as captured at that moment, at its CSS size, with a grid every 50 px (labelled every 100), what the video shows dashed in cyan, the spotlight dashed in yellow, and the cursor in a yellow ring. It prints `{ image, at, page, camera, elements, zooms, captions, spotlights, timeline }`, where `camera` is the box and scale on screen then, with the `zoom` or `edit` it belongs to, through the move back out, or null when the camera is all the way out, and `elements` lists the named elements on screen then from the layout log, as `group "Live deployment" 295,223 566x70` (what of it is drawn). The default file is `<take>/frame-<at>s.png`.
 
 ## idleTrim
 
@@ -219,6 +222,17 @@ What is hidden comes from the take: the config's `redact` targets and `s.redact(
 |---|---|---|
 | `intro` | none | `{ title, subtitle?, duration? }` before the first frame, over the frame background, fading into the video. `duration` is ms on screen, fade included, default 2400. `false` removes one |
 | `outro` | none | The same shape, after the last frame, fading in over it |
+
+## chapters
+
+How a take recorded in chapters joins them. Each chapter is planned on its own clock, then the chapters play in order. The intro card opens the first chapter and the outro closes the last.
+
+| Key | Default | Notes |
+|---|---|---|
+| `transition` | `"cut"` | `"card"`: a title card with the next chapter's name and `Chapter N`, fading in over one chapter's last frame and out into the next one's first. `"fade"`: a crossfade between those two frames, both held, so neither chapter loses time |
+| `duration` | 2400 for a card, 500 for a fade | ms, fades included. A card takes at least 1200 |
+
+The render writes `chapters.txt` next to the first file (`<name>-chapters.txt` for a file not named `output.*`): YouTube's chapter list, `0:00 Name`, at each chapter's start in the video, a card counted with the chapter it names. With fewer than 3 chapters, or one shorter than 10 s, it writes none and says why. A chapter that failed or was never recorded is left out of the video, with a warning.
 
 ## audio
 

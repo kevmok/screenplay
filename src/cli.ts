@@ -985,6 +985,9 @@ EXPORTING INTO AN EXISTING FILE
   Refused: no markers, hand-edited block, or --force on the file the session logged in from.
   screenplay record reviews each take: steps.jpg (one labelled frame per step), a keyframe sheet, and warnings.
   screenplay dry-run paces the page exactly like a recording without capturing; worth it only when a take is costly to redo.
+  A video over 60 s goes in chapters: s.chapter("Name", { setup }, async () => { ... }) records each as a
+  take of its own. A failed chapter keeps the others and prints the command that records it again:
+  screenplay record demo.ts --chapter 3 (or --from 3) records into the newest take and keeps the rest.
 
 WHEN SOMETHING FAILS
   The error shows the closest elements and what the page says (headings, alerts, text).
