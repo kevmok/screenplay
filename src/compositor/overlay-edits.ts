@@ -5,8 +5,7 @@
  */
 import type { CameraEdit, PageBox, RecordedEvent, Rect } from "../types.js";
 import { drawnBox, findIn, type LayoutElement } from "../layout-log.js";
-import { sourceToOut } from "./plan.js";
-import { readingTime } from "./render.js";
+import { readingTime, sourceToOut } from "./plan.js";
 import { checkOverlaps, EditError, handOver, isNamed, round, seconds, type EditContext, type FixedSpan } from "./edit-context.js";
 import type { EventChanges } from "./camera-edits.js";
 
