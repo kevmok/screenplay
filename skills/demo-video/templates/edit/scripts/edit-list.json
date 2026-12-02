@@ -6,14 +6,35 @@
   },
   "blurs": {
     "_1": "An example box: an email on screen in take 1 from 4.0 to 9.5 s.",
-    "1": [
-      [1016, 222, 196, 36, 4.0, 9.5]
-    ]
+    "1": [[1016, 222, 196, 36, 4.0, 9.5]]
   },
   "segments": [
-    { "id": "open", "take": "2", "in": 12.0, "out": 16.5, "hold": 0.8, "note": "The payoff first: the result, then a hold" },
+    {
+      "id": "open",
+      "take": "2",
+      "in": 12.0,
+      "out": 16.5,
+      "hold": 0.8,
+      "note": "The payoff first: the result, then a hold"
+    },
     { "id": "ask", "take": "1", "in": 1.0, "out": 6.0, "fade": 0.5, "note": "The ask" },
-    { "id": "wait", "take": "1", "in": 6.0, "out": 40.0, "dur": 3.0, "fade": 0.3, "note": "A wait, squeezed to 3 seconds, under a Sped up badge" },
-    { "id": "result", "take": "2", "in": 0.0, "out": 12.0, "speed": 1.25, "fade": 0.3, "note": "The result" }
+    {
+      "id": "wait",
+      "take": "1",
+      "in": 6.0,
+      "out": 40.0,
+      "dur": 3.0,
+      "fade": 0.3,
+      "note": "A wait, squeezed to 3 seconds, under a Sped up badge"
+    },
+    {
+      "id": "result",
+      "take": "2",
+      "in": 0.0,
+      "out": 12.0,
+      "speed": 1.25,
+      "fade": 0.3,
+      "note": "The result"
+    }
   ]
 }

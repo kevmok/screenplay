@@ -20,13 +20,13 @@ Run it from the user's repo. It checks every tool below and the workspace's mach
 - **Installs are the user's.** Send each tool fix in one message, as commands they paste into their own terminal: `xcode-select --install` opens a dialog, and Homebrew's installer asks for their password. Run the workspace fixes yourself, except `npm run signin`, which the user starts, since macOS asks them for Keychain access.
 - **Run the check again after every fix.** Done when it prints "Ready", or each line still marked ✗ is one the user chose to leave, with the step it blocks named to them.
 
-| Tool | Needed for | Install on a Mac |
-|---|---|---|
-| Xcode's command line tools | `python3` and `swiftc`, which the privacy check compiles its macOS Vision text reader with. Homebrew needs them too. | `xcode-select --install` |
-| Node 22.13 or later, with npm | Everything: setup, screenplay, and the toolkit scripts | `brew install node` |
-| ffmpeg and ffprobe | The footage builder, the contact sheet, and the privacy check. screenplay brings its own copy for recording. | `brew install ffmpeg` |
-| `uv` | Required. Review's contact sheet runs on every take, and `uv run` installs its Pillow on the fly, so the user never manages a Python environment. It also runs `measure-lines.py`, and the AI voiceover's word check through faster-whisper. | `brew install uv` |
-| Google Chrome | Only for apps that need a sign-in: `npm run signin` copies Chrome's sessions through the Keychain. Elsewhere, sign in by an alternative in [sign-in.md](sign-in.md). | [google.com/chrome](https://www.google.com/chrome/) |
+| Tool                          | Needed for                                                                                                                                                                                                                                   | Install on a Mac                                    |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Xcode's command line tools    | `python3` and `swiftc`, which the privacy check compiles its macOS Vision text reader with. Homebrew needs them too.                                                                                                                         | `xcode-select --install`                            |
+| Node 22.13 or later, with npm | Everything: setup, screenplay, and the toolkit scripts                                                                                                                                                                                       | `brew install node`                                 |
+| ffmpeg and ffprobe            | The footage builder, the contact sheet, and the privacy check. screenplay brings its own copy for recording.                                                                                                                                 | `brew install ffmpeg`                               |
+| `uv`                          | Required. Review's contact sheet runs on every take, and `uv run` installs its Pillow on the fly, so the user never manages a Python environment. It also runs `measure-lines.py`, and the AI voiceover's word check through faster-whisper. | `brew install uv`                                   |
+| Google Chrome                 | Only for apps that need a sign-in: `npm run signin` copies Chrome's sessions through the Keychain. Elsewhere, sign in by an alternative in [sign-in.md](sign-in.md).                                                                         | [google.com/chrome](https://www.google.com/chrome/) |
 
 Off macOS, `npm run signin` and the privacy check can't run: sign in by an alternative in [sign-in.md](sign-in.md), and check privacy by eye on the contact sheets.
 
@@ -42,6 +42,7 @@ Three downloads come on first use, about 1 GB in all, so on a slow network start
    ```
 
    `<skill>` is this skill's folder. Setup creates the workspace from `templates/workspace/`, copies the toolkit (`scripts/` into `_shared/`, and `templates/edit/` into `_shared/edit/starter/`), records each file's version in `_shared/.toolkit.json`, and creates `_shared/auth/local/`. It creates only missing files and lists every existing file it kept. When the user has an add-on for the product they record, name its folder in the same command, by [Add-ons](#add-ons). Done when it prints "Created the videos workspace", or the workspace already has `_shared/.toolkit.json`, as a cloned one does. A workspace that has one gets [Update the toolkit](#update-the-toolkit) instead, when the skill is newer.
+
 3. **Install** from `videos/`:
 
    ```sh
@@ -50,6 +51,7 @@ Three downloads come on first use, about 1 GB in all, so on a slow network start
    ```
 
    `npm install` installs screenplay, the npm package `screenplay-video`. `npx screenplay setup` downloads Chromium, checks ffmpeg, and proves a headless browser starts. On another machine with the workspace's lockfile, run `npm ci` instead of `npm install`. Done when `npx screenplay --version` prints 0.2.0 or later and `screenplay setup` prints "Ready."
+
 4. **Fill in the config.** Copy `config.example.json` to `config.local.json`. Its `_readme` explains every key. Collect the user's values in one message: their name, their work email, their Chrome profile, and the URL of each app they'll record that needs a sign-in. Then:
    - Add one `signin.sites` entry for each app they record now and can already sign in to, by [Add a site](sign-in.md#add-a-site). An app they have no access to yet stays out until they do, and public-page videos work meanwhile. A user who records only public pages keeps the list empty: `"sites": []`.
    - Leave `demoTag` empty unless they share a demo environment with someone who seeds the same demo data.
@@ -58,12 +60,14 @@ Three downloads come on first use, about 1 GB in all, so on a slow network start
    - With an add-on, run its own setup steps now, before step 5: `references/setup.md` in the add-on's folder. They add its config keys, its sign-in sites, and its secrets rows, which steps 5 and 6 need.
 
    Done when no key the user's apps read still holds a `<placeholder>`, and `npm run signin -- --help` prints their Chrome profile and sites, or "none" for public pages only.
+
 5. **Secrets.** `_shared/auth/secrets.md` lists each secrets file, its keys, and where the values come from. Tell the user which files their apps need and the keys in each; they create the files from their own terminal. Done when each needed file exists (check with `ls _shared/auth/local/`, never by reading it).
 6. **Sign in** by [sign-in.md](sign-in.md).
    - **Public pages only,** with `signin.sites` empty: skip this step. There's nothing to sign in to and no state file to write. `_shared/base.ts` loads a saved sign-in only when `_shared/auth/local/state.json` exists, so every take starts signed out, which is all a public page needs. `npm run signin` says so and exits without reading Chrome.
    - **Signed-in apps:** on a first run the user starts `npm run signin` themselves, since it can open their Chrome and macOS asks them for Keychain access. A site they'll record later can wait: `npm run signin -- --only "<site name>"` signs in just the ones they need now.
 
    Done when every site they record now prints "signed in", or the workspace has no sites.
+
 7. **Personal files and brand.** Write the taste file and the voice guide, and set the brand, by [personal-files.md](personal-files.md). Done when each path in the config points at a file that exists, or the user skipped that file, and the brand is the user's own, an add-on's, or the neutral look they chose to keep.
 
 The workspace is ready once all seven steps are done and the machine check prints "Ready". `README.md` is the video index and `ideas.md` the idea backlog. A new video starts as a copy of `_template/`, and a new series as a copy of `_series/`, from SKILL.md's Start or resume. Committing the workspace, lockfile included, is the user's call.
@@ -79,14 +83,14 @@ node <skill>/scripts/setup.mjs videos --add-on <add-on folder>          # a firs
 node <skill>/scripts/setup.mjs videos --add-on <add-on folder> --apply  # add it to a workspace that exists
 ```
 
-| In the add-on | What setup does with it |
-|---|---|
-| `VERSION` | Stamps it on the add-on's files in `_shared/.toolkit.json`. Required. |
-| `scripts/` | Copies it into `_shared/`, tracked like the skill's own scripts |
-| `templates/workspace/` | Creates each file the workspace lacks, such as `brand/`. It never replaces a file. |
-| `references/apps/` | Nothing. Ideate and Prep read the notes in place. |
-| `references/setup.md` | Nothing. Follow its steps right after step 4 of the first run: the add-on's config keys, sign-in sites, and secrets rows. |
-| `examples/` | Nothing. Read them in place. |
+| In the add-on          | What setup does with it                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `VERSION`              | Stamps it on the add-on's files in `_shared/.toolkit.json`. Required.                                                     |
+| `scripts/`             | Copies it into `_shared/`, tracked like the skill's own scripts                                                           |
+| `templates/workspace/` | Creates each file the workspace lacks, such as `brand/`. It never replaces a file.                                        |
+| `references/apps/`     | Nothing. Ideate and Prep read the notes in place.                                                                         |
+| `references/setup.md`  | Nothing. Follow its steps right after step 4 of the first run: the add-on's config keys, sign-in sites, and secrets rows. |
+| `examples/`            | Nothing. Read them in place.                                                                                              |
 
 - Name every add-on the workspace uses on every setup run. The manifest records an add-on's name and never its path, since a path differs from one machine to the next, so a run that leaves an add-on out skips its files and says so.
 - An add-on only adds. Setup stops when one of its files would land where the skill or another add-on already puts one.
@@ -105,20 +109,21 @@ Run this after the user replaces the skill with a newer copy, or when a toolkit 
 
    Add `--add-on <folder>` for each add-on the workspace uses, here and in step 3. It prints the skill's and the workspace's toolkit versions, one line per file that isn't current, and a diff for each difference. It changes nothing. The states:
 
-   | State | Meaning | `--apply` |
-   |---|---|---|
-   | `new` | New in the skill | Copies it |
-   | `update` | Changed in the skill; the workspace copy is untouched | Copies it |
-   | `matches` | The workspace already has the skill's version | Records it in the manifest |
-   | `edited` | Changed in the workspace | Keeps it |
-   | `both` | Changed in the skill and in the workspace | Keeps it |
-   | `clash` | The workspace has its own file where the skill now has one | Keeps it |
-   | `deleted` | Deleted from the workspace | Leaves it deleted |
-   | `removed` | No longer in the skill or the add-ons named | Stops tracking it, and leaves the file |
+   | State     | Meaning                                                    | `--apply`                              |
+   | --------- | ---------------------------------------------------------- | -------------------------------------- |
+   | `new`     | New in the skill                                           | Copies it                              |
+   | `update`  | Changed in the skill; the workspace copy is untouched      | Copies it                              |
+   | `matches` | The workspace already has the skill's version              | Records it in the manifest             |
+   | `edited`  | Changed in the workspace                                   | Keeps it                               |
+   | `both`    | Changed in the skill and in the workspace                  | Keeps it                               |
+   | `clash`   | The workspace has its own file where the skill now has one | Keeps it                               |
+   | `deleted` | Deleted from the workspace                                 | Leaves it deleted                      |
+   | `removed` | No longer in the skill or the add-ons named                | Stops tracking it, and leaves the file |
 
    The template section lists template files missing from the workspace, which `--apply` creates, and files that differ from the skill's template, such as `package.json`, `.gitignore`, and `config.example.json`. Setup never changes an existing template file: merge what the user wants by hand, such as a new key from the example into `config.local.json`.
 
    Done when you've read every diff.
+
 2. **Review with the user.** Summarize the updates, starting from the skill's [CHANGELOG.md](../CHANGELOG.md) entries since the workspace's version, and ask about each `edited`, `both`, and `clash` file. A local edit worth keeping belongs in the skill: offer it as a pull request to the skill, then take the skill's version.
 3. **Apply** what the user approved:
 
@@ -129,6 +134,7 @@ Run this after the user replaces the skill with a newer copy, or when a toolkit 
    ```
 
    Use `--force` only on the files the user agreed to replace, by pairing it with `--only`. Setup updates `_shared/.toolkit.json` for every file it copies or records.
+
 4. **Check again.** Done when the check lists only the files the user chose to keep, and prints "Nothing to apply".
 
 After an update, run `npx screenplay session stop` if a screenplay session is running, and rebuild one video's footage into a temp folder to confirm it still builds.

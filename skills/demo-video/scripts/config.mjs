@@ -21,7 +21,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 
 export const WORKSPACE = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
-export const CONFIG_FILE = process.env.VIDEOS_CONFIG ? resolve(process.env.VIDEOS_CONFIG) : join(WORKSPACE, "config.local.json");
+export const CONFIG_FILE = process.env.VIDEOS_CONFIG
+  ? resolve(process.env.VIDEOS_CONFIG)
+  : join(WORKSPACE, "config.local.json");
 export const EXAMPLE_FILE = join(WORKSPACE, "config.example.json");
 export const SECRETS_DIR = join(WORKSPACE, "_shared/auth/local");
 
@@ -38,7 +40,9 @@ let cached;
 export function loadConfig() {
   if (cached) return cached;
   if (!existsSync(CONFIG_FILE)) {
-    throw new Error(`Missing ${shown(CONFIG_FILE)}. Copy ${shown(EXAMPLE_FILE)} to ${basename(CONFIG_FILE)} and fill in your values.`);
+    throw new Error(
+      `Missing ${shown(CONFIG_FILE)}. Copy ${shown(EXAMPLE_FILE)} to ${basename(CONFIG_FILE)} and fill in your values.`,
+    );
   }
   try {
     cached = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
@@ -67,13 +71,19 @@ const findPlaceholder = (value) => {
  */
 export function setting(key, fallback) {
   let value = loadConfig();
-  for (const part of key.split(".")) value = value && typeof value === "object" ? value[part] : undefined;
+  for (const part of key.split("."))
+    value = value && typeof value === "object" ? value[part] : undefined;
   if (value === undefined || value === null || value === "") {
     if (fallback !== undefined) return fallback;
-    throw new Error(`${shown(CONFIG_FILE)} has no value for "${key}". ${shown(EXAMPLE_FILE)} shows what it holds.`);
+    throw new Error(
+      `${shown(CONFIG_FILE)} has no value for "${key}". ${shown(EXAMPLE_FILE)} shows what it holds.`,
+    );
   }
   const placeholder = findPlaceholder(value);
-  if (placeholder) throw new Error(`"${key}" in ${shown(CONFIG_FILE)} still holds the example's placeholder ${placeholder.match(PLACEHOLDER)[0]}. Fill in your value.`);
+  if (placeholder)
+    throw new Error(
+      `"${key}" in ${shown(CONFIG_FILE)} still holds the example's placeholder ${placeholder.match(PLACEHOLDER)[0]}. Fill in your value.`,
+    );
   return value;
 }
 
@@ -106,13 +116,20 @@ export function tagged(name, separator = "-") {
  */
 export function secrets(name, required = []) {
   const file = join(SECRETS_DIR, `${name}.env`);
-  if (!existsSync(file)) throw new Error(`Missing ${shown(file)}. Create it from your terminal with KEY=value lines; never paste secrets into a chat.`);
+  if (!existsSync(file))
+    throw new Error(
+      `Missing ${shown(file)}. Create it from your terminal with KEY=value lines; never paste secrets into a chat.`,
+    );
   const values = {};
   for (const line of readFileSync(file, "utf8").split("\n")) {
     const match = line.match(/^\s*(?:export\s+)?([A-Za-z0-9_]+)=(.*)$/);
     if (!match) continue;
     let value = match[2].trim();
-    if ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith('"') && value.endsWith('"'))) value = value.slice(1, -1);
+    if (
+      (value.startsWith("'") && value.endsWith("'")) ||
+      (value.startsWith('"') && value.endsWith('"'))
+    )
+      value = value.slice(1, -1);
     values[match[1]] = value;
   }
   for (const key of required) {

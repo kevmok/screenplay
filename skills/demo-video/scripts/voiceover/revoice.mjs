@@ -31,7 +31,15 @@
 // Needs ffmpeg and ffprobe on the PATH, and ELEVENLABS_API_KEY in _shared/auth/local/elevenlabs.env.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,14 +50,24 @@ const WORKSPACE = resolve(HERE, "..", "..");
 const API = "https://api.elevenlabs.io";
 
 const args = process.argv.slice(2);
-const target = args.find((a) => !a.startsWith("--") && !/^\d[\d,]*$/.test(a) && args[args.indexOf(a) - 1] !== "--budget" && args[args.indexOf(a) - 1] !== "--only");
+const target = args.find(
+  (a) =>
+    !a.startsWith("--") &&
+    !/^\d[\d,]*$/.test(a) &&
+    args[args.indexOf(a) - 1] !== "--budget" &&
+    args[args.indexOf(a) - 1] !== "--only",
+);
 const flag = (name) => args.includes(name);
 const value = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 if (!target) {
-  console.log("Usage: node _shared/voiceover/revoice.mjs <series>/<slug> [--only 2,5] [--dry-run] [--budget 4000]");
+  console.log(
+    "Usage: node _shared/voiceover/revoice.mjs <series>/<slug> [--only 2,5] [--dry-run] [--budget 4000]",
+  );
   process.exit(1);
 }
-const only = value("--only", null)?.split(",").map((n) => Number(n));
+const only = value("--only", null)
+  ?.split(",")
+  .map((n) => Number(n));
 const dryRun = flag("--dry-run");
 const budget = Number(value("--budget", 4000));
 
@@ -74,24 +92,58 @@ if (!existsSync(dir)) throw new Error(`No ${target}/audio/ai-vo. Run generate.mj
 const ttsDir = join(dir, "tts");
 const cacheDir = join(dir, "revoice-takes");
 const manifestFile = join(dir, "revoice.json");
-const manifest = existsSync(manifestFile) ? JSON.parse(readFileSync(manifestFile, "utf8")) : { scenes: {} };
+const manifest = existsSync(manifestFile)
+  ? JSON.parse(readFileSync(manifestFile, "utf8"))
+  : { scenes: {} };
 manifest._readme =
   "Written by _shared/voiceover/revoice.mjs. Each scene's source (the text-to-speech take, kept in tts/), its re-voiced result (now scene-NN.mp3), the settings, and the cost. revoice-takes/ is the cache.";
 
 const sha = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
-const duration = (file) => Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]).toString().trim());
-const sampleRate = (file) => Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "csv=p=0", file]).toString().trim());
+const duration = (file) =>
+  Number(
+    execFileSync("ffprobe", [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "csv=p=0",
+      file,
+    ])
+      .toString()
+      .trim(),
+  );
+const sampleRate = (file) =>
+  Number(
+    execFileSync("ffprobe", [
+      "-v",
+      "error",
+      "-select_streams",
+      "a:0",
+      "-show_entries",
+      "stream=sample_rate",
+      "-of",
+      "csv=p=0",
+      file,
+    ])
+      .toString()
+      .trim(),
+  );
 
 // Only the scenes generate.mjs lists in run.json; a clip left over from an older, longer talk track is skipped.
 const runFile = join(dir, "run.json");
-const inRun = existsSync(runFile) ? new Set((JSON.parse(readFileSync(runFile, "utf8")).scenes ?? []).map((sc) => Number(sc.scene))) : null;
+const inRun = existsSync(runFile)
+  ? new Set((JSON.parse(readFileSync(runFile, "utf8")).scenes ?? []).map((sc) => Number(sc.scene)))
+  : null;
 const scenes = readdirSync(dir)
   .map((f) => f.match(/^scene-(\d+)\.mp3$/))
   .filter(Boolean)
   .map((m) => m[1])
   .filter((n) => {
     if (inRun && !inRun.has(Number(n))) {
-      console.log(`  ${n}: skipped; not a scene in run.json (a leftover clip from an older talk track)`);
+      console.log(
+        `  ${n}: skipped; not a scene in run.json (a leftover clip from an older talk track)`,
+      );
       return false;
     }
     return !only || only.includes(Number(n));
@@ -102,7 +154,9 @@ if (!scenes.length) throw new Error(`No scene clips in ${target}/audio/ai-vo.`);
 const key = dryRun ? null : secrets("elevenlabs", ["ELEVENLABS_API_KEY"]).ELEVENLABS_API_KEY;
 mkdirSync(ttsDir, { recursive: true });
 mkdirSync(cacheDir, { recursive: true });
-console.log(`Re-voicing ${target}: voice ${s.voiceId}, ${s.model}, ${JSON.stringify(s.voiceSettings)}, seed ${s.seed}, pre-shift ${s.preShift}.`);
+console.log(
+  `Re-voicing ${target}: voice ${s.voiceId}, ${s.model}, ${JSON.stringify(s.voiceSettings)}, seed ${s.seed}, pre-shift ${s.preShift}.`,
+);
 
 let spent = 0;
 let flagged = 0;
@@ -117,8 +171,14 @@ for (const n of scenes) {
   // The clip on disk is a text-to-speech take (fresh from generate.mjs, or re-voiced with other settings).
   const source = entry && entry.revoiced === current ? entry.source : current;
   const sourceFile = entry && entry.revoiced === current ? join(ttsDir, `scene-${n}.mp3`) : clip;
-  if (!existsSync(sourceFile)) throw new Error(`Scene ${n}'s text-to-speech take is missing from tts/. Run generate.mjs again.`);
-  const cacheKey = createHash("sha256").update(source + settingsKey).digest("hex").slice(0, 16);
+  if (!existsSync(sourceFile))
+    throw new Error(
+      `Scene ${n}'s text-to-speech take is missing from tts/. Run generate.mjs again.`,
+    );
+  const cacheKey = createHash("sha256")
+    .update(source + settingsKey)
+    .digest("hex")
+    .slice(0, 16);
   const cached = join(cacheDir, `${cacheKey}.mp3`);
   const seconds = duration(sourceFile);
   if (dryRun) {
@@ -130,13 +190,31 @@ for (const n of scenes) {
   if (!existsSync(cached)) {
     const estimate = Math.ceil(seconds * 12);
     if (spent + estimate > budget) {
-      console.log(`  ${n}: stopped; about ${estimate} more credits would pass the ${budget}-credit budget. Rerun with --budget.`);
+      console.log(
+        `  ${n}: stopped; about ${estimate} more credits would pass the ${budget}-credit budget. Rerun with --budget.`,
+      );
       break;
     }
     const tmp = join(tmpdir(), `revoice-${process.pid}-${n}.mp3`);
     const rate = sampleRate(sourceFile);
-    const filter = s.preShift === 1 ? "anull" : `asetrate=${rate}*${s.preShift},aresample=${rate},atempo=${(1 / s.preShift).toFixed(6)}`;
-    execFileSync("ffmpeg", ["-v", "error", "-y", "-i", join(ttsDir, `scene-${n}.mp3`), "-af", filter, "-c:a", "libmp3lame", "-b:a", "192k", tmp]);
+    const filter =
+      s.preShift === 1
+        ? "anull"
+        : `asetrate=${rate}*${s.preShift},aresample=${rate},atempo=${(1 / s.preShift).toFixed(6)}`;
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-y",
+      "-i",
+      join(ttsDir, `scene-${n}.mp3`),
+      "-af",
+      filter,
+      "-c:a",
+      "libmp3lame",
+      "-b:a",
+      "192k",
+      tmp,
+    ]);
     const form = new FormData();
     form.append("audio", new Blob([readFileSync(tmp)], { type: "audio/mpeg" }), `scene-${n}.mp3`);
     form.append("model_id", s.model);
@@ -144,12 +222,18 @@ for (const n of scenes) {
     form.append("seed", String(s.seed));
     let res;
     for (let attempt = 0; attempt < 5; attempt++) {
-      res = await fetch(`${API}/v1/speech-to-speech/${encodeURIComponent(s.voiceId)}?output_format=${s.outputFormat}`, { method: "POST", headers: { "xi-api-key": key }, body: form });
+      res = await fetch(
+        `${API}/v1/speech-to-speech/${encodeURIComponent(s.voiceId)}?output_format=${s.outputFormat}`,
+        { method: "POST", headers: { "xi-api-key": key }, body: form },
+      );
       if (res.status !== 429 && res.status < 500) break;
       await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
     }
     rmSync(tmp, { force: true });
-    if (!res.ok) throw new Error(`Speech-to-speech failed for scene ${n}: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+    if (!res.ok)
+      throw new Error(
+        `Speech-to-speech failed for scene ${n}: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`,
+      );
     cost = Number(res.headers.get("character-cost") ?? 0);
     spent += cost;
     writeFileSync(cached, Buffer.from(await res.arrayBuffer()));
@@ -157,8 +241,18 @@ for (const n of scenes) {
   copyFileSync(cached, clip);
   const moved = duration(clip) - seconds;
   if (Math.abs(moved) > 0.15) flagged++;
-  manifest.scenes[n] = { source, revoiced: sha(clip), settings: settingsKey, cost: cost || entry?.cost || 0, lengthChange: Number(moved.toFixed(3)) };
-  console.log(`  ${n}: re-voiced${cost ? `, ${cost} credits` : " from the cache"}, length ${moved >= 0 ? "+" : ""}${moved.toFixed(2)} s${Math.abs(moved) > 0.15 ? "  ← check the timing" : ""}`);
+  manifest.scenes[n] = {
+    source,
+    revoiced: sha(clip),
+    settings: settingsKey,
+    cost: cost || entry?.cost || 0,
+    lengthChange: Number(moved.toFixed(3)),
+  };
+  console.log(
+    `  ${n}: re-voiced${cost ? `, ${cost} credits` : " from the cache"}, length ${moved >= 0 ? "+" : ""}${moved.toFixed(2)} s${Math.abs(moved) > 0.15 ? "  ← check the timing" : ""}`,
+  );
 }
 if (!dryRun) writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`Spent ${spent} credits.${flagged ? ` ${flagged} clip(s) changed length by more than 0.15 s; check their timing.` : ""}`);
+console.log(
+  `Spent ${spent} credits.${flagged ? ` ${flagged} clip(s) changed length by more than 0.15 s; check their timing.` : ""}`,
+);

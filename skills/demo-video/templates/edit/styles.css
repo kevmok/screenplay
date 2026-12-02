@@ -26,13 +26,27 @@
   pointer-events: none;
   z-index: 10;
 }
-.row.center { justify-content: center; }
-.row.left { justify-content: flex-start; }
-.row.right { justify-content: flex-end; }
-.row.bottom-1 { bottom: 60px; }
-.row.bottom-2 { bottom: 162px; }
-.row.top-1 { top: 56px; }
-.row.top-2 { top: 158px; }
+.row.center {
+  justify-content: center;
+}
+.row.left {
+  justify-content: flex-start;
+}
+.row.right {
+  justify-content: flex-end;
+}
+.row.bottom-1 {
+  bottom: 60px;
+}
+.row.bottom-2 {
+  bottom: 162px;
+}
+.row.top-1 {
+  top: 56px;
+}
+.row.top-2 {
+  top: 158px;
+}
 
 .pill {
   opacity: 0;
@@ -144,15 +158,19 @@
   line-height: 1.2;
   color: var(--ink);
 }
-.badge.speed { background: var(--badge); }
+.badge.speed {
+  background: var(--badge);
+}
 /* The fast-forward icon is a mask, so it takes the badge's text color. */
 .ff-icon {
   display: inline-block;
   width: 30px;
   height: 30px;
   background-color: currentColor;
-  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'><path d='M4 8 L15 16 L4 24 Z'/><path d='M16 8 L27 16 L16 24 Z'/></svg>") center / contain no-repeat;
-  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'><path d='M4 8 L15 16 L4 24 Z'/><path d='M16 8 L27 16 L16 24 Z'/></svg>") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'><path d='M4 8 L15 16 L4 24 Z'/><path d='M16 8 L27 16 L16 24 Z'/></svg>")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'><path d='M4 8 L15 16 L4 24 Z'/><path d='M16 8 L27 16 L16 24 Z'/></svg>")
+    center / contain no-repeat;
 }
 
 /* End card */

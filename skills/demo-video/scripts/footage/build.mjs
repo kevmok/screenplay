@@ -39,7 +39,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const FPS = 60;
-const USAGE = "Usage: node _shared/footage/build.mjs <edit-list.json> [--out <folder>] [--takes <folder>] [--edit <folder>] [--plan]";
+const USAGE =
+  "Usage: node _shared/footage/build.mjs <edit-list.json> [--out <folder>] [--takes <folder>] [--edit <folder>] [--plan]";
 const r3 = (n) => Math.round(n * 1000) / 1000;
 
 class UsageError extends Error {}
@@ -59,7 +60,8 @@ export function readEditList(file) {
   } catch (error) {
     fail(`Can't read the edit list ${file}: ${error.message}`);
   }
-  const withoutNotes = (object) => Object.fromEntries(Object.entries(object ?? {}).filter(([key]) => !key.startsWith("_")));
+  const withoutNotes = (object) =>
+    Object.fromEntries(Object.entries(object ?? {}).filter(([key]) => !key.startsWith("_")));
   const takes = withoutNotes(edit.takes);
   const blurs = withoutNotes(edit.blurs);
   const segments = edit.segments;
@@ -68,7 +70,8 @@ export function readEditList(file) {
   for (const [take, boxes] of Object.entries(blurs)) {
     if (!takes[take]) fail(`blurs names take "${take}", which isn't in takes.`);
     for (const box of boxes) {
-      if (!Array.isArray(box) || box.length !== 6 || !box.every(Number.isFinite)) fail(`take ${take}: each blur box is [x, y, width, height, from, to].`);
+      if (!Array.isArray(box) || box.length !== 6 || !box.every(Number.isFinite))
+        fail(`take ${take}: each blur box is [x, y, width, height, from, to].`);
     }
   }
   const ids = new Set();
@@ -78,12 +81,15 @@ export function readEditList(file) {
     if (ids.has(s.id)) fail(`Two segments are named "${s.id}".`);
     ids.add(s.id);
     if (!takes[s.take]) fail(`${name}: take "${s.take}" isn't in takes.`);
-    if (!Number.isFinite(s.in) || !Number.isFinite(s.out) || s.out <= s.in) fail(`${name}: in and out are the take's seconds, with out after in.`);
+    if (!Number.isFinite(s.in) || !Number.isFinite(s.out) || s.out <= s.in)
+      fail(`${name}: in and out are the take's seconds, with out after in.`);
     for (const key of ["speed", "dur"]) {
-      if (s[key] !== undefined && !(Number.isFinite(s[key]) && s[key] > 0)) fail(`${name}: ${key} must be a number above 0.`);
+      if (s[key] !== undefined && !(Number.isFinite(s[key]) && s[key] > 0))
+        fail(`${name}: ${key} must be a number above 0.`);
     }
     for (const key of ["hold", "fade"]) {
-      if (s[key] !== undefined && !(Number.isFinite(s[key]) && s[key] >= 0)) fail(`${name}: ${key} must be a number of seconds.`);
+      if (s[key] !== undefined && !(Number.isFinite(s[key]) && s[key] >= 0))
+        fail(`${name}: ${key} must be a number of seconds.`);
     }
   }
   return { takes, blurs, segments };
@@ -97,7 +103,11 @@ export function readEditList(file) {
  */
 export function paths(editList, options = {}) {
   const listDir = dirname(resolve(editList));
-  const edit = options.edit ? resolve(options.edit) : basename(listDir) === "scripts" ? dirname(listDir) : listDir;
+  const edit = options.edit
+    ? resolve(options.edit)
+    : basename(listDir) === "scripts"
+      ? dirname(listDir)
+      : listDir;
   const out = options.out ? resolve(options.out) : null;
   return {
     takes: options.takes ? resolve(options.takes) : join(edit, "../record/recordings"),
@@ -128,7 +138,15 @@ function layout(segments) {
   }
   const timeline = {
     duration: r3(length),
-    segments: cuts.map((s) => ({ id: s.id, take: s.take, start: r3(s.start), end: r3(s.start + s.length), takeIn: s.in, takeOut: s.out, note: s.note })),
+    segments: cuts.map((s) => ({
+      id: s.id,
+      take: s.take,
+      start: r3(s.start),
+      end: r3(s.start + s.length),
+      takeIn: s.in,
+      takeOut: s.out,
+      note: s.note,
+    })),
   };
   return { cuts, timeline };
 }
@@ -151,12 +169,15 @@ export function plan(segments) {
 export function build(editList, options = {}) {
   const { takes, blurs, segments } = readEditList(editList);
   const where = paths(editList, options);
-  const take = Object.fromEntries(Object.entries(takes).map(([id, file]) => [id, resolve(where.takes, file)]));
+  const take = Object.fromEntries(
+    Object.entries(takes).map(([id, file]) => [id, resolve(where.takes, file)]),
+  );
   for (const [id, file] of Object.entries(take)) {
     if (!existsSync(file)) fail(`take ${id}: ${file} doesn't exist.`);
   }
   const { cuts, timeline } = layout(segments);
-  const run = (args) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args], { stdio: "inherit" });
+  const run = (args) =>
+    execFileSync("ffmpeg", ["-v", "error", "-y", ...args], { stdio: "inherit" });
   mkdirSync(where.cache, { recursive: true });
 
   // 1. Blurred copies.
@@ -164,7 +185,9 @@ export function build(editList, options = {}) {
   for (const [id, boxes] of Object.entries(blurs)) {
     if (!boxes.length) continue;
     const out = join(where.cache, `take-${id}-blurred.mp4`);
-    const parts = [`[0:v]split=${boxes.length + 1}[base]${boxes.map((_, i) => `[s${i}]`).join("")}`];
+    const parts = [
+      `[0:v]split=${boxes.length + 1}[base]${boxes.map((_, i) => `[s${i}]`).join("")}`,
+    ];
     let last = "base";
     boxes.forEach(([x, y, w, h, from, to], i) => {
       const lr = Math.max(2, Math.min(24, Math.floor(Math.min(w, h) / 2) - 1));
@@ -173,7 +196,24 @@ export function build(editList, options = {}) {
       parts.push(`[${last}][b${i}]overlay=${x}:${y}:enable='between(t,${from},${to})'[v${i}]`);
       last = `v${i}`;
     });
-    run(["-i", take[id], "-filter_complex", parts.join(";"), "-map", `[${last}]`, "-c:v", "libx264", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-an", out]);
+    run([
+      "-i",
+      take[id],
+      "-filter_complex",
+      parts.join(";"),
+      "-map",
+      `[${last}]`,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "fast",
+      "-crf",
+      "12",
+      "-pix_fmt",
+      "yuv420p",
+      "-an",
+      out,
+    ]);
     source[id] = out;
     console.log(`blurred take ${id}: ${boxes.length} box(es)`);
   }
@@ -185,7 +225,26 @@ export function build(editList, options = {}) {
     const vf = [`setpts=(PTS-STARTPTS)/${s.speed}`, `fps=${FPS}`];
     if (s.hold) vf.push(`tpad=stop_mode=clone:stop_duration=${s.hold}`);
     vf.push("format=yuv420p", "settb=AVTB");
-    run(["-ss", String(s.in), "-t", String(s.out - s.in), "-i", source[s.take], "-vf", vf.join(","), "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "12", "-r", String(FPS), out]);
+    run([
+      "-ss",
+      String(s.in),
+      "-t",
+      String(s.out - s.in),
+      "-i",
+      source[s.take],
+      "-vf",
+      vf.join(","),
+      "-an",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "fast",
+      "-crf",
+      "12",
+      "-r",
+      String(FPS),
+      out,
+    ]);
     files.push(out);
   }
 
@@ -196,16 +255,52 @@ export function build(editList, options = {}) {
   for (const [i, s] of cuts.entries()) {
     if (i === 0) continue;
     const next = `[j${i}]`;
-    if (s.fade) graph.push(`${label}[n${i}]xfade=transition=fade:duration=${s.fade}:offset=${s.offset}${next}`);
+    if (s.fade)
+      graph.push(
+        `${label}[n${i}]xfade=transition=fade:duration=${s.fade}:offset=${s.offset}${next}`,
+      );
     else graph.push(`${label}[n${i}]concat=n=2:v=1:a=0,${TB}${next}`);
     label = next;
   }
-  run([...files.flatMap((f) => ["-i", f]), "-filter_complex", graph.join(";"), "-map", label, "-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p", "-r", String(FPS), "-g", String(FPS), "-movflags", "+faststart", "-an", where.base]);
+  run([
+    ...files.flatMap((f) => ["-i", f]),
+    "-filter_complex",
+    graph.join(";"),
+    "-map",
+    label,
+    "-c:v",
+    "libx264",
+    "-preset",
+    "slow",
+    "-crf",
+    "14",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    String(FPS),
+    "-g",
+    String(FPS),
+    "-movflags",
+    "+faststart",
+    "-an",
+    where.base,
+  ]);
 
   writeFileSync(where.timeline, JSON.stringify(timeline, null, 2) + "\n");
-  const probed = execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", where.base]).toString().trim();
+  const probed = execFileSync("ffprobe", [
+    "-v",
+    "error",
+    "-show_entries",
+    "format=duration",
+    "-of",
+    "default=nw=1:nk=1",
+    where.base,
+  ])
+    .toString()
+    .trim();
   console.log(`base.mp4: ${probed} s (planned ${timeline.duration} s)`);
-  for (const t of timeline.segments) console.log(`  ${t.start.toFixed(2).padStart(7)} – ${t.end.toFixed(2).padStart(7)}  ${t.id}`);
+  for (const t of timeline.segments)
+    console.log(`  ${t.start.toFixed(2).padStart(7)} – ${t.end.toFixed(2).padStart(7)}  ${t.id}`);
   return timeline;
 }
 
@@ -237,7 +332,9 @@ export function main(argv) {
     else build(lists[0], options);
     return 0;
   } catch (error) {
-    console.error(`✗ ${error.code === "ENOENT" ? `${error.path} isn't on the PATH. The footage builder needs ffmpeg and ffprobe.` : error.message}`);
+    console.error(
+      `✗ ${error.code === "ENOENT" ? `${error.path} isn't on the PATH. The footage builder needs ffmpeg and ffprobe.` : error.message}`,
+    );
     if (error instanceof UsageError) console.error(USAGE);
     return 1;
   }

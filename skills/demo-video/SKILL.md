@@ -23,6 +23,7 @@ Take a demo video from plan to published file. Videos live in the user's **video
    ```
 
    `setup` never skips to the video work because `videos/` exists: a workspace cloned onto a new machine has every text file and none of the machine state, such as `node_modules/`, Chromium, `config.local.json`, and the sign-in, so its first take fails.
+
 2. Read the user's taste file and voice guide, at the paths in the workspace's `config.local.json` (`personal.tasteFile`, `personal.voiceFile`). When either is missing, run [references/personal-files.md](references/personal-files.md) before any checkpoint.
 3. Find the current step on the dashboard, and read only that step's reference from the table below.
 4. Work from the dashboard's next step. When the user's latest message conflicts with the dashboard, the user wins; update the dashboard to match.
@@ -50,16 +51,16 @@ Then create the folder:
 
 ## Steps
 
-| Step | Reference | Produces |
-|---|---|---|
-| Ideate | [references/ideate.md](references/ideate.md) | Ideas in `videos/ideas.md`, and a folder for each picked idea |
-| Plan | [references/plan/plan.md](references/plan/plan.md), which picks the flow: one focused video, or a launch package | The approved `plan/video-plan.md`, `plan/script.md`, and `plan/shot-plan.md` |
-| Prep | [references/prep.md](references/prep.md) | `record/brief.md`, a passing sign-in for each site the takes open, and a pre-flight result |
-| Record | [references/record.md](references/record.md) | Usable takes, logged in `record/takes.md` |
-| Review | [references/review.md](references/review.md) | The edit list, privacy decisions, and a plan conformed to the takes |
-| Edit | [references/edit.md](references/edit.md) | The approved render in `exports/` |
-| Voiceover | [references/voiceover.md](references/voiceover.md). An AI voice, only when the user asks for one: [references/voiceover-ai.md](references/voiceover-ai.md). | The approved voiced render |
-| Publish | [references/publish.md](references/publish.md) | Each channel's file and post text, and the published links |
+| Step      | Reference                                                                                                                                                   | Produces                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Ideate    | [references/ideate.md](references/ideate.md)                                                                                                                | Ideas in `videos/ideas.md`, and a folder for each picked idea                              |
+| Plan      | [references/plan/plan.md](references/plan/plan.md), which picks the flow: one focused video, or a launch package                                            | The approved `plan/video-plan.md`, `plan/script.md`, and `plan/shot-plan.md`               |
+| Prep      | [references/prep.md](references/prep.md)                                                                                                                    | `record/brief.md`, a passing sign-in for each site the takes open, and a pre-flight result |
+| Record    | [references/record.md](references/record.md)                                                                                                                | Usable takes, logged in `record/takes.md`                                                  |
+| Review    | [references/review.md](references/review.md)                                                                                                                | The edit list, privacy decisions, and a plan conformed to the takes                        |
+| Edit      | [references/edit.md](references/edit.md)                                                                                                                    | The approved render in `exports/`                                                          |
+| Voiceover | [references/voiceover.md](references/voiceover.md). An AI voice, only when the user asks for one: [references/voiceover-ai.md](references/voiceover-ai.md). | The approved voiced render                                                                 |
+| Publish   | [references/publish.md](references/publish.md)                                                                                                              | Each channel's file and post text, and the published links                                 |
 
 Each reference ends with the condition that completes its step. End every step by updating the dashboard: status, next step, the step's state, and any new approval. When the status changes, update the video's row in `videos/README.md` and in its series README too. An approval is a checkpoint the user approved in their own words; record the date and their words. A draft they haven't answered stays unapproved.
 
@@ -125,15 +126,15 @@ Git gets the text (plans, scripts, scenarios, compositions, logs, and notes) plu
 
 The main agent owns the dashboard and every question to the user. Hand independent work to subagents, give each file one writer, and check dependencies first: a take that uses what another take builds waits for it. Subagents work in headless browsers and leave the user's screen alone.
 
-| Step | Work that runs in parallel |
-|---|---|
-| Ideate | One researcher per source: product memos, docs, and community questions |
-| Plan | Research on sources: memos, docs, and screenshots |
-| Prep | Sign-in and the pre-flight run, while the scenarios get written |
-| Record | Takes that don't depend on each other. For a second rehearsal session, see [references/record.md](references/record.md#two-sessions-at-once). |
-| Review | One reviewer per take: contact sheet, cut points, and privacy |
-| Edit | One builder per composition. The main agent owns the root timeline and the render. |
-| Voiceover and publish | Subtitles, cutdowns, and post text |
+| Step                  | Work that runs in parallel                                                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ideate                | One researcher per source: product memos, docs, and community questions                                                                       |
+| Plan                  | Research on sources: memos, docs, and screenshots                                                                                             |
+| Prep                  | Sign-in and the pre-flight run, while the scenarios get written                                                                               |
+| Record                | Takes that don't depend on each other. For a second rehearsal session, see [references/record.md](references/record.md#two-sessions-at-once). |
+| Review                | One reviewer per take: contact sheet, cut points, and privacy                                                                                 |
+| Edit                  | One builder per composition. The main agent owns the root timeline and the render.                                                            |
+| Voiceover and publish | Subtitles, cutdowns, and post text                                                                                                            |
 
 ## Guardrails
 

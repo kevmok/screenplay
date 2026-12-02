@@ -1,6 +1,7 @@
 # [Release or video name] video plan
 
 > **Resume here**
+>
 > - Plan status: `discovery | concept | proof | script | production | complete`
 > - Package readiness: `draft | recording-ready`
 > - Current checkpoint: [checkpoint name]
@@ -24,23 +25,23 @@ Use relative links for project files. List each source once, then refer to its I
 
 ### Sources
 
-| ID | Source | What it establishes | Last checked | State |
-|---|---|---|---|---|
+| ID    | Source                               | What it establishes    | Last checked | State    |
+| ----- | ------------------------------------ | ---------------------- | ------------ | -------- |
 | SRC-1 | [relative link, URL, or named owner] | [scope of this source] | [YYYY-MM-DD] | `current | stale | unavailable` |
 
 ### Facts and claims
 
-| ID | Fact or proposed claim | Evidence status | Source IDs | Proof IDs | Exact limit or note |
-|---|---|---|---|---|---|
-| CLM-1 | [one testable statement] | `verified | user-provided | assumption | unknown` | [SRC-1] | [SCR-1 or AST-1] | [boundary, condition, or `none`] |
+| ID    | Fact or proposed claim   | Evidence status | Source IDs    | Proof IDs  | Exact limit or note |
+| ----- | ------------------------ | --------------- | ------------- | ---------- | ------------------- |
+| CLM-1 | [one testable statement] | `verified       | user-provided | assumption | unknown`            | [SRC-1] | [SCR-1 or AST-1] | [boundary, condition, or `none`] |
 
 ## Audience and launch structure
 
 Use this section for a major release. Remove it for a minor release, or a video that isn't a release, after you copy the template.
 
-| Audience | Role in package | User job | Required proof | Final action |
-|---|---|---|---|---|
-| [specific audience] | `primary | secondary | out of scope` | [job] | [proof need] | [action] |
+| Audience            | Role in package | User job  | Required proof | Final action |
+| ------------------- | --------------- | --------- | -------------- | ------------ |
+| [specific audience] | `primary        | secondary | out of scope`  | [job]        | [proof need] | [action] |
 
 - Launch promise: [one concrete outcome for the primary audience]
 - Architecture: `one flagship | flagship with focused videos`
@@ -49,9 +50,9 @@ Use this section for a major release. Remove it for a minor release, or a video 
 
 ## Screen inventory
 
-| ID | Screen or product state | Claim it can prove | Setup and reset | Access or privacy | Evidence status |
-|---|---|---|---|---|---|
-| SCR-1 | [screen, log, response, or state] | [CLM-1] | [required setup and reset] | `public | internal | restricted` | `available | provisional | missing` |
+| ID    | Screen or product state           | Claim it can prove | Setup and reset            | Access or privacy | Evidence status |
+| ----- | --------------------------------- | ------------------ | -------------------------- | ----------------- | --------------- |
+| SCR-1 | [screen, log, response, or state] | [CLM-1]            | [required setup and reset] | `public           | internal        | restricted` | `available | provisional | missing` |
 
 ## Demo safety
 
@@ -98,52 +99,52 @@ Use this section for a major release. Remove it for a minor release, or a video 
 
 Use one row for a minor video. Use one row per flagship or focused video in a major package, each with its own folder.
 
-| Video | Folder | Viewer | User job | Role in launch | Main claim | Proof IDs | Channel | Runtime | Final action |
-|---|---|---|---|---|---|---|---|---|---|
-| [working title] | [`<series>/<slug>/`] | [viewer] | [job] | `focused demo | flagship | focused video` | [CLM-1] | [SCR-1] | [channel] | [length] | [action] |
+| Video           | Folder               | Viewer   | User job | Role in launch | Main claim | Proof IDs      | Channel | Runtime | Final action |
+| --------------- | -------------------- | -------- | -------- | -------------- | ---------- | -------------- | ------- | ------- | ------------ |
+| [working title] | [`<series>/<slug>/`] | [viewer] | [job]    | `focused demo  | flagship   | focused video` | [CLM-1] | [SCR-1] | [channel]    | [length] | [action] |
 
 ## Supporting assets
 
 Keep restricted screenshots and recordings outside tracked folders. Record an approved reference or owner instead of copying private material.
 
-| ID | Asset | Intended use | Location or source ID | Handling | Status |
-|---|---|---|---|---|---|
-| AST-1 | [recording, image, diagram, audio, or copy] | [where it appears] | [relative link, SRC ID, or owner] | `public | internal | restricted` | `needed | ready | replace | removed` |
+| ID    | Asset                                       | Intended use       | Location or source ID             | Handling | Status   |
+| ----- | ------------------------------------------- | ------------------ | --------------------------------- | -------- | -------- |
+| AST-1 | [recording, image, diagram, audio, or copy] | [where it appears] | [relative link, SRC ID, or owner] | `public  | internal | restricted` | `needed | ready | replace | removed` |
 
 ## Decisions
 
-| Date | Decision | Reason | Owner |
-|---|---|---|---|
+| Date         | Decision   | Reason                 | Owner          |
+| ------------ | ---------- | ---------------------- | -------------- |
 | [YYYY-MM-DD] | [decision] | [evidence or tradeoff] | [name or role] |
 
 ## Open questions
 
-| Priority | Question | Owner | Blocks | Needed by |
-|---|---|---|---|---|
-| `high | medium | low` | [one answerable question] | [name or role] | [checkpoint or `nothing`] | [date or `not set`] |
+| Priority | Question | Owner | Blocks                    | Needed by      |
+| -------- | -------- | ----- | ------------------------- | -------------- |
+| `high    | medium   | low`  | [one answerable question] | [name or role] | [checkpoint or `nothing`] | [date or `not set`] |
 
 ## Working files
 
 The script and shot plan of this plan's own video. In a major package, each focused video has its own plan, in the folder the asset map names.
 
-| Artifact | Link | Status |
-|---|---|---|
+| Artifact         | Link                             | Status       |
+| ---------------- | -------------------------------- | ------------ |
 | Narration script | [relative link or `not started`] | `not started | draft | approved | stale` |
-| Shot plan | [relative link or `not started`] | `not started | draft | approved | stale` |
-| Storyboard | [relative link or `not needed`] | `not needed | draft | approved | stale` |
+| Shot plan        | [relative link or `not started`] | `not started | draft | approved | stale` |
+| Storyboard       | [relative link or `not needed`]  | `not needed  | draft | approved | stale` |
 
 ## Status checkpoints
 
 Add, remove, or rename checkpoints to match the selected release branch.
 
-| Checkpoint | Exit condition | Status | Evidence or approver |
-|---|---|---|---|
-| Release truth | Current sources support every main claim and required limit. | `open | blocked | passed | needs reapproval` | [source or owner] |
-| Minor direction | The viewer, job, outcome, claim, concept, and screen evidence are approved. | `open | blocked | passed | needs reapproval | not needed` | [decision date] |
-| Major launch direction | The audience hierarchy, launch promise, claims, and screen evidence are approved. | `open | blocked | passed | needs reapproval | not needed` | [decision date] |
-| Major concept and architecture | The selected concept and video package have approval. | `open | blocked | passed | needs reapproval | not needed` | [decision date] |
-| Script | The script fits the approved story, runtime, claims, and screens. | `open | blocked | passed | needs reapproval | not needed` | [script link] |
-| Demo safety | The environment, data, access, side effects, and reset path are safe. | `open | blocked | passed | needs reapproval | not needed` | [reviewer or test] |
-| Recording plan | Each claim has a safe, repeatable shot or other proof. | `open | blocked | passed | needs reapproval | not needed` | [shot-plan link] |
-| Fast-path package | The user approved the complete draft package. | `open | blocked | passed | needs reapproval | not needed` | [decision date] |
-| Final review | Current facts, assets, captions, and links are verified. | `open | blocked | passed | needs reapproval | not needed` | [review date and approver] |
+| Checkpoint                     | Exit condition                                                                    | Status | Evidence or approver |
+| ------------------------------ | --------------------------------------------------------------------------------- | ------ | -------------------- |
+| Release truth                  | Current sources support every main claim and required limit.                      | `open  | blocked              | passed | needs reapproval` | [source or owner] |
+| Minor direction                | The viewer, job, outcome, claim, concept, and screen evidence are approved.       | `open  | blocked              | passed | needs reapproval  | not needed`       | [decision date]            |
+| Major launch direction         | The audience hierarchy, launch promise, claims, and screen evidence are approved. | `open  | blocked              | passed | needs reapproval  | not needed`       | [decision date]            |
+| Major concept and architecture | The selected concept and video package have approval.                             | `open  | blocked              | passed | needs reapproval  | not needed`       | [decision date]            |
+| Script                         | The script fits the approved story, runtime, claims, and screens.                 | `open  | blocked              | passed | needs reapproval  | not needed`       | [script link]              |
+| Demo safety                    | The environment, data, access, side effects, and reset path are safe.             | `open  | blocked              | passed | needs reapproval  | not needed`       | [reviewer or test]         |
+| Recording plan                 | Each claim has a safe, repeatable shot or other proof.                            | `open  | blocked              | passed | needs reapproval  | not needed`       | [shot-plan link]           |
+| Fast-path package              | The user approved the complete draft package.                                     | `open  | blocked              | passed | needs reapproval  | not needed`       | [decision date]            |
+| Final review                   | Current facts, assets, captions, and links are verified.                          | `open  | blocked              | passed | needs reapproval  | not needed`       | [review date and approver] |

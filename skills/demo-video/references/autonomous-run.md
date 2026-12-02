@@ -14,13 +14,13 @@ Done when the taste file exists and every dashboard in the run records the appro
 
 ## 2. What the approval covers
 
-| Covered by the pre-approval | Stays with the user |
-|---|---|
-| The planning checkpoints: direction, script, and shot plan | Publishing, posting, and uploading |
-| Test runs and recorded takes | Commits, pushes, and pull requests |
-| Seeding and resetting the video's own demo data | A sign-in that needs them |
-| Deleting product assets the run's own builds created | Anything outside the video's own demo data and product assets |
-| Each call the taste file makes | Their own review of the work |
+| Covered by the pre-approval                                | Stays with the user                                           |
+| ---------------------------------------------------------- | ------------------------------------------------------------- |
+| The planning checkpoints: direction, script, and shot plan | Publishing, posting, and uploading                            |
+| Test runs and recorded takes                               | Commits, pushes, and pull requests                            |
+| Seeding and resetting the video's own demo data            | A sign-in that needs them                                     |
+| Deleting product assets the run's own builds created       | Anything outside the video's own demo data and product assets |
+| Each call the taste file makes                             | Their own review of the work                                  |
 
 Anything the taste file says to ask about first stays with the user too. A delegated approval stays marked as delegated on the dashboard until the user reviews the work themselves.
 

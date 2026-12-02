@@ -28,11 +28,11 @@ When no source exists yet, record each capability as `user-provided`. The plan s
 
 Give each audience one role:
 
-| Role | Meaning |
-|---|---|
-| Primary | The viewer whose job, stakes, and final action steer the flagship. Assign exactly one. |
-| Secondary | A viewer who needs different context, different proof, or a different final action |
-| Out of scope | A viewer this package will not serve |
+| Role         | Meaning                                                                                |
+| ------------ | -------------------------------------------------------------------------------------- |
+| Primary      | The viewer whose job, stakes, and final action steer the flagship. Assign exactly one. |
+| Secondary    | A viewer who needs different context, different proof, or a different final action     |
+| Out of scope | A viewer this package will not serve                                                   |
 
 For each audience that is in, record its user job, its current friction or risk, the action it takes after viewing, and the proof it needs.
 
@@ -62,9 +62,9 @@ Write one concrete promise for the primary audience, in the tense the release st
 
 Map each candidate claim to a proof path that can be recorded:
 
-| Claim | Source, build, or date | Starting state | Action | Visible result | Credibility state | Evidence status |
-|---|---|---|---|---|---|---|
-| Exact product claim | Current authority | Exact screen | Exact action | Observable change | Limit, comparison, objection, or recovery | `available`, `provisional`, or `missing` |
+| Claim               | Source, build, or date | Starting state | Action       | Visible result    | Credibility state                         | Evidence status                          |
+| ------------------- | ---------------------- | -------------- | ------------ | ----------------- | ----------------------------------------- | ---------------------------------------- |
+| Exact product claim | Current authority      | Exact screen   | Exact action | Observable change | Limit, comparison, objection, or recovery | `available`, `provisional`, or `missing` |
 
 - Group related claims into connected proof paths. A proof path supports the promise and fits one continuous story.
 - When the flagship needs more than two proof paths, drop a claim or move it to a focused video.
@@ -193,10 +193,10 @@ Can a remaining dependency make a demo false?
 
 One folder per video, in a package as anywhere else. Every later step, from Prep to Publish, works on one video's folder and looks for `plan/script.md` and `plan/shot-plan.md` there.
 
-| Video | Folder | Its `plan/` holds |
-|---|---|---|
-| The flagship | The folder this plan started in, `videos/<release>/flagship/` by SKILL.md's recommendation | `video-plan.md`, which is the launch plan, and the flagship's `script.md` and `shot-plan.md` |
-| Each focused video | Its own, created once Approval 2 passes | Its own `video-plan.md`, `script.md`, and `shot-plan.md`, by minor-release.md |
+| Video              | Folder                                                                                     | Its `plan/` holds                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| The flagship       | The folder this plan started in, `videos/<release>/flagship/` by SKILL.md's recommendation | `video-plan.md`, which is the launch plan, and the flagship's `script.md` and `shot-plan.md` |
+| Each focused video | Its own, created once Approval 2 passes                                                    | Its own `video-plan.md`, `script.md`, and `shot-plan.md`, by minor-release.md                |
 
 The launch plan holds the audience hierarchy, the launch promise and its claim map, the screen-evidence map, the selected concept and architecture decision, the asset map, the volatile-claim review, and the package's approval status.
 

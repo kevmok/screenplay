@@ -23,7 +23,7 @@ export default defineScenario(
     output: { width: 1920, height: 1080, fps: 60 },
   },
   async (s) => {
-    await s.goto("http://localhost:3000/projects");   // not recorded: before startRecording()
+    await s.goto("http://localhost:3000/projects"); // not recorded: before startRecording()
     await s.ready();
 
     await s.startRecording();
@@ -47,17 +47,17 @@ A login lives in `withExplore(scenario, { pages: [], setup: async (page) => { �
 
 Every action and wait takes a target:
 
-| Form | Example | Use for |
-|---|---|---|
-| role + name | `{ role: "button", name: "New project" }` | Almost everything. Survives markup changes |
-| RegExp name | `{ role: "link", name: /^Issues(?![\w.])/ }` | Names with live counts or badges, or a whole group |
-| `nth` | `{ role: "button", name: "Delete", nth: 2 }` | One of several identical controls, by position |
-| `near` | `{ role: "button", name: "Delete", near: "walter@example.com" }` | One of several identical controls, by the text next to it. Steadier than `nth` |
-| `within` | `{ role: "button", name: "Save", within: "#settings" }` | Scoping the search to a container |
-| text | `{ text: "Deployed" }`, `{ text: /saved/i }` | Status and alert text |
-| CSS selector | `".monaco-editor"`, `'[data-testid="row"] >> nth=0'` | Elements with no accessible name |
-| point | `{ x: "50%", y: 200 }` | Canvas and video |
-| rect | `{ x, y, width, height }` | Zooming onto an area |
+| Form         | Example                                                          | Use for                                                                        |
+| ------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| role + name  | `{ role: "button", name: "New project" }`                        | Almost everything. Survives markup changes                                     |
+| RegExp name  | `{ role: "link", name: /^Issues(?![\w.])/ }`                     | Names with live counts or badges, or a whole group                             |
+| `nth`        | `{ role: "button", name: "Delete", nth: 2 }`                     | One of several identical controls, by position                                 |
+| `near`       | `{ role: "button", name: "Delete", near: "walter@example.com" }` | One of several identical controls, by the text next to it. Steadier than `nth` |
+| `within`     | `{ role: "button", name: "Save", within: "#settings" }`          | Scoping the search to a container                                              |
+| text         | `{ text: "Deployed" }`, `{ text: /saved/i }`                     | Status and alert text                                                          |
+| CSS selector | `".monaco-editor"`, `'[data-testid="row"] >> nth=0'`             | Elements with no accessible name                                               |
+| point        | `{ x: "50%", y: 200 }`                                           | Canvas and video                                                               |
+| rect         | `{ x, y, width, height }`                                        | Zooming onto an area                                                           |
 
 A named target waits up to `browser.timeout` for the element to appear, so a page that is still rendering does not fail the step. If a name matches several elements, the error lists what sets each apart and suggests `near`.
 
@@ -65,41 +65,41 @@ When no element has exactly the text, a text target matches a longer text that c
 
 ## Session methods
 
-| Method | Options and notes |
-|---|---|
-| `goto(url, { waitUntil, edit })` | Navigation. Follow it with `ready()` |
-| `ready({ timeout, settle, edit })` | Waits for the network to go quiet and the element count to settle. Use it instead of fixed waits after navigation |
-| `wait(ms)` | A pause that stays in the video. Gives the viewer a beat |
-| `waitFor(target, { state, timeout, edit })` | `state`: `visible` (default), `attached`, `hidden`, `detached`. There is no `gone` option; use `state: "hidden"` |
-| `waitForURL(urlOrRegExp, { timeout, edit })` | |
-| `waitForNetworkIdle({ timeout, edit })` | |
-| `click(target, { button, hold, clickCount, offset, settle, duration, easing })` | Scrolls the target into view smoothly first when needed. `offset` is px, or a fraction -0.5..0.5 of the element size |
-| `dblclick(target, opts)` | |
-| `move(target, { duration, easing, offset })`, `hover(…)` | Eased cursor travel on a slight curve. Hover states show |
-| `drag(from, to, opts)` | |
-| `type(target, text, { wpm, jitter, mistakes, instant, click, settle, showKeys })` | `target: null` types into whatever has focus (editors, terminals). `mistakes: 0.03` adds corrected typos |
-| `press(key, { settle, showKeys })` | `"Enter"`, `"Control+K"`, `"Meta+Shift+P"` |
-| `scroll({ dy, dx, duration, easing, within })` | Scrolls the page, or the container given by `within` |
-| `scrollTo(target, { block, margin, duration })` | `block`: `start`, `center` (default), `end` |
-| `zoom(target, { scale, duration, easing, margin, follow, wait })` | The scale fits the target when omitted. A camera move only; the page is untouched |
-| `zoomOut({ duration, easing, wait })` | |
-| `autoZoom(on)` | Automatic zoom on clicks and typing, per section |
-| `keep(fn)`, `lapse(n, fn)`, `trim(fn)` | How the waits inside `fn` appear in the video |
-| `run(page => …, label)` | Raw Playwright. Treated as idle time |
-| `find(target)`, `findAll(role, name)` | Matches with `nth` and positions, for surveying a group |
-| `inventory()` | A fresh element inventory of the current page |
-| `mark(name)` | A labelled beat in the event log |
-| `page` | The Playwright `Page` |
+| Method                                                                            | Options and notes                                                                                                    |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `goto(url, { waitUntil, edit })`                                                  | Navigation. Follow it with `ready()`                                                                                 |
+| `ready({ timeout, settle, edit })`                                                | Waits for the network to go quiet and the element count to settle. Use it instead of fixed waits after navigation    |
+| `wait(ms)`                                                                        | A pause that stays in the video. Gives the viewer a beat                                                             |
+| `waitFor(target, { state, timeout, edit })`                                       | `state`: `visible` (default), `attached`, `hidden`, `detached`. There is no `gone` option; use `state: "hidden"`     |
+| `waitForURL(urlOrRegExp, { timeout, edit })`                                      |                                                                                                                      |
+| `waitForNetworkIdle({ timeout, edit })`                                           |                                                                                                                      |
+| `click(target, { button, hold, clickCount, offset, settle, duration, easing })`   | Scrolls the target into view smoothly first when needed. `offset` is px, or a fraction -0.5..0.5 of the element size |
+| `dblclick(target, opts)`                                                          |                                                                                                                      |
+| `move(target, { duration, easing, offset })`, `hover(…)`                          | Eased cursor travel on a slight curve. Hover states show                                                             |
+| `drag(from, to, opts)`                                                            |                                                                                                                      |
+| `type(target, text, { wpm, jitter, mistakes, instant, click, settle, showKeys })` | `target: null` types into whatever has focus (editors, terminals). `mistakes: 0.03` adds corrected typos             |
+| `press(key, { settle, showKeys })`                                                | `"Enter"`, `"Control+K"`, `"Meta+Shift+P"`                                                                           |
+| `scroll({ dy, dx, duration, easing, within })`                                    | Scrolls the page, or the container given by `within`                                                                 |
+| `scrollTo(target, { block, margin, duration })`                                   | `block`: `start`, `center` (default), `end`                                                                          |
+| `zoom(target, { scale, duration, easing, margin, follow, wait })`                 | The scale fits the target when omitted. A camera move only; the page is untouched                                    |
+| `zoomOut({ duration, easing, wait })`                                             |                                                                                                                      |
+| `autoZoom(on)`                                                                    | Automatic zoom on clicks and typing, per section                                                                     |
+| `keep(fn)`, `lapse(n, fn)`, `trim(fn)`                                            | How the waits inside `fn` appear in the video                                                                        |
+| `run(page => …, label)`                                                           | Raw Playwright. Treated as idle time                                                                                 |
+| `find(target)`, `findAll(role, name)`                                             | Matches with `nth` and positions, for surveying a group                                                              |
+| `inventory()`                                                                     | A fresh element inventory of the current page                                                                        |
+| `mark(name)`                                                                      | A labelled beat in the event log                                                                                     |
+| `page`                                                                            | The Playwright `Page`                                                                                                |
 
 ## How waits appear in the video
 
 By default a wait plays in full, in real time. A slow step such as a deploy is part of the story.
 
 ```ts
-await s.waitFor({ text: "Deployed" }, { timeout: 300000 });  // shown in full
-await s.lapse(8, () => s.waitFor({ text: "Deployed" }));     // 8x time-lapse
-await s.trim(() => s.waitFor({ text: "Deployed" }));         // cut down to idleTrim.keep
-await s.waitFor({ text: "Deployed" }, { edit: "trim" });     // the same, as an option
+await s.waitFor({ text: "Deployed" }, { timeout: 300000 }); // shown in full
+await s.lapse(8, () => s.waitFor({ text: "Deployed" })); // 8x time-lapse
+await s.trim(() => s.waitFor({ text: "Deployed" })); // cut down to idleTrim.keep
+await s.waitFor({ text: "Deployed" }, { edit: "trim" }); // the same, as an option
 ```
 
 A wait that times out or throws is edited the same way as one that passes. When `fn` contains no wait of its own, such as `s.wait(ms)` or a loop that polls `s.page`, all of `fn` counts as the wait.

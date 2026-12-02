@@ -72,18 +72,23 @@ The taste file, by default `taste.md` in the videos workspace:
 <Whose calls these are, and when they were learned. The house style covers the rest.>
 
 ## Ideas and story
+
 <Demos worth making, the usual viewer, the story shape, honest beats, and idea sources as paths or links.>
 
 ## Format
+
 <Length, channels, and any channel guides.>
 
 ## Look
+
 <Only what differs from or adds to the house style: pacing, camera, look, edit starter, and privacy, including whether their name stays on screen.>
 
 ## Words
+
 <Endings, and lines they never want. General writing rules go in the voice guide.>
 
 ## Working style
+
 <How they approve, what the agent may do without asking, who records and mixes the voiceover, whether an AI clone of their voice may be used and their gate for it, what always stops the agent, and whether they allow autonomous runs.>
 ```
 
@@ -93,12 +98,19 @@ The voice guide, where the user keeps writing guidance, or by default `voice.md`
 # <Name>'s voice guide
 
 ## Who I am and who I write for
+
 ## Tone
+
 ## Words to use, and words to cut
+
 ## Sentences and punctuation
+
 ## Samples
+
 <Lines that sound right and lines that sound wrong, from their answers and their writing.>
+
 ## Quick test
+
 <A checklist to run before showing a draft.>
 ```
 

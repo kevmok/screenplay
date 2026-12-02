@@ -49,7 +49,7 @@ Done when the user picks a sample in their own words and `config.local.json` hol
 
 ## 3. Prepare the talk track
 
-Start from the approved talk track, `plan/voiceover.md`, written by [voiceover.md](voiceover.md) step 1. The same file serves a human read. The generator reads its ```` ```text ```` block, one scene per `SCENE N: TITLE (starts at M:SS, …)` header.
+Start from the approved talk track, `plan/voiceover.md`, written by [voiceover.md](voiceover.md) step 1. The same file serves a human read. The generator reads its ` ```text ` block, one scene per `SCENE N: TITLE (starts at M:SS, …)` header.
 
 - **Asides.** Wrap a quick aside in double parentheses, such as `((That's the one I want.))`. Don't add a spoken speed-up line to have something to mark: the "Sped up" badge carries it ([script-writing.md](script-writing.md)). The generator puts the aside tag before it and never sends the parentheses. For a talk track that should stay unmarked, list each aside sentence, word for word, in `voiceover.elevenlabs.asides` instead.
 - **Pronunciations.** Add `voiceover.elevenlabs.pronunciations` for any word the voice gets wrong, such as `{ "CMDB": "C M D B" }`. They change only the text sent; captions and the word check use the script. Eleven v4 expands some abbreviations: it read "midnight PT" as "midnight Pacific time" in 3 of 3 takes, and "midnight P T" fixed it (2026-10-06). The list is one for every video, so a new respelling changes the text sent for any other video with that word, and its next run regenerates those scenes.
@@ -137,6 +137,7 @@ Done when apply reports no flag you haven't checked and accepted, each scene's t
    ```
 
    It builds the voice track from the clips where `voice-placement.json` puts them, each trimmed to its speech plus 80 ms with 10 ms fades, and never sped up, slowed, or compressed. It sets the level with one steady gain and a true-peak limiter, adds the voice to a copy of the picture as AAC at 192 kbps, 48 kHz stereo, and writes `exports/<series>-<slug>-ai-vo.mp4` with an SRT beside it: one cue per sentence, with the script's words at the voice's word times. Then it transcribes the export and checks every script word. It never overwrites an export without `--replace`; its header gives every option.
+
 3. **Level.** The defaults are -19 LUFS integrated, a -2.0 dBTP ceiling, and at most 2.5 dB of limiting on any peak, measured in the final dual-mono layout. When the target needs more limiting, mix lowers the level 0.25 LU at a time and says so: a quieter voice keeps its dynamics. `voiceover.mix.lufs`, `voiceover.mix.truePeak`, and `voiceover.mix.maxLimitDb` in `config.local.json` change them. AAC can land over the ceiling: about 0.1 dB on v4 takes, and up to 0.4 dB (−1.6 dBTP) on re-voiced ones (2026-10-06).
 
 Done when the export and its SRT are in `exports/`, and mix reports the level and the word check.
@@ -153,17 +154,17 @@ Then play the user the cut. Done when all three checks pass and the user approve
 
 These defaults came from one user's listening tests on 2026-09-30.
 
-| Setting | Default | Why |
-|---|---|---|
-| Requests | One per scene, with the neighboring scenes as `previous_text` and `next_text` | Carries the delivery across scenes, places each clip exactly, and makes a retry cheap. One long request read noticeably faster. |
-| `model` | `eleven_v4` | It sounded most like the user, over the Multilingual v2 model the clone was trained on |
-| `voiceSettings` | stability 0.65, similarity 0.8 | Steadier across many short clips, and close to the voice. v4 has only these two settings. |
-| `seed` | 4242 | Makes a take repeatable, as far as ElevenLabs can; a reroll moves to the next seed |
-| `styleTag` | `[relaxed, conversational, measured pace]`, before each scene | Audio tags steer delivery on Eleven v3 and v4. They aren't spoken, but they're billed. |
-| `asideTag` | `[short pause] [lighter, quick aside]`, before each aside | Lightens a quick aside, as a person would |
-| Speed | Never set | v4 ignores it, and a sped-up voice didn't sound like the user |
-| `outputFormat` | `mp3_44100_192` | The best the Creator plan allows |
-| After generation | No compression or dynamic loudness | Keeps the voice's dynamics |
+| Setting          | Default                                                                       | Why                                                                                                                             |
+| ---------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Requests         | One per scene, with the neighboring scenes as `previous_text` and `next_text` | Carries the delivery across scenes, places each clip exactly, and makes a retry cheap. One long request read noticeably faster. |
+| `model`          | `eleven_v4`                                                                   | It sounded most like the user, over the Multilingual v2 model the clone was trained on                                          |
+| `voiceSettings`  | stability 0.65, similarity 0.8                                                | Steadier across many short clips, and close to the voice. v4 has only these two settings.                                       |
+| `seed`           | 4242                                                                          | Makes a take repeatable, as far as ElevenLabs can; a reroll moves to the next seed                                              |
+| `styleTag`       | `[relaxed, conversational, measured pace]`, before each scene                 | Audio tags steer delivery on Eleven v3 and v4. They aren't spoken, but they're billed.                                          |
+| `asideTag`       | `[short pause] [lighter, quick aside]`, before each aside                     | Lightens a quick aside, as a person would                                                                                       |
+| Speed            | Never set                                                                     | v4 ignores it, and a sped-up voice didn't sound like the user                                                                   |
+| `outputFormat`   | `mp3_44100_192`                                                               | The best the Creator plan allows                                                                                                |
+| After generation | No compression or dynamic loudness                                            | Keeps the voice's dynamics                                                                                                      |
 
 Hyperframes bundles an ElevenLabs path too, but it hard-codes Multilingual v2 at 128 kbps and sends no settings, seed, or context, so the generator calls the API itself.
 

@@ -21,14 +21,14 @@ Done when every site prints "signed in, session good for …".
 
 Each entry in `signin.sites` in `config.local.json` has these fields:
 
-| Field | What it holds |
-|---|---|
-| `name` | The site's label in messages, such as "Admin console" |
-| `url` | The page to prove, which is the page the takes open first |
-| `cookieHosts` | Every cookie host to copy, in both forms Chrome stores: `host` for the site's own cookies and `.host` for its domain cookies. Include the login provider's hosts, such as the single sign-on host the site redirects to when signed out. |
-| `session` | The cookie that ends the session and the fewest minutes it must have left: `{ "jwtCookie": "<name>", "minMinutes": N }` for a JWT, whose `exp` it reads, or `{ "cookie": "<name>", "minMinutes": N }` for any other cookie, whose expiry it reads. A browser-session cookie counts as open-ended, and step 5 is the real check. |
-| `ready` | What only shows once the page is signed in and usable: `{ "css": "<selector>" }`, or `{ "role": "<role>", "name": "<text>" }`, where the name matches case-insensitively as part of the element's name |
-| `pageData` | The origins, such as `https://app.example.com`, whose local storage and IndexedDB to keep |
+| Field         | What it holds                                                                                                                                                                                                                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | The site's label in messages, such as "Admin console"                                                                                                                                                                                                                                                                           |
+| `url`         | The page to prove, which is the page the takes open first                                                                                                                                                                                                                                                                       |
+| `cookieHosts` | Every cookie host to copy, in both forms Chrome stores: `host` for the site's own cookies and `.host` for its domain cookies. Include the login provider's hosts, such as the single sign-on host the site redirects to when signed out.                                                                                        |
+| `session`     | The cookie that ends the session and the fewest minutes it must have left: `{ "jwtCookie": "<name>", "minMinutes": N }` for a JWT, whose `exp` it reads, or `{ "cookie": "<name>", "minMinutes": N }` for any other cookie, whose expiry it reads. A browser-session cookie counts as open-ended, and step 5 is the real check. |
+| `ready`       | What only shows once the page is signed in and usable: `{ "css": "<selector>" }`, or `{ "role": "<role>", "name": "<text>" }`, where the name matches case-insensitively as part of the element's name                                                                                                                          |
+| `pageData`    | The origins, such as `https://app.example.com`, whose local storage and IndexedDB to keep                                                                                                                                                                                                                                       |
 
 ## Add a site
 
@@ -150,4 +150,5 @@ Use one when the user isn't on macOS, doesn't use Chrome, or wants a sign-in apa
   They sign in in the window it opens, get past any first-visit dialogs, then press Enter or close the window. For several sites, they open each site in its own tab of that window and sign in to each before saving, since the file holds only what that window saw. `--wait-for-url <regex>` saves as soon as a page URL matches, with no terminal needed, and `--timeout <seconds>` gives up with an error; `npx screenplay login --help` lists the rest.
 
   It writes the same saved state `npm run signin` does, so scenarios and [the checks](#check-the-saved-sign-in) work unchanged. The session lasts as long as the site allows; the user runs it again when the check shows a site signed out.
+
 - **A scripted login,** for an app with a test account and a password form: sign in inside the scenario's `explore.setup`, reading the account from a secrets file, as the login example in [screenplay/screenplay.md](screenplay/screenplay.md#logged-in-apps) does. It fits sandbox apps without single sign-on, and needs no site in `signin.sites`.

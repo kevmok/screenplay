@@ -12,12 +12,12 @@ The level follows config `editStarter` and the Look section of the user's taste 
 
 Four files in the video's `edit/` folder, whatever edits them:
 
-| File | What it holds | Written by |
-|---|---|---|
-| `scripts/edit-list.json` | The edit list. `takes` maps each take's name to its video, from `../record/recordings/`. `blurs` gives each take's boxes, `[x, y, width, height, from, to]` in the take's pixels and seconds. `segments` lists what plays, in order: `id`, `take`, `in`, `out`, and optionally `speed`, `dur`, `hold`, `fade`, and `note`. The footage builder's header, `_shared/footage/build.mjs`, is the full format. | You, from the shot plan's edit list |
-| `assets/footage/base.mp4` | The base footage: every segment cut, sped up, frozen, and crossfaded, with the blurs baked in, at 60 fps | The footage builder |
-| `timeline.json` | `{ duration, segments: [{ id, take, start, end, takeIn, takeOut, note }] }`: each segment's place in the footage, in seconds. A crossfaded segment starts where its fade begins. These are the scene times every overlay hangs on. | The footage builder |
-| `overlays.json` | The captions list, as cues in seconds of the final video: `pill` for a caption, `badge` for a "Sped up" badge, `chip` for the app's name at a scene change, `mark` for a highlight box, and `callout` for a numbered note. The overlay generator's header, `_shared/tools/overlays.py`, is the full format. | You, from the script's captions and `timeline.json` |
+| File                      | What it holds                                                                                                                                                                                                                                                                                                                                                                                             | Written by                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `scripts/edit-list.json`  | The edit list. `takes` maps each take's name to its video, from `../record/recordings/`. `blurs` gives each take's boxes, `[x, y, width, height, from, to]` in the take's pixels and seconds. `segments` lists what plays, in order: `id`, `take`, `in`, `out`, and optionally `speed`, `dur`, `hold`, `fade`, and `note`. The footage builder's header, `_shared/footage/build.mjs`, is the full format. | You, from the shot plan's edit list                 |
+| `assets/footage/base.mp4` | The base footage: every segment cut, sped up, frozen, and crossfaded, with the blurs baked in, at 60 fps                                                                                                                                                                                                                                                                                                  | The footage builder                                 |
+| `timeline.json`           | `{ duration, segments: [{ id, take, start, end, takeIn, takeOut, note }] }`: each segment's place in the footage, in seconds. A crossfaded segment starts where its fade begins. These are the scene times every overlay hangs on.                                                                                                                                                                        | The footage builder                                 |
+| `overlays.json`           | The captions list, as cues in seconds of the final video: `pill` for a caption, `badge` for a "Sped up" badge, `chip` for the app's name at a scene change, `mark` for a highlight box, and `callout` for a numbered note. The overlay generator's header, `_shared/tools/overlays.py`, is the full format.                                                                                               | You, from the script's captions and `timeline.json` |
 
 The sped-up stretches are the segments with `speed` or `dur`, plus waits the take already speeds up, which Review notes for each take. Each one gets a `badge` cue, so `overlays.json` lists them all.
 
@@ -41,16 +41,16 @@ The starter's shapes, sizes, and positions are the house look. Its colors and ty
 
 A brand is a folder with `tokens.css` and `fonts.css`. `tokens.css` gives one value to each role, and the starter's `styles.css` reads each role by name:
 
-| Role | What it colors or sets |
-|---|---|
-| `--paper`, `--ink` | The caption and callout background, and their text and borders |
-| `--accent` | The background of a strong caption and of the callout numbers, under `--ink` text. Also the chip's dot and the end card's rule. |
-| `--marker` | The highlight over recorded text |
-| `--badge` | The background of the "Sped up" badge, under `--ink` text |
-| `--chip-bg`, `--chip-fg` | The app chip |
-| `--endcard-bg`, `--endcard-fg` | The end card |
-| `--stage` | Behind the footage |
-| `--font-sans`, `--font-display`, `--display-weight` | The caption typeface, and the typeface and weight of the end card's product name |
+| Role                                                | What it colors or sets                                                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--paper`, `--ink`                                  | The caption and callout background, and their text and borders                                                                  |
+| `--accent`                                          | The background of a strong caption and of the callout numbers, under `--ink` text. Also the chip's dot and the end card's rule. |
+| `--marker`                                          | The highlight over recorded text                                                                                                |
+| `--badge`                                           | The background of the "Sped up" badge, under `--ink` text                                                                       |
+| `--chip-bg`, `--chip-fg`                            | The app chip                                                                                                                    |
+| `--endcard-bg`, `--endcard-fg`                      | The end card                                                                                                                    |
+| `--stage`                                           | Behind the footage                                                                                                              |
+| `--font-sans`, `--font-display`, `--display-weight` | The caption typeface, and the typeface and weight of the end card's product name                                                |
 
 ```text
 Which brand does a new edit get?
@@ -68,23 +68,25 @@ Which brand does a new edit get?
 1. Copy `_shared/edit/starter/brand/` to `brand/` in the workspace.
 2. Set each role in `brand/tokens.css` from the user's brand guide, by this table. Change the values and keep the names.
 
-   | Role | Take from the guide |
-   |---|---|
-   | `--ink`, `--chip-bg`, `--endcard-fg` | Its text color. When it names none, its darkest color. |
-   | `--paper`, `--chip-fg`, `--endcard-bg` | Its background color. When it names none, its lightest color. |
-   | `--accent` | Its primary color, when `--ink` text reads on it. When the primary is too dark for that, the guide's lighter tint of it. |
-   | `--marker` | Its highlight color. When it names none, its lightest tint of the primary. Never a dark color: the recorded text must show through. |
-   | `--badge` | A secondary or tint color that `--ink` text reads on |
-   | `--stage` | Keep black |
-   | `--font-sans`, `--font-display`, `--display-weight` | Its typefaces, added by the comment in `fonts.css` |
+   | Role                                                | Take from the guide                                                                                                                 |
+   | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+   | `--ink`, `--chip-bg`, `--endcard-fg`                | Its text color. When it names none, its darkest color.                                                                              |
+   | `--paper`, `--chip-fg`, `--endcard-bg`              | Its background color. When it names none, its lightest color.                                                                       |
+   | `--accent`                                          | Its primary color, when `--ink` text reads on it. When the primary is too dark for that, the guide's lighter tint of it.            |
+   | `--marker`                                          | Its highlight color. When it names none, its lightest tint of the primary. Never a dark color: the recorded text must show through. |
+   | `--badge`                                           | A secondary or tint color that `--ink` text reads on                                                                                |
+   | `--stage`                                           | Keep black                                                                                                                          |
+   | `--font-sans`, `--font-display`, `--display-weight` | Its typefaces, added by the comment in `fonts.css`                                                                                  |
 
    Use only colors the guide gives. Where it gives none that fits a role, keep the neutral value. A color you made up reads as a decision the user made.
+
 3. Check it, from the workspace: `node _shared/edit/check-brand.mjs`. It lists each role the styles read that `tokens.css` lacks, and each text pair under 4.5:1 contrast, the bar for a caption read at a glance on a phone. Fix each finding with another of the guide's colors, or keep the neutral value for that role.
 4. Show the user the result as one row per role: the role, what it colors, the value, and where the value came from, with each role you kept neutral. Ask once:
 
    > This is how your brand maps onto the captions and the end card. Do you want to change any row?
 
    A brand guide is written for pages, not for text over video, so the mapping is the user's to approve.
+
 5. On the first render, look at one frame with a highlight: the text under `--marker` must still be readable.
 
 Done when the check prints no finding, or the user accepted each one, and the user approved the mapping.
