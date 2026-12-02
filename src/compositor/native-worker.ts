@@ -12,14 +12,14 @@ import { join } from "node:path";
 import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
 import { drawFrame, type CompositorSetup, type DrawEnv, type FrameInstruction } from "./draw.js";
 import { paintBackground, paintImage } from "./background.js";
-import { OVERLAY_FAMILY } from "./fonts.js";
+import type { FontFace } from "./fonts.js";
 
 export type BackgroundSpec = { css: string } | { image: string; fit?: "cover" | "contain" };
 
 /** What a worker is started with, for every look it draws. */
 export interface NativeWorkerData {
-  /** The overlay font's files, with their weights. */
-  fonts: { weight: number; path: string }[];
+  /** The overlay fonts' files: the bundled Inter's and every theme's of the render. */
+  fonts: FontFace[];
 }
 
 /** One look of a render, as a worker draws it. */
@@ -177,7 +177,7 @@ function start(init: NativeLook): (instructions: FrameInstruction[]) => { frames
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 if (parentPort && workerData) {
-  for (const f of (workerData as NativeWorkerData).fonts) GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: String(f.weight) });
+  for (const f of (workerData as NativeWorkerData).fonts) GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
   // A look whose setup fails (a background it cannot draw) answers each of its batches with why, so
   // the render stops with that message rather than with a worker that died.
   let draw: ReturnType<typeof start> | undefined;
