@@ -17,6 +17,7 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [keys](#keys)
 - [captions](#captions)
 - [callouts](#callouts)
+- [theme](#theme)
 - [redact](#redact)
 - [cards](#cards)
 - [chapters](#chapters)
@@ -44,7 +45,7 @@ With no `-o` and no `--preset`, a render writes the config's `outputs`, or `<tak
 
 `render` also lists `--viewport`, `--dpr`, `--state`, `--profile`, `--chromium` and `--headed`, which it shares with `record`. They are capture settings and change nothing in a render.
 
-It prints `{ video, keyframes, durationMs, bytes }` for one file, and `subtitles: [{ file, format, cues }]` for each subtitle file written. A render of subtitles alone names the first in `video`, with no `bytes`. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `edits` name them, and likewise `captions: [{ caption, at, until, text }]` and `spotlights: [{ spotlight, at, until, box }]`; with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
+It prints `{ video, keyframes, durationMs, bytes }` for one file, and `subtitles: [{ file, format, cues }]` for each subtitle file written. A render of subtitles alone names the first in `video`, with no `bytes`. For several it adds `outputs: [{ video, keyframes, preset, size, fps, bytes }]`, with `video` and `keyframes` the first file's. A file that missed its size limit adds `warnings`. A take with zooms adds `zooms: [{ zoom, kind, at, until, box, scale }]`, numbered and timed as `edits` name them, and likewise `captions: [{ caption, at, until, text }]`, `spotlights: [{ spotlight, at, until, box }]` and `callouts: [{ callout, at, until, text, style, side, box }]` (`side` when it was given one, `box` where its element was as it came on); with edits on, an edited one adds `edit` (and `element` when it names one), a removed one `removed: true`, and an added one comes last without a number. `timeline: [{ step, at, name, until }]` lists the take's steps on the same clock, numbered as an edit's `step` names them, and its time-lapses (`time-lapse x8`) and trimmed waits, unnumbered, with the moment they end.
 
 `record -o` is the take folder, not a file: never write `record -o demo.gif`. `record --preset name` writes the take's own video, then the preset's file. `record --draft` writes `<take>/draft.mp4` instead of the take's video, and takes no `--preset`.
 
@@ -157,7 +158,7 @@ The camera moves are planned from the event log, so these change on render. Expl
 
 ## edits
 
-A list of edits to the take's zooms, captions and spotlights, numbered and timed as the render's `zooms`, `captions` and `spotlights` lists show them. Each edit names one kind: a number changes the take's own, anything else adds one. Times are seconds into the video without edits, the clock the lists and `screenplay frame` use, as a number or a string (`"4.2s"`). Boxes are viewport CSS pixels. An element is `{ role, name, nth? }`, found in the take's layout log at the edit's start. The list replaces the saved one whole; `[]` drops it. Builds before its release called it `camera`, and a look that still does is refused with `camera is now called "edits"`: rename the key and keep the list.
+A list of edits to the take's zooms, captions, spotlights and callouts, numbered and timed as the render's `zooms`, `captions`, `spotlights` and `callouts` lists show them. Each edit names one kind: a number changes the take's own, anything else adds one. Times are seconds into the video without edits, the clock the lists and `screenplay frame` use, as a number or a string (`"4.2s"`). Boxes are viewport CSS pixels. An element is `{ role, name, nth? }`, found in the take's layout log at the edit's start. The list replaces the saved one whole; `[]` drops it. Builds before its release called it `camera`, and a look that still does is refused with `camera is now called "edits"`: rename the key and keep the list.
 
 When and how long, for every kind:
 
@@ -165,7 +166,7 @@ When and how long, for every kind:
 |---|---|
 | `at: s` | Starts it then |
 | `step: n` or `step: "words"` | Starts it at a step of the render's `timeline`: its number, a mark's name, or words of the step's name |
-| `until: s` | Ends it then. A zoom starts moving out; a spotlight fades |
+| `until: s` | Ends it then. A zoom starts moving out; a spotlight or callout fades |
 | `hold: s` | Ends it `s` seconds of video after its start. Instead of `until` |
 
 | Edit | Does |
@@ -185,16 +186,23 @@ When and how long, for every kind:
 | `{ spotlight: n, box: { role, name } }` | Lights the element instead, following it through the layout log as it moves. A box lights the box |
 | `{ spotlight: n, at, until }` | Moves it. Without a box it follows its element as the take did |
 | `{ spotlight: { role, name } \| { x, y, width, height }, step \| at, hold \| until }` | Adds a spotlight |
+| `{ callout: n, remove: true }` | Takes callout n out, with the moves of its element and its `calloutOff()` |
+| `{ callout: n, text: "…" }` | Changes its label's words |
+| `{ callout: n, style: "box" \| "arrow", side: "top" \| "bottom" \| "left" \| "right" }` | Changes how it points, or puts its label on that side, kept whenever it fits |
+| `{ callout: n, box: { role, name } }` | Points at the element instead, following it through the layout log as it moves. A box stays put |
+| `{ callout: n, at, until }` | Moves it. Without an end it goes off where it did: at its `calloutOff()`, or with the take |
+| `{ callout: { role, name } \| { x, y, width, height }, text, step \| at, hold \| until }` | Adds a callout. `style` and `side` are optional. On an element, its label goes with the element when the log no longer has it, and comes back with it |
 
-In a take recorded in chapters, every edit names its chapter, by name or number: `{ chapter: "Promote a preview", zoom: 1, remove: true }`. Zooms are numbered within the chapter, and `at` and `until` count seconds into it, without title cards, as the render's `zooms` list gives them with each zoom's `chapter`. An edit without `chapter` there, or with one in a single take, is refused.
+In a take recorded in chapters, every edit names its chapter, by name or number: `{ chapter: "Promote a preview", zoom: 1, remove: true }`. Zooms, captions, spotlights and callouts are numbered within the chapter, and `at` and `until` count seconds into it, without title cards, as the render's `zooms` list gives them with each zoom's `chapter`. An edit without `chapter` there, or with one in a single take, is refused.
 
-A render refuses an edit that names one the take lacks, changes one twice, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom or another spotlight, keeps a zoom past the moment the next one took over from it, keeps a caption past the next one, or names an element the layout log doesn't have at that moment. It names the edit (`edits[1]`) and draws nothing; for an element, it lists the closest names on screen then and when the element is on screen. A take recorded without a layout log (`layout.jsonl`) takes boxes only.
+A render refuses an edit that names one the take lacks, changes one twice, changes nothing, gives a key its kind doesn't take (`style` on a zoom), adds a callout without `text`, ends before it starts, runs past the end, boxes something off the page, overlaps a manual zoom or another spotlight, keeps a zoom past the moment the next one took over from it, keeps a caption past the next one, or names an element the layout log doesn't have at that moment. It names the edit (`edits[1]`) and draws nothing; for an element, it lists the closest names on screen then and when the element is on screen. A take recorded without a layout log (`layout.jsonl`) takes boxes only.
 
 Boxes, times and numbering:
 
 - A box is the element itself, edge to edge, because the camera adds `zoom.margin` around it. For a thin element (a progress bar, one line of text) the width sets the scale, capped at `zoom.maxScale`, and the view never leaves the page, so a small box near an edge sits off-centre.
 - `until` is when the camera starts moving out, and moving in takes `zoom.duration` (0.7 s), so a zoom held N seconds has `until` = `at` + 0.7 + N. Inside a time-lapse listed in `timeline`, use `until` = `at` + N: the render plays the moves in real time on top, so the video grows by about 1.4 s (one added zoom made a 10.5 s take 12.2 s).
-- Two zooms, or two spotlights, can't overlap, because each would end the other early. A zoom may start while the one before it moves out. An automatic zoom gives way to a manual one. A caption replaces the one on screen, so an added caption ends the one before it.
+- Two zooms, or two spotlights, can't overlap, because each would end the other early. A zoom may start while the one before it moves out. An automatic zoom gives way to a manual one. A caption replaces the one on screen, so an added caption ends the one before it. Callouts may overlap: their labels keep apart.
+- Callout steps (`callout`, `calloutOff`) are in the `callouts` list, not the `timeline`, as zoom, caption and spotlight steps are.
 - Changing `zoom.auto`, `autoHold` or `autoLead` renumbers the automatic zooms: set those first, then the edits.
 - To check a zoom inside a time-lapse with `frame --at`, use `at` + 0.1 s: `frame` follows the take's clock, on which a camera move inside a time-lapse takes a fraction of a second.
 
@@ -246,13 +254,31 @@ The text comes from `s.caption()` steps in the scenario. These set how it looks.
 
 ## callouts
 
-The labels come from `s.callout()` steps in the scenario. These set how every one looks.
+The labels come from `s.callout()` steps in the scenario, and edits change them (see `edits`). These set how every one looks. `callouts: false` renders the video without any, for labels added in an editor later; it is saved with the look, and `callouts: {}` or any setting brings them back.
+
+A label without a `side` goes where it covers the least of the page: the named elements in the take's layout log other than its own and those holding it (in a dialog, only the dialog's), and, for what the log doesn't name, how busy the source frame is under it. It keeps that side while it fits, so it doesn't jump as its element moves, and it stays off the other labels, the caption and the key pill. A take recorded without `layout.jsonl` takes the first side with room, top, bottom, right, left.
 
 | Key | Default | Notes |
 |---|---|---|
 | `style` | `"arrow"` | An arrow from the label to the element, or `"box"`: a box round the element with the label on its edge. A step's own `style` wins |
-| `color` | `"#ffb020"` | The arrow's or the box's colour. The label is always the caption's dark pill with white text |
+| `color` | `theme.accent` | The arrow's or the box's colour. Unset, the theme's `accent`, which defaults to `"#ffb020"`. The label's surface, text and corners come from `theme` |
 | `fontSize` | 28 | px at 1080p |
+
+## theme
+
+One brand for every overlay: callouts, captions, key pills, title cards and the window bar's address. Every key is optional, and an overlay's own key wins over it (`callouts.color` over `accent`). Saved with the look like any other.
+
+| Key | Default | Notes |
+|---|---|---|
+| `font` | the bundled Inter | A `.ttf`, `.otf`, `.woff` or `.woff2` file for every overlay's text. Relative: from the scenario's folder in a scenario's config, and from the folder screenplay runs in for `--config`, a daemon's `--config` and the SDK. Saved absolute in `manifest.json`, so a later render finds it from any folder; a moved font needs `--config` again |
+| `accent` | `"#ffb020"` | The callout's arrow or box |
+| `surface` | each label's dark glass, about `rgba(14,14,18,0.84)` | Behind a callout's, a caption's and the key pill's text. Any CSS colour; one with alpha lets the page show through |
+| `text` | `"#ffffff"` | The labels' text. A key cap is this colour at 14% with an outline at 18%, so it shows on a light surface too |
+| `radius` | round ends | The labels' corner radius, px at 1080p, at most half the label's height. `0` is square. A key cap and a callout's box are never rounder |
+
+The font is checked before a frame is drawn. The render fails, naming `theme.font` and the path, when the file is missing, isn't a font, or lacks a letter or digit the take's overlays show. A symbol it lacks (`⌘`, `⇧`, an emoji) is drawn in Inter, with a warning. Overlays ask for weight 500 (card subtitles, the address), 600 (captions, callouts, keys) and 700 (card titles): a variable font draws each from its weight axis, and a file with one weight draws all three in that weight, never a faked bold. A colour that isn't CSS fails, naming its key. Label `text` under 4.5:1 contrast on its `surface` (a see-through surface judged over a white page and a black one) adds a warning and still renders.
+
+Title cards take `font` and keep white text, because they sit on `frame.background`, not on a label surface.
 
 ## redact
 

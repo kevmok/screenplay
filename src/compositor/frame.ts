@@ -1,7 +1,7 @@
 /**
  * One moment of a take as the page was captured, uncropped, with a grid in viewport CSS pixels:
- * what an edit's `box` and a redaction box are read from. The camera's view, the spotlight
- * and the cursor are drawn over it, what the take redacts is hidden as in the video, and the
+ * what an edit's `box` and a redaction box are read from. The camera's view, the spotlight, the
+ * callouts' elements and the cursor are drawn over it, what the take redacts is hidden as in the video, and the
  * layout log's elements on screen then are listed, to name one instead.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +11,8 @@ import { RenderError } from "../errors.js";
 import { resolveConfig } from "../config.js";
 import type { PageBox } from "../types.js";
 import { nativeCanvas } from "./canvas.js";
-import { applyEdits, boxOf, sourceAt, videoLength, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./edits.js";
+import { applyEdits, boxOf, sourceAt, videoLength, type CalloutInfo, type CaptionInfo, type Edited, type SpotlightInfo, type StepInfo, type ZoomInfo } from "./edits.js";
+import { calloutsAt, planCallouts } from "./callouts.js";
 import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
 import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
 import { readManifest } from "./render.js";
@@ -32,6 +33,8 @@ export interface FrameResult {
   zooms: ZoomInfo[];
   captions: CaptionInfo[];
   spotlights: SpotlightInfo[];
+  /** The callouts on screen at that moment, each with its element's box then. */
+  callouts: CalloutInfo[];
   timeline: StepInfo[];
 }
 
@@ -68,6 +71,11 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
 
   const { createCanvas, Image } = yield* nativeCanvas;
   const frame = manifest.frames[frameIndexAt(manifest.frames, tSrc)];
+  // Where the video draws them: on the edited take, at the frame's own time, as the render places them.
+  const callouts = calloutsAt(planCallouts(edited.manifest.events, cfg), frame.t, tSrc).map(({ span, rect }): CalloutInfo => {
+    const box = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+    return { ...(edited.calloutsById?.get(span.id) ?? { at: opts.at, until: opts.at, text: span.text, style: span.style }), box };
+  });
   const img = new Image();
   img.src = readFileSync(join(source?.dir ?? dir, "frames", frame.file));
   const canvas = createCanvas(vw, vh);
@@ -124,6 +132,16 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
     ctx.strokeRect(spot.x + 1, spot.y + 1, spot.width - 2, spot.height - 2);
     ctx.setLineDash([]);
   }
+  // Each callout's element, in orange like the arrows, named as edits name it.
+  for (const c of callouts) {
+    const b = c.box!;
+    ctx.strokeStyle = "#ffb020";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(b.x + 1, b.y + 1, b.width - 2, b.height - 2);
+    ctx.setLineDash([]);
+    label(c.callout ? `callout ${c.callout}` : (c.edit ?? "callout"), b.x + b.width / 2, b.y + b.height + 11);
+  }
   const { samples } = extractCursor(manifest.events);
   if (samples.length) {
     const p = cursorAt(samples, tSrc);
@@ -143,7 +161,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: { recordingDi
     const several = snapshot.elements.filter((o) => o.role === e.role && o.name === e.name).length > 1;
     return `${describeElement({ ...e, nth: several ? e.nth : undefined })} ${x},${y} ${width}x${height}`;
   });
-  return { image, at: opts.at, page: { width: vw, height: vh }, camera, ...(elements ? { elements } : {}), zooms, captions, spotlights, timeline } satisfies FrameResult;
+  return { image, at: opts.at, page: { width: vw, height: vh }, camera, ...(elements ? { elements } : {}), zooms, captions, spotlights, callouts, timeline } satisfies FrameResult;
 });
 
 /** The box the spotlight lights at `tSrc`, from the events as edited: the last one turned on and not yet off. */

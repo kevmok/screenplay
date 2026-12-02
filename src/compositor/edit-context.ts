@@ -1,6 +1,6 @@
 /**
  * What every render-time edit is measured against: the take as it plays without edits. Edits
- * are numbered and timed on it, so an edit means the same zoom, caption or spotlight and the
+ * are numbered and timed on it, so an edit means the same zoom, caption, spotlight or callout and the
  * same moment however many others are made with it. Also where an edit's start, end and named
  * element are worked out, the same way for every kind.
  */
@@ -56,12 +56,12 @@ export function videoTime(ref: Reference, tSrc: number): number {
 /** The step's text as the timeline lists it, and the name a mark is found by. */
 const stepName = (name: string, detail?: string) => (detail ? `${name} ${detail}` : name);
 
-/** Steps the render lists as zooms, captions and spotlights, rather than in the timeline. */
-const LISTED_ELSEWHERE = new Set(["zoom", "zoomOut", "caption", "spotlight", "spotlightOff"]);
+/** Steps the render lists as zooms, captions, spotlights and callouts, rather than in the timeline. */
+const LISTED_ELSEWHERE = new Set(["zoom", "zoomOut", "caption", "spotlight", "spotlightOff", "callout", "calloutOff"]);
 
 /**
  * The take's steps on camera, numbered, and its time-lapses, trimmed waits and sped-up loading
- * spans, leaving out the zoom, caption and spotlight steps, which have lists of their own. `t` is
+ * spans, leaving out the zoom, caption, spotlight and callout steps, which have lists of their own. `t` is
  * each one's source time.
  */
 export function takeSteps(manifest: RecordingManifest, ref: Reference): (StepInfo & { t: number; mark?: string })[] {
@@ -85,7 +85,7 @@ export function takeSteps(manifest: RecordingManifest, ref: Reference): (StepInf
   return steps;
 }
 
-/** A zoom or a spotlight's target as an edit gives it: a box, or an element of the layout log. */
+/** A zoom, spotlight or callout's target as an edit gives it: a box, or an element of the layout log. */
 export type EditTarget = PageBox | NamedElement;
 export const isNamed = (t: EditTarget): t is NamedElement => "role" in t;
 

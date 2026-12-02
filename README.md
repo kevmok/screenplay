@@ -29,6 +29,10 @@ Every clip on this page is a real take of the demo app in [`examples/demo-app`](
 
 ![The same take playing three times at once: on a purple gradient, in a dark macOS window on orange, and cropped to a vertical frame](docs/media/restyle.gif)
 
+**Secrets hidden, labels on top.** A project's environment variables, with its API key and an email blurred from the first frame and still blurred as the camera zooms in, then two callouts: a box round the hidden key and an arrow to the button that adds one. The labels sit where they cover the least of the dialog. All of it is drawn after the take. [`examples/secrets.ts`](examples/secrets.ts)
+
+![A dialog of environment variables with the API key's value and an email blurred; the camera zooms in on it, a box with the label "Blurred in every frame" goes round the blurred key, and an arrow labelled "One per environment" points at the Add variable button](docs/media/secrets.gif)
+
 **On a phone.** The hero's story recorded at a phone's size with `--viewport phone`, so the demo app lays itself out for a phone, and drawn on a phone's screen. Taps show as touches, and the zoom happens on the screen while the phone stays still. [`examples/phone.ts`](examples/phone.ts)
 
 <img src="docs/media/phone.gif" width="320" alt="On a phone, the dashboard project opens, a preview is promoted to production from a dialog, the build runs as a time-lapse, and the camera zooms on the live deployment inside the phone's screen">
@@ -273,7 +277,7 @@ await s.caption("Deploys in seconds");                        // a line over the
 await s.sound("chime.wav");                                   // a cue at this moment
 ```
 
-A spotlight or a callout follows its element as the page scrolls, and a second spotlight glides to its new target. Several callouts can be on at once; their labels move apart so they never overlap, and `{ style: "box" }` draws round the element instead. Clicks and typing get an automatic zoom unless `zoom: { auto: false }`.
+A spotlight or a callout follows its element as the page scrolls, and a second spotlight glides to its new target. Several callouts can be on at once, and `{ style: "box" }` draws round the element instead. A label goes where it covers the least of the page: the named elements the take's layout log has, and how busy the frame is under it, for text the log doesn't name. It keeps that side while it fits, so it doesn't jump as the page scrolls, and it stays off the other labels, the caption and the key pill. `{ side: "left" }` puts it on one side. `callouts: false` in the look renders the video without them, for labels you add in your own editor; `callouts: {}` brings them back. Clicks and typing get an automatic zoom unless `zoom: { auto: false }`.
 
 ### Slow steps and spinners
 
@@ -399,6 +403,24 @@ defineScenario({
 
 `frame.window` draws the page in a browser window with its address in the bar (`"macos"` or `"minimal"`, `{ dark: true }` for a dark bar). Fast zooms and cursor moves blur the way a camera's shutter would; `output.motionBlur` tunes or turns that off. Overlays use Inter, which ships with the package.
 
+### Your brand
+
+`theme` draws every overlay in your brand: callouts, captions, key pills, title cards and the window bar's address.
+
+```ts
+theme: {
+  font: "brand/Acme-Sans.woff2",  // a .ttf, .otf, .woff or .woff2 file
+  accent: "#2563eb",              // the callout's arrow or box
+  surface: "#fdf6e3",             // behind a label's text
+  text: "#1c1917",                // the label's text
+  radius: 8,                      // a label's corners, px at 1080p
+}
+```
+
+Every key is optional. Left out, an overlay keeps its own look: Inter, an amber callout, white text on dark glass and round ends. An overlay's own setting wins, so `callouts.color` beats `accent`. Title cards take the font but keep white text, because they sit on `frame.background`.
+
+A relative `font` in a scenario's config is found from the scenario's folder, and in `--config` from the folder you run screenplay in. The take saves the absolute path, so a later `render` from anywhere finds the file. The render checks the file before it draws a frame: it fails, naming `theme.font` and the path, if the file is missing, isn't a font, or lacks a letter or digit the overlays show. A symbol it lacks, such as `⌘`, comes from Inter, with a warning. A file with one weight draws every overlay in that weight, never a faked bold. A variable font draws captions, callouts and keys at 600, titles at 700, and subtitles and the address at 500. Label text that is hard to read on its surface adds a warning to the render.
+
 ### Restyle a take
 
 A take keeps its raw frames, so `npx screenplay render recordings/demo-<time>` renders it again with a different background, cursor, size, window, cards or music. Nothing is recorded again. The restyle clip above is three renders of one take:
@@ -416,9 +438,9 @@ To try a look, render a draft first. `--draft` writes `draft.mp4` and its keyfra
 npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"padding":40,"background":"#0f172a"}}'
 ```
 
-### Fix a zoom, caption or spotlight
+### Fix a zoom, caption, spotlight or callout
 
-A take logs where each named element was after every step (`layout.jsonl`), so a zoom, caption or spotlight in the wrong place needs no new take. Every render lists them, numbered and timed, and the look's `edits` change them:
+A take logs where each named element was after every step (`layout.jsonl`), so a zoom, caption, spotlight or callout in the wrong place needs no new take. Every render lists them, numbered and timed, and the look's `edits` change them:
 
 ```bash
 npx screenplay frame recordings/demo-<time> --at 4.5     # the page at 4.5 s, with a grid and the named elements on screen
@@ -426,10 +448,12 @@ npx screenplay render recordings/demo-<time> --config '{"edits":[
   {"zoom":2,"remove":true},
   {"zoom":{"role":"group","name":"Live deployment"},"step":3,"hold":2},
   {"caption":1,"text":"Every branch gets a preview"},
-  {"spotlight":2,"box":{"role":"region","name":"Previews"}}]}'
+  {"spotlight":2,"box":{"role":"region","name":"Previews"}},
+  {"callout":1,"text":"Your balance","side":"bottom"},
+  {"callout":{"role":"button","name":"Redeploy"},"text":"Ship it again","step":4,"hold":2,"style":"box"}]}'
 ```
 
-A zoom onto a named element is framed as `s.zoom()` would frame it, and a spotlight follows its element as it moves. An edit starts at a step (`"step": 3`) or a time (`"at": 4.2`), and lasts `hold` seconds or `until` a time.
+A zoom onto a named element is framed as `s.zoom()` would frame it, and a spotlight or callout follows its element as it moves. A callout edit also takes `text`, `style` and `side`, and `screenplay frame` lists the callouts on screen at that moment. An edit starts at a step (`"step": 3`) or a time (`"at": 4.2`), and lasts `hold` seconds or `until` a time.
 
 ### Voiceover
 

@@ -541,7 +541,7 @@ function toggleMenu() {
   menu.setAttribute("aria-label", "Project settings");
   menu.innerHTML = `
     <button role="menuitem" type="button" data-open="general">${icon.settings}General</button>
-    <button role="menuitem" type="button">${icon.env}Environment variables</button>
+    <button role="menuitem" type="button" data-open="env">${icon.env}Environment variables</button>
     <button role="menuitem" type="button">${icon.globe}Domains</button>
     <hr>
     <button role="menuitem" type="button" class="danger">${icon.trash}Delete project</button>`;
@@ -553,6 +553,7 @@ function toggleMenu() {
       closeMenu();
       const p = projects.find((x) => location.hash === `#/p/${x.slug}`);
       if (item.dataset.open === "general" && p) openGeneral(p);
+      else if (item.dataset.open === "env" && p) openEnv(p);
       else toast(`${item.textContent.trim()} is not part of this demo`);
     });
   }
@@ -648,6 +649,44 @@ function openGeneral(p) {
         renderProject(p.slug);
         toast("Saved general settings");
       });
+    },
+  });
+}
+
+// ---------- Environment variables ----------
+// Every value is shown in full, as a dashboard shows one after "Reveal": the API key and the
+// email are what a recording has to hide. The key is made up, in no real service's format.
+
+const ENV = [
+  { name: "DATABASE_URL", value: "postgres://app@db.internal:5432/{slug}", scope: "All" },
+  { name: "HARBOR_API_KEY", value: "hbk_live_7Qm2xV9pLs4Tn8Rw3Yc6Zd1F", scope: "Production", secret: true },
+  { name: "SUPPORT_EMAIL", value: "ana.silva@acme.dev", scope: "All" },
+  { name: "PUBLIC_API_URL", value: "https://api.acme.dev/v2", scope: "All" },
+  { name: "LOG_LEVEL", value: "info", scope: "Preview" },
+];
+
+function openEnv(p) {
+  openDialog(`
+    <header>
+      <h2 id="env-title">Environment variables</h2>
+      <p>Read by every build of ${esc(p.name)}. Values are encrypted at rest.</p>
+    </header>
+    <ul class="env-list">
+      ${ENV.map((v) => `
+        <li class="env" data-var="${v.name}">
+          <span class="env-name">${v.name}</span>
+          <span class="env-value"${v.secret ? " data-secret" : ""}>${esc(v.value.replace("{slug}", p.slug))}</span>
+          <span class="env-scope">${v.scope}</span>
+        </li>`).join("")}
+    </ul>
+    <div class="dialog-actions">
+      <button class="btn" type="button" id="env-add">${icon.plus}Add variable</button>
+      <button class="btn btn-primary" type="button" data-close>Done</button>
+    </div>`, {
+    label: "env-title",
+    onOpen(dialog) {
+      dialog.classList.add("dialog-wide");
+      $("#env-add", dialog).addEventListener("click", () => toast("Adding a variable is not part of this demo"));
     },
   });
 }

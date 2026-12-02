@@ -1,6 +1,6 @@
 # CI
 
-`.github/workflows/ci.yml` runs on every pull request and every push to `main`, on Linux and on macOS: lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`).
+`.github/workflows/ci.yml` runs lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`): on Linux for every pull request, and on Linux and macOS for every push to `main` and every run from the Actions tab.
 
 ## Which tests run where
 
@@ -9,7 +9,7 @@
 | | runs | where |
 |---|---|---|
 | `bun run validate` | lint, typecheck, every test file, build | your machine |
-| `bun run validate:ci` | lint, typecheck, `bun run test:ci`, build | CI on Linux and macOS, the release workflow, your machine |
+| `bun run validate:ci` | lint, typecheck, `bun run test:ci`, build | CI, the release workflow, your machine |
 | `bun run test:ci` | every test file but `*.e2e.test.ts`, with no browser | |
 
 `bun run test:ci` points `PLAYWRIGHT_BROWSERS_PATH` at `/dev/null/no-browser`, a path that can never exist, and clears `SCREENPLAY_CHROMIUM_PATH`, so on your machine too it has no browser and cannot download one. A file that breaks the rule fails there, and `scripts/ci-e2e-rule.mjs`, a vitest reporter, says which rule it broke instead of leaving you with Playwright's advice to install a browser.
@@ -35,11 +35,19 @@ All side by side, code-mode failed "out of budget in a sleep, or waiting on a pr
 
 The budget now starts when the script does, and code-mode runs beside the others. In the 4-CPU container, with 8 busy loops running beside the 28 files, `bun run test:ci` passed 6 of 6 (36 to 45 s). With the old budget it passed 1 of 6, failing "out of budget in a sleep" in the other 5. Without the busy loops both passed 6 of 6, in 12 to 14 s.
 
+## macOS only after a merge
+
+A pull request is checked on Linux alone. The macOS job runs after a merge into `main`, and from the Actions tab (**Run workflow**), because GitHub has few free macOS runners: pull request #12's macOS job waited 10m05s for one and then ran in 75 s, so the pull request took 11m29s where Linux alone took 1m17s.
+
+With no browser in CI, macOS checks little that Linux does not: speaking lines with macOS `say` (`voiceover.test.ts` runs that group only on a Mac), and that the macOS builds of `@napi-rs/canvas` and ffmpeg load and draw. `bun run validate` on a Mac checks all of it, and the other macOS-only code (Chromium's Metal flags, refusing deterministic capture) runs only on the way to launching a browser, which CI does on neither OS. In the runs below, from before this pipeline, macOS failed alone once, on tests running out of time on its 3 cores, not on anything macOS does differently.
+
+So a change that breaks only macOS shows up in `main`'s run, after the merge and before a release. To check a branch on macOS before merging it, run CI on that branch from the Actions tab.
+
 ## Setup and caches
 
 `.github/actions/setup` restores Node 22.19 into the runner's tool cache before `actions/setup-node` looks there: the images carry only the newest Node 22, so it would download 22.19, the lowest version `engines` allows, on every run. Then it restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
 
-Each job has a budget (`timeout-minutes`): 4 minutes on Linux and 6 on macOS, about 3 times what a run from cold caches should take, so a job that hangs, such as an install stalled on the registry, fails within minutes instead of holding a runner for half an hour.
+Each job has a budget (`timeout-minutes`): 4 minutes on Linux and 6 on macOS, about 3 to 5 times what run 46909831481 took with no cache at all (66 s and 75 s), so a job that hangs, such as an install stalled on the registry, fails within minutes instead of holding a runner for half an hour.
 
 A cache entry belongs to the branch whose run saved it. A pull request reads its own entries and `main`'s, never another pull request's, so the runs on `main` are the ones that seed every new pull request. A pull request that changes `bun.lock` saves its own entry on its first green run.
 
@@ -73,7 +81,7 @@ Before 9da7b04, Linux ran test files side by side (and so did macOS before b7831
 
 ## What a run should take now
 
-Estimated from run 46852639517's steps and the container's measurements, until runs of this pipeline replace it (`node scripts/ci-audit.mjs`):
+Estimated from run 46852639517's steps and the container's measurements before this pipeline ran, with its first run, 46909831481 (pull request #12, no cache at all), in the last row (`node scripts/ci-audit.mjs`):
 
 | | Linux | macOS |
 |---|--:|--:|
@@ -83,5 +91,6 @@ Estimated from run 46852639517's steps and the container's measurements, until r
 | tests | 30 to 40 s | 40 to 51 s |
 | job | 45 to 55 s | 62 to 73 s |
 | before (9da7b04, 70fbb07) | 7m04s, 8m12s | 9m27s, 9m49s |
+| measured (a9977e5) | 1m06s: setup 16 s, checks 35 s, post 12 s | 1m15s, after 10m05s waiting |
 
 The tests are a range because they are estimates two ways. One at a time they took 52.5 s on Linux and 66.5 s on macOS in run 46852639517; side by side with code-mode alone took 0.76 and 0.77 of that in the container, which gives the upper ends. The container is arm64, where render runs slower than on the x64 runner, so the lower ends come from the slowest files instead: render (16 s) beside the rest, then code-mode (12 s) alone. They were made while code-mode ran alone after the rest; it now runs beside them.
