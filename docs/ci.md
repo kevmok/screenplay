@@ -1,6 +1,20 @@
 # CI
 
-`.github/workflows/ci.yml` runs on every pull request and every push to `main`. `bun run validate` runs the same checks on your machine: lint, typecheck, test and build.
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`, on Linux and on macOS: lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`).
+
+## Which tests run where
+
+**A test file that launches Chromium or starts the CLI is named `*.e2e.test.ts`.** Those files run only on your machine. CI runs the rest, installs no browser and does not need `dist/`.
+
+| | runs | where |
+|---|---|---|
+| `bun run validate` | lint, typecheck, every test file, build | your machine |
+| `bun run validate:ci` | lint, typecheck, `bun run test:ci`, build | CI on Linux and macOS, the release workflow, your machine |
+| `bun run test:ci` | every test file but `*.e2e.test.ts` | |
+
+So CI never starts a browser or the CLI: **run `bun run validate` and see it pass before anything merges into `main`**, and before a release ([releasing.md](releasing.md)). A merge that CI passed has not run the e2e files.
+
+The e2e files are the slow ones (an e2e file takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others), and run side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
 ## Where the time goes
 
