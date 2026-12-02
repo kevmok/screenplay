@@ -21,7 +21,10 @@ export interface Capture {
 
 /** A running capture, as the record program drives it. Closing its scope stops it. */
 export interface TakeCapture {
-  /** Wall-clock ms of the capture origin. Event timestamps are relative to this. */
+  /**
+   * The capture origin, as epoch ms: on the wall clock, or for a deterministic take on the page's
+   * clock, which `clean` may start on another day. Event timestamps are relative to this.
+   */
   readonly origin: number;
   /** The size of the frames: known once one is written, or for a session capture once it stops. */
   readonly frameSize: { width: number; height: number } | null;
@@ -413,11 +416,14 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
   const unlessClosed = <A>(call: Effect.Effect<A, BrowserError>) => call.pipe(Effect.asVoid, Effect.catchIf(() => page.isClosed(), () => Effect.void));
 
   // Page time stands still from here until the first frame. Chromium gives a frame's time on its
-  // own clock (ms of uptime), counted from this base.
+  // own clock (ms of uptime), counted from this base. The page's `Date` starts at a whole ms known
+  // here, so the take's clock reads what the page reads, and a time the page stamps (where a
+  // redacted element was, a spinner) is its frame's time. Measured across a call to the page
+  // instead, the two clocks' difference is off by half a frame when a frame is drawn during the call.
+  const origin = startAt ?? Date.now();
   const { virtualTimeTicksBase } = yield* tryBrowser(() =>
-    cdp.send("Emulation.setVirtualTimePolicy", { policy: "pause", initialVirtualTime: startAt === undefined ? undefined : startAt / 1000 }),
+    cdp.send("Emulation.setVirtualTimePolicy", { policy: "pause", initialVirtualTime: origin / 1000 }),
   ).pipe(Effect.mapError(beginFrameFailure));
-  const origin = Date.now();
   const clock = new FrameClock(origin);
   /** Frames drawn, and those drawn with something new on them that brought back no image. */
   let tick = 0;
