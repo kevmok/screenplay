@@ -47,7 +47,8 @@ jobs:
 
       - name: Lint, typecheck, test and build
         env:
-          # Test files run one at a time. The runners have 3 or 4 slow cores, and test files run
-          # side by side starved each other past the 5 s test timeout, a different file each run.
+          # Test files run one at a time. Side by side on the runners' 3 or 4 cores, code-mode's
+          # tests miss the wall-clock budgets they give a script, and on a slowed machine render's
+          # run past the 5 s timeout. docs/ci.md has the measurements and what would change it.
           VITEST_MAX_WORKERS: 1
         run: bun run validate:ci
