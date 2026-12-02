@@ -24,7 +24,7 @@ import { decodeManifest } from "../schema/manifest.js";
 import { OVERLAY_FAMILY } from "./fonts.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
-import type { BackgroundSpec, NativeBatch, NativeReply, NativeWorkerInit } from "./native-worker.js";
+import { addStats, type BackgroundSpec, type DrawStats, type NativeBatch, type NativeReply, type NativeWorkerInit } from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { planRedactions } from "./redact.js";
 import { calloutPlacer, calloutsAt, planCallouts } from "./callouts.js";
@@ -59,6 +59,8 @@ export interface RenderOptions {
   contactSheet?: boolean;
   log?: (msg: string) => void;
   onProgress?: (done: number, total: number) => void;
+  /** Filled in with where the render workers' time went. scripts/profile-render.ts reads it. */
+  profile?: DrawStats;
 }
 
 /** One file a render wrote. */
@@ -576,7 +578,7 @@ export const render = Effect.fn("render.render")(function* (
     const background = yield* nativeBackground(cfg, segDir);
     const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
     // A chaptered plan names each frame by its chapter's folder.
-    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers).pipe(
+    const frames = nativeFrames(plan.instructions, { setup: plan.setup, framesDir: chaptered ? dir : join(dir, "frames"), background, pixels }, workers, opts.profile).pipe(
       Stream.tap(() =>
         Effect.sync(() => {
           done++;
@@ -809,12 +811,13 @@ interface RenderWorker {
  * Every frame of the plan drawn in native workers, as YUV, in order. Workers take small batches
  * as they come free, so a slow stretch (motion blur) holds up only the worker drawing it, while
  * the others draw ahead. How far ahead is bounded, so only so many frames wait to be written.
- * The workers stop with the stream, however it ends.
+ * The workers stop with the stream, however it ends. What the frames cost is added to `stats`.
  */
 export const nativeFrames = (
   instructions: FrameInstruction[],
   init: NativeWorkerInit,
   workers: number,
+  stats?: DrawStats,
 ): Stream.Stream<Uint8Array, RenderError, Worker.WorkerPlatform> =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -842,7 +845,9 @@ export const nativeFrames = (
             const reply = slot.reply;
             slot.reply = undefined;
             if (!reply) return Effect.void;
-            return "error" in m ? Deferred.fail(reply, new RenderError({ message: m.error })) : Deferred.succeed(reply, m.frames);
+            if ("error" in m) return Deferred.fail(reply, new RenderError({ message: m.error }));
+            if (stats) addStats(stats, m.stats);
+            return Deferred.succeed(reply, m.frames);
           })
           .pipe(
             Effect.catch((e) => {

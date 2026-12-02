@@ -31,8 +31,32 @@ export interface NativeBatch {
   instructions: FrameInstruction[];
 }
 
-/** A batch drawn, its frames in order, or why it could not be. */
-export type NativeReply = { batch: number; frames: ArrayBuffer[] } | { error: string };
+/**
+ * Where a worker's time went, in ms, summed over the frames it drew: decoding source frames,
+ * drawing and reading back the composite, and turning it into the encoder's pixels.
+ */
+export interface DrawStats {
+  decodeMs: number;
+  drawMs: number;
+  pixelsMs: number;
+  /** Source frames decoded. */
+  decoded: number;
+  /** Frames drawn. */
+  drawn: number;
+}
+
+export const emptyStats = (): DrawStats => ({ decodeMs: 0, drawMs: 0, pixelsMs: 0, decoded: 0, drawn: 0 });
+
+export const addStats = (into: DrawStats, s: DrawStats) => {
+  into.decodeMs += s.decodeMs;
+  into.drawMs += s.drawMs;
+  into.pixelsMs += s.pixelsMs;
+  into.decoded += s.decoded;
+  into.drawn += s.drawn;
+};
+
+/** A batch drawn, its frames in order and what they cost, or why it could not be. */
+export type NativeReply = { batch: number; frames: ArrayBuffer[]; stats: DrawStats } | { error: string };
 
 /**
  * RGBA to planar YUV 4:2:0, BT.709 limited range: what H.264 players assume for HD video.
@@ -57,7 +81,7 @@ export function rgbaToI420(src: Uint8Array, W: number, H: number, out: Uint8Arra
 }
 
 /** Set up the canvas, fonts and background once, and return what draws one batch. */
-function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => ArrayBuffer[] {
+function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => { frames: ArrayBuffer[]; stats: DrawStats } {
   for (const f of overlayFontFiles()) GlobalFonts.registerFromPath(f.path, OVERLAY_FAMILY, { weight: String(f.weight) });
   const { width: W, height: H } = init.setup;
   const canvas = createCanvas(W, H);
@@ -80,13 +104,22 @@ function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => Ar
     cache: {},
   };
 
+  // Skia decodes an image the first time it is drawn. Drawing it once to one pixel, unsmoothed,
+  // decodes it there and then for the same cost, so the decode can be timed apart from the drawing.
+  const probe = createCanvas(1, 1).getContext("2d");
+  probe.imageSmoothingEnabled = false;
+
   // Output frames outnumber source frames (60 fps out, repaints only in), so decoded frames are reused.
   const images = new Map<string, Image>();
-  const load = (file: string) => {
+  const load = (file: string, stats: DrawStats) => {
     let im = images.get(file);
     if (!im) {
+      const t = performance.now();
       im = new Image();
       im.src = readFileSync(join(init.framesDir, file));
+      probe.drawImage(im, 0, 0, 1, 1);
+      stats.decodeMs += performance.now() - t;
+      stats.decoded++;
       images.set(file, im);
       if (images.size > 3) images.delete(images.keys().next().value!);
     }
@@ -94,19 +127,29 @@ function start(init: NativeWorkerInit): (instructions: FrameInstruction[]) => Ar
   };
 
   return (instructions) => {
+    const stats = emptyStats();
     const frames: ArrayBuffer[] = [];
     for (const ins of instructions) {
-      drawFrame(env, ins, load);
+      const t = performance.now();
+      const decoded = stats.decodeMs;
+      drawFrame(env, ins, (file) => load(file, stats));
+      // Skia draws when the pixels are read, so the read counts as drawing, and the decodes the
+      // frame needed do not.
+      const rgba = canvas.data();
+      const drawn = performance.now();
+      stats.drawMs += drawn - t - (stats.decodeMs - decoded);
+      stats.drawn++;
       if (init.pixels === "rgba") {
         // A copy: the canvas's pixels are drawn over by the next frame.
-        frames.push(new Uint8Array(canvas.data()).buffer);
-        continue;
+        frames.push(new Uint8Array(rgba).buffer);
+      } else {
+        const yuv = new Uint8Array((W * H * 3) / 2);
+        rgbaToI420(rgba, W, H, yuv);
+        frames.push(yuv.buffer);
       }
-      const yuv = new Uint8Array((W * H * 3) / 2);
-      rgbaToI420(canvas.data(), W, H, yuv);
-      frames.push(yuv.buffer);
+      stats.pixelsMs += performance.now() - drawn;
     }
-    return frames;
+    return { frames, stats };
   };
 }
 
@@ -115,7 +158,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 if (parentPort && workerData) {
   // A setup that fails (a background it cannot draw) answers every batch with why, so the render
   // stops with that message rather than with a worker that died.
-  let draw: ((instructions: FrameInstruction[]) => ArrayBuffer[]) | undefined;
+  let draw: ReturnType<typeof start> | undefined;
   let setupError = "";
   try {
     draw = start(workerData as NativeWorkerInit);
@@ -133,14 +176,14 @@ if (parentPort && workerData) {
     if (m[0] === 1) return port.close();
     const batch = m[1];
     if (!draw) return reply({ error: setupError });
-    let frames: ArrayBuffer[];
+    let drawn: ReturnType<typeof draw>;
     try {
-      frames = draw(batch.instructions);
+      drawn = draw(batch.instructions);
     } catch (e) {
       return reply({ error: message(e) });
     }
     // Transferred, not copied.
-    reply({ batch: batch.batch, frames }, frames);
+    reply({ batch: batch.batch, ...drawn }, drawn.frames);
   });
   send([0]);
 }
