@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0
+
 ### Added
 
 - **GIFs, several files per render, presets and size limits.** `screenplay render <take> -o demo.gif` writes a GIF: 960 px on its longer side at 20 fps, with one palette for the whole take so a flat UI colour holds still, drawn in RGB at its own size so its colours never pass through video's YUV, and without sound. `output.gif` sets its `size`, `fps` (at most 50), `colors` and `loop`. `-o` repeats, and each `--preset` adds a file shaped for where it goes: `readme` (a GIF under GitHub's 10 MB image limit), `webp`, `github` (a 1920x1080, 30 fps MP4 under 10 MB), `landscape` (16:9), `vertical` (9:16), `square` (1:1), `portrait` (4:5) and `phone`. Files that draw the same frames are drawn once. A preset sets only what it names, for its own file, and is never saved as the take's look. `record --preset` and `screenplay_record {presets}` write the take's video and then one file per preset, and a scenario's `outputs: [{ preset, file }]` lists the files every take writes. `output.maxBytes` (`"10MB"`, `"800KB"` or bytes) keeps a file under a limit: a video's bitrate is capped, and a GIF or WebP over it is made again at a lower frame rate and size, down to 320 px and 8.3 fps. A GIF or WebP has 10 MB unless `maxBytes` says otherwise; `false` lifts it. The SDK exports `presets`.
