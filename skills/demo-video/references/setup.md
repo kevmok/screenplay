@@ -31,7 +31,7 @@ Run it from the user's repo. It checks that the three screenplay skills are inst
 
 Off macOS, `npm run signin` and the privacy check can't run: sign in by an alternative in [sign-in.md](sign-in.md), and check privacy by eye on the contact sheets.
 
-Three downloads come on first use, about 1 GB in all, so on a slow network start them before the user needs them: `npm install` brings screenplay and Playwright, `npx screenplay setup` downloads Chromium (about 590 MB), and the first `npx --yes hyperframes` command downloads the Hyperframes CLI. A voiceover the user records needs a Whisper model for its transcript and subtitles, by [voiceover.md](voiceover.md); `uv run --with faster-whisper` fetches one on demand.
+Three downloads come on first use, about 1 GB in all, so on a slow network start them before the user needs them: the install brings screenplay and Playwright, `npx screenplay setup` downloads Chromium (about 590 MB), and the first `npx --yes hyperframes` command downloads the Hyperframes CLI. A voiceover the user records needs a Whisper model for its transcript and subtitles, by [voiceover.md](voiceover.md); `uv run --with faster-whisper` fetches one on demand.
 
 ## First run
 
@@ -47,11 +47,11 @@ Three downloads come on first use, about 1 GB in all, so on a slow network start
 3. **Install** from `videos/`:
 
    ```sh
-   npm install
+   npm install --save-dev screenplay-video@latest
    npx screenplay setup
    ```
 
-   `npm install` installs screenplay, the npm package `screenplay-video`. `npx screenplay setup` downloads Chromium, checks ffmpeg, and proves a headless browser starts. On another machine with the workspace's lockfile, run `npm ci` instead of `npm install`. Done when `npx screenplay --version` prints the version this skill is written for, or later, and `screenplay setup` prints "Ready." That version is the `screenplay-video` range in the skill's `templates/workspace/package.json`, which each screenplay release sets to itself; the machine check compares the two and gives the update command. A workspace set up by an older skill keeps its own `package.json`, so the check is what moves it on.
+   The first command installs the newest screenplay, the npm package `screenplay-video`, with the template's other packages, such as Playwright. The template names no screenplay version, because this skill describes the newest one, so npm writes a `^` range of the version it installed into `package.json`, and the exact version into `package-lock.json`. `npx screenplay setup` downloads Chromium, checks ffmpeg, and proves a headless browser starts. On another machine with the workspace's lockfile, run `npm ci` instead, so it gets the same screenplay. Done when `npx screenplay --version` prints a version and `screenplay setup` prints "Ready." The machine check compares the installed screenplay with npm's latest and gives the update command when a newer one is out.
 
 4. **Fill in the config.** Copy `config.example.json` to `config.local.json`. Its `_readme` explains every key. Collect the user's values in one message: their name, their work email, their Chrome profile, and the URL of each app they'll record that needs a sign-in. Then:
    - Add one `signin.sites` entry for each app they record now and can already sign in to, by [Add a site](sign-in.md#add-a-site). An app they have no access to yet stays out until they do, and public-page videos work meanwhile. A user who records only public pages keeps the list empty: `"sites": []`.
@@ -121,7 +121,7 @@ Run this after the user replaces the skill with a newer copy, or when a toolkit 
    | `deleted` | Deleted from the workspace                                 | Leaves it deleted                      |
    | `removed` | No longer in the skill or the add-ons named                | Stops tracking it, and leaves the file |
 
-   The template section lists template files missing from the workspace, which `--apply` creates, and files that differ from the skill's template, such as `package.json`, `.gitignore`, and `config.example.json`. Setup never changes an existing template file: merge what the user wants by hand, such as a new key from the example into `config.local.json`.
+   The template section lists template files missing from the workspace, which `--apply` creates, and files that differ from the skill's template, such as `package.json`, `.gitignore`, and `config.example.json`. The `screenplay-video` line that the install step adds to `package.json` isn't a difference. Setup never changes an existing template file: merge what the user wants by hand, such as a new key from the example into `config.local.json`.
 
    Done when you've read every diff.
 
