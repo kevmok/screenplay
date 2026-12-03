@@ -439,6 +439,8 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
     "--inspect-brk=0",
     "--remote-debugging-port=0",
     `--user-data-dir=${profile}`,
+    // On the command line: Chromium reads it as it starts, before the hook could set it.
+    `--force-device-scale-factor=${viewport.deviceScaleFactor}`,
     ...app.args.map((a) => withProfile(a, profile)),
   ];
   log(
