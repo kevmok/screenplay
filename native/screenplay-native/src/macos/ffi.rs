@@ -92,6 +92,7 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     pub fn CGPreflightScreenCaptureAccess() -> bool;
+    pub fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
     pub fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> CFArrayRef;
     pub fn CGGetDisplaysWithPoint(p: CGPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
     pub fn CGDisplayBounds(d: u32) -> CGRect;

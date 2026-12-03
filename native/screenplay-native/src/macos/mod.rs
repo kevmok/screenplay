@@ -75,6 +75,12 @@ impl Mac {
 
     pub fn find_window(&self, id: u64) -> Result<Win, ProtoError> {
         Self::require_ax()?;
+        if screen::locked() {
+            return Err(ProtoError::new(
+                "screen_locked",
+                "The screen is locked, and macOS hides every app's windows from accessibility until it's unlocked: unlock the Mac, or record in isolated mode.",
+            ));
+        }
         let cg = screen::window(id as u32).ok_or_else(|| no_window(id))?;
         let app = ax::app_element(cg.pid);
         let wins = ax::app_windows(&app);
@@ -112,6 +118,7 @@ impl Mac {
                 "accessibility": unsafe { AXIsProcessTrusted() },
                 "screenRecording": unsafe { CGPreflightScreenCaptureAccess() },
             },
+            "screenLocked": screen::locked(),
         }))
     }
 

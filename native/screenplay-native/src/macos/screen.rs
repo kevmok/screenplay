@@ -75,6 +75,17 @@ pub fn title_of(id: u32) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the console session's screen is locked (or the screen saver asked for a password).
+/// While it is, AX shows no app's windows and input goes to the lock screen.
+pub fn locked() -> bool {
+    let d = unsafe { CGSessionCopyCurrentDictionary() };
+    if d.is_null() {
+        return false;
+    }
+    let d: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_create_rule(d) };
+    d.find(cfstr("CGSSessionScreenIsLocked")).and_then(|v| Val::from_cf(&v).bool()).unwrap_or(false)
+}
+
 pub fn window(id: u32) -> Option<CgWin> {
     list(LIST_ALL).into_iter().find(|w| w.id == id)
 }
