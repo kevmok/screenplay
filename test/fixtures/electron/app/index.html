@@ -1,0 +1,81 @@
+<!doctype html>
+<html>
+  <head>
+    <title>screenplay fixture</title>
+    <style>
+      body {
+        font: 18px system-ui;
+        margin: 24px;
+        background: #f6f6f8;
+      }
+      #raf {
+        position: fixed;
+        top: 8px;
+        right: 8px;
+        background: #ff0;
+        padding: 4px;
+      }
+      #drag {
+        width: 120px;
+        height: 40px;
+        background: #9cf;
+        margin-top: 16px;
+      }
+      #drop {
+        width: 220px;
+        height: 60px;
+        background: #ddd;
+        margin-top: 16px;
+      }
+      #hover:hover {
+        background: #fc6;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="raf">rAF 0</div>
+    <h1>Fixture</h1>
+    <button id="b">Click me</button>
+    <button id="greedy">Be greedy</button>
+    <div id="hover" style="margin-top: 16px; padding: 8px">Hover me</div>
+    <label>Name <input id="t" /></label>
+    <div id="drag" draggable="true">drag me</div>
+    <div id="drop">drop here</div>
+    <p id="out"></p>
+    <script>
+      window.__state = {
+        clicks: 0,
+        menu: 0,
+        drops: 0,
+        hovers: 0,
+        menuClosed: 0,
+        focus: document.hasFocus(),
+      };
+      const out = () =>
+        (document.getElementById("out").textContent = JSON.stringify(window.__state));
+      document.getElementById("b").onclick = () => {
+        window.__state.clicks++;
+        out();
+      };
+      document.getElementById("hover").onmouseenter = () => {
+        window.__state.hovers++;
+        out();
+      };
+      document.getElementById("greedy").onclick = () =>
+        require("electron").ipcRenderer.send("greedy");
+      const drop = document.getElementById("drop");
+      drop.ondragover = (e) => e.preventDefault();
+      drop.ondrop = (e) => {
+        e.preventDefault();
+        window.__state.drops++;
+        drop.textContent = "dropped";
+        out();
+      };
+      (function tick() {
+        window.__state.raf = (window.__state.raf || 0) + 1;
+        document.getElementById("raf").textContent = "rAF " + window.__state.raf;
+        requestAnimationFrame(tick);
+      })();
+    </script>
+  </body>
+</html>
