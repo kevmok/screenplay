@@ -16,6 +16,7 @@ import {
   treeOf,
 } from "../src/electron/launch.js";
 import { FUSE_SENTINEL, FuseScanner, fuseReport, readFuses } from "../src/electron/fuses.js";
+import { findApp } from "../src/electron/binary.js";
 import { CRITICAL_GUARDS, hookSource, TRAPPED_OPTIONS } from "../src/electron/hook.js";
 import { exportScenario } from "../src/runner/live.js";
 import { decodeUserConfig } from "../src/schema/config.js";
@@ -135,6 +136,42 @@ describe("an app's binary", () => {
       writeFileSync(join(dir, "Tool.exe"), "MZ");
       const plain = yield* Effect.flip(checkApp({ path: join(dir, "Tool.exe") }, "win32"));
       assert.include(plain.message, "Tool.exe is not an Electron app");
+    }),
+  );
+});
+
+describe("Windows Electron runtime metadata", () => {
+  it.effect("reads the bundled Electron version in flat and versioned installations", () =>
+    Effect.gen(function* () {
+      for (const layout of ["", "fd90a6deb0"]) {
+        const dir = mkdtempSync(join(tmpdir(), "screenplay-runtime-"));
+        const runtime = join(dir, layout);
+        mkdirSync(join(runtime, "resources", "app"), { recursive: true });
+        const exe = join(dir, "Code.exe");
+        writeFileSync(exe, binary(wire("10010000")));
+        writeFileSync(join(runtime, "version"), "43.8.13\r\n");
+        const found = yield* checkApp({ path: exe }, "win32");
+        assert.strictEqual(found.binary.exe, exe);
+        assert.strictEqual(found.binary.fuseFile, exe);
+        assert.strictEqual(found.binary.electron, "43.8.13");
+        assert.strictEqual(found.fuses.inspect, "on");
+      }
+    }),
+  );
+
+  it.effect("refuses ambiguous versioned installs and directories named exe", () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "screenplay-runtime-"));
+      const exe = join(dir, "Code.exe");
+      writeFileSync(exe, "MZ");
+      for (const hash of ["aaaaaaaaaa", "bbbbbbbbbb"])
+        mkdirSync(join(dir, hash, "resources", "app"), { recursive: true });
+      const ambiguous = yield* Effect.flip(findApp(exe, "win32"));
+      assert.include(ambiguous.message, "several versioned Electron resource folders");
+      const folder = join(dir, "Folder.exe");
+      mkdirSync(folder);
+      const directory = yield* Effect.flip(findApp(folder, "win32"));
+      assert.include(directory.message, "No app at");
     }),
   );
 });

@@ -3,7 +3,7 @@
  * `.app` bundle or the binary inside it; Windows takes the `.exe`.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { Effect, Schema } from "effect";
 import { BrowserError, messageOf } from "../errors.js";
@@ -96,15 +96,36 @@ const macApp = Effect.fnUntraced(function* (path: string) {
  */
 const windowsApp = Effect.fnUntraced(function* (path: string) {
   const exe = resolve(path);
-  if (!existsSync(exe) || !exe.toLowerCase().endsWith(".exe"))
+  if (!existsSync(exe) || !statSync(exe).isFile() || !exe.toLowerCase().endsWith(".exe"))
     return yield* notFound(path, "the app's .exe");
-  const resources = join(dirname(exe), "resources");
+  const hasApp = (dir: string) =>
+    ["app.asar", "app", "default_app.asar"].some((f) => existsSync(join(dir, "resources", f)));
+  const folder = dirname(exe);
+  // Recent Electron Windows distributions (including VS Code) keep resources and runtime DLLs
+  // in a versioned directory beside the exe. Refuse ambiguity instead of reporting an old build.
+  const candidates = hasApp(folder)
+    ? [folder]
+    : readdirSync(folder, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^[a-f\d]{10}$/i.test(d.name))
+        .map((d) => join(folder, d.name))
+        .filter(hasApp);
   // An app ships its code as app.asar or an app folder; the plain Electron runs default_app.asar.
-  if (!["app.asar", "app", "default_app.asar"].some((f) => existsSync(join(resources, f))))
+  if (candidates.length !== 1)
     return yield* new BrowserError({
-      message: `${basename(exe)} is not an Electron app: there is no resources\\app.asar or resources\\app beside it. screenplay records Electron apps such as VS Code; other desktop apps are not supported yet.`,
+      message: candidates.length
+        ? `${basename(exe)} has several versioned Electron resource folders; screenplay can't tell which version it runs.`
+        : `${basename(exe)} is not an Electron app: there is no resources\\app.asar or resources\\app beside it or in a versioned runtime folder. screenplay records Electron apps such as VS Code; other desktop apps are not supported yet.`,
     });
-  return { exe, fuseFile: exe, name: basename(exe, ".exe") } satisfies AppBinary;
+  let electron: string | undefined;
+  try {
+    // The exe's ProductVersion is often the app's version, not Electron's. Its bundled version
+    // file reports the runtime without starting it (even --version can show an app's window).
+    const version = readFileSync(join(candidates[0], "version"), "utf8").trim();
+    if (/^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) electron = version.replace(/^v/, "");
+  } catch {
+    // Optional diagnostic metadata; fuses are still checked from the exe itself.
+  }
+  return { exe, fuseFile: exe, name: basename(exe, ".exe"), electron } satisfies AppBinary;
 });
 
 /** The Electron app an `app.path` names on this OS. */
