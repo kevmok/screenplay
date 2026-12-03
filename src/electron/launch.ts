@@ -209,32 +209,129 @@ const descendants = (pid: number): number[] => {
   return out;
 };
 
-/** Signal a process we started. False when it has gone. */
-const signal = (pid: number, sig: NodeJS.Signals | 0) => {
+/**
+ * Whether `pid` can only name one process: a whole number above 1. `process.kill` reads 0 as the
+ * caller's process group, -1 as every process the user owns, any other negative number as a group,
+ * and 1 as launchd or init, so screenplay never signals anything else.
+ */
+export const signalable = (pid: unknown): pid is number =>
+  typeof pid === "number" && Number.isInteger(pid) && pid > 1;
+
+/** How a process is signalled: `process.kill`, unless a test watches the calls. */
+export type Kill = (pid: number, sig: NodeJS.Signals | 0) => boolean;
+const nodeKill: Kill = (pid, sig) => process.kill(pid, sig);
+
+/** Signal a process we started. False when it has gone, or `pid` is not one process. */
+const signal = (pid: number, sig: NodeJS.Signals | 0, kill: Kill = nodeKill) => {
+  if (!signalable(pid)) return false;
   try {
-    return process.kill(pid, sig);
+    return kill(pid, sig);
   } catch {
     // ESRCH: it has exited. There is nothing left to signal.
     return false;
   }
 };
 
+/** Signal the process group a process we started leads. */
+const signalGroup = (pid: number, sig: NodeJS.Signals, kill: Kill = nodeKill) => {
+  if (!signalable(pid)) return false;
+  try {
+    return kill(-pid, sig);
+  } catch {
+    // ESRCH: the group is empty.
+    return false;
+  }
+};
+
 /**
  * Kill the app and every process it started. On Windows, `taskkill /T` takes the tree; elsewhere
- * the app's process group, then each process found under it, in case one left the group.
+ * the app's process group, then each process found under it, in case one left the group. A pid
+ * that is not one process's is refused, since signalling it would reach other processes.
  */
-export function killTree(pid: number) {
+export function killTree(pid: number, kill: Kill = nodeKill) {
+  if (!signalable(pid)) return;
   if (process.platform === "win32") {
     spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 5000 });
     return;
   }
   const under = descendants(pid);
-  signal(-pid, "SIGKILL");
-  signal(pid, "SIGKILL");
-  for (const p of under) signal(p, "SIGKILL");
+  signalGroup(pid, "SIGKILL", kill);
+  signal(pid, "SIGKILL", kill);
+  for (const p of under) signal(p, "SIGKILL", kill);
 }
 
 const exited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+
+/** Why a binary did not start, from the error `spawn` reports for it. */
+const spawnFailure = (name: string, exe: string, e: NodeJS.ErrnoException) =>
+  e.code === "ENOENT"
+    ? `${name} could not be started: there is no program at ${exe}.`
+    : e.code === "EACCES"
+      ? `${name} could not be started: ${exe} is not executable.`
+      : `${name} could not be started (${exe}): ${e.message}.`;
+
+/**
+ * Start the app's process, and wait until it runs. A binary that is missing or can't run still
+ * gives a process object, with no pid, and says why only afterwards in an `error` event: nothing
+ * is signalled, watched or cleaned up by pid until the `spawn` event says there is a process.
+ */
+export const startProcess = (
+  exe: string,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+  name: string,
+  onOutput: (d: Buffer) => void,
+): Effect.Effect<ChildProcess & { readonly pid: number }, BrowserError> =>
+  Effect.callback<ChildProcess & { readonly pid: number }, BrowserError>((resume) => {
+    let c: ChildProcess;
+    try {
+      c = spawn(exe, args, {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        // Its own process group, so its helpers go with it, and Ctrl-C in a terminal reaches
+        // screenplay, which quits it, rather than the app.
+        detached: process.platform !== "win32",
+        windowsHide: true,
+      });
+    } catch (cause) {
+      return resume(
+        Effect.fail(
+          new BrowserError({ message: `Could not start ${name}: ${messageOf(cause)}`, cause }),
+        ),
+      );
+    }
+    c.stdout?.on("data", onOutput);
+    c.stderr?.on("data", onOutput);
+    // An error after the start (a pipe that broke as the app was killed) is not screenplay's crash.
+    c.on("error", () => {});
+    const failed = (e: NodeJS.ErrnoException) => {
+      c.off("spawn", running);
+      resume(
+        Effect.fail(
+          new BrowserError({
+            message: `${spawnFailure(name, exe, e)} Nothing was launched.`,
+            cause: e,
+          }),
+        ),
+      );
+    };
+    const running = () => {
+      c.off("error", failed);
+      const pid = c.pid;
+      // A started process always has a pid; without one it could be neither watched nor stopped.
+      resume(
+        signalable(pid)
+          ? Effect.succeed(c as ChildProcess & { readonly pid: number })
+          : Effect.fail(
+              new BrowserError({
+                message: `${name} started without a process id (${String(pid)}).`,
+              }),
+            ),
+      );
+    };
+    c.once("error", failed);
+    c.once("spawn", running);
+  });
 
 /** `{profile}` in an argument is the take's profile folder. */
 const withProfile = (arg: string, profile: string) => arg.split("{profile}").join(profile);
@@ -449,33 +546,17 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   const started = Date.now();
   let output = "";
   let killOnExit: (() => void) | undefined;
+  // Only a process that started is reaped, watched or killed: one that didn't has no pid.
   const child = yield* Effect.acquireRelease(
-    Effect.try({
-      try: () => {
-        const c = spawn(binary.exe, args, {
-          env: appEnv(app.env),
-          stdio: ["ignore", "pipe", "pipe"],
-          // Its own process group, so its helpers go with it, and Ctrl-C in a terminal reaches
-          // screenplay, which quits it, rather than the app.
-          detached: process.platform !== "win32",
-          windowsHide: true,
-        });
-        const keep = (d: Buffer) => {
-          output = (output + d.toString()).slice(-64_000);
-        };
-        c.stdout?.on("data", keep);
-        c.stderr?.on("data", keep);
-        return c;
-      },
-      catch: (cause) =>
-        new BrowserError({ message: `Could not start ${name}: ${messageOf(cause)}`, cause }),
+    startProcess(binary.exe, args, appEnv(app.env), name, (d) => {
+      output = (output + d.toString()).slice(-64_000);
     }),
     (c) =>
       reap(c, name, log).pipe(
         Effect.ensuring(Effect.sync(() => killOnExit && void process.off("exit", killOnExit))),
       ),
   );
-  const pid = child.pid ?? -1;
+  const pid = child.pid;
   opts.onSpawn?.(pid);
   // However screenplay exits, the app goes with it: a second Ctrl-C ends the process at once.
   killOnExit = () => killTree(pid);
@@ -729,7 +810,7 @@ const quit = (inspector: Inspector, child: ChildProcess) =>
 const reap = (child: ChildProcess, name: string, log: (s: string) => void) =>
   Effect.gen(function* () {
     const pid = child.pid;
-    if (!pid) return;
+    if (!signalable(pid)) return;
     const t0 = Date.now();
     yield* Effect.gen(function* () {
       while (!exited(child)) yield* Effect.sleep(50);

@@ -527,8 +527,11 @@ function screenplayHook(opts: HookOptions): string {
     const timer = setInterval(check, 50);
     if (timer.unref) timer.unref();
   });
-  // screenplay gone (killed, or crashed past its own cleanup): the app goes too.
+  // screenplay gone (killed, or crashed past its own cleanup): the app goes too. Only a pid that
+  // names one process is watched: 0 or a negative one would name a process group.
   install("parent watch", () => {
+    if (!Number.isInteger(opts.parentPid) || opts.parentPid <= 1)
+      throw new Error(`no parent process to watch (${opts.parentPid})`);
     const timer = setInterval(() => {
       try {
         process.kill(opts.parentPid, 0);
