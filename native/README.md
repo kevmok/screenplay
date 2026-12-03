@@ -1,14 +1,16 @@
 # screenplay-native
 
-The native helper for recording desktop apps (step 2 of `docs/plans/native-apps.md`, a spike). screenplay will start it as a child process and talk to it over JSON lines on stdin and stdout, as [PROTOCOL.md](PROTOCOL.md) describes. It sees and acts on one app window through the OS accessibility API, and records that window into a take folder in screenplay's own frame format, so the unchanged compositor renders it.
+The native helper for recording desktop apps (step 2 of `docs/plans/native-apps.md`, a spike). screenplay will start it as a child process and talk to it over JSON lines on stdin and stdout, as [PROTOCOL.md](PROTOCOL.md) describes. It sees and acts on one app window through the OS accessibility API (AX on macOS, UI Automation on Windows), and records that window into a take folder in screenplay's own frame format (ScreenCaptureKit on macOS, Windows.Graphics.Capture on Windows), so the unchanged compositor renders it.
 
 It never moves the real pointer, posts HID events, activates an app or raises a window. A verb with no route that passes that rule fails with `no_safe_route` instead of falling back to real input.
 
-macOS is built. Windows is stubs that return `not_implemented`, for the Windows half to fill in against the same protocol.
+One crate builds for both OSes: the protocol, the command loop and the frame writer are shared, and each OS has its own backend behind the same `Backend` trait. The macOS half was written and measured on a Mac, the Windows half on a Windows 11 PC.
 
 ## Build
 
-The crate is not part of the npm build or `validate`, so CI needs no Rust.
+The crate is not part of the npm build or `validate`, so CI needs no Rust. Both OSes build from the same `Cargo.lock`, with `unicode-ident` held at 1.0.0 for its licence ([LICENSES.md](LICENSES.md)).
+
+### macOS
 
 ```sh
 # Once: Rust for this user only, no shell profile edits
@@ -27,17 +29,34 @@ macOS needs two grants, Accessibility and Screen Recording, for whichever app st
 printf '{"id":1,"cmd":"hello"}\n' | target/release/screenplay-native
 ```
 
+### Windows
+
+The build uses Rust's GNU target, `x86_64-pc-windows-gnu`, with a portable LLVM MinGW toolchain, so it needs no Visual Studio, admin rights or PATH change. Install Rust for the user (`rustup`, GNU host) into `%USERPROFILE%\.cargo\bin`, and extract the portable `llvm-mingw-20261202-ucrt-x86_64.zip` release from <https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202> under `%USERPROFILE%\tools` (archive SHA256 `89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158`). Then, from the repository root in PowerShell:
+
+```powershell
+& .\native\build.ps1 build    # native\target\debug\screenplay-native.exe
+& .\native\build.ps1 test     # protocol, frame naming, role mapping
+'{"id":1,"cmd":"hello"}' | & .\native\target\debug\screenplay-native.exe
+```
+
+`build.ps1` takes `build`, `test`, `check`, `clippy` or `fmt`, and always builds with `--locked`. It points cargo at the toolchain's clang as the linker, adds the toolchain to its own process's PATH only (for `dlltool`), and links Rust's bundled GNU runtime archives with `-C link-self-contained=yes`. The helper imports only Windows system DLLs. Windows needs no grant: UI Automation and window capture work for any app at the helper's integrity level.
+
+To check the Windows half from a Mac: `~/.cargo/bin/rustup target add x86_64-pc-windows-gnu`, then `~/.cargo/bin/cargo check --release --target x86_64-pc-windows-gnu` in `native/`. Linking, and so `cargo test`, needs the MinGW `dlltool`, which a Mac doesn't have.
+
 ## Layout
 
-- `screenplay-native/src/protocol.rs`: requests parsed into typed commands, replies and errors serialized. Shared by both OSes, with the unit tests.
+- `screenplay-native/src/protocol.rs`: requests parsed into typed commands, replies and errors serialized, and the ref table. Shared by both OSes, with the unit tests.
+- `screenplay-native/src/frames.rs`: frame names, the write-then-rename, and `captureStop`'s index and stats, for both captures.
+- `screenplay-native/src/main.rs`: the command loop and the `Backend` trait each OS implements.
 - `screenplay-native/src/macos/`: `ax.rs` (one multi-attribute read per element, the tree walk, ARIA-style roles), `act.rs` (the verbs and their read-back), `menu.rs` (every menu route, by name), `capture.rs` (ScreenCaptureKit and ImageIO), `screen.rs` (apps, windows, displays, lock state), `cua.rs` (Cua Driver over MCP, for a route only Cua has).
-- `screenplay-native/src/windows/`: the stubs.
-- `harness/`: the spike's measurements and demo, in TypeScript that Node runs directly (type stripping), with the repo's own dependencies.
+- `screenplay-native/src/windows/`: `mod.rs` (UIA inventory, targets, the verbs and their read-back, the role mapping), `win32.rs` (window listing and geometry, Edit control and classic menu messages, the disturbance guard, lock state), `capture.rs` (Windows.Graphics.Capture and the JPEG encoder).
+- `build.ps1`: the Windows build wrapper.
+- `harness/`: the spike's measurements and demos.
+  - `lib.ts`, `measure.ts`, `capture-check.ts`, `popups.ts`, `demo.ts`: the macOS harness, in TypeScript that Node runs directly (type stripping), with the repo's own dependencies. `lib.ts` drives the helper, the tools and Cua Driver; every process it starts is killed by pid at the end. `measure.ts`: the verb matrix against Cua. `capture-check.ts`: frame rate and latency. `popups.ts`: sheets, popovers and menus in each capture filter. `demo.ts`: a scripted take, rendered.
   - `harness/macos/`: Swift test tools, built by `harness/macos/build.sh` into `harness/build/`: the no-interruption `monitor`, the `standin` window, the `ScreenplayFixture` app, and `axplace` to move a test window.
-  - `lib.ts`: drives the helper, the tools and Cua Driver; every process it starts is killed by pid at the end.
-  - `measure.ts`: the verb matrix against Cua. `capture-check.ts`: frame rate and latency. `popups.ts`: sheets, popovers and menus in each capture filter. `demo.ts`: a scripted take, rendered.
+  - `harness/windows/`: the Windows harness, plain `.mjs` for Node. `client.mjs` drives the helper and reads the monitor's samples; `measure.mjs` is the verb matrix and protocol checks; `demo.mjs` a scripted take. `MonitorFixture.cs` is the 200 Hz no-interruption monitor and the fixture window in one .NET Framework program, built by `harness/windows/build.ps1`.
 
-## Run the spike
+## Run the spike on macOS
 
 ```sh
 native/harness/macos/build.sh
@@ -54,7 +73,22 @@ Results land in `native/harness/out/` (ignored by git). The test windows go to t
 
 Only run the defaults with the owner away. `measure.ts` without flags launches TextEdit and Calculator, which puts their windows over the owner's (see below), runs Cua Driver's routes, which activate the app, and tries the menu routes that open the menu on screen. `popups.ts` without `--no-menu` opens a pop-up button's menu, which takes keyboard focus while it's open.
 
-## What the spike measured
+## Run the spike on Windows
+
+From the repository root in PowerShell, after building the helper:
+
+```powershell
+& .\native\harness\windows\build.ps1          # MonitorFixture.exe under %USERPROFILE%\screenplay-native-test\native-spike
+& "$env:USERPROFILE\.bun\bin\bun.exe" run build  # the compositor, for demo.mjs's manifest check and the render
+node .\native\harness\windows\measure.mjs --contracts   # protocol refusals and ref lifetime
+node .\native\harness\windows\measure.mjs              # all nine verbs on the fixture, then a 5 s capture
+node .\native\harness\windows\demo.mjs                 # a take: four steps under the monitor
+node .\dist\cli.js render '<take path demo.mjs printed>'
+```
+
+`harness/windows/build.ps1` compiles the monitor and fixture with the .NET Framework compiler that ships with Windows. Both scripts take an artifact folder as their first argument (default `%USERPROFILE%\screenplay-native-test\native-spike`, where the monitor is built); `demo.mjs` takes an empty take folder as its second. `measure.mjs --inspect` only finds the fixture and inventories it, and `--capture-only` skips the verbs. Each run starts the monitor before any window or the helper, writes its samples and logs into its own folder, and appends progress to `results.md`. The fixture and its cover window are shown at the bottom of the z-order without activation, so they stay under the owner's windows; the harness sends no real input and closes only the processes it started. The fixture's trackbar implements UIA RangeValue itself, because the stock .NET Framework one doesn't. Mouse and key events in the demo's manifest are drawn by the renderer; no input reaches the desktop.
+
+## What the spike measured on macOS
 
 On macOS 26.6.2, a 1800×1169 pt display at 2x, on 2026-12-03. The fixture is `harness/macos/fixture.swift`. Condition A has the stand-in window covering part of the fixture, and condition B has it covering all of it. Every trial ran under the monitor. A trial passes when the pointer doesn't move, the frontmost app doesn't change, the fixture's window never rises above the stand-in, nothing of the fixture's is drawn on screen above its window, accessibility focus never reaches the fixture, and the fixture never reports `AXFrontmost` or activation.
 
@@ -102,3 +136,22 @@ After a Cua click the fixture keeps reporting `AXFrontmost`, so in that run our 
 **Background launch.** `NSWorkspace.openApplication` with `activates: false` (behind `SCREENPLAY_NATIVE_LAUNCH=nsworkspace`) started TextEdit without making it frontmost or giving it keyboard focus. Its window still opened at the top left, above all of the owner's windows, under only the stand-in. So `launch` stays refused by default (`no_background_launch`). The helper also timed out waiting for the new pid, because `NSWorkspace.runningApplications` isn't refreshed in a process that doesn't run its main run loop. TextEdit and Calculator verbs weren't measured, because their launch needs the owner away.
 
 **The demo take** (`demo.ts`). The fixture is fully covered. Steps: press three times, type "Ada Lovelace" a key at a time, set the slider from 50 to 85, Actions > Reset Count, then scroll the list. It took 280 frames over 11.8 s with 340 events and 0 dropped, and the monitor passed. The unchanged compositor rendered it to 1920×1080 at 60 fps, 11.6 s, with the drawn cursor, the zoom and the menu label.
+
+## What the spike measured on Windows
+
+On Windows 11 at scale 1, with the owner's desktop live, every step under the 200 Hz monitor; [WINDOWS-RESULTS.md](WINDOWS-RESULTS.md) has the full report. These were measured with the Windows spike's own protocol, before the port to the shared one, which kept every route.
+
+| Verb                           | Route                                         | Worked on the fixture                                       |
+| ------------------------------ | --------------------------------------------- | ----------------------------------------------------------- |
+| type                           | EM_REPLACESEL                                 | yes                                                         |
+| setValue                       | WM_SETTEXT                                    | yes                                                         |
+| selectAll                      | EM_SETSEL (TextPattern select for other text) | yes                                                         |
+| press                          | UIA Invoke, AutoSetFocus off; UIA Toggle      | yes, both                                                   |
+| setRange, increment, decrement | UIA RangeValue.SetValue                       | yes                                                         |
+| scroll                         | UIA Scroll (small or large step)              | yes, vertical 0 → 8.8%                                      |
+| menu                           | WM_COMMAND, the id found with GetMenu         | yes, without opening the menu                               |
+| launch                         | —                                             | refused: a hidden Character Map launch rose above the cover |
+
+No step moved the pointer, changed the foreground window, focus or last-input time, or raised the fixture; receipt times were 650–990 ms, because each includes reading back a 120-node tree twice. The covered 5 s capture gave 113 frames, about 21 fps, 0 dropped, cursor and border off. The demo take, 241 frames over 11 s, rendered with the unchanged compositor. Calculator, Notepad and Character Map, AutoSetFocus on, menus that open on screen, and popups in the capture were not measured.
+
+The port has not been run on Windows yet: it compiles for `x86_64-pc-windows-gnu`, and the harness was updated to the shared protocol, but the routes, the frame names and `screenLocked` need a run of `measure.mjs` and `demo.mjs` on a Windows machine.

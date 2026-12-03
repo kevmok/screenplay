@@ -1,5 +1,7 @@
 # Windows native spike results
 
+> Measured with the Windows spike's own protocol, before the merge with the macOS half. The port kept every route below; the wire changed where [PROTOCOL.md](PROTOCOL.md) settles what this report left open: `ref` is now an opaque string, `role` an ARIA-style name with the UIA name in `nativeRole`, `effect` a short sentence with the observed state under `state`, frames are named `f%06d-t<ms>.jpg`, and the error codes are the shared ones. The harness moved to `harness/windows/`.
+
 Implemented the Rust helper, measured all nine verbs on a covered owned fixture, captured WGC JPEG frames, and rendered a screenplay MP4. This is a limited Windows spike: Character Map's delayed hidden launch failed z-order monitoring, so it was stopped and removed; Calculator/Notepad and the unsafe focus/popup comparisons are unmeasured in this run.
 
 ## Toolchain and commits
@@ -27,45 +29,45 @@ Final matrix artifacts: %USERPROFILE%\screenplay-native-test\native-spike\run-17
 
 Receipt ms includes pre/post state readback of a 120-node tree and any verification wait; it is not the isolated native-call time. All fixture effects below were read back. The custom trackbar explicitly implements RangeValue; the stock .NET Framework trackbar exposed Value but no RangeValue.
 
-| App | Verb / control | Route | Worked / readback | Receipt ms | Disturbance |
-|---|---|---|---|---:|---|
-| Owned fixture | type / DemoText | EM_REPLACESEL | yes; "Native screenplayseed" | 648.56 | none sampled |
-| Owned fixture | press / Apply | UIA.Invoke | yes; Presses: 1 | 725.40 | none sampled |
-| Owned fixture | press / Preview | UIA.Toggle | yes; 1 | 734.58 | none sampled |
-| Owned fixture | setRange / Intensity | UIA.RangeValue.SetValue | yes; 65 | 731.13 | none sampled |
-| Owned fixture | increment / Intensity | UIA.RangeValue.SetValue | yes; 66 | 736.74 | none sampled |
-| Owned fixture | decrement / Intensity | UIA.RangeValue.SetValue | yes; 65 | 750.29 | none sampled |
-| Owned fixture | scroll / Items | UIA.Scroll.Scroll | yes; vertical percent 0 → 8.7912 | 991.21 | none sampled |
-| Owned fixture | selectAll / DemoText | EM_SETSEL | yes; selection [0,21], entire 21-character document | 779.09 | none sampled |
-| Owned fixture | setValue / DemoText | WM_SETTEXT | yes; "Replaced safely" | 768.12 | none sampled |
-| Owned fixture | menu / DemoText | WM_COMMAND(GetMenu/GetMenuItemID) | yes; Menu count: 0 → Menu count: 1 | 749.78 | none sampled |
-| Character Map | press | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | type | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | setValue | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | selectAll | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | menu | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | scroll | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | increment | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | decrement | — | not measured: launch failed; no mutation | — | not measured |
-| Character Map | setRange | — | not measured: launch failed; no mutation | — | not measured |
-| Calculator | press | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | type | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | setValue | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | selectAll | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | menu | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | scroll | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | increment | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | decrement | — | not measured: no proven safe isolated launch | — | not measured |
-| Calculator | setRange | — | not measured: no proven safe isolated launch | — | not measured |
-| Notepad | press | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | type | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | setValue | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | selectAll | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | menu | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | scroll | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | increment | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | decrement | — | not measured: packaged launch/focus safety unproven | — | not measured |
-| Notepad | setRange | — | not measured: packaged launch/focus safety unproven | — | not measured |
+| App           | Verb / control        | Route                             | Worked / readback                                   | Receipt ms | Disturbance  |
+| ------------- | --------------------- | --------------------------------- | --------------------------------------------------- | ---------: | ------------ |
+| Owned fixture | type / DemoText       | EM_REPLACESEL                     | yes; "Native screenplayseed"                        |     648.56 | none sampled |
+| Owned fixture | press / Apply         | UIA.Invoke                        | yes; Presses: 1                                     |     725.40 | none sampled |
+| Owned fixture | press / Preview       | UIA.Toggle                        | yes; 1                                              |     734.58 | none sampled |
+| Owned fixture | setRange / Intensity  | UIA.RangeValue.SetValue           | yes; 65                                             |     731.13 | none sampled |
+| Owned fixture | increment / Intensity | UIA.RangeValue.SetValue           | yes; 66                                             |     736.74 | none sampled |
+| Owned fixture | decrement / Intensity | UIA.RangeValue.SetValue           | yes; 65                                             |     750.29 | none sampled |
+| Owned fixture | scroll / Items        | UIA.Scroll.Scroll                 | yes; vertical percent 0 → 8.7912                    |     991.21 | none sampled |
+| Owned fixture | selectAll / DemoText  | EM_SETSEL                         | yes; selection [0,21], entire 21-character document |     779.09 | none sampled |
+| Owned fixture | setValue / DemoText   | WM_SETTEXT                        | yes; "Replaced safely"                              |     768.12 | none sampled |
+| Owned fixture | menu / DemoText       | WM_COMMAND(GetMenu/GetMenuItemID) | yes; Menu count: 0 → Menu count: 1                  |     749.78 | none sampled |
+| Character Map | press                 | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | type                  | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | setValue              | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | selectAll             | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | menu                  | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | scroll                | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | increment             | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | decrement             | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Character Map | setRange              | —                                 | not measured: launch failed; no mutation            |          — | not measured |
+| Calculator    | press                 | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | type                  | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | setValue              | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | selectAll             | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | menu                  | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | scroll                | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | increment             | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | decrement             | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Calculator    | setRange              | —                                 | not measured: no proven safe isolated launch        |          — | not measured |
+| Notepad       | press                 | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | type                  | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | setValue              | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | selectAll             | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | menu                  | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | scroll                | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | increment             | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | decrement             | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
+| Notepad       | setRange              | —                                 | not measured: packaged launch/focus safety unproven |          — | not measured |
 
 Character Map attempted only ProcessStartInfo UseShellExecute=false, CreateNoWindow=true, WindowStyle=Hidden. Its new PID 17744 became visible above the cover after the first short launch interval. The PID-wide monitor caught the delayed raise in run-1796272103720; pointer, foreground, focus and last-input stayed unchanged. This is a FAIL, not a safe launch. No app action was attempted; the harness killed its own PID and stopped. This route was not retried, and has been removed. The helper returns no_background_launch for all launch requests.
 
