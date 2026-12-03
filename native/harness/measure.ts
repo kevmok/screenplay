@@ -34,11 +34,19 @@ const { values } = parseArgs({
     apps: { type: "string", default: "fixture,textedit,calculator" },
     conds: { type: "string", default: "A,B" },
     "no-cua": { type: "boolean", default: false },
+    /** Leave out the menu routes that open the menu on screen, once they're measured. */
+    "closed-menus": { type: "boolean", default: false },
     tag: { type: "string", default: "" },
   },
 });
 /** Closed-menu routes first; the ones that open the menu draw it on screen, so they go last. */
-const MENU_ROUTES = ["AXPress", "AXPick", "AXMenuItemCmdChar", "AXShowMenu.open", "AXPress.open"];
+const MENU_ROUTES = [
+  "AXPress",
+  "AXPick",
+  "AXMenuItemCmdChar",
+  "AXShowMenu.open",
+  "AXPress.open",
+].filter((r) => !(values["closed-menus"] && r.endsWith(".open")));
 const OUT = join(HARNESS, "out", `measure${values.tag ? `-${values.tag}` : ""}`);
 mkdirSync(OUT, { recursive: true });
 const SCREEN = { width: 1800, height: 1169 };
@@ -98,7 +106,9 @@ const ours =
 const viaCua =
   (tool: string, args: () => Promise<Record<string, unknown>>) => async (): Promise<Outcome> => {
     const a = await args();
-    const r = await cua!.call(tool, { delivery_mode: "background", ...a });
+    // set_value refuses delivery_mode as an unknown argument; it acts through accessibility only.
+    const mode = tool === "set_value" ? {} : { delivery_mode: "background" };
+    const r = await cua!.call(tool, { ...mode, ...a });
     return r.isError || r.error
       ? { ok: false, error: JSON.stringify(r).slice(0, 400), result: r }
       : { ok: true, result: r };

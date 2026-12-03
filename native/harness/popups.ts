@@ -7,11 +7,15 @@
  * while the fixture opens a sheet, a popover and its pop-up button's menu, each through AXPress.
  * Each is checked by how much the frames change where it opens, against the frame before it.
  *
- *   node popups.ts
+ *   node popups.ts [--no-menu]
+ *
+ * --no-menu leaves the menu out: opening it puts it on screen and moves keyboard focus to the
+ * fixture while it's open, so it waits for a time the owner is away.
  */
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import {
   HARNESS,
   Helper,
@@ -24,6 +28,8 @@ import {
   type Rect,
 } from "./lib.ts";
 
+const { values } = parseArgs({ options: { "no-menu": { type: "boolean", default: false } } });
+const withMenu = !values["no-menu"];
 const out = join(HARNESS, "out", "popups");
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "samples"), { recursive: true });
@@ -72,9 +78,12 @@ try {
   const act = (target: unknown, verb = "press") =>
     actor.request("act", { windowId: W, target, verb }).catch((e) => ({ error: e.message }));
   const mon = await Monitor.start(join(out, "monitor.jsonl"), fixture.pid, standin.pid);
-  const starts = await Promise.all(
-    helpers.map((h, i) =>
-      h.request("captureStart", {
+  // One at a time: three helpers asking ScreenCaptureKit for shareable content at once left
+  // its completion handler unanswered for 30 s.
+  const starts: any[] = [];
+  for (const [i, h] of helpers.entries())
+    starts.push(
+      await h.request("captureStart", {
         windowId: W,
         dir: join(out, FILTERS[i]!),
         format: "jpeg",
@@ -82,8 +91,7 @@ try {
         cursor: false,
         filter: FILTERS[i],
       }),
-    ),
-  );
+    );
   await sleep(600);
   const mark = (name: string) => marks.push({ name, t: Date.now() });
   const steps: Record<string, unknown> = {};
@@ -100,22 +108,24 @@ try {
   steps.closePopover = await act({ id: "closePopover" });
   await sleep(700);
   mark("afterPopover");
-  steps.openMenu = await act({ id: "size" });
-  await sleep(900);
-  mark("menu");
-  steps.closeMenu = await act({ role: "menuitem", name: "Small" });
-  await sleep(700);
-  mark("afterMenu");
+  if (withMenu) {
+    steps.openMenu = await act({ id: "size" });
+    await sleep(900);
+    mark("menu");
+    steps.closeMenu = await act({ role: "menuitem", name: "Small" });
+    await sleep(700);
+    mark("afterMenu");
+  }
   const stops = await Promise.all(helpers.map((h) => h.request("captureStop")));
   const verdict = judge(await mon.stop(), fixture.pid);
 
-  // Where each opens, in stage units: the sheet under the title bar, the popover over its
-  // button, the menu over the pop-up button.
+  // Where each opens, in stage units: the sheet under the title bar, the popover under its
+  // button (its arrow points up at it), the menu over the pop-up button.
   const sheetBox = { x: size.width / 2 - 160, y: 32, width: 320, height: 120 };
   const pb = rect("openPopover");
   const popoverBox = {
     x: Math.max(0, pb.x + pb.width / 2 - 120),
-    y: Math.max(0, pb.y - 100),
+    y: pb.y + pb.height + 4,
     width: 240,
     height: 90,
   };
@@ -135,11 +145,12 @@ try {
       frameSize: stops[i].frameSize,
       start: starts[i],
     };
-    for (const [name, box] of [
+    const boxes: [string, Rect][] = [
       ["sheet", sheetBox],
       ["popover", popoverBox],
-      ["menu", menuBox],
-    ] as const) {
+    ];
+    if (withMenu) boxes.push(["menu", menuBox]);
+    for (const [name, box] of boxes) {
       row[name] = await diff(file("before"), file(name), box, scale);
       copyFileSync(file(name), join(out, "samples", `${filter}-${name}.jpg`));
     }

@@ -16,17 +16,17 @@ The helper is one binary per OS and CPU, written in Rust. screenplay (Node) star
 
 ## Commands
 
-| cmd | params | result |
-|---|---|---|
-| `hello` | — | `{ os, arch, version, permissions: { accessibility, screenRecording } }`. Windows reports both as true. |
-| `windows` | `{ app: { bundleId? , name?, pid?, exe? } }` | `[{ windowId, pid, title, bounds: {x,y,width,height} (screen, logical), scale, onScreen, minimized }]` |
-| `launch` | `{ app: { bundleId? , path? }, args?: [] }` | `{ pid }`. Only through a route measured not to activate the app or raise its window over the user's. Otherwise fails with `no_background_launch`. |
-| `inventory` | `{ windowId, max?: 500 }` | `{ nodes: [{ ref, role, name, id?, value?, rect, enabled, focused, actions: [] }], complete }`. `ref` is valid until the next `inventory` call. `id` is AXIdentifier on macOS and AutomationId on Windows. |
-| `act` | `{ windowId, target: {ref} \| {id} \| {role, name, nth?}, verb, args? }` | `{ route, ms, verified, effect }` (see below) |
-| `rects` | `{ windowId, targets: [target...] }` | `{ t, rects: [rect \| null] }` |
-| `captureStart` | `{ windowId, dir, format: "jpeg", quality: 92, cursor: false }` | `{ origin, width, height }`. The helper writes the frames into `dir` itself. |
-| `captureStop` | — | `{ frames: [{ t, file }], frameSize: {width,height}, dropped }` |
-| `quit` | — | `{}` |
+| cmd            | params                                                                   | result                                                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hello`        | —                                                                        | `{ os, arch, version, permissions: { accessibility, screenRecording } }`. Windows reports both as true.                                                                                                    |
+| `windows`      | `{ app: { bundleId? , name?, pid?, exe? } }`                             | `[{ windowId, pid, title, bounds: {x,y,width,height} (screen, logical), scale, onScreen, minimized }]`                                                                                                     |
+| `launch`       | `{ app: { bundleId? , path? }, args?: [] }`                              | `{ pid }`. Only through a route measured not to activate the app or raise its window over the user's. Otherwise fails with `no_background_launch`.                                                         |
+| `inventory`    | `{ windowId, max?: 500 }`                                                | `{ nodes: [{ ref, role, name, id?, value?, rect, enabled, focused, actions: [] }], complete }`. `ref` is valid until the next `inventory` call. `id` is AXIdentifier on macOS and AutomationId on Windows. |
+| `act`          | `{ windowId, target: {ref} \| {id} \| {role, name, nth?}, verb, args? }` | `{ route, ms, verified, effect }` (see below)                                                                                                                                                              |
+| `rects`        | `{ windowId, targets: [target...] }`                                     | `{ t, rects: [rect \| null] }`                                                                                                                                                                             |
+| `captureStart` | `{ windowId, dir, format: "jpeg", quality: 92, cursor: false }`          | `{ origin, width, height }`. The helper writes the frames into `dir` itself.                                                                                                                               |
+| `captureStop`  | —                                                                        | `{ frames: [{ t, file }], frameSize: {width,height}, dropped }`                                                                                                                                            |
+| `quit`         | —                                                                        | `{}`                                                                                                                                                                                                       |
 
 ## act
 
