@@ -150,18 +150,18 @@ pub fn list_windows(app: &App) -> ApiResult<Vec<Window>> {
                 continue;
             };
             let filename = path.rsplit(['\\', '/']).next().unwrap_or("");
-            if let Some(filter) = &app.exe {
-                if !path.eq_ignore_ascii_case(filter) && !filename.eq_ignore_ascii_case(filter) {
-                    continue;
-                }
+            if let Some(filter) = &app.exe
+                && !path.eq_ignore_ascii_case(filter)
+                && !filename.eq_ignore_ascii_case(filter)
+            {
+                continue;
             }
-            if let Some(filter) = &app.name {
-                if !filename
+            if let Some(filter) = &app.name
+                && !filename
                     .trim_end_matches(".exe")
                     .eq_ignore_ascii_case(filter.trim_end_matches(".exe"))
-                {
-                    continue;
-                }
+            {
+                continue;
             }
         }
         let mut title = [0u16; 4096];

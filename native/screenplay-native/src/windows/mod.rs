@@ -196,10 +196,10 @@ impl Backend {
                     break;
                 }
                 // The initial root's siblings belong to the desktop, not the target.
-                if !found.is_empty() {
-                    if let Ok(sibling) = walker.GetNextSiblingElementBuildCache(&e, &cache) {
-                        stack.push(sibling);
-                    }
+                if !found.is_empty()
+                    && let Ok(sibling) = walker.GetNextSiblingElementBuildCache(&e, &cache)
+                {
+                    stack.push(sibling);
                 }
                 if let Ok(child) = walker.GetFirstChildElementBuildCache(&e, &cache) {
                     stack.push(child);
@@ -232,10 +232,10 @@ impl Backend {
     }
     fn resolve(&self, window: &str, target: &Target) -> ApiResult<IUIAutomationElement> {
         if let Target::Ref { r#ref } = target {
-            if self.inventory_window == window {
-                if let Some((_, e)) = self.elements.iter().find(|(r, _)| r == r#ref) {
-                    return Ok(e.clone());
-                }
+            if self.inventory_window == window
+                && let Some((_, e)) = self.elements.iter().find(|(r, _)| r == r#ref)
+            {
+                return Ok(e.clone());
             }
             return Err(ApiError::new(
                 "stale_ref",
@@ -251,10 +251,10 @@ impl Backend {
             for i in 0..all.Length().api()? {
                 let e = all.GetElement(i).api()?;
                 let (matched, nth) = match target {
-                    Target::Id { id } => (e.CurrentAutomationId().api()?.to_string() == *id, 0),
+                    Target::Id { id } => (e.CurrentAutomationId().api()? == id.as_str(), 0),
                     Target::RoleName { role: r, name, nth } => (
                         role(e.CurrentControlType().api()?.0).eq_ignore_ascii_case(r)
-                            && e.CurrentName().api()?.to_string() == *name,
+                            && e.CurrentName().api()? == name.as_str(),
                         *nth,
                     ),
                     _ => unreachable!(),
@@ -372,8 +372,8 @@ impl Backend {
                                 "Supply a finite numeric value for setRange.",
                             )
                         })?,
-                        Verb::Increment => old + p.CurrentSmallChange().api()?.max(1.0),
-                        _ => old - p.CurrentSmallChange().api()?.max(1.0),
+                        Verb::Increment => old + p.CurrentSmallChange().api()?,
+                        _ => old - p.CurrentSmallChange().api()?,
                     };
                     if val < p.CurrentMinimum().api()? || val > p.CurrentMaximum().api()? {
                         return Err(ApiError::new(
@@ -510,35 +510,35 @@ unsafe fn value(e: &IUIAutomationElement) -> Option<Value> {
 unsafe fn actions(e: &IUIAutomationElement) -> Vec<String> {
     unsafe {
         let mut actions = vec![];
-        let r = e.CurrentControlType().map(|v| v.0).unwrap_or(0);
+        let r = e.CachedControlType().map(|v| v.0).unwrap_or(0);
         if (r == 50000
-            && e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            && e.GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
                 .is_ok())
-            || e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            || e.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
                 .is_ok()
         {
             actions.push("press".into());
         }
         let native = e
-            .CurrentNativeWindowHandle()
+            .CachedNativeWindowHandle()
             .map(|v| v.0 as isize)
             .unwrap_or(0);
         if native != 0 && edit_class(native) {
             actions.extend(["type".into(), "setValue".into(), "selectAll".into()]);
         } else if e
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .GetCachedPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
             .is_ok()
         {
             actions.push("selectAll".into());
         }
-        if e.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+        if e.GetCachedPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
             .is_ok()
         {
             actions.extend(["setRange".into(), "increment".into(), "decrement".into()]);
         }
-        if e.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+        if e.GetCachedPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
             .is_ok()
-            || e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+            || e.GetCachedPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
                 .is_ok()
         {
             actions.push("scroll".into());
@@ -555,14 +555,14 @@ unsafe fn state_tree(root: &IUIAutomationElement, a: &IUIAutomation6) -> ApiResu
         for i in 0..all.Length().api()?.min(1000) {
             let e = all.GetElement(i).api()?;
             let mut state = json!({"id":e.CurrentAutomationId().api()?.to_string(),"name":e.CurrentName().api()?.to_string(),"value":value(&e)});
-            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-                if let Ok(s) = p.GetSelection() {
-                    let mut strings = vec![];
-                    for j in 0..s.Length().api()? {
-                        strings.push(s.GetElement(j).api()?.GetText(-1).api()?.to_string());
-                    }
-                    state["selection"] = json!(strings);
+            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                && let Ok(s) = p.GetSelection()
+            {
+                let mut strings = vec![];
+                for j in 0..s.Length().api()? {
+                    strings.push(s.GetElement(j).api()?.GetText(-1).api()?.to_string());
                 }
+                state["selection"] = json!(strings);
             }
             if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
             {
