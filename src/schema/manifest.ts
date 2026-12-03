@@ -54,6 +54,25 @@ const RecordedEasing = Schema.Union([Easing, Schema.String]).pipe(
   ),
 );
 
+/** One item of a native menu, as an Electron app built it. Hidden items are left out. */
+export interface MenuItemInfo {
+  label: string;
+  type: "normal" | "separator" | "checkbox" | "radio" | "submenu";
+  enabled: boolean;
+  checked?: boolean;
+  /** As the app wrote it, such as `CmdOrCtrl+Shift+P`. */
+  accelerator?: string;
+  submenu?: MenuItemInfo[];
+}
+export const MenuItemInfo: Schema.Codec<MenuItemInfo> = Schema.Struct({
+  label: Schema.String,
+  type: Schema.Literals(["normal", "separator", "checkbox", "radio", "submenu"]),
+  enabled: Schema.Boolean,
+  checked: Schema.optional(Schema.Boolean),
+  accelerator: Schema.optional(Schema.String),
+  submenu: Schema.optional(Schema.mutable(Schema.Array(Schema.suspend(() => MenuItemInfo)))),
+});
+
 const event = <Type extends string, Fields extends Schema.Struct.Fields>(
   type: Type,
   fields: Fields,
@@ -126,6 +145,26 @@ export const RecordedEvent = Schema.Union([
    * measured them on the frame drawn at `t`. Empty: none of them is on screen.
    */
   event("track", { id: Schema.String, rects: Schema.mutable(Schema.Array(Rect)) }),
+  /**
+   * An Electron app opened a native context menu at `x`, `y` (viewport CSS px). It is never on
+   * screen, so the compositor draws it from here until its pick or close.
+   */
+  event("menuOpen", {
+    id: Schema.Finite,
+    x: Schema.Finite,
+    y: Schema.Finite,
+    items: Schema.mutable(Schema.Array(MenuItemInfo)),
+  }),
+  /**
+   * An item was picked, by its labels from the top of the menu. With an `id`, from that context
+   * menu, which closes; without, from the app's menu bar.
+   */
+  event("menuPick", {
+    id: Schema.optional(Schema.Finite),
+    labels: Schema.mutable(Schema.Array(Schema.String)),
+  }),
+  /** The context menu with this id closed without a pick. */
+  event("menuClose", { id: Schema.Finite }),
 ])
   // Without it, an unknown type is reported with the shape of every event.
   .annotate({ expected: "an event with a known type" })

@@ -1,0 +1,719 @@
+/**
+ * Launch an Electron app with its windows kept off screen, and attach Playwright to its window.
+ *
+ * The app's own binary starts with `--inspect-brk`, which pauses its main process before any of the
+ * app's code runs. screenplay evaluates the hook there (hook.ts), resumes it, attaches over CDP,
+ * and from then on drives and records the window as it does a browser tab. The app never becomes
+ * frontmost, and its windows are never on screen.
+ *
+ * The process is started with `node:child_process`, not `effect/process`: it runs in a process
+ * group of its own, so its helpers are killed with it, and a synchronous exit handler has to be able
+ * to kill it however screenplay exits.
+ */
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { Deferred, Effect, Schema, Scope } from "effect";
+import { NAME_HELPER_SCRIPT, tryBrowser } from "../browser.js";
+import { browserSettingsIgnoredByApp, resolveApp, type ResolvedApp } from "../config.js";
+import { BrowserError, ConfigError, messageOf } from "../errors.js";
+import { MenuItemInfo } from "../schema/manifest.js";
+import type { ScenarioConfig, ViewportConfig } from "../types.js";
+import { findApp, type AppBinary } from "./binary.js";
+import { readFuses, type FuseReport } from "./fuses.js";
+import { CRITICAL_GUARDS, hookSource } from "./hook.js";
+import { connectInspector, thrownBy, type Inspector } from "./inspector.js";
+
+// ---------------------------------------------------------------------------
+// What the hook reports
+// ---------------------------------------------------------------------------
+
+/** A native menu item as the hook describes it: an event's item, with its role. */
+export interface NativeMenuItem extends Omit<MenuItemInfo, "submenu"> {
+  role?: string;
+  submenu?: NativeMenuItem[];
+}
+const NativeMenuItem: Schema.Codec<NativeMenuItem> = Schema.Struct({
+  label: Schema.String,
+  type: Schema.Literals(["normal", "separator", "checkbox", "radio", "submenu"]),
+  enabled: Schema.Boolean,
+  checked: Schema.optional(Schema.Boolean),
+  accelerator: Schema.optional(Schema.String),
+  role: Schema.optional(Schema.String),
+  submenu: Schema.optional(Schema.mutable(Schema.Array(Schema.suspend(() => NativeMenuItem)))),
+});
+
+const Popup = Schema.Struct({
+  id: Schema.Finite,
+  x: Schema.NullOr(Schema.Finite),
+  y: Schema.NullOr(Schema.Finite),
+  window: Schema.NullOr(Schema.Finite),
+  open: Schema.Boolean,
+  items: Schema.mutable(Schema.Array(NativeMenuItem)),
+});
+export type Popup = typeof Popup.Type;
+
+const Guarded = Schema.Struct({
+  what: Schema.String,
+  detail: Schema.optional(Schema.NullOr(Schema.String)),
+  t: Schema.Finite,
+});
+
+const Report = Schema.Struct({
+  windows: Schema.Array(
+    Schema.Struct({
+      id: Schema.Finite,
+      visible: Schema.Boolean,
+      focused: Schema.Boolean,
+      opacity: Schema.Finite,
+      trapped: Schema.Boolean,
+      adopted: Schema.Boolean,
+      title: Schema.String,
+    }),
+  ),
+  violations: Schema.Array(
+    Schema.Struct({ window: Schema.Finite, what: Schema.String, t: Schema.Finite }),
+  ),
+  guarded: Schema.Array(Guarded),
+  errors: Schema.Array(Schema.String),
+  gate: Schema.Struct({ open: Schema.Boolean, timedOut: Schema.Boolean, gated: Schema.Finite }),
+});
+export type AppReport = typeof Report.Type;
+
+const WindowSize = Schema.NullOr(
+  Schema.Struct({
+    id: Schema.Finite,
+    content: Schema.Array(Schema.Finite),
+    minimum: Schema.Array(Schema.Finite),
+  }),
+);
+
+const HookResult = Schema.Struct({
+  ok: Schema.Boolean,
+  electron: Schema.optional(Schema.String),
+  missed: Schema.Array(Schema.String),
+  errors: Schema.Array(Schema.String),
+});
+
+const ClickResult = Schema.Union([
+  Schema.Struct({ ok: Schema.Literal(true) }),
+  Schema.Struct({ error: Schema.String }),
+]);
+export type ClickResult = typeof ClickResult.Type;
+
+/** A value from the main process, checked before it is trusted. */
+const decoded =
+  <A>(schema: Schema.Codec<A, unknown>, what: string) =>
+  (value: unknown): Effect.Effect<A, BrowserError> =>
+    Schema.decodeUnknownEffect(schema)(value).pipe(
+      Effect.mapError(
+        (e) =>
+          new BrowserError({
+            message: `The app's main process sent ${what} screenplay can't read: ${e.message}`,
+          }),
+      ),
+    );
+
+// ---------------------------------------------------------------------------
+// The app, as the runner and the session use it
+// ---------------------------------------------------------------------------
+
+/** A running app with the hook in it. */
+export interface ElectronApp {
+  readonly binary: AppBinary;
+  readonly fuses: FuseReport;
+  readonly pid: number;
+  readonly profile: string;
+  /** The DevTools port Playwright is attached through. */
+  readonly port: number;
+  /** The window the take records. */
+  readonly windowId: number;
+  /** How long the launch took, from spawn to a window ready to record, in ms. */
+  readonly launchMs: number;
+  /** The windows, what the hook stopped, and anything that showed. */
+  readonly report: Effect.Effect<AppReport, BrowserError>;
+  /** Context menus opened since popup `after`. */
+  readonly popupsAfter: (after: number) => Effect.Effect<ReadonlyArray<Popup>, BrowserError>;
+  /** The app's menu bar, or null when it has none. */
+  readonly appMenu: Effect.Effect<ReadonlyArray<NativeMenuItem> | null, BrowserError>;
+  /** Click an item by its path through a popup's menu, or the app menu's when `popup` is null. */
+  readonly click: (req: {
+    popup: number | null;
+    path: ReadonlyArray<number>;
+  }) => Effect.Effect<ClickResult, BrowserError>;
+  /** Close a popup as a click elsewhere would: it emits its close and runs its callback. */
+  readonly closePopup: (id: number) => Effect.Effect<void, BrowserError>;
+}
+
+/** An app launched for a run: the browser connection, its context, the window's page, and the app. */
+export interface OpenApp {
+  browser: Browser;
+  context: BrowserContext;
+  page: Page;
+  app: ElectronApp;
+}
+
+/** Roles whose click would show something, change other apps, or end the take: a pick refuses them. */
+export const UNSAFE_ROLES: Record<string, string> = {
+  about: "opens the About panel, a window of its own",
+  hide: "hides the app",
+  hideothers: "hides every other app, the ones you're using included",
+  unhide: "shows every hidden app",
+  front: "brings the app's windows to the front",
+  minimize: "minimizes the window, which macOS animates on screen",
+  zoom: "zooms the window to fill the screen",
+  togglefullscreen: "puts the window into full screen",
+  toggledevtools: "opens DevTools, a window of its own",
+  services: "opens the Services menu, which runs other apps",
+  startspeaking: "speaks aloud",
+  stopspeaking: "stops speaking aloud",
+  quit: "quits the app, which ends the take",
+  close: "closes the window the take records",
+  window: "is the Window menu",
+};
+
+// ---------------------------------------------------------------------------
+// The process
+// ---------------------------------------------------------------------------
+
+/** The app's environment: screenplay's, without what would turn Electron into Node or tie it to another app. */
+const appEnv = (extra: Record<string, string>): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env))
+    if (!/^(ELECTRON_|VSCODE_)/.test(k) && k !== "NODE_OPTIONS") env[k] = v;
+  return { ...env, ...extra };
+};
+
+/**
+ * The process ids under `pid`, deepest last. They are found before anything is killed: once their
+ * parent has gone, a child no longer says whose it was.
+ */
+const descendants = (pid: number): number[] => {
+  const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 3000 });
+  if (ps.status !== 0) return [];
+  const children = new Map<number, number[]>();
+  for (const line of ps.stdout.split("\n")) {
+    const [p, pp] = line.trim().split(/\s+/).map(Number);
+    if (p && pp) children.set(pp, [...(children.get(pp) ?? []), p]);
+  }
+  const out: number[] = [];
+  const walk = (p: number) => {
+    for (const c of children.get(p) ?? []) {
+      out.push(c);
+      walk(c);
+    }
+  };
+  walk(pid);
+  return out;
+};
+
+/** Signal a process we started. False when it has gone. */
+const signal = (pid: number, sig: NodeJS.Signals | 0) => {
+  try {
+    return process.kill(pid, sig);
+  } catch {
+    // ESRCH: it has exited. There is nothing left to signal.
+    return false;
+  }
+};
+
+/**
+ * Kill the app and every process it started. On Windows, `taskkill /T` takes the tree; elsewhere
+ * the app's process group, then each process found under it, in case one left the group.
+ */
+export function killTree(pid: number) {
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 5000 });
+    return;
+  }
+  const under = descendants(pid);
+  signal(-pid, "SIGKILL");
+  signal(pid, "SIGKILL");
+  for (const p of under) signal(p, "SIGKILL");
+}
+
+const exited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+
+/** `{profile}` in an argument is the take's profile folder. */
+const withProfile = (arg: string, profile: string) => arg.split("{profile}").join(profile);
+
+/** What the app printed, kept short: its last lines say why it stopped. */
+const tail = (text: string) => text.trim().split(/\r?\n/).slice(-12).join("\n");
+
+// ---------------------------------------------------------------------------
+// Launch
+// ---------------------------------------------------------------------------
+
+/** The app an `app` setting names on this OS, checked: Electron, with the inspect fuse on. */
+export const checkApp = Effect.fn("Electron.checkApp")(function* (
+  app: ResolvedApp,
+): Effect.fn.Return<{ binary: AppBinary; fuses: FuseReport }, BrowserError> {
+  const binary = yield* findApp(app.path);
+  const fuses = yield* readFuses(binary.fuseFile);
+  if (fuses.inspect !== "on" && fuses.inspect !== "none")
+    return yield* new BrowserError({
+      message: `${binary.name} turned off the Electron fuse screenplay needs (EnableNodeCliInspectArguments is ${fuses.inspect}), so screenplay can't start it with its windows kept off screen. Nothing was launched. An app you build can leave the fuse on (@electron/fuses, or electron-builder's electronFuses); for an app you don't build, ask its makers, or record its web version.`,
+    });
+  return { binary, fuses };
+});
+
+/** The app setting for this OS, or the config error that says why there is none. */
+export const appSetting = (config: ScenarioConfig): Effect.Effect<ResolvedApp, ConfigError> => {
+  if (!config.app)
+    return Effect.fail(new ConfigError({ message: "The scenario has no app.", path: "app" }));
+  const app = resolveApp(config.app);
+  return "error" in app
+    ? Effect.fail(new ConfigError({ message: app.error, path: "app.path" }))
+    : Effect.succeed(app);
+};
+
+/** A fresh profile for one run: a copy of `app.profile`, or empty. The scope deletes it. */
+const takeProfile = Effect.fnUntraced(function* (app: ResolvedApp) {
+  if (app.profile && !existsSync(resolve(app.profile)))
+    return yield* new ConfigError({
+      message: `app.profile ${app.profile} does not exist. It names a folder copied as the app's starting profile; leave it out for an empty one.`,
+      path: "app.profile",
+    });
+  return yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const dir = mkdtempSync(join(tmpdir(), "screenplay-app-"));
+      if (app.profile) cpSync(resolve(app.profile), dir, { recursive: true });
+      return dir;
+    }),
+    (dir) =>
+      Effect.sync(() =>
+        // Windows can hold a file of a process that has only just been killed for a moment.
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+      ),
+  );
+});
+
+/** Wait until `found` returns a value, the process exits, or `ms` pass. */
+const until = <A>(
+  found: () => A | undefined,
+  child: ChildProcess,
+  ms: number,
+  what: string,
+  output: () => string,
+  name: string,
+): Effect.Effect<A, BrowserError> =>
+  Effect.gen(function* () {
+    for (;;) {
+      const value = found();
+      if (value !== undefined) return value;
+      if (exited(child))
+        return yield* new BrowserError({
+          message: `${name} exited before ${what} (code ${child.exitCode ?? child.signalCode}).${output().trim() ? `\n${tail(output())}` : ""}`,
+        });
+      yield* Effect.sleep(25);
+    }
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: ms,
+      orElse: () =>
+        Effect.fail(
+          new BrowserError({
+            message: `${name} did not get to ${what} within ${ms / 1000}s.${output().trim() ? `\n${tail(output())}` : ""}`,
+          }),
+        ),
+    }),
+  );
+
+/** The id DevTools gives a page, which the main process maps to its window. */
+const targetIdOf = (context: BrowserContext, page: Page) =>
+  tryBrowser(async () => {
+    const cdp = await context.newCDPSession(page);
+    const info = (await cdp.send("Target.getTargetInfo")) as { targetInfo: { targetId: string } };
+    await cdp.detach();
+    return info.targetInfo.targetId;
+  });
+
+/**
+ * The window to record: the first page of a window that matches `want` (a part of its title or
+ * URL), or the first window's that isn't DevTools.
+ */
+const findWindow = Effect.fnUntraced(function* (
+  context: BrowserContext,
+  inspector: Inspector,
+  want: string | undefined,
+  ms: number,
+  name: string,
+) {
+  const sizeOf = decoded(WindowSize, "a window");
+  return yield* Effect.gen(function* () {
+    for (;;) {
+      for (const page of context.pages()) {
+        const url = page.url();
+        if (url.startsWith("devtools://")) continue;
+        if (want) {
+          const title = yield* tryBrowser(() => page.title()).pipe(
+            // A page between documents has no title yet; the next round asks again.
+            Effect.catchTag("BrowserError", () => Effect.succeed("")),
+          );
+          if (!url.includes(want) && !title.includes(want)) continue;
+        }
+        const id = yield* targetIdOf(context, page).pipe(
+          // A page that closed while it was asked about is not the window.
+          Effect.catchTag("BrowserError", () => Effect.undefined),
+        );
+        if (!id) continue;
+        const win = yield* inspector
+          .evaluate(`globalThis.__screenplay.windowOf(${JSON.stringify(id)})`)
+          .pipe(Effect.flatMap(sizeOf));
+        // A page that is no window's, such as a hidden background page, is not recorded.
+        if (win) return { page, windowId: win.id };
+      }
+      yield* Effect.sleep(100);
+    }
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: ms,
+      orElse: () =>
+        Effect.fail(
+          new BrowserError({
+            message: want
+              ? `${name} opened no window whose title or URL has ${JSON.stringify(want)} within ${ms / 1000}s. Open windows: ${
+                  context
+                    .pages()
+                    .map((p) => p.url())
+                    .join(", ") || "none"
+                }. app.window names part of a title or URL.`
+              : `${name} opened no window within ${ms / 1000}s. app.timeout gives it longer.`,
+          }),
+        ),
+    }),
+  );
+});
+
+export interface AppLaunchOptions {
+  /** Adds page scripts (the clean setup) before the app's first page loads. */
+  prepare?: (context: BrowserContext) => Effect.Effect<void, BrowserError>;
+  /** Called with the app's process id as it starts, to watch it from outside. */
+  onSpawn?: (pid: number) => void;
+}
+
+/**
+ * Launch the app hidden and attach to its window. Closing the scope quits the app, kills what is
+ * left of it, and deletes the take's profile.
+ */
+export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
+  config: ScenarioConfig,
+  viewport: ViewportConfig,
+  log: (s: string) => void,
+  opts: AppLaunchOptions = {},
+): Effect.fn.Return<OpenApp, BrowserError | ConfigError, Scope.Scope> {
+  const app = yield* appSetting(config);
+  const ignored = browserSettingsIgnoredByApp(config.browser);
+  if (ignored.length)
+    log(
+      `Not used for an app, which runs its own Chromium: ${ignored.join(", ")}. viewport sizes the app's window.`,
+    );
+  const { binary, fuses } = yield* checkApp(app);
+  const name = binary.name;
+  // Added first, so it runs last: once the app and all its processes are gone.
+  const profile = yield* takeProfile(app);
+  const args = [
+    "--inspect-brk=0",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    ...app.args.map((a) => withProfile(a, profile)),
+  ];
+  log(
+    `Launching ${name} hidden${binary.electron ? ` (Electron ${binary.electron})` : ""}, ${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x`,
+  );
+  const started = Date.now();
+  let output = "";
+  let killOnExit: (() => void) | undefined;
+  const child = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () => {
+        const c = spawn(binary.exe, args, {
+          env: appEnv(app.env),
+          stdio: ["ignore", "pipe", "pipe"],
+          // Its own process group, so its helpers go with it, and Ctrl-C in a terminal reaches
+          // screenplay, which quits it, rather than the app.
+          detached: process.platform !== "win32",
+          windowsHide: true,
+        });
+        const keep = (d: Buffer) => {
+          output = (output + d.toString()).slice(-64_000);
+        };
+        c.stdout?.on("data", keep);
+        c.stderr?.on("data", keep);
+        return c;
+      },
+      catch: (cause) =>
+        new BrowserError({ message: `Could not start ${name}: ${messageOf(cause)}`, cause }),
+    }),
+    (c) =>
+      reap(c, name, log).pipe(
+        Effect.ensuring(Effect.sync(() => killOnExit && void process.off("exit", killOnExit))),
+      ),
+  );
+  const pid = child.pid ?? -1;
+  opts.onSpawn?.(pid);
+  // However screenplay exits, the app goes with it: a second Ctrl-C ends the process at once.
+  killOnExit = () => killTree(pid);
+  process.on("exit", killOnExit);
+
+  // The main process pauses before any of the app's code. A DevTools line before the inspector's
+  // means the app ran without the pause, so without the hook: it is killed on the spot.
+  const nodeUrl = yield* until(
+    () => {
+      const inspect = /Debugger listening on (ws:\/\/\S+)/.exec(output)?.[1];
+      if (!inspect && /DevTools listening on/.test(output)) {
+        killTree(pid);
+        return null;
+      }
+      return inspect;
+    },
+    child,
+    app.timeout,
+    "its inspector",
+    () => output,
+    name,
+  );
+  if (nodeUrl === null)
+    return yield* new BrowserError({
+      message: `${name} started without pausing for screenplay's hook, so it was killed before it could open a window. Its Electron ignores --inspect-brk even though its fuse allows it.`,
+    });
+  const inspector = yield* connectInspector(nodeUrl);
+  // Added after the connection, so it runs while the connection is still open: the app quits as it
+  // would from its own menu, before what is left of it is killed.
+  yield* Effect.addFinalizer(() => quit(inspector, child));
+  const hooked = yield* installHook(inspector, {
+    profile,
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.deviceScaleFactor,
+    gateMs: app.timeout,
+    parentPid: process.pid,
+  }).pipe(Effect.tapError(() => Effect.sync(() => killTree(pid))));
+  const missed = hooked.missed.filter((m) => (CRITICAL_GUARDS as readonly string[]).includes(m));
+  if (missed.length) {
+    killTree(pid);
+    return yield* new BrowserError({
+      message: `screenplay could not install ${missed.join(", ")} in ${name} (Electron ${hooked.electron ?? "?"}), so it can't keep the app's windows off screen. The app was closed before it opened one. ${hooked.errors.join("; ")}`,
+    });
+  }
+  if (hooked.missed.length)
+    log(`Not stopped in ${name}: ${hooked.missed.join(", ")} (${hooked.errors.join("; ")})`);
+
+  // DevTools starts once the app runs: on stderr, or in the profile, which Windows apps may not print to.
+  const devtools = yield* until(
+    () => {
+      const line = /DevTools listening on ws:\/\/[^:/]+:(\d+)\//.exec(output)?.[1];
+      if (line) return Number(line);
+      const file = join(profile, "DevToolsActivePort");
+      const port = existsSync(file) ? Number(readFileSync(file, "utf8").split(/\r?\n/)[0]) : NaN;
+      return port > 0 ? port : undefined;
+    },
+    child,
+    app.timeout,
+    "DevTools",
+    () => output,
+    name,
+  );
+  const browser = yield* Effect.acquireRelease(
+    tryBrowser(() =>
+      chromium.connectOverCDP(`http://127.0.0.1:${devtools}`, { timeout: app.timeout }),
+    ),
+    // Disconnects; the app's own teardown quits it.
+    (b) => Effect.promise(() => b.close()).pipe(Effect.timeoutOption(2_000), Effect.asVoid),
+  );
+  const context = browser.contexts()[0];
+  if (!context)
+    return yield* new BrowserError({ message: `${name} has no browser context over DevTools.` });
+  context.setDefaultTimeout(config.browser.timeout);
+  yield* tryBrowser(() => context.addInitScript(NAME_HELPER_SCRIPT));
+  if (opts.prepare) yield* opts.prepare(context);
+  // The app waited for this to be ready: the scripts above apply from its windows' first documents.
+  yield* inspector.evaluate("globalThis.__screenplay.release()");
+
+  const { page, windowId } = yield* findWindow(context, inspector, app.window, app.timeout, name);
+  page.setDefaultTimeout(config.browser.timeout);
+  page.setDefaultNavigationTimeout(config.browser.timeout);
+  // `document.hasFocus()` is true without the window ever having the OS's focus. The session stays
+  // open for the run, because the emulation ends with it.
+  yield* tryBrowser(async () => {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  });
+  yield* until(
+    () => (/^(about:blank)?$/.test(page.url()) ? undefined : true),
+    child,
+    app.timeout,
+    "loading its window",
+    () => output,
+    name,
+  );
+  yield* tryBrowser(() => page.waitForLoadState("domcontentloaded"));
+  yield* checkSize(page, inspector, windowId, viewport, name);
+
+  const report = inspector
+    .evaluate("globalThis.__screenplay.report()")
+    .pipe(Effect.flatMap(decoded(Report, "a report")));
+  const first = yield* report;
+  const bad = first.windows.filter((w) => w.visible || w.focused || !w.trapped || !w.adopted);
+  if (bad.length || first.violations.length) {
+    killTree(pid);
+    return yield* new BrowserError({
+      message: `${name} is not safe to record: ${[
+        ...bad.map(
+          (w) =>
+            `window ${w.id} ${w.visible ? "is visible" : w.focused ? "is focused" : "was not made hidden (the app sets paintWhenInitiallyHidden, or builds windows another way)"}`,
+        ),
+        ...first.violations.map((v) => `window ${v.window} was ${v.what}`),
+      ].join("; ")}. screenplay closed it.`,
+    });
+  }
+  if (first.gate.timedOut)
+    log(
+      `${name} loaded its first page before screenplay attached, so the page scripts (clean, the fixed clock) may have missed it.`,
+    );
+  const launchMs = Date.now() - started;
+  log(`${name} is ready, hidden, in ${(launchMs / 1000).toFixed(1)}s (pid ${pid})`);
+
+  const call = (expression: string) => inspector.evaluate(expression);
+  const handle: ElectronApp = {
+    binary,
+    fuses,
+    pid,
+    profile,
+    port: devtools,
+    windowId,
+    launchMs,
+    report,
+    popupsAfter: (after) =>
+      call(`globalThis.__screenplay.popupsAfter(${Number(after)})`).pipe(
+        Effect.flatMap(decoded(Schema.Array(Popup), "its context menus")),
+      ),
+    appMenu: call("globalThis.__screenplay.appMenu()").pipe(
+      Effect.flatMap(decoded(Schema.NullOr(Schema.Array(NativeMenuItem)), "its app menu")),
+    ),
+    click: (req) =>
+      call(
+        `globalThis.__screenplay.click(${JSON.stringify({ popup: req.popup, path: req.path, window: windowId })})`,
+      ).pipe(Effect.flatMap(decoded(ClickResult, "a menu click's result"))),
+    closePopup: (id) =>
+      call(`globalThis.__screenplay.closePopup(${Number(id)})`).pipe(Effect.asVoid),
+  };
+  return { browser, context, page, app: handle };
+});
+
+/**
+ * Evaluate the hook on the paused main process, check it ran, and let the app go on. The debugger
+ * is turned off after, so a `debugger;` statement in the app never pauses it.
+ */
+const installHook = Effect.fnUntraced(function* (
+  inspector: Inspector,
+  opts: Parameters<typeof hookSource>[0],
+) {
+  yield* inspector.send("Runtime.enable");
+  yield* inspector.send("Debugger.enable");
+  // Listening before the app is let go, so the pause is not missed.
+  const pausedAt = yield* Deferred.make<{ callFrameId: string } | undefined>();
+  const off = inspector.on((e) => {
+    if (e.method !== "Debugger.paused") return;
+    off();
+    const frames = e.params.callFrames as { callFrameId: string }[] | undefined;
+    Deferred.doneUnsafe(pausedAt, Effect.succeed(frames?.[0]));
+  });
+  yield* inspector.send("Runtime.runIfWaitingForDebugger");
+  const paused = yield* Deferred.await(pausedAt).pipe(
+    Effect.filterOrFail(
+      (frame): frame is { callFrameId: string } => frame !== undefined,
+      () => new BrowserError({ message: "The app paused with no call frame." }),
+    ),
+    Effect.timeoutOrElse({
+      duration: 15_000,
+      orElse: () =>
+        Effect.fail(new BrowserError({ message: "The app did not pause at its first line." })),
+    }),
+  );
+  const reply = yield* inspector.send("Debugger.evaluateOnCallFrame", {
+    callFrameId: paused.callFrameId,
+    expression: hookSource(opts),
+    returnByValue: true,
+  });
+  const threw = thrownBy(reply);
+  if (threw)
+    return yield* new BrowserError({
+      message: `screenplay's hook failed in the app, so it was closed before it could open a window: ${threw.split("\n")[0]}`,
+    });
+  const value = (reply.result as { value?: unknown } | undefined)?.value;
+  const result = yield* Effect.try({
+    try: () => JSON.parse(String(value)) as unknown,
+    catch: () =>
+      new BrowserError({ message: `screenplay's hook returned ${String(value).slice(0, 200)}.` }),
+  }).pipe(Effect.flatMap(decoded(HookResult, "the hook's result")));
+  yield* inspector.send("Debugger.resume");
+  yield* inspector.send("Debugger.disable");
+  return result;
+});
+
+/**
+ * The window's page is the viewport's size, at its scale. One the app keeps from being that size,
+ * by a minimum size of its own, fails with both sizes.
+ */
+const checkSize = Effect.fnUntraced(function* (
+  page: Page,
+  inspector: Inspector,
+  windowId: number,
+  viewport: ViewportConfig,
+  name: string,
+) {
+  const measure = tryBrowser(() =>
+    page.evaluate(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio })),
+  );
+  const right = (m: { w: number; h: number; dpr: number }) =>
+    m.w === viewport.width &&
+    m.h === viewport.height &&
+    Math.abs(m.dpr - viewport.deviceScaleFactor) < 0.01;
+  let now = yield* measure;
+  for (let i = 0; i < 10 && !right(now); i++) {
+    yield* inspector.evaluate(
+      `globalThis.__screenplay.resize(${windowId}, ${viewport.width}, ${viewport.height})`,
+    );
+    yield* Effect.sleep(100);
+    now = yield* measure;
+  }
+  if (right(now)) return;
+  const size = yield* inspector
+    .evaluate(`globalThis.__screenplay.sizeOf(${windowId})`)
+    .pipe(Effect.flatMap(decoded(WindowSize, "a window's size")));
+  const min = size?.minimum ?? [];
+  return yield* new BrowserError({
+    message: `${name}'s window is ${now.w}x${now.h} CSS px at ${now.dpr}x, not the viewport's ${viewport.width}x${viewport.height} at ${viewport.deviceScaleFactor}x.${min[0] || min[1] ? ` Its minimum size is ${min[0]}x${min[1]}: set viewport to at least that.` : now.dpr !== viewport.deviceScaleFactor ? " The app zooms its page; set its zoom to 100%, or match viewport.deviceScaleFactor to it." : ""}`,
+  });
+});
+
+/** Ask the app to quit, as its own menu would. One that won't answer is killed after. */
+const quit = (inspector: Inspector, child: ChildProcess) =>
+  !exited(child) && inspector.open()
+    ? inspector.evaluate("globalThis.__screenplay && globalThis.__screenplay.quit()", 1000).pipe(
+        // An app that won't answer is killed next all the same.
+        Effect.catchTag("BrowserError", () => Effect.void),
+      )
+    : Effect.void;
+
+/**
+ * Give the app 3s to finish quitting, then kill whatever is left of it, its helpers included. Runs
+ * on every exit: a finished take, a failed step, Ctrl-C.
+ */
+const reap = (child: ChildProcess, name: string, log: (s: string) => void) =>
+  Effect.gen(function* () {
+    const pid = child.pid;
+    if (!pid) return;
+    const t0 = Date.now();
+    yield* Effect.gen(function* () {
+      while (!exited(child)) yield* Effect.sleep(50);
+    }).pipe(Effect.timeoutOption(3_000));
+    const quitIn = exited(child);
+    killTree(pid);
+    log(
+      `${name} ${quitIn ? "quit" : "did not quit within 3s and was killed"} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
+    );
+  });
