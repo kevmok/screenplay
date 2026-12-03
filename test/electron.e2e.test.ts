@@ -122,6 +122,7 @@ describe("a take of an Electron app, hidden", () => {
             (f) => f.startsWith("screenplay-app-") && !before.includes(f),
           ),
         };
+        rmSync(outDir, { recursive: true, force: true });
       }),
     90_000,
   );
