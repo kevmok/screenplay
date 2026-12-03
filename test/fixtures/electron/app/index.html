@@ -42,6 +42,8 @@
     <label>Name <input id="t" /></label>
     <div id="drag" draggable="true">drag me</div>
     <div id="drop">drop here</div>
+    <input id="file" type="file" />
+    <button id="popup">Open a window</button>
     <p id="out"></p>
     <script>
       window.__state = {
@@ -65,6 +67,10 @@
       const ipc = require("electron").ipcRenderer;
       ipc.on("greedy-done", () => (window.__state.greedyDone = true));
       document.getElementById("greedy").onclick = () => ipc.send("greedy");
+      // A window the page opens, asking to be shown. Electron opens it without an opener, so
+      // window.open returns null.
+      document.getElementById("popup").onclick = () =>
+        window.open("about:blank", "_blank", "width=300,height=200,show=yes");
       const drop = document.getElementById("drop");
       drop.ondragover = (e) => e.preventDefault();
       drop.ondrop = (e) => {
@@ -72,6 +78,33 @@
         window.__state.drops++;
         drop.textContent = "dropped";
         out();
+      };
+      // The ways a page reaches the OS without the main process, tried only when a test asks.
+      // Each that can't be stopped once it runs is tried only when screenplay's guard is in place.
+      window.__tryRendererPaths = async () => {
+        const out = {};
+        out.permission = Notification.permission;
+        out.requested = await Notification.requestPermission();
+        if (out.permission === "denied" && out.requested === "denied")
+          out.notification = await new Promise((done) => {
+            const n = new Notification("From the page");
+            n.onshow = () => done("shown");
+            n.onerror = () => done("error");
+          });
+        const { shell } = require("electron");
+        out.shellGuarded = shell.openExternal.__screenplay === true;
+        if (out.shellGuarded) await shell.openExternal("https://example.com/from-the-page");
+        out.confirm = confirm("A confirm from the page");
+        out.printGuarded = window.print.__screenplay === true;
+        if (out.printGuarded) window.print();
+        // The app's own handler decides a permission that doesn't reach the screen.
+        out.midi = (await navigator.permissions.query({ name: "midi" })).state;
+        out.asked = await ipc.invoke("asked");
+        out.picker = await window.showSaveFilePicker().then(
+          () => "opened",
+          (e) => e.name,
+        );
+        return out;
       };
       const raf = document.getElementById("raf").getContext("2d");
       let frames = 0;
