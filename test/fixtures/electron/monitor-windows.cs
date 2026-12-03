@@ -37,11 +37,15 @@ class Monitor {
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
     static JavaScriptSerializer json=new JavaScriptSerializer();
+    static StreamWriter log;
     static volatile bool stop;
+    static Dictionary<int,long> starts=new Dictionary<int,long>();
+    static bool Identity(long expected,long current){return expected>0 && expected==current;}
     class Proc {
         public int pid,ppid; public string name; public long started;
     }
     static Dictionary<int,Proc> Snapshot() {
+        starts.Clear();
         var all=new Dictionary<int,Proc>(); var s=CreateToolhelp32Snapshot(2,0);
         if(s==new IntPtr(-1)) throw new Exception("Process snapshot failed");
         try {
@@ -52,32 +56,39 @@ class Monitor {
         } finally {CloseHandle(s);} return all;
     }
     static long Started(int pid) {
-        try {using(var p=Process.GetProcessById(pid))return p.StartTime.ToUniversalTime().ToFileTimeUtc();}
-        catch{return 0;}
+        long cached;if(starts.TryGetValue(pid,out cached))return cached;
+        long value=0;try {using(var p=Process.GetProcessById(pid))value=p.StartTime.ToUniversalTime().ToFileTimeUtc();}
+        catch{} starts[pid]=value;return value;
     }
-    static void Tree(int root,Dictionary<int,Proc> all,Dictionary<int,Proc> known,bool announce) {
+    static void Tree(int root,Dictionary<int,Proc> all,Dictionary<int,Proc> known,bool announce,Func<int,long> start=null) {
+        if(start==null)start=Started;
         var active=new HashSet<int>();
-        foreach(var p in known.Values) if(all.ContainsKey(p.pid) && Started(p.pid)==p.started)active.Add(p.pid);
+        foreach(var p in known.Values) if(all.ContainsKey(p.pid) && Identity(p.started,start(p.pid)))active.Add(p.pid);
         if(known.Count==0 && all.ContainsKey(root)) {
-            var p=all[root];p.started=Started(root);
+            var row=all[root];var p=new Proc{pid=row.pid,ppid=row.ppid,name=row.name,started=start(root)};
             if(p.started!=0) {known[root]=p;active.Add(root);if(announce)Write(new{eventName="process",process=p});}
         }
         bool changed;
         do {
             changed=false;
             foreach(var p in all.Values) if(!active.Contains(p.pid) && active.Contains(p.ppid)) {
-                p.started=Started(p.pid);
-                if(p.started==0 || p.started<known[p.ppid].started)continue;
-                known[p.pid]=p;active.Add(p.pid);changed=true;
-                if(announce)Write(new{eventName="process",process=p});
+                long stamp=start(p.pid);
+                if(stamp==0 || stamp<known[p.ppid].started)continue;
+                var tracked=new Proc{pid=p.pid,ppid=p.ppid,name=p.name,started=stamp};
+                known[p.pid]=tracked;active.Add(p.pid);changed=true;
+                if(announce)Write(new{eventName="process",process=tracked});
             }
         } while(changed);
     }
     static bool Same(int pid,Dictionary<int,Proc> known,Dictionary<int,Proc> all) {
-        Proc p; return all.ContainsKey(pid) && known.TryGetValue(pid,out p) && Started(pid)==p.started;
+        Proc p; return all.ContainsKey(pid) && known.TryGetValue(pid,out p) && Identity(p.started,Started(pid));
     }
     static string Class(IntPtr h) {var b=new StringBuilder(256);GetClassName(h,b,256);return b.ToString();}
-    static void Write(object value){Console.WriteLine(json.Serialize(value));Console.Out.Flush();}
+    static void Write(object value){
+        string line=json.Serialize(value);
+        if(log!=null)log.WriteLine(line);
+        try{Console.WriteLine(line);Console.Out.Flush();}catch(IOException){}
+    }
     static void Kill(int pid) {
         try {
             using(var p=Process.Start(new ProcessStartInfo("taskkill.exe","/T /F /PID "+pid) {
@@ -87,6 +98,17 @@ class Monitor {
         }catch(Exception e){Write(new{eventName="kill-error",pid=pid,error=e.Message});}
     }
     public static int Main(string[] args) {
+        if(args.Length==1 && args[0]=="--self-test") {
+            var all=new Dictionary<int,Proc>{{100,new Proc{pid=100,name="runner"}},{101,new Proc{pid=101,ppid=100,name="app"}}};
+            var one=new Dictionary<int,Proc>();var two=new Dictionary<int,Proc>();
+            Func<int,long> alive=p=>p==100?1000:1001;
+            Tree(100,all,one,false,alive);Tree(100,all,two,false,alive);
+            Tree(100,all,two,false,p=>p==100?1000:0);
+            if(Identity(0,0)||!Identity(1001,1001)||Identity(1001,1002)||one[101].started!=1001||all[101].started!=0)throw new Exception("Process identity self-test failed");
+            Write(new{eventName="self-test",identity=true,snapshotIsolation=true});return 0;
+        }
+        var output=Environment.GetEnvironmentVariable("SCREENPLAY_MONITOR_OUTPUT");
+        if(!String.IsNullOrEmpty(output))log=new StreamWriter(output,false,new UTF8Encoding(false)){AutoFlush=true};
         bool proof=args.Length==1 && args[0]=="--proof";
         double seconds=proof?0.8:Double.Parse(args[0],System.Globalization.CultureInfo.InvariantCulture);
         int root=proof?Process.GetCurrentProcess().Id:Int32.Parse(args[1]);
@@ -136,8 +158,9 @@ class Monitor {
                 Write(new{ms=timer.Elapsed.TotalMilliseconds,front=front,tree=tree,electronWindows=windows,consoleWindows=consoles,violation=violation});count++;
                 if(proof && windows.Count>0)sawProof=true;
                 if(violation && !proof) {
-                    fired=true;Kill(root);
-                    foreach(var p in known.Values)if(Started(p.pid)==p.started)Kill(p.pid);
+                    fired=true;starts.Clear();
+                    Proc rootInfo;if(known.TryGetValue(root,out rootInfo) && Identity(rootInfo.started,Started(root)))Kill(root);
+                    starts.Clear();foreach(var p in known.Values)if(Identity(p.started,Started(p.pid)))Kill(p.pid);
                     Write(new{eventName="fired",pid=root});break;
                 }
                 next+=frequency/200;long left=next-timer.ElapsedTicks;
@@ -147,8 +170,13 @@ class Monitor {
             }
         } finally {
             if(window!=IntPtr.Zero)DestroyWindow(window);timeEndPeriod(1);
-            var survivors=new List<int>();foreach(var p in known.Values)if(Started(p.pid)==p.started)survivors.Add(p.pid);
+            // Ending supervision must never leave an app running without a watchdog.
+            if(!proof) {
+                starts.Clear();foreach(var p in known.Values)if(Identity(p.started,Started(p.pid)))Kill(p.pid);
+            }
+            starts.Clear();var survivors=new List<int>();foreach(var p in known.Values)if(Identity(p.started,Started(p.pid)))survivors.Add(p.pid);
             Write(new{eventName="summary",samples=count,elapsedMs=timer.Elapsed.TotalMilliseconds,maxGapMs=maxGap*1000.0/frequency,fired=fired,proofSeen=sawProof,processes=known.Values,survivors=survivors});
+            if(log!=null)log.Dispose();
         }
         return fired || (proof&&!sawProof)?1:0;
     }
