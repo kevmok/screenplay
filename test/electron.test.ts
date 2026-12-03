@@ -17,6 +17,7 @@ import {
 } from "../src/electron/launch.js";
 import { FUSE_SENTINEL, FuseScanner, fuseReport, readFuses } from "../src/electron/fuses.js";
 import { CRITICAL_GUARDS, hookSource, TRAPPED_OPTIONS } from "../src/electron/hook.js";
+import { exportScenario } from "../src/runner/live.js";
 import { decodeUserConfig } from "../src/schema/config.js";
 
 /** Folders the tests make, removed after them. */
@@ -343,5 +344,35 @@ describe("cleaning up after an app", () => {
     assert.deepStrictEqual(signalled, []);
     // A listing that failed is empty: nothing is killed on a guess.
     assert.deepStrictEqual(killSurvivors(tree, [], { platform: "win32", ...record }), []);
+  });
+});
+
+describe("exporting a rehearsal of an app", () => {
+  const app = { path: "/Applications/Notes.app", args: ["--folder", "{profile}/notes"] };
+  const exported = (importFrom?: string) =>
+    exportScenario({
+      name: "rehearsed",
+      startUrl: "file:///index.html",
+      block: '    await s.click("#b");',
+      importFrom,
+      pkg: "screenplay-video",
+      viewport: { width: 900, height: 600, deviceScaleFactor: 2 },
+      app,
+    });
+
+  it("keeps the session's app over a base scenario's config, and opens no page", () => {
+    // A session started as `session start --scenario base.ts --app <app>`, on a web base.
+    const source = exported("./base.js");
+    assert.include(
+      source,
+      `defineScenario({ ...base.config, name: "rehearsed", app: ${JSON.stringify(app)} }`,
+    );
+    assert.notInclude(source, "s.goto(");
+  });
+
+  it("names the app in a scenario of its own", () => {
+    const source = exported();
+    assert.include(source, `name: "rehearsed", app: ${JSON.stringify(app)}, viewport:`);
+    assert.notInclude(source, "s.goto(");
   });
 });
