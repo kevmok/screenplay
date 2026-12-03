@@ -123,12 +123,13 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
   const note = (where: string, e: any) => {
     if (state.errors.length < 50) state.errors.push(`${where}: ${e && e.message ? e.message : e}`);
   };
-  const guard = (what: string, detail?: unknown) => {
-    state.guarded.push({
-      what,
-      ...(detail === undefined || detail === null ? {} : { detail: String(detail).slice(0, 200) }),
-      t: Date.now(),
-    });
+  /** Record what the hook stopped. `once` skips a repeat of the last entry within a second. */
+  const guard = (what: string, detail?: unknown, once = false) => {
+    const d = detail === undefined || detail === null ? undefined : String(detail).slice(0, 200);
+    const last = state.guarded[state.guarded.length - 1];
+    if (once && last && last.what === what && last.detail === d && Date.now() - last.t < 1000)
+      return;
+    state.guarded.push({ what, ...(d === undefined ? {} : { detail: d }), t: Date.now() });
     if (state.guarded.length > 200) state.guarded.shift();
   };
   /** Install a guard; one that throws is listed as missed, by name. */
@@ -382,6 +383,8 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
       if (state.gateTimer) clearTimeout(state.gateTimer);
       ready.then((event: any) => {
         readyNow = true;
+        // Made as the app got ready, so `session-created` has secured it; this is in case not.
+        if (state.secureSession) state.secureSession(electron.session.defaultSession);
         resolveReady(event);
         if (held) emit("ready", ...held);
       });
@@ -560,6 +563,129 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
   install("notification", () => {
     electron.Notification.prototype.show = mark(function (this: any) {
       guard("Notification.show", this && this.title);
+    });
+  });
+
+  // Pages reach the OS through Chromium, not these modules: a page's `new Notification`, its full
+  // screen, pointer and keyboard lock, camera, microphone, screen capture, location, and a link
+  // that opens another app each ask for a permission first. Every session refuses those, before
+  // any page loads, whatever handlers the app sets: its handlers still decide the rest.
+  const DENIED = new Set([
+    "notifications",
+    "fullscreen",
+    "automatic-fullscreen",
+    "openExternal",
+    "pointerLock",
+    "keyboardLock",
+    "media",
+    "display-capture",
+    "geolocation",
+    "geolocation-approximate",
+  ]);
+  const PRELOAD_ID = "screenplay-guards";
+  install("page permissions", () => {
+    const secured = new WeakSet();
+    const appHandlers = new WeakMap<any, { request?: any; check?: any }>();
+    const handlersOf = (ses: any) => {
+      let h = appHandlers.get(ses);
+      if (!h) appHandlers.set(ses, (h = {}));
+      return h;
+    };
+    const refused = (permission: string, url: unknown) => guard(`page.${permission}`, url, true);
+    const request = (ses: any) =>
+      function (this: any, wc: any, permission: string, callback: any, details: any) {
+        if (DENIED.has(permission)) {
+          refused(permission, details && (details.externalURL || details.requestingUrl));
+          return callback(false);
+        }
+        const own = handlersOf(ses).request;
+        // Without a handler, Electron grants every request.
+        return own ? own.call(this, wc, permission, callback, details) : callback(true);
+      };
+    const check = (ses: any) =>
+      function (this: any, wc: any, permission: string, origin: string, details: any) {
+        if (DENIED.has(permission)) {
+          refused(permission, origin);
+          return false;
+        }
+        const own = handlersOf(ses).check;
+        // Without a handler, Electron allows every check but this one.
+        return own
+          ? own.call(this, wc, permission, origin, details)
+          : permission !== "deprecated-sync-clipboard-read";
+      };
+    let originals: any;
+    const secureSession = (ses: any) => {
+      if (!ses || secured.has(ses)) return;
+      secured.add(ses);
+      const proto = Object.getPrototypeOf(ses);
+      if (!originals) {
+        originals = {
+          request: proto.setPermissionRequestHandler,
+          check: proto.setPermissionCheckHandler,
+          unregister: proto.unregisterPreloadScript,
+        };
+        const setter = (which: "request" | "check") =>
+          mark(function (this: any, handler: any) {
+            if (handler !== null && typeof handler !== "function")
+              throw new TypeError("Must pass null or function");
+            secureSession(this);
+            handlersOf(this)[which] = handler || undefined;
+          });
+        proto.setPermissionRequestHandler = setter("request");
+        proto.setPermissionCheckHandler = setter("check");
+        // `setPreloads` drops every frame preload through this: screenplay's stays.
+        proto.unregisterPreloadScript = mark(function (this: any, id: string) {
+          if (id === PRELOAD_ID) return;
+          return originals.unregister.call(this, id);
+        });
+      }
+      originals.request.call(ses, request(ses));
+      originals.check.call(ses, check(ses));
+      if (state.preload) {
+        try {
+          ses.registerPreloadScript({ type: "frame", id: PRELOAD_ID, filePath: state.preload });
+        } catch (e) {
+          note("page preload", e);
+        }
+      }
+    };
+    state.secureSession = secureSession;
+    app.on("session-created", secureSession);
+  });
+
+  // A renderer with Node (nodeIntegration, or a preload that isn't sandboxed) has its own
+  // `shell`, which opens links and files from the renderer process. Every session's frames run
+  // this preload before the app's, which quiets it and tells the hook.
+  install("page preload", () => {
+    const file = load("path").join(opts.profile, "screenplay-preload.js");
+    fs.writeFileSync(
+      file,
+      `"use strict";
+(() => {
+  let electron;
+  try { electron = require("electron"); } catch { return; }
+  const report = (what, detail) => {
+    try { electron.ipcRenderer.send("screenplay:guarded", what, detail === undefined ? undefined : String(detail).slice(0, 200)); } catch {}
+  };
+  let shell;
+  try { shell = electron.shell; } catch {}
+  if (!shell) return;
+  const quiet = (name, result) => {
+    const f = function (arg) { report("shell." + name, arg); return result(); };
+    f.__screenplay = true;
+    try { shell[name] = f; } catch {}
+  };
+  quiet("openExternal", () => Promise.resolve());
+  quiet("openPath", () => Promise.resolve(""));
+  quiet("showItemInFolder", () => undefined);
+  quiet("beep", () => undefined);
+})();
+`,
+    );
+    state.preload = file;
+    electron.ipcMain.on("screenplay:guarded", (_e: any, what: unknown, detail: unknown) => {
+      if (typeof what === "string" && /^shell\.\w+$/.test(what)) guard(what, detail);
     });
   });
   install("global shortcuts", () => {

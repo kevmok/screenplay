@@ -156,6 +156,27 @@ export interface OpenApp {
   app: ElectronApp;
 }
 
+/** The binding a page tells the take through that it tried to open a system window. */
+const PAGE_BINDING = "__screenplayRefused";
+
+/**
+ * Before every page's own scripts: what a page opens from its renderer without the main process
+ * (the file pickers, printing, the eye dropper) is refused as if the person had cancelled, and
+ * told to the take. A file input's chooser is stopped through DevTools instead, below.
+ */
+export const PAGE_GUARDS = `(() => {
+  const told = (what) => { try { window.${PAGE_BINDING}(what); } catch {} };
+  const marked = (f) => { f.__screenplay = true; return f; };
+  const abort = (what) => marked(function () {
+    told(what);
+    return Promise.reject(new DOMException("The user aborted a request.", "AbortError"));
+  });
+  for (const name of ["showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker"])
+    if (typeof window[name] === "function") window[name] = abort(name);
+  if (typeof window.print === "function") window.print = marked(function () { told("print"); });
+  if (typeof window.EyeDropper === "function") window.EyeDropper.prototype.open = abort("EyeDropper");
+})();`;
+
 /** Roles whose click would show something, change other apps, or end the take: a pick refuses them. */
 export const UNSAFE_ROLES: Record<string, string> = {
   about: "opens the About panel, a window of its own",
@@ -647,6 +668,26 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
     return yield* new BrowserError({ message: `${name} has no browser context over DevTools.` });
   context.setDefaultTimeout(config.browser.timeout);
   yield* tryBrowser(() => context.addInitScript(NAME_HELPER_SCRIPT));
+  // What a page tried to open that never showed, beside what the hook stopped in the main process.
+  const pageGuarded: Array<{ what: string; detail?: string; t: number }> = [];
+  const pageRefused = (what: string, detail?: string) => {
+    pageGuarded.push({ what: `page.${what}`, ...(detail ? { detail } : {}), t: Date.now() });
+    if (pageGuarded.length > 200) pageGuarded.shift();
+  };
+  yield* tryBrowser(() =>
+    context.exposeBinding(PAGE_BINDING, (_source, what: unknown) => {
+      if (typeof what === "string" && /^\w+$/.test(what)) pageRefused(what);
+    }),
+  );
+  yield* tryBrowser(() => context.addInitScript(PAGE_GUARDS));
+  // With a listener, Playwright has DevTools stop the chooser in the renderer, before it asks for
+  // the system's file dialog. The input is left with no files, as when the person cancels.
+  const stopChoosers = (p: Page) =>
+    p.on("filechooser", (chooser) =>
+      pageRefused("fileChooser", chooser.isMultiple() ? "multiple" : undefined),
+    );
+  for (const p of context.pages()) stopChoosers(p);
+  context.on("page", stopChoosers);
   if (opts.prepare) yield* opts.prepare(context);
   // The app waited for this to be ready: the scripts above apply from its windows' first documents.
   yield* inspector.evaluate("globalThis.__screenplay.release()");
@@ -694,9 +735,16 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   yield* tryBrowser(() => page.waitForLoadState("domcontentloaded"));
   yield* checkSize(page, inspector, windowId, viewport, name);
 
-  const report = inspector
-    .evaluate("globalThis.__screenplay.report()")
-    .pipe(Effect.flatMap(decoded(Report, "a report")));
+  // A window the app makes later and the hook refuses ends the app: the step says why.
+  const call = (expression: string) =>
+    inspector.evaluate(expression).pipe(Effect.catchTag("BrowserError", orEnded));
+  const report = call("globalThis.__screenplay.report()").pipe(
+    Effect.flatMap(decoded(Report, "a report")),
+    Effect.map((r) => ({
+      ...r,
+      guarded: [...r.guarded, ...pageGuarded].sort((a, b) => a.t - b.t),
+    })),
+  );
   const first = yield* report;
   const bad = first.windows.filter(
     (w) => w.visible || w.focused || !w.trapped || !w.adopted || !w.paints,
@@ -728,9 +776,6 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   const launchMs = Date.now() - started;
   log(`${name} is ready, hidden, in ${(launchMs / 1000).toFixed(1)}s (pid ${pid})`);
 
-  // A window the app makes later and the hook refuses ends the app: the step says why.
-  const call = (expression: string) =>
-    inspector.evaluate(expression).pipe(Effect.catchTag("BrowserError", orEnded));
   const handle: ElectronApp = {
     binary,
     fuses,

@@ -230,14 +230,19 @@ describe("a take of an Electron app, hidden", () => {
 });
 
 describe("the hook's own report", () => {
-  let seen: { report: AppReport; page: Record<string, unknown>; size: Record<string, unknown> };
+  let seen: {
+    report: AppReport;
+    page: Record<string, unknown>;
+    size: Record<string, unknown>;
+    renderer: Record<string, unknown>;
+  };
   beforeAll(
     () =>
       Effect.gen(function* () {
         const cfg = resolveConfig(appConfig);
         seen = yield* Effect.scoped(
           Effect.gen(function* () {
-            const { page, app } = yield* acquireApp(cfg, cfg.viewport, () => {}, {
+            const { page, app, context } = yield* acquireApp(cfg, cfg.viewport, () => {}, {
               onSpawn: watch,
             });
             const size = yield* Effect.promise(() =>
@@ -261,7 +266,22 @@ describe("the hook's own report", () => {
                 () => (window as unknown as { __state: Record<string, unknown> }).__state,
               ),
             );
-            return { report: yield* app.report, page: pageState, size };
+            // A file input's chooser, a window the page opens (its page is the signal the main
+            // process has made it), then each way the page reaches the OS by itself.
+            yield* Effect.promise(() => page.click("#file"));
+            const opened = context.waitForEvent("page");
+            yield* Effect.promise(() => page.click("#popup"));
+            yield* Effect.promise(() => opened);
+            const renderer = yield* Effect.promise(() =>
+              page.evaluate(() =>
+                (
+                  window as unknown as {
+                    __tryRendererPaths: () => Promise<Record<string, unknown>>;
+                  }
+                ).__tryRendererPaths(),
+              ),
+            );
+            return { report: yield* app.report, page: pageState, size, renderer };
           }),
         );
       }),
@@ -285,6 +305,41 @@ describe("the hook's own report", () => {
 
   it("sizes the window to the viewport, and the page believes it has focus", () => {
     assert.deepStrictEqual(seen.size, { width: 900, height: 600, dpr: 2, focused: true });
+  });
+
+  it("refuses what a page would show by itself: a notification, a file dialog, printing, a link", () => {
+    // The app's handlers grant everything; they see the permissions screenplay doesn't refuse.
+    const { asked, ...renderer } = seen.renderer as { asked: string[] };
+    assert.include(asked, "check midi");
+    assert.deepStrictEqual(
+      asked.filter((a) => a.includes("notifications")),
+      [],
+    );
+    assert.deepStrictEqual(renderer, {
+      midi: "granted",
+      permission: "denied",
+      requested: "denied",
+      notification: "error",
+      shellGuarded: true,
+      confirm: false,
+      printGuarded: true,
+      picker: "AbortError",
+    });
+    const guarded = seen.report.guarded.map((g) => `${g.what}${g.detail ? ` ${g.detail}` : ""}`);
+    for (const what of [
+      "page.notifications",
+      "shell.openExternal https://example.com/from-the-page",
+      "dialog.showMessageBox A confirm from the page",
+      "page.print",
+      "page.showSaveFilePicker",
+      "page.fileChooser",
+    ])
+      assert.ok(
+        guarded.some((g) => g.startsWith(what)),
+        `${what} in ${guarded.join(", ")}`,
+      );
+    // The window the page opened is the second, hidden like the first: see the test before.
+    assert.strictEqual(seen.report.windows.length, 2);
   });
 
   it("stops what would show a window, take focus or reach the screen", () => {

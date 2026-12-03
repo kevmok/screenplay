@@ -54,6 +54,19 @@ const windowOptions = () => {
 };
 
 app.whenReady().then(() => {
+  // Grants every permission, as an app that trusts its own pages does. screenplay still refuses
+  // the ones that reach the screen, and hands this the rest.
+  const asked = [];
+  const { session } = require("electron");
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    asked.push(`request ${permission}`);
+    callback(true);
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+    asked.push(`check ${permission}`);
+    return true;
+  });
+  ipcMain.handle("asked", () => asked);
   if (mode.has("explicit-show")) {
     const { BaseWindow } = require("electron");
     new BaseWindow({

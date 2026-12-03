@@ -483,7 +483,7 @@ export class Session {
         // What would have reached the person at the computer. Every app shows and focuses its
         // windows and keeps a recent-documents list, which says nothing about this take.
         const shown = fresh.filter((g) =>
-          /^(shell|dialog|Notification|globalShortcut|autoUpdater|systemPreferences|webContents)\.|^app\.(relaunch|showAboutPanel|setLoginItemSettings|setAsDefaultProtocolClient|moveToApplicationsFolder)$/.test(
+          /^(shell|dialog|Notification|globalShortcut|autoUpdater|systemPreferences|webContents|page)\.|^app\.(relaunch|showAboutPanel|setLoginItemSettings|setAsDefaultProtocolClient|moveToApplicationsFolder)$/.test(
             g.what,
           ),
         );
