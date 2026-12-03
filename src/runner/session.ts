@@ -60,7 +60,14 @@ import {
   type RoleTarget,
 } from "../resolver.js";
 import { devErrorNote } from "./clean.js";
-import { displayLabel, parseMenuLabels, pickRoute, resolveMenuPath } from "../menu-layout.js";
+import {
+  displayLabel,
+  menuLabelKey,
+  parseMenuLabels,
+  pickRoute,
+  rendererMenuName,
+  resolveMenuPath,
+} from "../menu-layout.js";
 import { UNSAFE_ROLES, type ElectronApp, type NativeMenuItem } from "../electron/launch.js";
 import {
   describeOption,
@@ -353,6 +360,8 @@ export class Session {
   private readonly wallNow: () => number;
   /** The app's context menu that is open now, as the viewer sees it drawn. */
   private openMenu: OpenMenu | null = null;
+  private rendererMenu: { id: number; signature: string; items: MenuItemInfo[] } | null = null;
+  private nextRendererMenu = -1;
   /**
    * The last change to the app's context menus that the take has looked at (each popup's open
    * and close is one), the last popup it saw open, and the last stopped call of the app's.
@@ -548,6 +557,39 @@ export class Session {
         this.log({ type: "menuClose", t: this.atAppTime(p.closedAt), id: p.id });
       }
     }
+    const rendered = this.page.getByRole("menu").filter({ visible: true }).first();
+    const snapshot = yield* tryPage(async () =>
+      (await rendered.count())
+        ? rendered.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const items = [...element.querySelectorAll('[role^="menuitem"]')].map((item) => {
+              const clone = item.cloneNode(true) as Element;
+              clone.querySelectorAll('.keybinding, [role="menu"]').forEach((e) => e.remove());
+              return {
+                label: item.getAttribute("aria-label") || clone.textContent?.trim() || "",
+                type:
+                  item.getAttribute("aria-haspopup") === "true"
+                    ? ("submenu" as const)
+                    : ("normal" as const),
+                enabled:
+                  item.getAttribute("aria-disabled") !== "true" &&
+                  !item.classList.contains("disabled"),
+              };
+            });
+            return { x: rect.x, y: rect.y, items };
+          })
+        : null,
+    );
+    const signature = snapshot ? JSON.stringify(snapshot.items) : "";
+    if (this.rendererMenu && this.rendererMenu.signature !== signature) {
+      this.log({ type: "menuClose", t: this.now(), id: this.rendererMenu.id });
+      this.rendererMenu = null;
+    }
+    if (snapshot && !this.rendererMenu) {
+      const id = this.nextRendererMenu--;
+      this.rendererMenu = { id, signature, items: snapshot.items };
+      this.log({ type: "menuOpen", t: this.now(), id, renderer: true, ...snapshot });
+    }
   });
 
   /** A right-click's menu, once the app has opened it: it asks the main process after the page. */
@@ -557,14 +599,14 @@ export class Session {
     const seen = this.lastPopup;
     while (Date.now() < deadline) {
       yield* this.notePopups();
-      if (this.lastPopup > seen) return;
+      if (this.lastPopup > seen || this.rendererMenu) return;
       yield* Effect.sleep(25);
     }
   });
 
   /** The app's context menu open now, as the take drew it. A rehearsal lists it, since nothing shows on screen. */
   get openContextMenu(): { items: MenuItemInfo[] } | null {
-    return this.openMenu ? { items: this.openMenu.items } : null;
+    return this.openMenu ?? this.rendererMenu;
   }
 
   /** Close the open context menu as a click elsewhere would. Every input step but a move does. */
@@ -594,6 +636,21 @@ export class Session {
         });
       const fail = (message: string) => new StepError({ step, message });
       yield* this.notePopups();
+      if (
+        this.rendererMenu &&
+        want.length > 1 &&
+        !this.rendererMenu.items.some((item) => menuLabelKey(item.label) === menuLabelKey(want[0]))
+      ) {
+        // A fully qualified app command can follow a right-click in a rehearsal. Close the
+        // renderer context menu before opening a top-level menubar item of that name.
+        const top = this.page
+          .getByRole("menubar")
+          .getByRole("menuitem", { name: displayLabel(want[0]), exact: true });
+        if (yield* tryPage(() => top.count())) {
+          yield* tryPage(() => this.page.keyboard.press("Escape"));
+          yield* this.notePopups();
+        }
+      }
       const menu = this.openMenu;
       let picked: string[];
       if (menu) {
@@ -622,19 +679,47 @@ export class Session {
         this.log({ type: "menuPick", t: this.now(), id: menu.id, labels: picked });
       } else {
         const bar = yield* app.appMenu;
-        if (!bar)
-          return yield* fail(
-            `No context menu is open, and ${app.binary.name} has no app menu. Right-click first: s.click(target, { button: "right" }).`,
-          );
-        const found = resolveMenuPath(bar.map(eventItem), want, "The app's menu");
-        if ("error" in found) return yield* fail(found.error);
-        const unsafe = unsafeRole(bar, found.path);
-        if (unsafe) return yield* fail(unsafe);
-        const clicked = yield* app.click({ popup: null, path: found.path });
-        if ("error" in clicked)
-          return yield* fail(`The pick did not go through: ${clicked.error}.`);
-        picked = found.labels;
-        this.log({ type: "menuPick", t: this.now(), labels: picked });
+        const renderedContext = this.rendererMenu;
+        if (bar && !renderedContext) {
+          const found = resolveMenuPath(bar.map(eventItem), want, "The app's menu");
+          if ("error" in found) return yield* fail(found.error);
+          const unsafe = unsafeRole(bar, found.path);
+          if (unsafe) return yield* fail(unsafe);
+          const clicked = yield* app.click({ popup: null, path: found.path });
+          if ("error" in clicked)
+            return yield* fail(`The pick did not go through: ${clicked.error}.`);
+          picked = found.labels;
+        } else {
+          // Apps such as VS Code draw their menus in the renderer. Drive their ARIA menus over
+          // CDP inside the hidden window; their pixels are already present in the screencast.
+          const menubar = this.page.getByRole("menubar").filter({ visible: true });
+          if (!want.length || (!renderedContext && !(yield* tryPage(() => menubar.count()))))
+            return yield* fail(
+              `No context menu is open, and ${app.binary.name} has no app menu or renderer menu bar. Right-click first: s.click(target, { button: "right" }).`,
+            );
+          for (const [i, label] of want.entries()) {
+            const scope =
+              i === 0 && !renderedContext
+                ? menubar
+                : this.page.getByRole("menu").filter({ visible: true });
+            const item = scope
+              .getByRole("menuitem", { name: rendererMenuName(label) })
+              .filter({ visible: true });
+            yield* tryPage(() => item.waitFor({ state: "visible" }));
+            if (!(yield* tryPage(() => item.isEnabled())))
+              return yield* fail(`"${label}" is disabled.`);
+            yield* asStep(this.moveToPointFor(item, opts), step);
+            yield* this.pressHere();
+            yield* this.notePopups();
+          }
+          picked = want.map(displayLabel);
+        }
+        this.log({
+          type: "menuPick",
+          t: this.now(),
+          ...(renderedContext ? { id: renderedContext.id } : {}),
+          labels: picked,
+        });
       }
       if (!this.mode.fast) yield* pause(200);
       yield* this.step("menu", picked.join(" › "));
@@ -645,7 +730,8 @@ export class Session {
    * Pick an item of an Electron app's native menu by its labels, `["File", "Save"]` or
    * `"File > Save"`. With a context menu open (after `s.click(target, { button: "right" })`), from
    * that menu, the cursor moving to the item as it is drawn. Otherwise from the app's menu bar,
-   * which the video shows as a label. A label ignores case, `&` and a trailing `…`.
+   * which the video shows as a label, or the renderer's ARIA menu bar when there is no native
+   * app menu. A label ignores case, `&` and a trailing `…`.
    */
   async menu(labels: string | ReadonlyArray<string>, opts: MoveOptions = {}) {
     return this.runtime.runPromise(this.menuEffect(labels, opts));
