@@ -208,28 +208,81 @@ const appEnv = (extra: Record<string, string>): NodeJS.ProcessEnv => {
   return { ...env, ...extra };
 };
 
+/** A process as the OS lists it: its start time tells it from a later one given the same pid. */
+export interface ProcessEntry {
+  pid: number;
+  ppid: number;
+  started: string;
+}
+
+/** `ps -A -o pid=,ppid=,lstart=` output: a start time such as "Wed Dec  2 23:49:10 2026". */
+export const parsePs = (text: string): ProcessEntry[] =>
+  text.split("\n").flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), started: m[3].replace(/\s+/g, " ") }] : [];
+  });
+
+/** The Win32_Process listing below: "pid ppid creation" per line, the creation as a FILETIME. */
+export const parseWin32Processes = (text: string): ProcessEntry[] =>
+  text.split(/\r?\n/).flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), started: m[3] }] : [];
+  });
+
 /**
- * The process ids under `pid`, deepest last. They are found before anything is killed: once their
- * parent has gone, a child no longer says whose it was.
+ * Every process, with its parent and start time: `ps` on macOS, and on Windows Win32_Process
+ * through PowerShell, which needs no admin (wmic is gone from Windows 11 24H2). Empty when the
+ * listing fails, so nothing is killed on a guess.
  */
-const descendants = (pid: number): number[] => {
-  const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 3000 });
-  if (ps.status !== 0) return [];
-  const children = new Map<number, number[]>();
-  for (const line of ps.stdout.split("\n")) {
-    const [p, pp] = line.trim().split(/\s+/).map(Number);
-    if (p && pp) children.set(pp, [...(children.get(pp) ?? []), p]);
+export const listProcesses = (platform: NodeJS.Platform = process.platform): ProcessEntry[] => {
+  if (platform === "win32") {
+    const ps = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc() } }",
+      ],
+      { encoding: "utf8", timeout: 15_000, windowsHide: true },
+    );
+    return ps.status === 0 ? parseWin32Processes(ps.stdout) : [];
   }
-  const out: number[] = [];
-  const walk = (p: number) => {
-    for (const c of children.get(p) ?? []) {
-      out.push(c);
-      walk(c);
-    }
-  };
-  walk(pid);
+  const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid=,lstart="], {
+    encoding: "utf8",
+    timeout: 3000,
+    // The start time in one format, whatever the person's locale.
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  return ps.status === 0 ? parsePs(ps.stdout) : [];
+};
+
+/**
+ * `pid` and every process under it, found by parent. Taken while `pid` runs: once a parent has
+ * gone, its children no longer say whose they were.
+ */
+export const treeOf = (pid: number, processes: ReadonlyArray<ProcessEntry>): ProcessEntry[] => {
+  const children = new Map<number, ProcessEntry[]>();
+  for (const p of processes)
+    if (p.pid !== p.ppid) children.set(p.ppid, [...(children.get(p.ppid) ?? []), p]);
+  const out = processes.filter((p) => p.pid === pid);
+  const seen = new Set([pid]);
+  const queue = [pid];
+  while (queue.length)
+    for (const c of children.get(queue.shift()!) ?? [])
+      if (!seen.has(c.pid)) {
+        seen.add(c.pid);
+        out.push(c);
+        queue.push(c.pid);
+      }
   return out;
 };
+
+/** The process ids under `pid`, deepest last. */
+const descendants = (pid: number): number[] =>
+  treeOf(pid, listProcesses())
+    .filter((p) => p.pid !== pid)
+    .map((p) => p.pid);
 
 /**
  * Whether `pid` can only name one process: a whole number above 1. `process.kill` reads 0 as the
@@ -265,21 +318,47 @@ const signalGroup = (pid: number, sig: NodeJS.Signals, kill: Kill = nodeKill) =>
   }
 };
 
+/** `taskkill /T /F`: a process and every one under it, which Windows finds from its parent. */
+const taskkillTree = (pid: number) => {
+  if (signalable(pid))
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 5000 });
+};
+
 /**
- * Kill the app and every process it started. On Windows, `taskkill /T` takes the tree; elsewhere
+ * Kill the app and every process it started, while it runs: once it has exited, `taskkill /T`
+ * can't walk a tree whose root is gone, and its pid may be someone else's (see `killSurvivors`).
+ * On Windows, `taskkill /T` takes the tree; elsewhere
  * the app's process group, then each process found under it, in case one left the group. A pid
  * that is not one process's is refused, since signalling it would reach other processes.
  */
 export function killTree(pid: number, kill: Kill = nodeKill) {
   if (!signalable(pid)) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 5000 });
-    return;
-  }
+  if (process.platform === "win32") return taskkillTree(pid);
   const under = descendants(pid);
   signalGroup(pid, "SIGKILL", kill);
   signal(pid, "SIGKILL", kill);
   for (const p of under) signal(p, "SIGKILL", kill);
+}
+
+/**
+ * Kill what is left of a tree listed before the app was asked to quit: each process still running
+ * with the same pid and the same start time, so a pid the OS has given to another program since is
+ * never touched. On Windows each goes with its own tree (`taskkill /T`), which a survivor still
+ * heads. Returns the pids killed.
+ */
+export function killSurvivors(
+  tree: ReadonlyArray<ProcessEntry>,
+  now: ReadonlyArray<ProcessEntry>,
+  how: { platform?: NodeJS.Platform; kill?: Kill; taskkill?: (pid: number) => void } = {},
+): number[] {
+  const { platform = process.platform, kill = nodeKill, taskkill = taskkillTree } = how;
+  const running = new Map(now.map((p) => [p.pid, p.started]));
+  const left = tree.filter((p) => signalable(p.pid) && running.get(p.pid) === p.started);
+  for (const p of left) {
+    if (platform === "win32") taskkill(p.pid);
+    else signal(p.pid, "SIGKILL", kill);
+  }
+  return left.map((p) => p.pid);
 }
 
 const exited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
@@ -582,13 +661,15 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   const started = Date.now();
   let output = "";
   let killOnExit: (() => void) | undefined;
+  /** The app's process tree, listed as it is asked to quit. */
+  const tree: { seen?: ProcessEntry[] } = {};
   // Only a process that started is reaped, watched or killed: one that didn't has no pid.
   const child = yield* Effect.acquireRelease(
     startProcess(binary.exe, args, appEnv(app.env), name, (d) => {
       output = (output + d.toString()).slice(-64_000);
     }),
     (c) =>
-      reap(c, name, log).pipe(
+      reap(c, name, log, tree).pipe(
         Effect.ensuring(Effect.sync(() => killOnExit && void process.off("exit", killOnExit))),
       ),
   );
@@ -622,7 +703,7 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   const inspector = yield* connectInspector(nodeUrl);
   // Added after the connection, so it runs while the connection is still open: the app quits as it
   // would from its own menu, before what is left of it is killed.
-  yield* Effect.addFinalizer(() => quit(inspector, child));
+  yield* Effect.addFinalizer(() => quit(inspector, child, tree));
   const hooked = yield* installHook(inspector, {
     profile,
     width: viewport.width,
@@ -889,10 +970,18 @@ const checkSize = Effect.fnUntraced(function* (
   });
 });
 
-/** Ask the app to quit, as its own menu would. One that won't answer is killed after. */
-const quit = (inspector: Inspector, child: ChildProcess) =>
+/**
+ * Ask the app to quit, as its own menu would, once its process tree is listed: the helpers that
+ * outlive it are found from that list. One that won't answer is killed after.
+ */
+const quit = (inspector: Inspector, child: ChildProcess, tree: { seen?: ProcessEntry[] }) =>
   !exited(child) && inspector.open()
-    ? inspector.evaluate("globalThis.__screenplay && globalThis.__screenplay.quit()", 1000).pipe(
+    ? Effect.sync(() => {
+        if (signalable(child.pid)) tree.seen = treeOf(child.pid, listProcesses());
+      }).pipe(
+        Effect.andThen(
+          inspector.evaluate("globalThis.__screenplay && globalThis.__screenplay.quit()", 1000),
+        ),
         // An app that won't answer is killed next all the same.
         Effect.catchTag("BrowserError", () => Effect.void),
       )
@@ -902,7 +991,12 @@ const quit = (inspector: Inspector, child: ChildProcess) =>
  * Give the app 3s to finish quitting, then kill whatever is left of it, its helpers included. Runs
  * on every exit: a finished take, a failed step, Ctrl-C.
  */
-const reap = (child: ChildProcess, name: string, log: (s: string) => void) =>
+const reap = (
+  child: ChildProcess,
+  name: string,
+  log: (s: string) => void,
+  tree: { seen?: ProcessEntry[] },
+) =>
   Effect.gen(function* () {
     const pid = child.pid;
     if (!signalable(pid)) return;
@@ -911,8 +1005,11 @@ const reap = (child: ChildProcess, name: string, log: (s: string) => void) =>
       while (!exited(child)) yield* Effect.sleep(50);
     }).pipe(Effect.timeoutOption(3_000));
     const quitIn = exited(child);
-    killTree(pid);
+    // Still running, the app heads its tree, so taskkill /T and its process group reach it all.
+    if (!quitIn) killTree(pid);
+    // Its helpers that outlived it, or left its process group, as listed before it quit.
+    const left = tree.seen ? killSurvivors(tree.seen, listProcesses()) : [];
     log(
-      `${name} ${quitIn ? "quit" : "did not quit within 3s and was killed"} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
+      `${name} ${quitIn ? "quit" : "did not quit within 3s and was killed"}${left.length ? `; killed ${left.length} of its processes left running` : ""} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
     );
   });

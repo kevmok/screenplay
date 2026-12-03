@@ -792,7 +792,20 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
       try {
         process.kill(opts.parentPid, 0);
       } catch (e: any) {
-        if (e && e.code === "ESRCH") app.exit(0);
+        if (!e || e.code !== "ESRCH") return;
+        // Nothing is left to clean up after the app, so it takes its helpers with it: on Windows
+        // they outlive its own exit. Its process group is its own (screenplay started it so).
+        try {
+          if (process.platform === "win32")
+            load("child_process").spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
+              windowsHide: true,
+              timeout: 5000,
+            });
+          else kill(-pid, "SIGKILL");
+        } catch (err) {
+          note("parent watch", err);
+        }
+        app.exit(0);
       }
     }, 1000);
     if (timer.unref) timer.unref();
