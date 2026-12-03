@@ -356,8 +356,9 @@ fn scroll(win: &Win, el: &AXUIElement, dx: f64, dy: f64, to_visible: bool, verif
         .map(|r| ("AXScrollToVisible".to_string(), format!("element now at y {:.0} in the window", win.stage(r).y)))
         .ok_or_else(|| no_effect("AXScrollToVisible", "the element did not come into view"));
     }
-    let content = ax::attr_or(&area, "AXContents").els().into_iter().next();
-    let content_rect = content.as_ref().and_then(ax::rect_of);
+    // The contents' extent: AXContents can be one document view, or, when the document view is
+    // a plain NSView that accessibility skips, every element it holds (the rows of a list).
+    let content_rect = ax::attr_or(&area, "AXContents").els().iter().filter_map(ax::rect_of).reduce(|a, b| a.union(&b));
     let mut moved = vec![];
     for (delta, bar_attr, along) in [(dy, "AXVerticalScrollBar", true), (dx, "AXHorizontalScrollBar", false)] {
         if delta == 0.0 {

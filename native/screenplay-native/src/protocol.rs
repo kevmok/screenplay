@@ -382,6 +382,13 @@ impl Rect {
     pub fn intersects(&self, o: &Rect) -> bool {
         self.x < o.x + o.width && o.x < self.x + self.width && self.y < o.y + o.height && o.y < self.y + self.height
     }
+    /// The smallest rect holding both.
+    pub fn union(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        let right = (self.x + self.width).max(o.x + o.width);
+        let bottom = (self.y + self.height).max(o.y + o.height);
+        Rect { x, y, width: right - x, height: bottom - y }
+    }
 }
 
 /// The receipt every `act` returns.
@@ -539,5 +546,7 @@ mod tests {
         assert_eq!(a.center(), (5.0, 5.0));
         assert!(a.intersects(&Rect { x: 9.0, y: 9.0, width: 5.0, height: 5.0 }));
         assert!(!a.intersects(&Rect { x: 10.0, y: 0.0, width: 5.0, height: 5.0 }));
+        let rows = Rect { x: 2.0, y: 40.0, width: 6.0, height: 20.0 };
+        assert_eq!(a.union(&rows), Rect { x: 0.0, y: 0.0, width: 10.0, height: 60.0 });
     }
 }
