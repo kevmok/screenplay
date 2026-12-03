@@ -79,7 +79,7 @@ try {
   await sleep(1200);
   const W = fixture.window;
   const [win] = (await helper.request("windows", { app: { pid: fixture.pid } })).filter(
-    (w: any) => w.windowId === W,
+    (w: any) => w.windowId === String(W),
   );
   const inv = await helper.request("inventory", { windowId: W });
   const rect = (id: string) => (inv.nodes as any[]).find((n) => n.id === id)!.rect as Rect;

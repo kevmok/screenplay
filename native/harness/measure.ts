@@ -224,7 +224,8 @@ async function windowOf(pid: number) {
   for (let i = 0; i < 40; i++) {
     const ws = (await helper.request("windows", { app: { pid } }).catch(() => [])) as any[];
     const w = ws.find((w) => w.onScreen && w.bounds.width > 100);
-    if (w) return w as { windowId: number; bounds: Rect };
+    // Cua Driver and axplace take the window's number, not the helper's string.
+    if (w) return { windowId: Number(w.windowId), bounds: w.bounds as Rect };
     await sleep(250);
   }
   throw new Error(`no window for pid ${pid}`);
