@@ -90,6 +90,18 @@ const macApp = Effect.fnUntraced(function* (path: string) {
   } satisfies AppBinary;
 });
 
+/** Optional runtime metadata, read without starting the app. */
+const bundledVersion = (runtime: string): string | undefined => {
+  try {
+    const version = readFileSync(join(runtime, "version"), "utf8").trim();
+    return /^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)
+      ? version.replace(/^v/, "")
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * A Windows app: its exe, which holds the fuses, beside the `resources` folder with the app's
  * `app.asar` or `app` folder in it.
@@ -116,15 +128,8 @@ const windowsApp = Effect.fnUntraced(function* (path: string) {
         ? `${basename(exe)} has several versioned Electron resource folders; screenplay can't tell which version it runs.`
         : `${basename(exe)} is not an Electron app: there is no resources\\app.asar or resources\\app beside it or in a versioned runtime folder. screenplay records Electron apps such as VS Code; other desktop apps are not supported yet.`,
     });
-  let electron: string | undefined;
-  try {
-    // The exe's ProductVersion is often the app's version, not Electron's. Its bundled version
-    // file reports the runtime without starting it (even --version can show an app's window).
-    const version = readFileSync(join(candidates[0], "version"), "utf8").trim();
-    if (/^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) electron = version.replace(/^v/, "");
-  } catch {
-    // Optional diagnostic metadata; fuses are still checked from the exe itself.
-  }
+  // ProductVersion often names the app's version. The bundled file names Electron's.
+  const electron = bundledVersion(candidates[0]);
   return { exe, fuseFile: exe, name: basename(exe, ".exe"), electron } satisfies AppBinary;
 });
 

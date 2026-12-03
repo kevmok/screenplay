@@ -255,7 +255,7 @@ export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (
         ).pipe(
           Effect.as(true),
           Effect.timeoutOrElse({ duration: 2000, orElse: () => Effect.succeed(false) }),
-          Effect.catch(() => Effect.succeed(false)),
+          Effect.orElseSucceed(() => false),
         )
       : false;
   if (!requested) signal(pid, "SIGTERM");
