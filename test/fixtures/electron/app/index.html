@@ -33,7 +33,8 @@
     </style>
   </head>
   <body>
-    <div id="raf">rAF 0</div>
+    <!-- Drawn on every frame, so frames keep coming; a canvas, so the page's DOM holds still. -->
+    <canvas id="raf" width="120" height="28"></canvas>
     <h1>Fixture</h1>
     <button id="b">Click me</button>
     <button id="greedy">Be greedy</button>
@@ -61,8 +62,9 @@
         window.__state.hovers++;
         out();
       };
-      document.getElementById("greedy").onclick = () =>
-        require("electron").ipcRenderer.send("greedy");
+      const ipc = require("electron").ipcRenderer;
+      ipc.on("greedy-done", () => (window.__state.greedyDone = true));
+      document.getElementById("greedy").onclick = () => ipc.send("greedy");
       const drop = document.getElementById("drop");
       drop.ondragover = (e) => e.preventDefault();
       drop.ondrop = (e) => {
@@ -71,9 +73,15 @@
         drop.textContent = "dropped";
         out();
       };
+      const raf = document.getElementById("raf").getContext("2d");
+      let frames = 0;
       (function tick() {
-        window.__state.raf = (window.__state.raf || 0) + 1;
-        document.getElementById("raf").textContent = "rAF " + window.__state.raf;
+        frames++;
+        raf.fillStyle = "#ff0";
+        raf.fillRect(0, 0, 120, 28);
+        raf.fillStyle = "#000";
+        raf.font = "16px system-ui";
+        raf.fillText("rAF " + frames, 8, 20);
         requestAnimationFrame(tick);
       })();
     </script>

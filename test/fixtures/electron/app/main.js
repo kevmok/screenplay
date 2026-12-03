@@ -79,7 +79,7 @@ app.whenReady().then(() => {
       callback: () => run("window.__state.menuClosed++"),
     });
   });
-  ipcMain.on("greedy", () => {
+  ipcMain.on("greedy", (event) => {
     shell.openExternal("https://example.com/from-the-fixture");
     dialog.showMessageBox(win, {
       message: "A dialog from the fixture",
@@ -91,6 +91,7 @@ app.whenReady().then(() => {
       run("window.__state.shortcut = true"),
     );
     app.relaunch();
+    event.reply("greedy-done");
   });
   win.loadFile(path.join(__dirname, "index.html"));
   win.once("ready-to-show", () => {
