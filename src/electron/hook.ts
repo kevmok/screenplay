@@ -8,10 +8,8 @@
  *
  * - On macOS the app may never activate: AppKit then refuses every activation, the native one
  *   inside `BrowserWindow.show()` included.
- * - Every window is created hidden. Electron reads `paintWhenInitiallyHidden` from a window's
- *   options before `show`, and apps almost never set it, so the lookup reaches `Object.prototype`,
- *   where a getter sets `show: false` on the app's own options. A window made hidden keeps painting;
- *   one shown and then hidden stops.
+ * - Every window is created hidden, or the app is ended before Electron can show it: see "The
+ *   window trap" below. A window made hidden keeps painting; one shown and then hidden stops.
  * - Whatever would show, raise or focus a window, open a dialog or a notification, open a link in
  *   the browser, take a global shortcut or relaunch the app is recorded and does nothing.
  * - Native menus are recorded, not shown: screenplay picks their items from the main process, and
@@ -53,13 +51,39 @@ export const CRITICAL_GUARDS = [
   "ready gate",
 ] as const;
 
+/**
+ * The window options the trap watches. Each is one only window options have, which Electron 45
+ * reads while it makes the native window, before `_init`, and nowhere else: not from
+ * webPreferences, and not in `InitFromOptions`. Each getter returns what Electron uses when the
+ * key is absent, so an app that doesn't set it sees no change. An app has to set all of them for
+ * its options to go unseen, and is then refused.
+ */
+export const TRAPPED_OPTIONS = [
+  // Every window, on every OS.
+  "enableLargerThanScreen",
+  "titleBarStyle",
+  // A BrowserWindow, as it makes its webContents; a BaseWindow too on macOS.
+  "paintWhenInitiallyHidden",
+  // macOS.
+  "hiddenInMissionControl",
+  "tabbingIdentifier",
+  "zoomToPageWidth",
+  "simpleFullscreen",
+  "visualEffectState",
+  "acceptFirstMouse",
+  "disableAutoHideCursor",
+  "trafficLightPosition",
+  // Windows.
+  "autoHideMenuBar",
+] as const;
+
 /** The hook as an expression to evaluate on the paused frame. Its value is a JSON string. */
 export const hookSource = (opts: HookOptions): string =>
   // A bundler may wrap named functions in `__name()`; the hook runs without that helper.
-  `(() => { const __name = (f) => f; return (${String(screenplayHook)})(${JSON.stringify(opts)}); })()`;
+  `(() => { const __name = (f) => f; return (${String(screenplayHook)})(${JSON.stringify({ ...opts, trapped: TRAPPED_OPTIONS })}); })()`;
 
 // The hook runs in another process, on Electron's API, with no types for it here.
-function screenplayHook(opts: HookOptions): string {
+function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): string {
   const g: any = globalThis;
   const proc: any = process;
   // At break-on-start the paused frame may be ESM, where `require` is not in scope.
@@ -83,7 +107,9 @@ function screenplayHook(opts: HookOptions): string {
     missed: [] as string[],
     popups: [] as any[],
     nextPopup: 1,
-    pendingTrap: 0,
+    /** Objects Electron read a trapped option from, since the last window was made. */
+    seen: [] as any[],
+    refused: null as string | null,
     gateOpen: false,
     gateTimedOut: false,
     gated: 0,
@@ -153,37 +179,134 @@ function screenplayHook(opts: HookOptions): string {
       }
     });
 
-  // 2. Every window is created hidden: see the file's comment.
-  install("window trap", () =>
-    Object.defineProperty(Object.prototype, "paintWhenInitiallyHidden", {
-      configurable: true,
-      enumerable: false,
-      get(this: any) {
-        state.pendingTrap++;
-        if (this && typeof this === "object" && this.show !== false) {
-          try {
-            Object.defineProperty(this, "show", {
-              value: false,
-              writable: true,
-              configurable: true,
-              enumerable: true,
-            });
-          } catch (e) {
-            note("window trap", e);
-          }
+  // 2. The window trap. Electron 45 makes a window in this order (electron_api_browser_window.cc,
+  //    electron_api_base_window.cc, native_window*.cc and .mm):
+  //      1. the native window, which reads most options, among them the ones trapped below;
+  //      2. for a BrowserWindow, its webContents, after `paintWhenInitiallyHidden`;
+  //      3. `_init` on the JS object;
+  //      4. `InitFromOptions`, which reads `opacity`, `fullscreen`, `kiosk`, then `show`, and
+  //         shows the window natively. The JS `show` patched below is never called for it, and on
+  //         Windows that native show also activates the window.
+  //    Each read looks up the app's own options object, so a key the app didn't set reaches a
+  //    getter here on `Object.prototype`, with the options as `this`. `_init` comes before
+  //    `InitFromOptions`, so it rewrites those options to `show: false` and `opacity: 0` in time.
+  //    It knows the options are its window's because V8 shows no frame for Electron's native
+  //    constructor: the getter and `_init` both see the app's `new BrowserWindow(…)` as their
+  //    caller. A window whose options it can't find that way (every trapped key set by the app,
+  //    an options object with no prototype, or one that can't be rewritten) is not let through:
+  //    the app is ended there, before `InitFromOptions`, and screenplay reports it as refused.
+  //    The keys are TRAPPED_OPTIONS.
+  const fs: any = load("fs");
+  const types: any = load("util").types;
+  const kill = process.kill.bind(process);
+  const pid = process.pid;
+  /** The frame that called `skip`, and the one under it: where the app said `new BrowserWindow`. */
+  const callerOf = (skip: (...a: any[]) => any): string | null => {
+    const E: any = Error;
+    const prepare = E.prepareStackTrace;
+    const limit = E.stackTraceLimit;
+    try {
+      E.stackTraceLimit = 2;
+      E.prepareStackTrace = (_e: unknown, sites: any[]) => sites;
+      const holder: any = {};
+      E.captureStackTrace(holder, skip);
+      const sites: any[] = holder.stack;
+      if (!Array.isArray(sites) || !sites.length) return null;
+      return sites
+        .map(
+          (c) =>
+            `${c.getFunctionName()} ${c.getScriptNameOrSourceURL()}:${c.getLineNumber()}:${c.getColumnNumber()}`,
+        )
+        .join(" < ");
+    } catch (e) {
+      note("window trap", e);
+      return null;
+    } finally {
+      E.prepareStackTrace = prepare;
+      E.stackTraceLimit = limit;
+    }
+  };
+  /** End the app now, before Electron goes on to show the window. Nothing after it runs. */
+  const refuse = (why: string): never => {
+    state.refused = why;
+    try {
+      fs.writeSync(2, `\nscreenplay-refused: ${why}\n`);
+    } catch {
+      // The reason is for screenplay's message; the app ends without it all the same.
+    }
+    kill(pid, "SIGKILL");
+    // SIGKILL ends the process before `kill` returns. Should termination be asynchronous anywhere,
+    // the main thread waits here for it rather than going back to Electron.
+    const block = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) Atomics.wait(block, 0, 0);
+  };
+  const hidden = (o: any, key: string, value: unknown) =>
+    Object.defineProperty(o, key, { value, writable: true, configurable: true, enumerable: false });
+  /**
+   * In `_init`: find the options Electron made this window from, and rewrite them so
+   * `InitFromOptions` leaves it hidden, or end the app. Returns whether the window will paint.
+   */
+  const secure = (win: any, site: string | null): { paints: boolean } => {
+    const now = Date.now();
+    const mine = state.seen.filter(
+      (f: any) => site !== null && f.site === site && now - f.t < 2000,
+    );
+    state.seen = [];
+    const objects = [...new Set(mine.map((f: any) => f.options))];
+    const what = `${win && win.constructor ? win.constructor.name : "window"} ${win && win.id}`;
+    if (objects.length !== 1)
+      return refuse(
+        objects.length
+          ? `the ${what} came from more than one options object, so screenplay can't tell which one Electron shows it from`
+          : `screenplay could not see the ${what}'s options before Electron reads them (they set every option it watches, or have no prototype), so it can't keep the window off screen`,
+      );
+    const o: any = objects[0];
+    if (types.isProxy(o))
+      return refuse(`the ${what}'s options are a Proxy, which may answer differently each time`);
+    try {
+      hidden(o, "show", false);
+      hidden(o, "opacity", 0);
+      // Full screen or kiosk would take the screen when the window shows; neither ever does.
+      for (const key of ["fullscreen", "kiosk"])
+        if (o[key]) {
+          delete o[key];
+          if (o[key]) hidden(o, key, false);
         }
-        return true;
-      },
-      set(this: any, v: any) {
-        Object.defineProperty(this, "paintWhenInitiallyHidden", {
-          value: v,
-          writable: true,
-          configurable: true,
-          enumerable: true,
-        });
-      },
-    }),
-  );
+    } catch (e: any) {
+      return refuse(`the ${what}'s options can't be changed (${e && e.message ? e.message : e})`);
+    }
+    if (o.show !== false || o.opacity !== 0 || o.fullscreen || o.kiosk)
+      return refuse(
+        `the ${what}'s options still ask for it to show after screenplay set show: false`,
+      );
+    const own = Object.prototype.hasOwnProperty.call(o, "paintWhenInitiallyHidden");
+    return { paints: !own || o.paintWhenInitiallyHidden !== false };
+  };
+  install("window trap", () => {
+    for (const key of opts.trapped) {
+      // What Electron uses when the key is absent: true for this one, undefined for the rest.
+      const absent = key === "paintWhenInitiallyHidden" ? true : undefined;
+      Object.defineProperty(Object.prototype, key, {
+        configurable: true,
+        enumerable: false,
+        get: function trapped(this: any) {
+          if (this !== null && typeof this === "object") {
+            state.seen.push({ options: this, site: callerOf(trapped), t: Date.now() });
+            if (state.seen.length > 40) state.seen.shift();
+          }
+          return absent;
+        },
+        set(this: any, v: any) {
+          Object.defineProperty(this, key, {
+            value: v,
+            writable: true,
+            configurable: true,
+            enumerable: true,
+          });
+        },
+      });
+    }
+  });
 
   // 3. What would show, raise, focus or resize a window is recorded and does nothing. The size is
   //    the viewport's, set by screenplay with the methods kept above.
@@ -291,10 +414,8 @@ function screenplayHook(opts: HookOptions): string {
     on();
     for (const ev of ["did-start-navigation", "dom-ready", "did-finish-load"]) wc.on(ev, on);
   };
-  const adopt = (win: any) => {
-    const trapped = state.pendingTrap > 0;
-    state.pendingTrap = 0;
-    state.windows.push({ id: win.id, trapped });
+  const adopt = (win: any, paints: boolean) => {
+    state.windows.push({ id: win.id, trapped: true, paints });
     try {
       orig.setOpacity.call(win, 0);
       win.setIgnoreMouseEvents(true);
@@ -307,27 +428,36 @@ function screenplayHook(opts: HookOptions): string {
       quietWebContents(Object.getPrototypeOf(wc));
       unthrottle(wc);
     }
+    // After InitFromOptions, which set the opacity the options now ask for: 0.
     setImmediate(() => {
       try {
-        if (!win.isDestroyed() && orig.isVisible.call(win)) orig.hide.call(win);
+        if (win.isDestroyed()) return;
+        orig.setOpacity.call(win, 0);
+        if (orig.isVisible.call(win)) orig.hide.call(win);
       } catch (e) {
         note("adopt hide", e);
       }
     });
   };
+  // Electron calls `_init` on every new window, BrowserWindow or BaseWindow, before it reads
+  // `show`. A BaseWindow has no `_init` of its own, so the prototype gets one.
   install("window init", () => {
     const init = BWP._init;
-    BWP._init = mark(function (this: any, ...args: any[]) {
+    BWP._init = mark(function browserWindowInit(this: any, ...args: any[]) {
+      const { paints } = secure(this, callerOf(browserWindowInit));
       const r = init.apply(this, args);
-      adopt(this);
+      adopt(this, paints);
       return r;
     });
-    if (BaseWindow && typeof BaseWindow.prototype._init === "function") {
+    if (BaseWindow) {
       const baseInit = BaseWindow.prototype._init;
-      BaseWindow.prototype._init = mark(function (this: any, ...args: any[]) {
-        const r = baseInit.apply(this, args);
-        // A BrowserWindow's own _init calls this one first, and adopts the window itself after.
-        if (!(this instanceof BrowserWindow)) adopt(this);
+      BaseWindow.prototype._init = mark(function baseWindowInit(this: any, ...args: any[]) {
+        // A BrowserWindow is secured by its own `_init`, whatever calls this one.
+        if (this instanceof BrowserWindow)
+          return typeof baseInit === "function" ? baseInit.apply(this, args) : undefined;
+        secure(this, callerOf(baseWindowInit));
+        const r = typeof baseInit === "function" ? baseInit.apply(this, args) : undefined;
+        adopt(this, true);
         return r;
       });
     }
@@ -658,6 +788,7 @@ function screenplayHook(opts: HookOptions): string {
         focused: orig.isFocused.call(w),
         opacity: w.getOpacity(),
         trapped: entry ? entry.trapped : false,
+        paints: entry ? entry.paints : true,
         adopted: !!entry,
         title: w.getTitle(),
       };

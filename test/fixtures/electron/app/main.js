@@ -16,6 +16,14 @@ const {
 } = require("electron");
 const path = require("node:path");
 
+// Opt-in modes, comma-separated in SCREENPLAY_FIXTURE_MODE, for the tests of what an app can ask:
+// - explicit-show: the window's options ask for it to show, at full opacity, with
+//   paintWhenInitiallyHidden set, and a BaseWindow asks the same, in full screen.
+// - own-options: the window's options also set each key in SCREENPLAY_FIXTURE_OWN (JSON), so
+//   none reaches a getter on Object.prototype.
+// - no-prototype: the window's options have no prototype.
+const mode = new Set((process.env.SCREENPLAY_FIXTURE_MODE || "").split(","));
+
 const hooked =
   globalThis.__screenplay?.hooked === true &&
   BrowserWindow.prototype._init.__screenplay === true &&
@@ -29,13 +37,35 @@ if (!hooked) {
 app.setPath("userData", path.join(app.getPath("temp"), "screenplay-fixture-own-profile"));
 app.requestSingleInstanceLock();
 
-app.whenReady().then(() => {
-  const win = new BrowserWindow({
+/** The main window's options, as the mode asks. */
+const windowOptions = () => {
+  const options = {
     width: 800,
     height: 600,
     title: "screenplay fixture",
     webPreferences: { nodeIntegration: true, contextIsolation: false },
-  });
+  };
+  const loud = { show: true, opacity: 1, paintWhenInitiallyHidden: true };
+  if (mode.has("explicit-show")) return { ...options, ...loud };
+  if (mode.has("own-options"))
+    return { ...options, ...loud, ...JSON.parse(process.env.SCREENPLAY_FIXTURE_OWN || "{}") };
+  if (mode.has("no-prototype")) return Object.assign(Object.create(null), options, loud);
+  return options;
+};
+
+app.whenReady().then(() => {
+  if (mode.has("explicit-show")) {
+    const { BaseWindow } = require("electron");
+    new BaseWindow({
+      width: 320,
+      height: 200,
+      show: true,
+      opacity: 1,
+      paintWhenInitiallyHidden: true,
+      fullscreen: true,
+    });
+  }
+  const win = new BrowserWindow(windowOptions());
   const run = (js) => win.webContents.executeJavaScript(js);
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
