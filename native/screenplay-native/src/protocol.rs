@@ -210,7 +210,7 @@ pub struct CaptureParams {
 pub enum Command {
     Hello,
     Windows { app: AppSelector },
-    Launch { app: AppSelector, args: Vec<String> },
+    Launch { app: AppSelector, args: Vec<String>, urls: Vec<String> },
     Inventory { window_id: u64, max: usize },
     Act(ActParams),
     Rects { window_id: u64, targets: Vec<Target> },
@@ -269,14 +269,15 @@ fn parse_command(cmd: &str, o: &Map<String, Value>) -> Result<Command, ProtoErro
     Ok(match cmd {
         "hello" => Command::Hello,
         "windows" => Command::Windows { app: app(o)? },
-        "launch" => Command::Launch {
-            app: app(o)?,
-            args: match o.get("args") {
-                None | Some(Value::Null) => vec![],
-                Some(v) => serde_json::from_value(v.clone())
-                    .map_err(|_| bad("args must be a list of strings"))?,
-            },
-        },
+        "launch" => {
+            let list = |k: &str| -> Result<Vec<String>, ProtoError> {
+                match o.get(k) {
+                    None | Some(Value::Null) => Ok(vec![]),
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad(format!("{k} must be a list of strings"))),
+                }
+            };
+            Command::Launch { app: app(o)?, args: list("args")?, urls: list("urls")? }
+        }
         "inventory" => Command::Inventory {
             window_id: window_id(o)?,
             max: o.get("max").and_then(Value::as_u64).unwrap_or(500).clamp(1, 20_000) as usize,
