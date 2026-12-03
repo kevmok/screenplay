@@ -11,6 +11,7 @@ import type {
 } from "../types.js";
 import { resolveConfig, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
+import type { ElectronApp } from "../electron/launch.js";
 import {
   currentSession,
   isSessionAlive,
@@ -81,24 +82,45 @@ export interface RecordOptions {
   scenarioFile?: string;
   /** The command that records chapters again, for a failed or stopped take's message. Default the CLI's. */
   rerecord?: Rerecord;
+  /**
+   * With an `app` in the config: called with the app's process id as it starts, to watch it from
+   * outside, as screenplay's own tests do to check none of its windows ever reaches the screen.
+   */
+  onAppSpawn?: (pid: number) => void;
 }
 
-/** A browser to run in, with the tab to use, and the session it belongs to when it is a session tab. */
-type Target = OpenBrowser & { page: Page; session?: SessionInfo };
+/**
+ * A browser to run in, with the tab to use, and the session it belongs to when it is a session
+ * tab. With an `app`, the app's own Chromium and its window, with the app itself.
+ */
+type Target = OpenBrowser & { page: Page; session?: SessionInfo; app?: ElectronApp };
 
 const firstPage = (context: BrowserContext) => {
   const pages = context.pages();
   return pages[0] ? Effect.succeed(pages[0]) : tryBrowser(() => context.newPage());
 };
 
-/** Where the run happens: a tab of the live session when it fits, a fresh browser otherwise. */
+/**
+ * Where the run happens: an app's own window when the config names an app, else a tab of the live
+ * session when it fits, a fresh browser otherwise.
+ */
 const openTarget = Effect.fnUntraced(function* (
   config: ScenarioConfig,
   viewport: ScenarioConfig["viewport"],
   useSession: boolean | undefined,
   capture: boolean,
   log: (s: string) => void,
+  onAppSpawn?: (pid: number) => void,
 ): Effect.fn.Return<Target, BrowserError | ConfigError, Scope.Scope> {
+  if (config.app) {
+    // No session tab: a take launches its own copy of the app, with its own profile, so it starts
+    // from the same state every time.
+    const { acquireApp } = yield* Effect.promise(() => import("../electron/launch.js"));
+    return yield* acquireApp(config, viewport, log, {
+      prepare: (context) => applyClean(context, config),
+      onSpawn: onAppSpawn,
+    });
+  }
   if (useSession !== false) {
     const info = yield* currentSession();
     if (info && (yield* isSessionAlive(info))) {
@@ -479,10 +501,15 @@ const shootTake = Effect.fnUntraced(function* (
   yield* leaveLastWord(() => lastWord());
   // Added before the layout log, so it runs once the log's last reads are written.
   yield* Effect.addFinalizer(() => chapters.splitLayout(outDir, log));
+  if (config.app && config.capture.mode === "deterministic")
+    return yield* new CaptureError({
+      message:
+        'capture.mode "deterministic" needs a headless Chromium screenplay launches itself, and an app runs its own. Record the app with the default capture.mode "screencast".',
+    });
   const target =
     config.capture.mode === "deterministic"
       ? yield* deterministicTarget(config, log)
-      : yield* openTarget(config, config.viewport, opts.session, true, log);
+      : yield* openTarget(config, config.viewport, opts.session, true, log, opts.onAppSpawn);
   const { page } = target;
   // The capture runs for the whole scenario so the recording boundary can be placed anywhere.
   const capture: TakeCapture = target.session
@@ -538,7 +565,7 @@ const shootTake = Effect.fnUntraced(function* (
     page,
     config,
     () => capture.now(),
-    { dry: false, baseDir: scenario.file && dirname(scenario.file) },
+    { dry: false, baseDir: scenario.file && dirname(scenario.file), app: target.app },
     {
       onStep: (name, detail) =>
         Effect.runPromiseWith(services)(
@@ -605,6 +632,23 @@ const shootTake = Effect.fnUntraced(function* (
     // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
     Effect.catchTag("StepError", (e) => Effect.sync(() => void (take.failure = e))),
   );
+  // Each step checked the app stayed hidden; this covers the time after the last one.
+  const { app } = target;
+  if (app && !take.failure) {
+    const report = yield* app.report.pipe(
+      Effect.mapError(
+        (e) => new StepError({ step: "the end of the take", message: e.message, cause: e }),
+      ),
+      Effect.result,
+    );
+    const shown = report._tag === "Success" ? report.success.violations : [];
+    if (report._tag === "Failure") take.failure = report.failure;
+    else if (shown.length)
+      take.failure = new StepError({
+        step: "the end of the take",
+        message: `${app.binary.name} ${shown.map((v) => `window ${v.window} was ${v.what}`).join("; ")} after the last step. screenplay hid it again within 50 ms and failed the take.`,
+      });
+  }
   return take;
 });
 
@@ -1011,7 +1055,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         }
         return `The steps that ran are listed in ${stepsFile}.`;
       });
-      const { page } = yield* openTarget(config, viewport, opts.session, false, log);
+      const { page, app } = yield* openTarget(config, viewport, opts.session, false, log);
       let index = 0;
       const start = Date.now();
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
@@ -1021,7 +1065,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         page,
         { ...config, viewport },
         () => Date.now() - start,
-        { dry: true, fast: opts.fast, baseDir: scenario.file && dirname(scenario.file) },
+        { dry: true, fast: opts.fast, baseDir: scenario.file && dirname(scenario.file), app },
         {
           onStep: (name, detail) =>
             Effect.runPromiseWith(services)(
