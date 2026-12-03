@@ -17,16 +17,16 @@ use serde_json::{json, Value};
 
 pub struct Mac {
     out: Out,
-    /// Elements the last inventory handed out, by index; `generation` names which inventory.
-    refs: Vec<AXUIElement>,
-    refs_window: u64,
-    generation: u32,
+    /// Elements the last inventory handed out.
+    refs: Refs<AXUIElement>,
     capture: Option<capture::Running>,
     cua: Option<cua::Client>,
 }
 
 /// A window the caller named, found in WindowServer and in the app's AX tree.
 pub struct Win {
+    /// The `windowId` the caller sent, as sent: refs belong to it.
+    pub key: String,
     pub id: u32,
     pub pid: i32,
     pub app: AXUIElement,
@@ -40,17 +40,10 @@ impl Win {
     }
 }
 
-fn no_window(id: u64) -> ProtoError {
+fn no_window(id: &str) -> ProtoError {
     ProtoError::new(
         "window_not_found",
         format!("No window {id}: call windows again, the app may have closed it."),
-    )
-}
-
-pub fn no_safe_route(what: &str) -> ProtoError {
-    ProtoError::new(
-        "no_safe_route",
-        format!("{what}, and there is no fallback to real input in your session: record this step in isolated mode (a VM) instead."),
     )
 }
 
@@ -59,7 +52,7 @@ impl Mac {
         // ScreenCaptureKit needs the process's WindowServer connection set up, which NSApplication
         // does. The helper stays a background process: no Dock icon, no menu bar, never active.
         let _ = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().expect("main thread"));
-        Mac { out, refs: vec![], refs_window: 0, generation: 0, capture: None, cua: None }
+        Mac { out, refs: Refs::new(), capture: None, cua: None }
     }
 
     fn require_ax() -> Result<(), ProtoError> {
@@ -73,7 +66,8 @@ impl Mac {
         }
     }
 
-    pub fn find_window(&self, id: u64) -> Result<Win, ProtoError> {
+    /// The window a `windowId` names: on macOS, a CGWindowID in decimal.
+    pub fn find_window(&self, id: &str) -> Result<Win, ProtoError> {
         Self::require_ax()?;
         if screen::locked() {
             return Err(ProtoError::new(
@@ -81,7 +75,8 @@ impl Mac {
                 "The screen is locked, and macOS hides every app's windows from accessibility until it's unlocked: unlock the Mac, or record in isolated mode.",
             ));
         }
-        let cg = screen::window(id as u32).ok_or_else(|| no_window(id))?;
+        let number = id.parse::<u32>().map_err(|_| no_window(id))?;
+        let cg = screen::window(number).ok_or_else(|| no_window(id))?;
         let app = ax::app_element(cg.pid);
         let wins = ax::app_windows(&app);
         let el = wins
@@ -105,7 +100,7 @@ impl Mac {
                     format!("Window {id} has no accessibility element: it may be minimized, on another Space or not a document window."),
                 )
             })?;
-        Ok(Win { id: cg.id, pid: cg.pid, app, el, bounds: cg.bounds })
+        Ok(Win { key: id.to_string(), id: cg.id, pid: cg.pid, app, el, bounds: cg.bounds })
     }
 
     fn hello(&self) -> Reply {
@@ -148,7 +143,7 @@ impl Mac {
             }
             let (cx, cy) = w.bounds.center();
             out.push(json!({
-                "windowId": w.id,
+                "windowId": w.id.to_string(),
                 "pid": w.pid,
                 "title": title,
                 "bounds": w.bounds,
@@ -214,10 +209,10 @@ impl Mac {
         v
     }
 
-    fn node_json(&self, win: &Win, i: usize, w: &Walked, with_verbs: bool) -> Value {
+    fn node_json(win: &Win, r: String, w: &Walked, with_verbs: bool) -> Value {
         let info: &Info = &w.info;
         let mut n = json!({
-            "ref": format!("{}.{}", self.generation, i),
+            "ref": r,
             "role": info.role(),
             "nativeRole": if info.subrole.is_empty() { info.role.clone() } else { format!("{}/{}", info.role, info.subrole) },
             "name": info.name(),
@@ -243,29 +238,25 @@ impl Mac {
         n
     }
 
-    fn inventory(&mut self, window_id: u64, max: usize) -> Reply {
+    fn inventory(&mut self, window_id: &str, max: usize) -> Reply {
+        // Every inventory call retires the refs before it, even one that fails.
+        self.refs.begin(window_id);
         let win = self.find_window(window_id)?;
         let (walked, complete) = ax::walk(&win.el, max);
-        self.generation += 1;
-        self.refs = walked.iter().map(|w| w.el.clone()).collect();
-        self.refs_window = window_id;
-        let nodes: Vec<Value> = walked.iter().enumerate().map(|(i, w)| self.node_json(&win, i, w, true)).collect();
+        let nodes: Vec<Value> = walked
+            .iter()
+            .map(|w| {
+                let r = self.refs.push(w.el.clone());
+                Self::node_json(&win, r, w, true)
+            })
+            .collect();
         Ok(json!({ "nodes": nodes, "complete": complete }))
     }
 
     /// The one element a target names, or a typed error.
     pub fn resolve(&self, win: &Win, target: &Target) -> Result<AXUIElement, ProtoError> {
         match target {
-            Target::Ref(r) => {
-                let (g, i) = r
-                    .split_once('.')
-                    .and_then(|(g, i)| Some((g.parse::<u32>().ok()?, i.parse::<usize>().ok()?)))
-                    .ok_or_else(|| ProtoError::new("bad_params", format!("ref \"{r}\" is not one an inventory gave")))?;
-                if g != self.generation || self.refs_window != win.id as u64 {
-                    return Err(ProtoError::new("stale_ref", format!("ref {r} is from an earlier inventory: call inventory again and use its refs.")));
-                }
-                self.refs.get(i).cloned().ok_or_else(|| ProtoError::new("stale_ref", format!("ref {r} is not in the last inventory.")))
-            }
+            Target::Ref(r) => self.refs.get(&win.key, r),
             Target::Id(id) => {
                 let (walked, _) = ax::walk(&win.el, 5000);
                 let found: Vec<&Walked> = walked.iter().filter(|w| &w.info.id == id).collect();
@@ -298,7 +289,7 @@ impl Mac {
         }
     }
 
-    fn rects(&self, window_id: u64, targets: &[Target]) -> Reply {
+    fn rects(&self, window_id: &str, targets: &[Target]) -> Reply {
         let win = self.find_window(window_id)?;
         let t = now_ms();
         let rects: Vec<Value> = targets
@@ -318,9 +309,9 @@ impl Backend for Mac {
             Command::Hello => self.hello(),
             Command::Windows { app } => self.windows(&app),
             Command::Launch { app, args, urls } => self.launch(&app, &args, &urls),
-            Command::Inventory { window_id, max } => self.inventory(window_id, max),
+            Command::Inventory { window_id, max } => self.inventory(&window_id, max),
             Command::Act(p) => act::act(self, p),
-            Command::Rects { window_id, targets } => self.rects(window_id, &targets),
+            Command::Rects { window_id, targets } => self.rects(&window_id, &targets),
             Command::CaptureStart(p) => {
                 if self.capture.is_some() {
                     return Err(ProtoError::new("capture_running", "A capture is already running: stop it first."));

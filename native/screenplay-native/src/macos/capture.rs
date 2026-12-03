@@ -1,11 +1,12 @@
 //! Recording one window with ScreenCaptureKit. Frames arrive as sRGB BGRA buffers stamped on the
 //! host clock; each is converted to epoch ms, encoded to JPEG by ImageIO on a worker thread, and
-//! written into the take's frames folder under screenplay's own names
-//! (`f000012-t480.jpg`: order, then ms from the capture's origin), so `framesOnDisk` can read the
-//! folder back. Only the target window is captured: never a display, never another app's window.
+//! written into the take's frames folder under screenplay's own names (see `crate::frames`), so
+//! `framesOnDisk` can read the folder back. Only the target window is captured: never a display,
+//! never another app's window.
 
 use super::ffi::*;
 use super::screen;
+use crate::frames::{self, Frame, Summary};
 use crate::protocol::{now_ms, CaptureParams, ProtoError, Reply};
 use crate::Out;
 use core_foundation::base::{CFType, TCFType};
@@ -24,13 +25,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-
-struct Frame {
-    t: f64,
-    file: String,
-    arrived: f64,
-    encode_ms: f64,
-}
 
 #[derive(Default)]
 struct Shared {
@@ -121,14 +115,10 @@ fn worker(rx: Arc<Mutex<Receiver<Job>>>, shared: Arc<Shared>, dir: PathBuf, orig
     loop {
         let job = { rx.lock().unwrap().recv() };
         let Ok(job) = job else { return };
-        let rel = (job.t - origin).round() as i64;
-        let file = format!("f{:06}-t{}.jpg", job.index, rel);
-        let tmp = dir.join(format!(".{file}.part"));
         let (index, t, arrived) = (job.index, job.t, job.arrived);
         let t0 = std::time::Instant::now();
-        // Written under a temporary name and renamed, so a half-written frame never has a frame's name.
-        match encode_jpeg(job, &tmp, quality).and_then(|_| std::fs::rename(&tmp, dir.join(&file)).map_err(|e| e.to_string())) {
-            Ok(()) => shared.frames.lock().unwrap().push(Frame {
+        match frames::write_frame(&dir, index, t, origin, |tmp| encode_jpeg(job, tmp, quality)) {
+            Ok(file) => shared.frames.lock().unwrap().push(Frame {
                 t,
                 file,
                 arrived,
@@ -159,7 +149,7 @@ pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value
     let windows = content.windows();
     let win = windows
         .iter()
-        .find(|w| w.window_id() as u64 == p.window_id)
+        .find(|w| Some(w.window_id()) == p.window_id.parse::<u32>().ok())
         .ok_or_else(|| ProtoError::new("window_not_found", format!("ScreenCaptureKit has no window {}: call windows again.", p.window_id)))?;
     let f = win.frame();
     let (cx, cy) = (f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0);
@@ -260,14 +250,6 @@ pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value
     Ok((Running { stream, shared, tx: Some(tx), workers, origin, started, expected: (w_px, h_px) }, result))
 }
 
-fn percentile(v: &mut [f64], q: f64) -> f64 {
-    if v.is_empty() {
-        return f64::NAN;
-    }
-    v.sort_by(f64::total_cmp);
-    v[((v.len() - 1) as f64 * q).round() as usize]
-}
-
 impl Running {
     pub fn stop(mut self) -> Reply {
         let stopped = now_ms();
@@ -278,31 +260,19 @@ impl Running {
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
-        let mut frames = std::mem::take(&mut *self.shared.frames.lock().unwrap());
-        frames.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let frames = std::mem::take(&mut *self.shared.frames.lock().unwrap());
         let size = self.shared.size.lock().unwrap().unwrap_or((self.expected.0 as usize, self.expected.1 as usize));
-        let mut latency: Vec<f64> = frames.iter().map(|f| f.arrived - f.t).collect();
-        let mut encode: Vec<f64> = frames.iter().map(|f| f.encode_ms).collect();
-        let span = match (frames.first(), frames.last()) {
-            (Some(a), Some(b)) if frames.len() > 1 => b.t - a.t,
-            _ => 0.0,
-        };
-        let mut gaps: Vec<f64> = frames.windows(2).map(|w| w[1].t - w[0].t).collect();
-        let result = json!({
-            "frames": frames.iter().map(|f| json!({ "t": f.t, "file": f.file, "arrived": f.arrived })).collect::<Vec<_>>(),
-            "frameSize": { "width": size.0, "height": size.1 },
-            "dropped": self.shared.dropped.load(Ordering::Relaxed),
-            "stats": {
-                "origin": self.origin,
-                "seconds": (stopped - self.started) / 1000.0,
-                "complete": frames.len(),
-                "idle": self.shared.idle.load(Ordering::Relaxed),
-                "fps": if span > 0.0 { (frames.len() - 1) as f64 / span * 1000.0 } else { 0.0 },
-                "gapMs": { "p50": percentile(&mut gaps, 0.5), "p95": percentile(&mut gaps, 0.95), "max": percentile(&mut gaps, 1.0) },
-                "ptsToArrivalMs": { "p50": percentile(&mut latency, 0.5), "p95": percentile(&mut latency, 0.95), "max": percentile(&mut latency, 1.0) },
-                "encodeMs": { "p50": percentile(&mut encode, 0.5), "p95": percentile(&mut encode, 0.95), "max": percentile(&mut encode, 1.0) },
+        let result = frames::index(
+            frames,
+            Summary {
+                origin: self.origin,
+                started: self.started,
+                stopped,
+                idle: self.shared.idle.load(Ordering::Relaxed),
+                dropped: self.shared.dropped.load(Ordering::Relaxed),
+                frame_size: size,
             },
-        });
+        );
         match err {
             Some(e) => Err(failed(format!("The capture stopped with an error ({e})"))),
             None => Ok(result),

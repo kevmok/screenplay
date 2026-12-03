@@ -4,7 +4,7 @@
 
 use super::ax;
 use super::ffi::*;
-use super::{no_safe_route, Mac, Win};
+use super::{Mac, Win};
 use crate::protocol::*;
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
@@ -19,7 +19,7 @@ type Done = Result<(String, String), ProtoError>;
 
 pub fn act(m: &mut Mac, p: ActParams) -> Reply {
     let t0 = Instant::now();
-    let win = m.find_window(p.window_id)?;
+    let win = m.find_window(&p.window_id)?;
     let verify = Duration::from_millis(p.verify_ms.unwrap_or(1000));
     let route = p.route.as_deref();
     let done: Done = match &p.verb {
