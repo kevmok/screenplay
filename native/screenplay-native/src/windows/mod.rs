@@ -276,6 +276,7 @@ impl Win {
 
     fn act(&self, p: &ActParams) -> Reply {
         let start = Instant::now();
+        validate_route(&p.verb, p.route.as_deref())?;
         let h = self.window(&p.window_id)?;
         // `menu` acts on the window's own menu bar, so its target is optional.
         let e = match &p.target {
@@ -523,6 +524,29 @@ impl Backend for Win {
             },
             Command::Quit => Ok(json!({})),
         }
+    }
+}
+
+/// Reject unknown forced routes even when the target has no safe route for this verb.
+fn validate_route(verb: &Verb, route: Option<&str>) -> Result<(), ProtoError> {
+    let Some(route) = route else { return Ok(()) };
+    let valid = match verb {
+        Verb::Type { .. } => route == "EM_REPLACESEL",
+        Verb::SetValue { .. } => route == "WM_SETTEXT",
+        Verb::SelectAll => matches!(route, "EM_SETSEL" | "UIA.TextPattern.DocumentRange.Select"),
+        Verb::Press => matches!(route, "UIA.Invoke" | "UIA.Toggle"),
+        Verb::Increment | Verb::Decrement | Verb::SetRange { .. } => route == "UIA.RangeValue.SetValue",
+        Verb::Scroll { to_visible: true, .. } => route == "UIA.ScrollItem.ScrollIntoView",
+        Verb::Scroll { .. } => route == "UIA.Scroll.Scroll",
+        Verb::Menu { .. } => route == "WM_COMMAND(GetMenu/GetMenuItemID)",
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(ProtoError::new(
+            "bad_params",
+            format!("No Windows route \"{route}\" for {}: drop args.route or name a supported route.", verb.name()),
+        ))
     }
 }
 
@@ -845,6 +869,26 @@ fn role(id: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unknown_routes_before_resolving_target_capabilities() {
+        for verb in [
+            Verb::Type { text: "x".into() },
+            Verb::Press,
+            Verb::SelectAll,
+            Verb::Scroll { dx: 0.0, dy: 120.0, to_visible: false },
+            Verb::Menu { path: vec!["Demo".into(), "Increment".into()] },
+        ] {
+            assert_eq!(validate_route(&verb, Some("unknown")).unwrap_err().code, "bad_params");
+            assert!(validate_route(&verb, None).is_ok());
+        }
+        assert!(validate_route(&Verb::Type { text: "x".into() }, Some("EM_REPLACESEL")).is_ok());
+        assert!(validate_route(&Verb::Press, Some("UIA.Invoke")).is_ok());
+        assert!(validate_route(&Verb::Press, Some("UIA.Toggle")).is_ok());
+        assert!(validate_route(&Verb::SelectAll, Some("EM_SETSEL")).is_ok());
+        assert!(validate_route(&Verb::SelectAll, Some("UIA.TextPattern.DocumentRange.Select")).is_ok());
+        assert_eq!(validate_route(&Verb::Press, Some("WM_SETTEXT")).unwrap_err().code, "bad_params");
+    }
 
     #[test]
     fn roles_match_the_macos_names() {
