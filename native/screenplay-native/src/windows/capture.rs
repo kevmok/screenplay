@@ -203,7 +203,9 @@ fn record(
         let frame = match pool.TryGetNextFrame() {
             Ok(frame) => frame,
             Err(e) => {
-                if e.code().0 == 0x80004003u32 as i32 {
+                // WinRT returns S_OK with a null interface when the pool is empty.
+                // windows-rs represents that null result as Error(S_OK).
+                if e.code().is_ok() || e.code().0 == 0x80004003u32 as i32 {
                     thread::sleep(Duration::from_millis(2));
                     continue;
                 }
