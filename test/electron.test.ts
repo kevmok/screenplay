@@ -1,6 +1,6 @@
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync as makeTemp, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserSettingsIgnoredByApp, resolveApp, resolveConfig } from "../src/config.js";
@@ -8,6 +8,17 @@ import { checkApp } from "../src/electron/launch.js";
 import { FUSE_SENTINEL, FuseScanner, fuseReport, readFuses } from "../src/electron/fuses.js";
 import { CRITICAL_GUARDS, hookSource } from "../src/electron/hook.js";
 import { decodeUserConfig } from "../src/schema/config.js";
+
+/** Folders the tests make, removed after them. */
+const made: string[] = [];
+const mkdtempSync = (prefix: string) => {
+  const dir = makeTemp(prefix);
+  made.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 /** A fuse wire as Electron writes it: the sentinel, version 1, its length, and a byte per fuse. */
 const wire = (fuses: string) =>
