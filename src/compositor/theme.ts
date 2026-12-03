@@ -9,6 +9,7 @@ import { RenderError } from "../errors.js";
 import type { ThemeConfig } from "../types.js";
 import type { FrameInstruction } from "./draw.js";
 import { readCharacterMap } from "./font-file.js";
+import { menuText } from "./menus.js";
 import { themeFace } from "./fonts.js";
 
 type Canvas = typeof import("@napi-rs/canvas");
@@ -47,6 +48,7 @@ export function overlayText(instructions: FrameInstruction[], url: boolean): str
     for (const g of f.hud?.groups ?? []) for (const k of g) add(k);
     add(f.card?.title);
     add(f.card?.subtitle);
+    add(menuText(f.menus));
     if (url) add(f.url);
     if (f.fade) visit(f.fade.from);
   };

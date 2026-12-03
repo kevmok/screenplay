@@ -132,8 +132,11 @@ export function formatAccelerator(accelerator: string, platform: "mac" | "window
 
 const textWidth = (text: string) => Array.from(text).length * MENU_LOOK.charWidth;
 
-/** The panel's width: its longest label and shortcut, within the look's limits. */
-function panelWidth(items: ReadonlyArray<MenuItemInfo>, platform: "mac" | "windows"): number {
+/**
+ * The panel's width: its longest label and shortcut, within the look's limits. A shortcut counts as
+ * the longer of how macOS and Windows write it, so the layout is the same whichever the video shows.
+ */
+function panelWidth(items: ReadonlyArray<MenuItemInfo>): number {
   const L = MENU_LOOK;
   let label = 0,
     shortcut = 0;
@@ -141,7 +144,11 @@ function panelWidth(items: ReadonlyArray<MenuItemInfo>, platform: "mac" | "windo
     if (it.type === "separator") continue;
     label = Math.max(label, textWidth(displayLabel(it.label)));
     if (it.accelerator)
-      shortcut = Math.max(shortcut, textWidth(formatAccelerator(it.accelerator, platform)));
+      shortcut = Math.max(
+        shortcut,
+        textWidth(formatAccelerator(it.accelerator, "mac")),
+        textWidth(formatAccelerator(it.accelerator, "windows")),
+      );
   }
   const arrow = items.some((it) => it.type === "submenu") ? L.arrowWidth : 0;
   const w =
@@ -180,9 +187,8 @@ export function layoutMenu(
   items: ReadonlyArray<MenuItemInfo>,
   at: Point,
   viewport: Size,
-  platform: "mac" | "windows" = "mac",
 ): MenuPanel {
-  const width = panelWidth(items, platform);
+  const width = panelWidth(items);
   const height = panelHeight(items);
   const x = fit(
     at.x + width > viewport.width - MENU_LOOK.margin ? at.x - width : at.x,
@@ -194,14 +200,9 @@ export function layoutMenu(
 }
 
 /** The submenu of `row`, beside its parent, its first row level with `row`. */
-export function layoutSubmenu(
-  parent: MenuPanel,
-  row: MenuRow,
-  viewport: Size,
-  platform: "mac" | "windows" = "mac",
-): MenuPanel {
+export function layoutSubmenu(parent: MenuPanel, row: MenuRow, viewport: Size): MenuPanel {
   const items = row.item.submenu ?? [];
-  const width = panelWidth(items, platform);
+  const width = panelWidth(items);
   const height = panelHeight(items);
   const right = parent.x + parent.width - MENU_LOOK.overlap;
   const x = fit(
@@ -289,15 +290,14 @@ export function pickRoute(
   at: Point,
   path: ReadonlyArray<number>,
   viewport: Size,
-  platform: "mac" | "windows" = "mac",
 ): { panels: MenuPanel[]; points: Point[] } {
-  const panels: MenuPanel[] = [layoutMenu(items, at, viewport, platform)];
+  const panels: MenuPanel[] = [layoutMenu(items, at, viewport)];
   const points: Point[] = [];
   path.forEach((index, depth) => {
     const panel = panels[depth];
     const row = panel.rows[index];
     points.push(rowPoint(panel, row));
-    if (depth < path.length - 1) panels.push(layoutSubmenu(panel, row, viewport, platform));
+    if (depth < path.length - 1) panels.push(layoutSubmenu(panel, row, viewport));
   });
   return { panels, points };
 }

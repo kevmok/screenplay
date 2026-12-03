@@ -248,9 +248,10 @@ const tail = (text: string) => text.trim().split(/\r?\n/).slice(-12).join("\n");
 
 /** The app an `app` setting names on this OS, checked: Electron, with the inspect fuse on. */
 export const checkApp = Effect.fn("Electron.checkApp")(function* (
-  app: ResolvedApp,
+  app: Pick<ResolvedApp, "path">,
+  platform: NodeJS.Platform = process.platform,
 ): Effect.fn.Return<{ binary: AppBinary; fuses: FuseReport }, BrowserError> {
-  const binary = yield* findApp(app.path);
+  const binary = yield* findApp(app.path, platform);
   const fuses = yield* readFuses(binary.fuseFile);
   if (fuses.inspect !== "on" && fuses.inspect !== "none")
     return yield* new BrowserError({
