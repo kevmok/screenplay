@@ -412,6 +412,41 @@ A chapter's body is on camera from its first line. Its `setup` runs off camera b
 
 When a chapter fails, the others are kept and the error prints the command that records it again: `npx screenplay record demo.ts --chapter 3` records only chapter 3 into the newest take, and `--from 3` records it and every chapter after. One render stitches the chapters with a cut, a title card (`chapters: { transition: "card" }`) or a crossfade (`"fade"`). [`examples/chapters.ts`](examples/chapters.ts) is a take in four chapters.
 
+### Electron apps
+
+screenplay records Electron apps, such as VS Code, the way it records a page, and you keep working while it does. It launches the app's own binary with its windows kept off screen: the app never becomes the active app, never takes focus, and nothing it does reaches your screen.
+
+```ts
+export default defineScenario(
+  {
+    name: "vscode-palette",
+    app: {
+      path: "/Applications/Visual Studio Code.app", // or "C:\\…\\Code.exe", or { mac, windows }
+      args: ["--extensions-dir={profile}/extensions", "--disable-workspace-trust", "./demo"],
+      window: "workbench",
+    },
+    viewport: { width: 1280, height: 800, deviceScaleFactor: 2 },
+  },
+  async (s) => {
+    await s.waitFor(".monaco-editor .view-lines");
+    await s.startRecording();
+    await s.click(".monaco-editor .view-lines", { button: "right" });
+    await s.menu("Command Palette..."); // the editor's native context menu
+    await s.press("Escape");
+    await s.menu("Go > Go to File..."); // the app's menu bar
+    await s.stopRecording();
+  },
+);
+```
+
+To rehearse one, `npx screenplay session start --app <path> --app-arg <folder>` (or `screenplay_start {app, appArgs}`), then the usual `do`, `run`, `look` and export. `do right-click` lists the native menu it opened, since nothing shows, and `do menu "File > Save"` picks from it, or from the app's menu bar. The export writes a scenario with `app` in its config.
+
+- **What is kept off screen.** On macOS the app may never activate, so AppKit refuses every attempt, its own included. Every window is created hidden and invisible, and keeps painting, so the take records it from Chromium's screencast at the viewport's size and scale. Whatever would show, raise or focus a window, open a dialog, a notification or a link in your browser, take a global shortcut, relaunch the app or check for updates is stopped, and the take lists what the app tried. A window that shows anyway is hidden again within 50 ms and fails the take.
+- **Native menus are drawn in the video.** A context menu is never on screen, so screenplay records its items, moves the cursor to the one picked, and the compositor draws the menu with the row under the cursor lit. A pick from the app's menu bar shows as a label, "Go › Go to File...".
+- **Which apps.** screenplay needs Electron's `EnableNodeCliInspectArguments` fuse on, because its hook goes into the app's main process through `--inspect-brk`, before any of the app's code runs. VS Code, Cursor and Beekeeper Studio leave it on; T3 Code, Discord and Grok Bot turn it off. `npx screenplay doctor --app <path>` reads it, with the app's Electron version, from the binary without launching anything, and an app with it off is refused before it starts. For an app you build, leave the fuse on (electron-builder's `electronFuses`, or `@electron/fuses`).
+- **Profiles and signing in.** Each take, and each session, launches its own copy with a new empty profile in a temp folder, deleted after the run, so your own running copy never hears from it and every take starts from the same state. A new profile is signed out: to record signed in, sign in once in a profile folder of its own (`code --user-data-dir <folder>`), and give it as `app.profile`. Every take copies it and deletes the copy.
+- **`screenplay setup --app <path>`** checks the app, ffmpeg and the renderer, and downloads no Chromium: the app has its own.
+
 ## The look
 
 Capture and output are configured separately. The default captures a 1920x1080 browser at 2x, so zooms stay sharp, and renders a 1080p, 60 fps MP4. For 4K, raise `output` to 3840x2160 and capture at `deviceScaleFactor: 3`.
@@ -552,7 +587,7 @@ The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.loca
 
 ## How it works
 
-Playwright drives headless Chromium. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
+Playwright drives headless Chromium, or, for an [Electron app](#electron-apps), the app's own Chromium: screenplay starts the app with `--inspect-brk`, evaluates a hook in its paused main process that keeps every window hidden and records native menus, then attaches over CDP. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
 
 On Linux, `capture: { mode: "deterministic" }` has Chromium draw the take one frame at a time instead. The page's clock (its timers, animations and video) runs only between frames, for exactly 1/60 s each, so a heavy page or a machine without a GPU still makes every frame of a 60 fps video. A frame that is slow to draw makes the take slower to record, never the video choppier: in a Linux container without a GPU, the screencast caught a WebGL page at 5.5 fps, and deterministic capture kept all 600 frames of 10 s of it in 111 s. The scenario's pauses and waits run on the page's clock too, so they last as long in the video as they were written. A deterministic take launches its own headless browser, and `screenplay doctor` says whether this machine can run one.
 
@@ -562,7 +597,9 @@ The output is H.264 MP4 by default, VP9 WebM, a GIF or an animated WebP. The vid
 
 ## Limitations
 
-- Web apps only. Native desktop apps aren't supported.
+- Web apps and Electron apps only. Other desktop apps (native macOS or Windows, Tauri, .NET) aren't supported yet.
+- An Electron app with the `EnableNodeCliInspectArguments` fuse off can't be recorded, and neither can one that builds its windows from `BaseWindow` and `WebContentsView` instead of `BrowserWindow`: screenplay can't make those hidden, so it refuses them. A tray icon the app creates still appears in the menu bar, and Copy and Paste in the app use the real clipboard.
+- In an Electron app, a keyboard shortcut bound to a native menu item doesn't reach it; pick the item with `s.menu`. Shortcuts the page handles itself work. Deterministic capture is refused for apps.
 - Pages that repaint faster than the screencast can encode drop frames: on a Mac, a canvas or WebGL page redrawn every frame at 2x lost a quarter to a third of them. The cursor and camera are unaffected. Deterministic capture drops none, but only on Linux: Chromium has no begin-frame control on macOS.
 - Off macOS, headless Chromium composites in software: a 2x capture of a scrolling page drops to about 40 fps, and heavy WebGL pages render slowly. Record with `capture.mode: "deterministic"` to keep every frame (recording takes longer), capture at `--dpr 1.5` to keep 60, or pass your GPU's flags in `browser.args`.
 - In a deterministic take, network requests take their real time, which is less of the page's time while frames are slow to draw: a take recorded at half speed shows a 20 second server wait as 10 seconds.
