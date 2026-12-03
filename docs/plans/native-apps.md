@@ -1,6 +1,6 @@
 # Native apps on macOS and Windows
 
-Status: researched and measured on 2026-12-02, in three test rounds on a Mac and a Windows 11 PC ("Thor"). Nothing is built. This doc covers what we found, how it would work, a plan, and the decisions still open. Linux is out of scope for now, because the people who make demo videos of desktop apps are mostly on macOS and Windows.
+Status: researched and measured on 2026-12-02, in three test rounds on a Mac and a Windows 11 PC ("Thor"). Step 1 of the plan, Electron apps hidden, is built on the branch `electron-hidden` and passes on the Mac with VS Code 1.136.1; its Windows run with VS Code on Thor is next. Steps 2 to 4 are not started. This doc covers what we found, how it works, a plan, and the decisions still open. Linux is out of scope for now, because the people who make demo videos of desktop apps are mostly on macOS and Windows.
 
 **Decided on 2026-12-02:**
 
@@ -268,9 +268,11 @@ interface NativeDriver {
 
 Each step ends in something that works on its own.
 
-1. **Electron, hidden, on both OSes.**
-   - Launch an Electron app with the hook, attach over CDP, and record it with today's pipeline. Draw recorded native menus in the compositor. Fail early when the fuse is off.
-   - First, run the same VS Code test on Thor, which needs VS Code installed there.
+1. **Electron, hidden, on both OSes.** Built on the Mac, 2026-12-02 (branch `electron-hidden`).
+   - Built: an `app` config key; the hook (activation policy, the hidden-window trap, the guards, profile isolation, the single-instance lock, fake popups, sizing, a 50 ms window guard, and an exit when screenplay's process is gone); the launcher, with the fuse check before anything starts and a teardown that quits the app and kills its process tree on every exit; takes, dry runs, rehearsal sessions, `do right-click` and `do menu`, the journal's export, MCP and code mode, explore and find on an app's window, `setup` and `doctor --app`; native menus as `menuOpen`, `menuPick` and `menuClose` events, drawn by the compositor; unit tests, and end-to-end tests on a fixture app with the interlock.
+   - One change from the design here: the hook holds the app's `ready` event until screenplay has attached, not its window loads. A window whose load is held has no renderer, and DevTools reports a target with no renderer as crashed, so Playwright dropped the page as it attached. Playwright's own Electron launcher holds `ready` the same way.
+   - Measured on the Mac with VS Code 1.136.1 (Electron 42.10.0) and the watchdog: ready hidden 0.5 s after it started, quit in 0.2 s, 595 frames over an 18.9 s take, rendered in 6 s; the editor's real context menu (29 items) picked, and an app-menu command run. The watchdog never fired: no window of the app on screen, and the app never frontmost.
+   - Next: the same VS Code take on Thor, which needs VS Code installed there. Untested on Windows: resolving an `.exe`, reading its fuse, the process tree killed with `taskkill /T /F`, the DevTools port read from the profile's `DevToolsActivePort` when the app prints nothing, the jump-list and user-task guards, and every step of a take.
    - Done when VS Code records on both OSes with its windows never on screen.
 2. **Native spike, in your session, on both OSes.**
    - The helper captures the window and runs the safe verbs: click by element, type, select, menu command, scroll, set a slider. Each verb is compared with Cua's version under the same monitor. The targets are TextEdit and Calculator on the Mac, and Notepad and Calculator on Windows.

@@ -18,6 +18,10 @@ So CI never starts a browser or the CLI: **run `bun run validate` and see it pas
 
 The e2e files are the slow ones: one takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others, and side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
+## Electron
+
+The Electron tests (`test/electron.e2e.test.ts`) run a fixture app on the `electron` devDependency, pinned to an exact version. Its package has no install script: it downloads the binary the first time something requires `electron`, so CI's install fetches nothing, and the unit tests never require it. On your machine the first `bun run test` downloads it once (about 100 MB, cached in Electron's own cache folder); `node node_modules/electron/install.js` does it ahead of time. On macOS, when the round-3 watchdog is at `SCREENPLAY_WINDOW_MONITOR` (or `~/screenplay-native-test/round3-electron-hidden/monitor`), the tests also check from outside that no window of the app ever reached the screen.
+
 ## Side by side
 
 CI's test files run side by side with vitest's default workers (3 on the Linux runner, 2 on macOS). `bun run test:ci` runs the `unit` project; `bun run test` runs it and `e2e`.
