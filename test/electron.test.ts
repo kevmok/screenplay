@@ -1,10 +1,16 @@
 import { afterAll, assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { mkdirSync, mkdtempSync as makeTemp, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserSettingsIgnoredByApp, resolveApp, resolveConfig } from "../src/config.js";
-import { checkApp } from "../src/electron/launch.js";
+import {
+  acquireApp,
+  checkApp,
+  killTree,
+  signalable,
+  startProcess,
+} from "../src/electron/launch.js";
 import { FUSE_SENTINEL, FuseScanner, fuseReport, readFuses } from "../src/electron/fuses.js";
 import { CRITICAL_GUARDS, hookSource } from "../src/electron/hook.js";
 import { decodeUserConfig } from "../src/schema/config.js";
@@ -191,11 +197,77 @@ describe("the hook", () => {
       height: 800,
       deviceScaleFactor: 2,
       gateMs: 30000,
-      parentPid: 1,
+      parentPid: 4242,
     });
     // Compiled, not run: it runs only in an Electron main process.
     assert.doesNotThrow(() => new Function(`return ${source};`));
     assert.include(source, '"profile":"/tmp/p"');
     for (const guard of CRITICAL_GUARDS) assert.include(source, `install("${guard}"`);
   });
+});
+
+describe("an app's process", () => {
+  it("never signals a pid that would reach more than the one process", () => {
+    // -1 is every process the user owns, 0 and other negatives a process group, 1 launchd or init.
+    const bad = [-1, 0, 1, -4242, Number.NaN, 1.5, Infinity, undefined, null, "4242"];
+    for (const pid of bad) assert.isFalse(signalable(pid), String(pid));
+    assert.isTrue(signalable(4242));
+    const signalled: number[] = [];
+    for (const pid of bad)
+      killTree(pid as number, (p) => {
+        signalled.push(p);
+        return true;
+      });
+    assert.deepStrictEqual(signalled, []);
+  });
+
+  it.effect("fails cleanly when the binary is missing, with no process to signal", () =>
+    Effect.gen(function* () {
+      const exitHandlers = process.listenerCount("exit");
+      const error = yield* Effect.flip(
+        startProcess("/nowhere/Ghost.app/Contents/MacOS/Ghost", [], {}, "Ghost", () => {}),
+      );
+      assert.include(error.message, "Ghost could not be started: there is no program at /nowhere");
+      assert.include(error.message, "Nothing was launched");
+      assert.strictEqual(process.listenerCount("exit"), exitHandlers);
+    }),
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "refuses an app bundle whose binary is missing: no pid is watched or killed",
+    async () => {
+      // An Electron bundle on disk, with its fuse on, whose binary isn't there.
+      const dir = mkdtempSync(join(tmpdir(), "screenplay-ghostapp-"));
+      const bundle = join(dir, "Ghost.app");
+      const framework = join(bundle, "Contents", "Frameworks", "Electron Framework.framework");
+      mkdirSync(join(bundle, "Contents", "MacOS"), { recursive: true });
+      mkdirSync(framework, { recursive: true });
+      writeFileSync(
+        join(bundle, "Contents", "Info.plist"),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Ghost</string></dict></plist>`,
+      );
+      writeFileSync(join(framework, "Electron Framework"), binary(wire("10010000")));
+      mkdirSync(join(framework, "Resources"));
+      writeFileSync(
+        join(framework, "Resources", "Info.plist"),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleVersion</key><string>45.6.0</string></dict></plist>`,
+      );
+      const cfg = resolveConfig({ app: { path: bundle }, viewport: { width: 400, height: 300 } });
+      const spawned: number[] = [];
+      const exitHandlers = process.listenerCount("exit");
+      const exit = await Effect.runPromiseExit(
+        Effect.scoped(
+          acquireApp(cfg, cfg.viewport, () => {}, { onSpawn: (pid) => spawned.push(pid) }),
+        ),
+      );
+      assert.ok(Exit.isFailure(exit));
+      assert.include(String(exit.cause), "Ghost could not be started: there is no program at");
+      // No pid reached the watchers, and nothing will kill one when screenplay exits.
+      assert.deepStrictEqual(spawned, []);
+      assert.strictEqual(process.listenerCount("exit"), exitHandlers);
+    },
+  );
 });

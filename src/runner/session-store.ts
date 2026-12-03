@@ -242,8 +242,8 @@ const signal = (pid: number, sig: NodeJS.Signals | 0) => {
  * same profile finds them. A daemon still running after 15s is killed.
  */
 export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (pid: number) {
-  // 0 and -1 would signal a whole process group, or every process.
-  if (!(pid > 0)) return;
+  // 0 and -1 would signal a whole process group, or every process, and 1 is launchd or init.
+  if (!Number.isInteger(pid) || pid <= 1) return;
   signal(pid, "SIGTERM");
   yield* Effect.gen(function* () {
     while (signal(pid, 0)) yield* Effect.sleep(100);
