@@ -7,9 +7,13 @@ import { browserSettingsIgnoredByApp, resolveApp, resolveConfig } from "../src/c
 import {
   acquireApp,
   checkApp,
+  killSurvivors,
   killTree,
+  parsePs,
+  parseWin32Processes,
   signalable,
   startProcess,
+  treeOf,
 } from "../src/electron/launch.js";
 import { FUSE_SENTINEL, FuseScanner, fuseReport, readFuses } from "../src/electron/fuses.js";
 import { CRITICAL_GUARDS, hookSource, TRAPPED_OPTIONS } from "../src/electron/hook.js";
@@ -272,4 +276,72 @@ describe("an app's process", () => {
       assert.strictEqual(process.listenerCount("exit"), exitHandlers);
     },
   );
+});
+
+describe("cleaning up after an app", () => {
+  it("lists processes with their parents and start times, from ps and from Win32_Process", () => {
+    assert.deepStrictEqual(
+      parsePs("    1     0 Wed Dec  2 15:54:37 2026\n  4242   777 Thu Dec  3 09:01:02 2026  \n\n"),
+      [
+        { pid: 1, ppid: 0, started: "Wed Dec 2 15:54:37 2026" },
+        { pid: 4242, ppid: 777, started: "Thu Dec 3 09:01:02 2026" },
+      ],
+    );
+    assert.deepStrictEqual(
+      parseWin32Processes("4 0 133982000000000000\r\n6120 4 133982123456789012\r\nnoise\r\n"),
+      [
+        { pid: 4, ppid: 0, started: "133982000000000000" },
+        { pid: 6120, ppid: 4, started: "133982123456789012" },
+      ],
+    );
+  });
+
+  // The app (100) with a renderer (101) whose own helper (102) is two levels down, beside a
+  // process of someone else's (200).
+  const before = [
+    { pid: 1, ppid: 0, started: "boot" },
+    { pid: 50, ppid: 1, started: "t0" },
+    { pid: 100, ppid: 50, started: "t1" },
+    { pid: 101, ppid: 100, started: "t2" },
+    { pid: 102, ppid: 101, started: "t3" },
+    { pid: 200, ppid: 1, started: "t4" },
+  ];
+
+  it("finds the app's whole tree while it runs", () => {
+    assert.deepStrictEqual(
+      treeOf(100, before).map((p) => p.pid),
+      [100, 101, 102],
+    );
+  });
+
+  it("kills only what outlived the app: same pid, same start time", () => {
+    const tree = treeOf(100, before);
+    // The app has exited. Its helper 101 is still running, now under pid 1, as on Windows; 102's
+    // pid now belongs to a program started since; 200 was never the app's.
+    const after = [
+      { pid: 1, ppid: 0, started: "boot" },
+      { pid: 101, ppid: 1, started: "t2" },
+      { pid: 102, ppid: 1, started: "t9" },
+      { pid: 200, ppid: 1, started: "t4" },
+    ];
+    const signalled: Array<[number, unknown]> = [];
+    const taskkilled: number[] = [];
+    const record = {
+      kill: (pid: number, sig: unknown) => {
+        signalled.push([pid, sig]);
+        return true;
+      },
+      taskkill: (pid: number) => void taskkilled.push(pid),
+    };
+    assert.deepStrictEqual(killSurvivors(tree, after, { platform: "darwin", ...record }), [101]);
+    assert.deepStrictEqual(signalled, [[101, "SIGKILL"]]);
+    assert.deepStrictEqual(taskkilled, []);
+    signalled.length = 0;
+    // On Windows by taskkill /T, which a survivor still heads.
+    assert.deepStrictEqual(killSurvivors(tree, after, { platform: "win32", ...record }), [101]);
+    assert.deepStrictEqual(taskkilled, [101]);
+    assert.deepStrictEqual(signalled, []);
+    // A listing that failed is empty: nothing is killed on a guess.
+    assert.deepStrictEqual(killSurvivors(tree, [], { platform: "win32", ...record }), []);
+  });
 });
