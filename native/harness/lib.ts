@@ -65,7 +65,10 @@ export class HelperError extends Error {
 /** screenplay-native, over JSON lines. */
 export class Helper {
   private next = 1;
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void }
+  >();
   readonly events: unknown[] = [];
   readonly proc: ChildProcess;
   private constructor(proc: ChildProcess) {
@@ -88,7 +91,9 @@ export class Helper {
     proc.stderr!.on("data", (d) => process.stderr.write(`[helper] ${d}`));
   }
   static start(env: Record<string, string> = {}) {
-    const proc = own(spawn(HELPER_BIN, [], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] }));
+    const proc = own(
+      spawn(HELPER_BIN, [], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] }),
+    );
     return new Helper(proc);
   }
   request<T = any>(cmd: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -154,7 +159,13 @@ export interface MonitorSummary {
     targetSamples: number;
     activations: { t: number; pid: number }[];
   };
-  windows: { samples: number; maxGapMs: number; raisedSamples: number; popupSamples: number; changes: number };
+  windows: {
+    samples: number;
+    maxGapMs: number;
+    raisedSamples: number;
+    popupSamples: number;
+    changes: number;
+  };
   focus: {
     samples: number;
     maxGapMs: number;
@@ -181,11 +192,17 @@ export class Monitor {
     this.proc = proc;
     this.file = file;
   }
-  static async start(file: string, target: number, standin: number) {
+  /** `target` is a pid, or a bundle id for an app the trial launches. */
+  static async start(file: string, target: number | string, standin: number) {
+    const who = typeof target === "string" ? ["--bundle", target] : ["--target", String(target)];
     const proc = own(
-      spawn(join(BUILD, "monitor"), ["--out", file, "--target", String(target), "--standin", String(standin), "--duration", "60"], {
-        stdio: ["ignore", "pipe", "inherit"],
-      }),
+      spawn(
+        join(BUILD, "monitor"),
+        ["--out", file, ...who, "--standin", String(standin), "--duration", "60"],
+        {
+          stdio: ["ignore", "pipe", "inherit"],
+        },
+      ),
     );
     const lines = new Lines(proc.stdout!);
     await lines.next();
@@ -211,7 +228,11 @@ export interface Verdict {
   /** Something that happened during the trial but wasn't the target: the user, most likely. */
   ambient: string[];
   focusMs: number;
-  monitor: { samples: Record<string, number>; maxGapMs: Record<string, number>; focusErrors: Record<string, number> };
+  monitor: {
+    samples: Record<string, number>;
+    maxGapMs: Record<string, number>;
+    focusErrors: Record<string, number>;
+  };
 }
 
 /**
@@ -226,15 +247,28 @@ export function judge(run: MonitorRun, target: number): Verdict {
   if (s.front.targetSamples > 0 || s.front.activations.some((a) => a.pid === target))
     caused.push(`target frontmost (${s.front.targetSamples} samples)`);
   const otherFront = s.front.changes.filter((c) => c.pid !== target);
-  if (otherFront.length) ambient.push(`frontmost changed to pid ${otherFront.map((c) => c.pid).join(", ")}`);
-  if (s.windows.raisedSamples > 0) caused.push(`target window above the stand-in (${s.windows.raisedSamples} samples)`);
-  if (s.windows.popupSamples > 0) caused.push(`target drew a menu or popup window on screen (${s.windows.popupSamples} samples)`);
-  if (s.focus.targetSamples > 0) caused.push(`AX focused app was the target (${s.focus.targetSamples} samples)`);
-  if (s.focus.targetFrontmostSamples > 0) caused.push(`target reported AXFrontmost (${s.focus.targetFrontmostSamples} samples)`);
+  if (otherFront.length)
+    ambient.push(`frontmost changed to pid ${otherFront.map((c) => c.pid).join(", ")}`);
+  if (s.windows.raisedSamples > 0)
+    caused.push(`target window above the stand-in (${s.windows.raisedSamples} samples)`);
+  if (s.windows.popupSamples > 0)
+    caused.push(`target drew a menu or popup window on screen (${s.windows.popupSamples} samples)`);
+  if (s.focus.targetSamples > 0)
+    caused.push(`AX focused app was the target (${s.focus.targetSamples} samples)`);
+  if (s.focus.targetFrontmostSamples > 0)
+    caused.push(`target reported AXFrontmost (${s.focus.targetFrontmostSamples} samples)`);
   const activation = s.axEvents.filter((e) =>
-    ["AXApplicationActivated", "AXFocusedWindowChanged", "AXMainWindowChanged", "AXMenuOpened"].includes(e.note),
+    [
+      "AXApplicationActivated",
+      "AXFocusedWindowChanged",
+      "AXMainWindowChanged",
+      "AXMenuOpened",
+    ].includes(e.note),
   );
-  if (activation.length) caused.push(`target AX notifications: ${[...new Set(activation.map((e) => e.note))].join(", ")}`);
+  if (activation.length)
+    caused.push(
+      `target AX notifications: ${[...new Set(activation.map((e) => e.note))].join(", ")}`,
+    );
   // The helper never posts pointer events, so a move is the user's; but a pass needs none.
   if (s.pointer.moves > 0) ambient.push(`pointer moved (${s.pointer.moves} samples): the user`);
   const focusRows = run.rows.filter((r) => r.ch === "focus");
@@ -250,18 +284,40 @@ export function judge(run: MonitorRun, target: number): Verdict {
     ambient,
     focusMs: Math.round(focusMs * 10) / 10,
     monitor: {
-      samples: { pointer: s.pointer.samples, front: s.front.samples, windows: s.windows.samples, focus: s.focus.samples },
-      maxGapMs: { pointer: s.pointer.maxGapMs, front: s.front.maxGapMs, windows: s.windows.maxGapMs, focus: s.focus.maxGapMs },
+      samples: {
+        pointer: s.pointer.samples,
+        front: s.front.samples,
+        windows: s.windows.samples,
+        focus: s.focus.samples,
+      },
+      maxGapMs: {
+        pointer: s.pointer.maxGapMs,
+        front: s.front.maxGapMs,
+        windows: s.windows.maxGapMs,
+        focus: s.focus.maxGapMs,
+      },
       focusErrors: s.focus.errors,
     },
   };
 }
 
 /** The fixture app, launched straight from its binary below the stand-in's window. */
-export async function launchFixture(opts: { frame: Rect; below: number; animate?: boolean; log: string }) {
+export async function launchFixture(opts: {
+  frame: Rect;
+  below: number;
+  animate?: boolean;
+  log: string;
+}) {
   const bin = join(BUILD, "ScreenplayFixture.app", "Contents", "MacOS", "ScreenplayFixture");
   const f = opts.frame;
-  const args = ["--frame", `${f.x},${f.y},${f.width},${f.height}`, "--below", String(opts.below), "--log", opts.log];
+  const args = [
+    "--frame",
+    `${f.x},${f.y},${f.width},${f.height}`,
+    "--below",
+    String(opts.below),
+    "--log",
+    opts.log,
+  ];
   if (opts.animate) args.push("--animate");
   const proc = own(spawn(bin, args, { stdio: ["ignore", "pipe", "inherit"] }));
   const lines = new Lines(proc.stdout!);
@@ -328,14 +384,18 @@ export class Cua {
   static async start(socket: string) {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const proc = own(spawn(CUA_BIN, ["mcp", "--socket", socket], { env, stdio: ["pipe", "pipe", "ignore"] }));
+    const proc = own(
+      spawn(CUA_BIN, ["mcp", "--socket", socket], { env, stdio: ["pipe", "pipe", "ignore"] }),
+    );
     const c = new Cua(proc);
     await c.rpc("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "screenplay-native-spike", version: "0" },
     });
-    proc.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    proc.stdin!.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+    );
     return c;
   }
   private async rpc(method: string, params: unknown): Promise<any> {
@@ -348,7 +408,13 @@ export class Cua {
   }
   /** A tool's structured result, with `isError` when Cua refused. */
   async call(name: string, args: Record<string, unknown>): Promise<any> {
-    const r = (await this.rpc("tools/call", { name, arguments: { session: "screenplay-native-spike", ...args } })).result ?? {};
+    const r =
+      (
+        await this.rpc("tools/call", {
+          name,
+          arguments: { session: "screenplay-native-spike", ...args },
+        })
+      ).result ?? {};
     let out = r.structuredContent;
     if (!out)
       for (const c of r.content ?? [])
@@ -360,7 +426,7 @@ export class Cua {
           }
           break;
         }
-    return { ...(out ?? {}), isError: !!r.isError };
+    return { ...out, isError: !!r.isError };
   }
   close() {
     this.proc.stdin!.end();
@@ -369,7 +435,12 @@ export class Cua {
 }
 
 /** Cua's element token for the first element of a snapshot that matches. */
-export async function cuaToken(cua: Cua, pid: number, windowId: number, match: (e: any) => boolean) {
+export async function cuaToken(
+  cua: Cua,
+  pid: number,
+  windowId: number,
+  match: (e: any) => boolean,
+) {
   const s = await cua.call("get_window_state", {
     pid,
     window_id: windowId,

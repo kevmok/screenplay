@@ -96,7 +96,12 @@ let fixture: Awaited<ReturnType<typeof launchFixture>> | undefined;
 try {
   await standin.cover(covers.B!);
   await sleep(200);
-  fixture = await launchFixture({ frame, below: standin.window, animate: true, log: join(out, "fixture.log") });
+  fixture = await launchFixture({
+    frame,
+    below: standin.window,
+    animate: true,
+    log: join(out, "fixture.log"),
+  });
   await sleep(1200);
   const helper = Helper.start();
   for (const cond of values.conds!.split(",")) {
@@ -104,7 +109,15 @@ try {
     await sleep(700);
     for (const filter of values.filters!.split(",")) {
       const dir = join(out, `${cond}-${filter}`);
-      const start = await helper.request("captureStart", { windowId: fixture.window, dir, format: "jpeg", quality: 92, cursor: false, filter, fps: 120 });
+      const start = await helper.request("captureStart", {
+        windowId: fixture.window,
+        dir,
+        format: "jpeg",
+        quality: 92,
+        cursor: false,
+        filter,
+        fps: 120,
+      });
       await sleep(seconds * 1000);
       const stop = await helper.request("captureStop");
       // The clock in every frame, against the frame's own stamp and its arrival.
@@ -132,7 +145,11 @@ try {
         clockRead: drawToPts.length,
         distinctDraws: unique.size,
         drawToPtsMs: { p50: q(drawToPts, 0.5), p95: q(drawToPts, 0.95), max: q(drawToPts, 1) },
-        drawToArrivalMs: { p50: q(drawToArrival, 0.5), p95: q(drawToArrival, 0.95), max: q(drawToArrival, 1) },
+        drawToArrivalMs: {
+          p50: q(drawToArrival, 0.5),
+          p95: q(drawToArrival, 0.95),
+          max: q(drawToArrival, 1),
+        },
         startMs: start.startMs,
       };
       results.push(row);

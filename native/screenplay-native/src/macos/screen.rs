@@ -7,7 +7,8 @@ use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::CFString;
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_foundation::{NSArray, NSString, NSURL};
 
 pub const LIST_ON_SCREEN_ONLY: u32 = 1 << 0;
 pub const LIST_EXCLUDE_DESKTOP: u32 = 1 << 4;
@@ -180,4 +181,37 @@ pub fn matches(app: &App, sel: &AppSelector) -> bool {
         }
     }
     true
+}
+
+/// Open an app through LaunchServices with activation off, and wait for its process.
+pub fn launch_inactive(sel: &AppSelector, args: &[String], urls: &[String]) -> Result<i32, crate::protocol::ProtoError> {
+    use crate::protocol::ProtoError;
+    let ws = NSWorkspace::sharedWorkspace();
+    let app_url = match (&sel.path, &sel.bundle_id) {
+        (Some(p), _) => NSURL::fileURLWithPath(&NSString::from_str(p)),
+        (None, Some(b)) => ws
+            .URLForApplicationWithBundleIdentifier(&NSString::from_str(b))
+            .ok_or_else(|| ProtoError::new("app_not_found", format!("No app has bundle id {b}.")))?,
+        _ => return Err(ProtoError::new("bad_params", "launch takes app.bundleId or app.path")),
+    };
+    let before: Vec<i32> = running().iter().map(|a| a.pid).collect();
+    let cfg = NSWorkspaceOpenConfiguration::configuration();
+    cfg.setActivates(false);
+    cfg.setAddsToRecentItems(false);
+    let a: Vec<objc2::rc::Retained<NSString>> = args.iter().map(|s| NSString::from_str(s)).collect();
+    cfg.setArguments(&NSArray::from_retained_slice(&a));
+    let docs: Vec<objc2::rc::Retained<NSURL>> = urls.iter().map(|u| NSURL::fileURLWithPath(&NSString::from_str(u))).collect();
+    if docs.is_empty() {
+        ws.openApplicationAtURL_configuration_completionHandler(&app_url, &cfg, None);
+    } else {
+        ws.openURLs_withApplicationAtURL_configuration_completionHandler(&NSArray::from_retained_slice(&docs), &app_url, &cfg, None);
+    }
+    let want = app_url.path().map(|p| p.to_string()).unwrap_or_default();
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if let Some(a) = running().into_iter().find(|a| a.path.trim_end_matches('/') == want.trim_end_matches('/') && !before.contains(&a.pid)) {
+            return Ok(a.pid);
+        }
+    }
+    Err(ProtoError::new("launch_failed", "The app did not start within 5 s."))
 }

@@ -7,7 +7,7 @@
 //   axEvents     the target app's own AX notifications: activation, focus, new windows, menus
 // It never reads another app's window titles or pixels. Rows are JSON lines; the last is a summary.
 //
-//   monitor --out file.jsonl --target PID [--standin PID] [--duration S]
+//   monitor --out file.jsonl (--target PID | --bundle ID) [--standin PID] [--duration S]
 // Stops on SIGTERM, SIGINT or after the duration.
 import AppKit
 import ApplicationServices
@@ -16,7 +16,15 @@ let _ = NSApplication.shared
 var args = [String: String]()
 var it = CommandLine.arguments.dropFirst().makeIterator()
 while let k = it.next() { if k.hasPrefix("--") { args[String(k.dropFirst(2))] = it.next() ?? "" } }
-let target = Int32(args["target"] ?? "-1") ?? -1
+var target = Int32(args["target"] ?? "-1") ?? -1
+// --bundle: the target is launched during the run; find its pid as soon as it exists.
+let bundle = args["bundle"]
+func resolveTarget() {
+  if target <= 0, let b = bundle, let a = NSRunningApplication.runningApplications(withBundleIdentifier: b).first {
+    target = a.processIdentifier
+    emit(["t": now(), "ch": "target", "pid": target])
+  }
+}
 let standin = Int32(args["standin"] ?? "-1") ?? -1
 let duration = Double(args["duration"] ?? "30") ?? 30
 FileManager.default.createFile(atPath: args["out"]!, contents: nil)
@@ -67,6 +75,7 @@ Thread.detachNewThread {
   var last = Order()
   while !stopping {
     let t = now()
+    resolveTarget()
     let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var o = Order()
     for (i, r) in rows.enumerated() {

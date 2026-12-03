@@ -160,11 +160,18 @@ impl Mac {
         Ok(Value::Array(out))
     }
 
-    fn launch(&self, _sel: &AppSelector) -> Reply {
-        Err(ProtoError::new(
-            "no_background_launch",
-            "macOS has no launch route measured to keep the app inactive and its window under yours: start the app yourself, or with Cua Driver's launch_app, then call windows.",
-        ))
+    fn launch(&self, sel: &AppSelector, args: &[String], urls: &[String]) -> Reply {
+        // The one candidate, NSWorkspace with activates off, is behind a switch until the spike
+        // harness's monitor says it keeps the app's window under the user's
+        // (SCREENPLAY_NATIVE_LAUNCH=nsworkspace).
+        if std::env::var("SCREENPLAY_NATIVE_LAUNCH").as_deref() != Ok("nsworkspace") {
+            return Err(ProtoError::new(
+                "no_background_launch",
+                "macOS has no launch route that keeps a new app's window under yours: start the app yourself, or with Cua Driver's launch_app, then call windows.",
+            ));
+        }
+        let pid = screen::launch_inactive(sel, args, urls)?;
+        Ok(json!({ "pid": pid, "route": "NSWorkspace.openApplication(activates: false)" }))
     }
 
     fn verbs_for(w: &Walked, el: &AXUIElement) -> Vec<&'static str> {
@@ -221,6 +228,11 @@ impl Mac {
         });
         if !info.id.is_empty() {
             n["id"] = json!(info.id);
+        }
+        if matches!(info.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox") {
+            if let ffi::Val::Range(r) = ax::attr_or(&w.el, "AXSelectedTextRange") {
+                n["selection"] = json!({ "start": r.location, "length": r.length });
+            }
         }
         match &info.value {
             ffi::Val::Str(s) => n["value"] = json!(s),
@@ -305,7 +317,7 @@ impl Backend for Mac {
         match command {
             Command::Hello => self.hello(),
             Command::Windows { app } => self.windows(&app),
-            Command::Launch { app, .. } => self.launch(&app),
+            Command::Launch { app, args, urls } => self.launch(&app, &args, &urls),
             Command::Inventory { window_id, max } => self.inventory(window_id, max),
             Command::Act(p) => act::act(self, p),
             Command::Rects { window_id, targets } => self.rects(window_id, &targets),
