@@ -1,6 +1,7 @@
 //! screenplay-native: one desktop window, seen, acted on and recorded for screenplay, over JSON
 //! lines on stdin and stdout (see native/PROTOCOL.md). Logs go to stderr.
 
+mod frames;
 mod protocol;
 
 #[cfg(target_os = "macos")]
@@ -41,6 +42,7 @@ fn main() {
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
+        // Blank lines are ignored, not answered.
         if line.trim().is_empty() {
             continue;
         }
@@ -49,7 +51,7 @@ fn main() {
             Ok(req) => {
                 let quit = matches!(req.command, Command::Quit);
                 let reply = backend.handle(req.command);
-                out.line(&reply_line(Some(req.id), &reply));
+                out.line(&reply_line(req.id, &reply));
                 if quit {
                     break;
                 }

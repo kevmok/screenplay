@@ -1,5 +1,9 @@
+//! Win32 calls with no UI Automation equivalent: window listing and geometry, the Edit control
+//! messages the text verbs use, classic menus, the disturbance guard and the session's lock state.
+
 use crate::protocol::*;
 use ::windows::Win32::Foundation::RECT;
+use serde_json::{json, Value};
 use std::ffi::c_void;
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -62,17 +66,43 @@ pub unsafe fn set_dpi_awareness() {
         SetProcessDpiAwarenessContext(-4);
     }
 }
-pub fn hwnd(window: &str) -> ApiResult<isize> {
-    let h = window
-        .parse::<isize>()
-        .map_err(|_| ApiError::new("invalid_window", "Use a windowId returned by windows."))?;
+/// The window a `windowId` names: on Windows, an HWND in decimal.
+pub fn hwnd(window: &str) -> Result<isize, ProtoError> {
+    let h = window.parse::<isize>().unwrap_or(0);
     if h == 0 || unsafe { IsWindow(h) } == 0 {
-        return Err(ApiError::new(
-            "invalid_window",
-            "Refresh windows and choose a window that still exists.",
+        return Err(ProtoError::new(
+            "window_not_found",
+            format!("No window {window}: call windows again, the app may have closed it."),
         ));
     }
     Ok(h)
+}
+
+/// Whether this session's workstation is locked. WTSSessionInfoEx's session flags say so on
+/// Windows 10 and 11; an unknown state counts as unlocked.
+pub fn screen_locked() -> bool {
+    use ::windows::Win32::System::RemoteDesktop::*;
+    const WTS_SESSIONSTATE_LOCK: i32 = 0;
+    unsafe {
+        let mut buf = ::windows::core::PWSTR::null();
+        let mut len = 0u32;
+        let asked = WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buf,
+            &mut len,
+        );
+        if asked.is_err() || buf.is_null() {
+            return false;
+        }
+        let locked = len as usize >= std::mem::size_of::<WTSINFOEXW>() && {
+            let info = &*(buf.0 as *const WTSINFOEXW);
+            info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK
+        };
+        WTSFreeMemory(buf.0 as *mut c_void);
+        locked
+    }
 }
 pub fn bounds(h: isize) -> RECT {
     let mut r = RECT::default();
@@ -119,11 +149,11 @@ fn exe(pid: u32) -> Option<String> {
         }
     }
 }
-pub fn list_windows(app: &App) -> ApiResult<Vec<Window>> {
+pub fn list_windows(app: &AppSelector) -> Result<Vec<Value>, ProtoError> {
     if app.pid.is_none() && app.exe.is_none() && app.name.is_none() {
-        return Err(ApiError::new(
-            "invalid_app",
-            "Filter Windows discovery by pid, exe, or executable name.",
+        return Err(ProtoError::new(
+            "bad_params",
+            "On Windows, name the app by pid, exe or name (the executable's file name).",
         ));
     }
     let mut handles = vec![];
@@ -142,7 +172,7 @@ pub fn list_windows(app: &App) -> ApiResult<Vec<Window>> {
         unsafe {
             GetWindowThreadProcessId(h, &mut pid);
         }
-        if app.pid.is_some_and(|p| p != pid) {
+        if app.pid.is_some_and(|p| p != pid as i64) {
             continue;
         }
         if app.exe.is_some() || app.name.is_some() {
@@ -150,18 +180,15 @@ pub fn list_windows(app: &App) -> ApiResult<Vec<Window>> {
                 continue;
             };
             let filename = path.rsplit(['\\', '/']).next().unwrap_or("");
-            if let Some(filter) = &app.exe
-                && !path.eq_ignore_ascii_case(filter)
-                && !filename.eq_ignore_ascii_case(filter)
-            {
-                continue;
+            if let Some(filter) = &app.exe {
+                if !path.eq_ignore_ascii_case(filter) && !filename.eq_ignore_ascii_case(filter) {
+                    continue;
+                }
             }
-            if let Some(filter) = &app.name
-                && !filename
-                    .trim_end_matches(".exe")
-                    .eq_ignore_ascii_case(filter.trim_end_matches(".exe"))
-            {
-                continue;
+            if let Some(filter) = &app.name {
+                if !filename.trim_end_matches(".exe").eq_ignore_ascii_case(filter.trim_end_matches(".exe")) {
+                    continue;
+                }
             }
         }
         let mut title = [0u16; 4096];
@@ -172,50 +199,47 @@ pub fn list_windows(app: &App) -> ApiResult<Vec<Window>> {
         }
         let s = scale(h);
         let minimized = unsafe { IsIconic(h) != 0 };
-        windows.push(Window {
-            window_id: h.to_string(),
-            pid,
-            title: String::from_utf16_lossy(&title[..len as usize]),
-            bounds: Rect {
+        windows.push(json!({
+            "windowId": h.to_string(),
+            "pid": pid,
+            "title": String::from_utf16_lossy(&title[..len as usize]),
+            "bounds": Rect {
                 x: r.left as f64 / s,
                 y: r.top as f64 / s,
                 width: (r.right - r.left) as f64 / s,
                 height: (r.bottom - r.top) as f64 / s,
             },
-            scale: s,
-            on_screen: unsafe { IsWindowVisible(h) != 0 } && !minimized,
-            minimized,
-        });
+            "scale": s,
+            "onScreen": unsafe { IsWindowVisible(h) != 0 } && !minimized,
+            "minimized": minimized,
+        }));
     }
     Ok(windows)
 }
-pub fn send(h: isize, msg: u32, w: usize, l: isize) -> ApiResult<usize> {
+pub fn send(h: isize, msg: u32, w: usize, l: isize) -> Result<usize, ProtoError> {
     let mut result = 0;
     if unsafe { SendMessageTimeoutW(h, msg, w, l, 0x0002 | 0x0020, 1500, &mut result) } == 0 {
-        return Err(ApiError::new(
+        return Err(ProtoError::new(
             "message_timeout",
-            "Choose a responsive control at the same integrity level.",
+            "The control did not answer in 1.5 s: choose a responsive control at the same integrity level.",
         ));
     }
     Ok(result)
 }
-pub fn send_text(h: isize, msg: u32, w: usize, text: &str) -> ApiResult<usize> {
+pub fn send_text(h: isize, msg: u32, w: usize, text: &str) -> Result<usize, ProtoError> {
     if text.contains('\0') {
-        return Err(ApiError::new(
-            "invalid_args",
-            "Remove embedded NUL characters from the text.",
-        ));
+        return Err(ProtoError::new("bad_params", "Remove embedded NUL characters from the text."));
     }
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     send(h, msg, w, units.as_ptr() as isize)
 }
-pub fn edit_text(h: isize) -> ApiResult<String> {
+pub fn edit_text(h: isize) -> Result<String, ProtoError> {
     let len = send(h, 14, 0, 0)?.min(1_000_000);
     let mut text = vec![0u16; len + 1];
     let copied = send(h, 13, text.len(), text.as_mut_ptr() as isize)?;
     Ok(String::from_utf16_lossy(&text[..copied.min(len)]))
 }
-pub fn selection(h: isize) -> ApiResult<(u32, u32)> {
+pub fn selection(h: isize) -> Result<(u32, u32), ProtoError> {
     let mut a = 0u32;
     let mut b = 0u32;
     send(
@@ -267,17 +291,21 @@ pub fn guard() -> Guard {
         }
     }
 }
-pub fn menu_command(h: isize, path: &[String]) -> ApiResult<u32> {
+/// The command id of a classic menu item, found by its labels without opening the menu.
+pub fn menu_command(h: isize, path: &[String]) -> Result<u32, ProtoError> {
     if path.is_empty() {
-        return Err(ApiError::new(
-            "invalid_args",
-            "Supply a nonempty menu path.",
-        ));
+        return Err(ProtoError::new("bad_params", "Supply a nonempty menu path."));
     }
+    let unmeasured = || {
+        no_safe_route(&format!(
+            "\"{}\" is not a command in this window's classic menu, and opening a menu shows it on screen",
+            path.join(" > ")
+        ))
+    };
     unsafe {
         let mut menu = GetMenu(h);
         if menu == 0 {
-            return Err(ApiError::unsafe_route());
+            return Err(unmeasured());
         }
         for (depth, part) in path.iter().enumerate() {
             let mut found = None;
@@ -290,19 +318,19 @@ pub fn menu_command(h: isize, path: &[String]) -> ApiResult<u32> {
                     break;
                 }
             }
-            let pos = found.ok_or_else(ApiError::unsafe_route)?;
+            let pos = found.ok_or_else(unmeasured)?;
             if depth == path.len() - 1 {
                 let id = GetMenuItemID(menu, pos);
                 if id == u32::MAX {
-                    return Err(ApiError::unsafe_route());
+                    return Err(unmeasured());
                 }
                 return Ok(id);
             }
             menu = GetSubMenu(menu, pos);
             if menu == 0 {
-                return Err(ApiError::unsafe_route());
+                return Err(unmeasured());
             }
         }
     }
-    Err(ApiError::unsafe_route())
+    Err(unmeasured())
 }

@@ -1,4 +1,10 @@
+//! Recording one window with Windows.Graphics.Capture (CreateForWindow: no picker, no consent
+//! prompt, cursor and border off). Frames carry QPC presentation times, converted to epoch ms,
+//! are encoded to JPEG by Windows.Graphics.Imaging, and are written under screenplay's own names
+//! through `crate::frames`, so `framesOnDisk` can read the folder back.
+
 use super::Api;
+use crate::frames::{self, Frame, Summary};
 use crate::protocol::*;
 use ::windows::{
     Foundation::{PropertyType, PropertyValue},
@@ -21,7 +27,7 @@ use ::windows::{
     },
     core::{HSTRING, Interface, factory},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -35,18 +41,20 @@ use std::{
 
 pub struct Capture {
     pub origin: f64,
+    /// When the session had started, epoch ms.
+    pub started: f64,
     pub width: i32,
     pub height: i32,
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<ApiResult<Value>>>,
+    worker: Option<JoinHandle<Reply>>,
 }
 impl Capture {
-    pub fn start(hwnd: isize, dir: &str, quality: u8) -> ApiResult<Self> {
+    pub fn start(hwnd: isize, dir: &str, quality: f64) -> Result<Self, ProtoError> {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).map_err(io_error)?;
         // Refuse overwriting any existing files, including prior captures.
         if std::fs::read_dir(&dir).map_err(io_error)?.next().is_some() {
-            return Err(ApiError::new(
+            return Err(ProtoError::new(
                 "directory_not_empty",
                 "Choose an empty capture directory to preserve existing files.",
             ));
@@ -63,13 +71,14 @@ impl Capture {
                     return Ok(json!({}));
                 }
             };
-            let origin = epoch_ms();
+            let origin = now_ms();
             if let Err(e) = session.StartCapture().api() {
                 let _ = tx.send(Err(e));
                 return Ok(json!({}));
             }
-            let _ = tx.send(Ok((origin, width, height)));
-            let result = record(&pool, &dir, quality, width, height, offset, &flag);
+            let started = now_ms();
+            let _ = tx.send(Ok((origin, started, width, height)));
+            let result = record(&pool, &dir, quality, width, height, offset, origin, started, &flag);
             let close = session.Close().api().and_then(|_| pool.Close().api());
             unsafe {
                 RoUninitialize();
@@ -77,13 +86,14 @@ impl Capture {
             result.and_then(|v| close.map(|_| v))
         });
         match rx.recv().map_err(|_| {
-            ApiError::new(
+            ProtoError::new(
                 "capture_failed",
                 "Restart the helper because capture initialization stopped unexpectedly.",
             )
         })? {
-            Ok((origin, width, height)) => Ok(Self {
+            Ok((origin, started, width, height)) => Ok(Self {
                 origin,
+                started,
                 width,
                 height,
                 stop,
@@ -95,10 +105,10 @@ impl Capture {
             }
         }
     }
-    pub fn stop(mut self) -> ApiResult<Value> {
+    pub fn stop(mut self) -> Reply {
         self.stop.store(true, Ordering::Release);
         self.worker.take().unwrap().join().map_err(|_| {
-            ApiError::new(
+            ProtoError::new(
                 "capture_failed",
                 "Restart capture because its worker stopped unexpectedly.",
             )
@@ -113,26 +123,26 @@ impl Drop for Capture {
         }
     }
 }
-fn io_error(e: std::io::Error) -> ApiError {
+fn io_error(e: impl std::fmt::Display) -> ProtoError {
     eprintln!("capture I/O: {e}");
-    ApiError::new(
-        "capture_io",
-        "Choose an empty writable capture directory with enough free space.",
+    ProtoError::new(
+        "capture_failed",
+        "The frames could not be written: choose an empty writable capture directory with enough free space.",
     )
 }
 unsafe fn setup(
     hwnd: isize,
-) -> ApiResult<(
+) -> Result<(
     Direct3D11CaptureFramePool,
     GraphicsCaptureSession,
     i32,
     i32,
     f64,
-)> {
+), ProtoError> {
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).api()?;
         if !GraphicsCaptureSession::IsSupported().api()? {
-            return Err(ApiError::new(
+            return Err(ProtoError::new(
                 "capture_unavailable",
                 "Use a Windows build and graphics device supporting Windows.Graphics.Capture.",
             ));
@@ -170,7 +180,7 @@ unsafe fn setup(
         session.SetIsCursorCaptureEnabled(false).api()?;
         session.SetIsBorderRequired(false).api()?;
         if session.IsCursorCaptureEnabled().api()? || session.IsBorderRequired().api()? {
-            return Err(ApiError::new(
+            return Err(ProtoError::new(
                 "capture_unsafe",
                 "Use isolated mode because cursor or border suppression was not accepted.",
             ));
@@ -180,23 +190,26 @@ unsafe fn setup(
         QueryPerformanceFrequency(&mut frequency).api()?;
         // Pair wall time with the middle of two QPC reads to limit calibration error.
         QueryPerformanceCounter(&mut counter).api()?;
-        let wall = epoch_ms();
+        let wall = now_ms();
         let mut after = 0;
         QueryPerformanceCounter(&mut after).api()?;
         let offset = wall - (counter as f64 + after as f64) * 500.0 / frequency as f64;
         Ok((pool, session, size.Width, size.Height, offset))
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn record(
     pool: &Direct3D11CaptureFramePool,
     dir: &Path,
-    quality: u8,
+    quality: f64,
     width: i32,
     height: i32,
     offset: f64,
+    origin: f64,
+    started: f64,
     stop: &AtomicBool,
-) -> ApiResult<Value> {
-    let mut frames = vec![];
+) -> Reply {
+    let mut frames: Vec<Frame> = vec![];
     let mut diagnostics = vec![];
     let mut dropped = 0u64;
     while !stop.load(Ordering::Acquire) {
@@ -218,7 +231,9 @@ fn record(
             frame.Close().api()?;
             continue;
         }
+        let arrived = now_ms();
         let t = offset + frame.SystemRelativeTime().api()?.Duration as f64 / 10000.0;
+        let encode_start = std::time::Instant::now();
         let bitmap = SoftwareBitmap::CreateCopyFromSurfaceAsync(&frame.Surface().api()?)
             .api()?
             .join()
@@ -251,15 +266,13 @@ fn record(
                 }
             }
         }
-        let file = format!("{:06}.jpg", frames.len() + 1);
-        let path = dir.join(&file);
         let stream = InMemoryRandomAccessStream::new().api()?;
         let properties = BitmapPropertySet::new().api()?;
         properties
             .Insert(
                 &HSTRING::from("ImageQuality"),
                 &BitmapTypedValue::Create(
-                    &PropertyValue::CreateSingle(quality as f32 / 100.0).api()?,
+                    &PropertyValue::CreateSingle((quality / 100.0) as f32).api()?,
                     PropertyType::Single,
                 )
                 .api()?,
@@ -290,17 +303,33 @@ fn record(
         reader.LoadAsync(len).api()?.join().api()?;
         let mut jpeg = vec![0u8; len as usize];
         reader.ReadBytes(&mut jpeg).api()?;
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(io_error)?;
-        std::io::Write::write_all(&mut output, &jpeg).map_err(io_error)?;
         reader.Close().api()?;
         stream.Close().api()?;
-        frames.push(Frame { t, file });
+        let file = frames::write_frame(dir, frames.len() as u64, t, origin, |tmp| {
+            std::fs::write(tmp, &jpeg).map_err(|e| e.to_string())
+        })
+        .map_err(io_error)?;
+        let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0;
+        frames.push(Frame { t, file, arrived, encode_ms });
         diagnostics.push(json!({"t":t,"fnv1a64":format!("{hash:016x}"),"meanRgb":sum.map(|v|v as f64/(width as f64*height as f64))}));
     }
-    std::fs::write(dir.join("capture-stats.json"),serde_json::to_vec(&json!({"width":width,"height":height,"frames":diagnostics,"dropped":dropped,"cursor":false,"border":false})).unwrap()).map_err(io_error)?;
-    Ok(json!({"frames":frames,"frameSize":{"width":width,"height":height},"dropped":dropped}))
+    let stopped = now_ms();
+    // Per-frame content hashes and means, for checking the frames changed without opening them.
+    // screenplay's framesOnDisk skips any file not named as a frame.
+    std::fs::write(
+        dir.join("capture-stats.json"),
+        serde_json::to_vec(&json!({"width":width,"height":height,"frames":diagnostics,"dropped":dropped,"cursor":false,"border":false})).unwrap(),
+    )
+    .map_err(io_error)?;
+    Ok(frames::index(
+        frames,
+        Summary {
+            origin,
+            started,
+            stopped,
+            idle: 0,
+            dropped,
+            frame_size: (width as usize, height as usize),
+        },
+    ))
 }
