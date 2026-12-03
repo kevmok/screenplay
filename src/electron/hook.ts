@@ -216,8 +216,8 @@ function screenplayHook(opts: HookOptions): string {
           });
   });
 
-  // Keep hidden windows painting: the switches Playwright's Electron loader adds, before Chromium
-  // starts. The device scale is the viewport's, so frames arrive in real device pixels.
+  // Keep hidden windows painting: the switches Playwright's Electron loader adds. The device scale
+  // is on the command line screenplay starts the app with, because Chromium reads it before this.
   install("switches", () => {
     for (const sw of [
       "disable-renderer-backgrounding",
@@ -225,7 +225,6 @@ function screenplayHook(opts: HookOptions): string {
       "disable-backgrounding-occluded-windows",
     ])
       app.commandLine.appendSwitch(sw);
-    app.commandLine.appendSwitch("force-device-scale-factor", String(opts.deviceScaleFactor));
   });
 
   // 4. The app is not ready until screenplay has attached, so it makes no window before then, and
