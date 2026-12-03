@@ -151,6 +151,8 @@ export const RecordedEvent = Schema.Union([
    */
   event("menuOpen", {
     id: Schema.Finite,
+    /** Already drawn in captured frames; do not draw it again in the compositor. */
+    renderer: Schema.optional(Schema.Boolean),
     x: Schema.Finite,
     y: Schema.Finite,
     items: Schema.mutable(Schema.Array(MenuItemInfo)),

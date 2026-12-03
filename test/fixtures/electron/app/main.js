@@ -105,6 +105,7 @@ app.whenReady().then(() => {
       },
     ]),
   );
+  if (mode.has("renderer-menu")) Menu.setApplicationMenu(null);
   win.webContents.on("context-menu", (_e, params) => {
     Menu.buildFromTemplate([
       { label: "Mark red", click: () => run("window.__state.red = true") },

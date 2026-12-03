@@ -10,6 +10,7 @@ import {
   parseMenuLabels,
   pickRoute,
   resolveMenuPath,
+  rendererMenuName,
   rowAt,
 } from "../src/menu-layout.js";
 import { menuPanelsAt, menusAt, planMenus, withMenuPicks } from "../src/compositor/menus.js";
@@ -41,6 +42,21 @@ const editorMenu: MenuItemInfo[] = [
 const viewport = { width: 1280, height: 800 };
 
 describe("menu labels", () => {
+  it("does not draw a renderer menu a second time over its captured pixels", () => {
+    assert.deepStrictEqual(
+      planMenus([
+        { type: "menuOpen", t: 0, id: -1, renderer: true, x: 0, y: 0, items: editorMenu },
+      ]),
+      [],
+    );
+  });
+  it("matches a renderer menu's label with ellipsis and shortcut, without matching a longer label", () => {
+    assert.match("Go to File… Ctrl+P", rendererMenuName("Go to File..."));
+    assert.match("Go to File... Ctrl+P", rendererMenuName("Go to File"));
+    assert.match("Save (copy)...", rendererMenuName("Save (copy)"));
+    assert.notMatch("Go to Files", rendererMenuName("Go to File"));
+    assert.notMatch("Save all", rendererMenuName("Save (copy)"));
+  });
   it("read without mnemonics, and match without case, mnemonics or a trailing ellipsis", () => {
     assert.strictEqual(displayLabel("&File"), "File");
     assert.strictEqual(displayLabel("Save && Quit"), "Save & Quit");

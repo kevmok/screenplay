@@ -57,7 +57,7 @@ const FADE_IN = 90,
 export function planMenus(events: RecordedEvent[]): MenuSpan[] {
   const spans: MenuSpan[] = [];
   for (const e of events) {
-    if (e.type === "menuOpen")
+    if (e.type === "menuOpen" && !e.renderer)
       spans.push({ id: e.id, open: e.t, end: Infinity, at: { x: e.x, y: e.y }, items: e.items });
     else if ((e.type === "menuPick" && e.id !== undefined) || e.type === "menuClose") {
       const span = spans.find((s) => s.id === e.id && s.end === Infinity);

@@ -427,6 +427,61 @@ describe("the hook's own report", () => {
   });
 });
 
+describe("an app with a renderer menu bar", () => {
+  let selected = false;
+  let events: RecordingManifest["events"] = [];
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        const dir = mkdtempSync(join(tmpdir(), "screenplay-renderer-menu-"));
+        try {
+          const res = yield* record(
+            defineScenario(
+              {
+                ...appConfig,
+                app: { ...appConfig.app, env: { SCREENPLAY_FIXTURE_MODE: "renderer-menu" } },
+              },
+              async (s) => {
+                await s.page
+                  .setContent(`<div role="menubar"><button role="menuitem" onclick="document.querySelector('#menu').hidden=false">Go</button></div>
+            <div role="menu" id="menu" hidden><button role="menuitem" aria-label="Go to File… Ctrl+P" onclick="document.body.dataset.picked='yes';this.parentElement.hidden=true">Go to File…</button></div>`);
+                await s.startRecording();
+                await s.menu("Go > Go to File...");
+                selected = await s.page.evaluate(() => document.body.dataset.picked === "yes");
+                await s.page.evaluate(() => {
+                  document.querySelector<HTMLElement>("#menu")!.hidden = false;
+                });
+                await s.menu("Go to File...");
+                await s.page.evaluate(() => {
+                  document.querySelector<HTMLElement>("#menu")!.hidden = false;
+                  document.addEventListener("keydown", (e) => {
+                    if (e.key === "Escape")
+                      document.querySelector<HTMLElement>("#menu")!.hidden = true;
+                  });
+                });
+                await s.menu("Go > Go to File...");
+                await s.stopRecording();
+              },
+            ),
+            { outDir: dir, onAppSpawn: watch },
+          );
+          events = res.manifest.events;
+        } finally {
+          rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        }
+      }),
+    30_000,
+  );
+  it("picks renderer app and context menus, and logs menus already present in the frames", () => {
+    assert.isTrue(selected);
+    assert.deepStrictEqual(
+      events.filter((e) => e.type === "menuPick").map((e) => e.labels),
+      [["Go", "Go to File..."], ["Go to File..."], ["Go", "Go to File..."]],
+    );
+    assert.isTrue(events.some((e) => e.type === "menuOpen" && e.renderer));
+  });
+});
+
 describe("an app whose windows ask to be shown", () => {
   let seen: { report: AppReport | string; watched: () => Watch[] };
   beforeAll(
@@ -608,7 +663,9 @@ describe("a rehearsal session on an app", () => {
       userDataDir: string;
       app: { pid: number };
     };
-    watch(info.app.pid);
+    // Windows CLI launches (including the daemon and export replay) are already watched at
+    // spawn by the preload. A second monitor would contend for the same native evidence file.
+    if (process.platform !== "win32") watch(info.app.pid);
     steps = { started };
     steps.click = await cli("do", "click", "Click me");
     steps.right = await cli("do", "right-click", "css=#hover");
@@ -678,5 +735,13 @@ describe("a rehearsal session on an app", () => {
 
   it.skipIf(!watched)("never showed the app's window, watched from outside", () => {
     for (const w of watches) assert.deepStrictEqual(w.violations, []);
+    if (process.platform === "win32") {
+      const directory = process.env.SCREENPLAY_MONITOR_LOG_DIR!;
+      const logs = readdirSync(directory).filter((f) => f.endsWith(".native.jsonl"));
+      assert.isAbove(logs.length, 0);
+      for (const file of logs)
+        for (const line of readFileSync(join(directory, file), "utf8").trim().split(/\r?\n/))
+          assert.deepStrictEqual(windowsWatchdog.violationsOf(JSON.parse(line), -1), [], file);
+    }
   });
 });

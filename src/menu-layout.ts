@@ -68,6 +68,14 @@ export const menuLabelKey = (label: string): string =>
     .trim()
     .toLowerCase();
 
+/** An ARIA menu item's name can include a shortcut after the label. */
+export const rendererMenuName = (label: string): RegExp => {
+  const name = menuLabelKey(label)
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/ /g, "\\s+");
+  return new RegExp(`^${name}(?:…|\\.\\.\\.)?(?:\\s|$)`, "i");
+};
+
 /** `"File > Save"` as labels: `>` or `›` between them. A list is taken as it is. */
 export const parseMenuLabels = (labels: string | ReadonlyArray<string>): string[] =>
   (typeof labels === "string" ? labels.split(/\s*[>›]\s*/) : [...labels])
