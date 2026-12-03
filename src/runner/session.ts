@@ -486,9 +486,11 @@ export class Session {
               g.what,
             ),
         );
-        for (const g of shown.slice(0, 4))
+        const calls = shown.slice(0, 8).map((g) => `${g.what}${g.detail ? ` (${g.detail})` : ""}`);
+        if (shown.length > 8) calls.push(`${shown.length - 8} more`);
+        if (calls.length)
           this.note(
-            `${app.binary.name} called ${g.what}${g.detail ? ` (${g.detail})` : ""} after ${after}; screenplay stopped it, so nothing reached the screen.`,
+            `${app.binary.name} called ${calls.join(", ")} after ${after}; screenplay stopped ${shown.length > 1 ? "them" : "it"}, so nothing reached the screen.`,
           );
       }
     },
