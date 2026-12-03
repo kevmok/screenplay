@@ -105,6 +105,9 @@ const launch = (mode: string, env: Record<string, string> = {}) =>
 /** What an app's watchdogs saw that broke the rule. */
 const brokeTheRule = (ws: Watch[]) => ws.flatMap((w) => w.violations);
 
+/** The fixture's page state and its input, as the take left them. */
+let finalState: Record<string, unknown> = {};
+
 const scenario = defineScenario({ name: "electron-fixture", ...appConfig }, async (s) => {
   await s.waitFor("#b");
   await s.startRecording();
@@ -122,7 +125,19 @@ const scenario = defineScenario({ name: "electron-fixture", ...appConfig }, asyn
   await s.click("#fleeting", { button: "right" });
   await s.wait(600);
   await s.menu("Test > Increment");
+  await s.menu("Test > More > Mark blue");
+  await s.menu("Test > Shown when focused");
   await s.click("#greedy");
+  // The main process answers the greedy click last, after every handler before it has run.
+  await s.page.waitForFunction(
+    () => (window as unknown as { __state: { greedyDone?: boolean } }).__state.greedyDone,
+  );
+  finalState = {
+    ...(await s.page.evaluate(
+      () => (window as unknown as { __state: Record<string, unknown> }).__state,
+    )),
+    input: await s.page.inputValue("#t"),
+  };
   await s.wait(400);
   await s.stopRecording();
 });
@@ -182,6 +197,8 @@ describe("a take of an Electron app, hidden", () => {
       "press Escape",
       "right-click #fleeting",
       "menu Test › Increment",
+      "menu Test › More › Mark blue…",
+      "menu Test › Shown when focused",
       "click #greedy",
     ]);
     const menus = take.manifest.events.flatMap((e) =>
@@ -203,6 +220,8 @@ describe("a take of an Electron app, hidden", () => {
       "open 4 Gone soon",
       "close 4",
       "pick app Test>Increment",
+      "pick app Test>More>Mark blue…",
+      "pick app Test>Shown when focused",
     ]);
     // The app's own close is logged when it closed, not when the take next looked: at its pick.
     const opened = take.manifest.events.find((e) => e.type === "menuOpen" && e.id === 4);
@@ -213,6 +232,28 @@ describe("a take of an Electron app, hidden", () => {
     assert.isBelow(closed.t, appPick.t);
     const open = take.manifest.events.find((e) => e.type === "menuOpen");
     assert.ok(open?.type === "menuOpen" && open.x > 0 && open.y > 0);
+  });
+
+  it("left the app as each step should have: the steps did what they say", () => {
+    // Frames differ whatever the steps did, since the page draws on every frame: this is the proof.
+    // `hovers` counts each entry, and `focus` is the page's focus as it loaded, before the take.
+    const { hovers, focus: _focus, ...rest } = finalState;
+    assert.isAbove(Number(hovers), 0);
+    assert.deepStrictEqual(rest, {
+      input: "Hello from screenplay",
+      clicks: 1,
+      drops: 1,
+      // The context menus' handlers, the submenu's included, and the app menu's.
+      shared: true,
+      red: true,
+      menu: 1,
+      blue: true,
+      // The app menu's handler got the take's window, as the focused one.
+      focusedWindow: true,
+      // Each popup's callback ran as it closed: two picks, Escape, and the one the app closed.
+      menuClosed: 4,
+      greedyDone: true,
+    });
   });
 
   it("says what the app tried that never reached the screen", () => {
