@@ -864,9 +864,12 @@ export function exportScenario(opts: {
   /** The app the session ran: the scenario launches it, so it starts with no goto. */
   app?: AppConfig;
 }): string {
+  // The session's app, after the base scenario's config: one started with --app, or with other
+  // args or a profile, records what it rehearsed, and with no goto it could launch nothing else.
+  const app = opts.app ? `, app: ${JSON.stringify(opts.app)}` : "";
   const cfg = opts.importFrom
-    ? `{ ...base.config, name: ${JSON.stringify(opts.name)} }`
-    : `{ name: ${JSON.stringify(opts.name)}${opts.app ? `, app: ${JSON.stringify(opts.app)}` : ""}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
+    ? `{ ...base.config, name: ${JSON.stringify(opts.name)}${app} }`
+    : `{ name: ${JSON.stringify(opts.name)}${app}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
   const scenario = `defineScenario(${cfg}, async (s) => {
 ${opts.hasSetup ? '    // Log in the same way the session did. Not recorded.\n    await s.run(base.explore!.setup!, "setup");\n' : ""}${opts.app ? "" : `    await s.goto(${JSON.stringify(opts.startUrl)});\n`}    await s.ready();
 ${opts.setupBlock ? `\n    // Not recorded: puts the app in the state the video starts from.\n${opts.setupBlock}\n` : ""}
