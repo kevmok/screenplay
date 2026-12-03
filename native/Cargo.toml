@@ -1,0 +1,7 @@
+[workspace]
+members = ["screenplay-native"]
+resolver = "2"
+
+[profile.dev]
+opt-level = 1
+
