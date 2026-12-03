@@ -958,14 +958,30 @@ const checkSize = Effect.fnUntraced(function* (
     m.h === viewport.height &&
     Math.abs(m.dpr - viewport.deviceScaleFactor) < 0.01;
   let now = yield* measure;
+  let width = viewport.width;
+  let height = viewport.height;
   for (let i = 0; i < 10 && !right(now); i++) {
-    yield* inspector.evaluate(
-      `globalThis.__screenplay.resize(${windowId}, ${viewport.width}, ${viewport.height})`,
-    );
+    // Windows' non-client frame/menu rounding can leave the renderer one CSS pixel taller
+    // than setContentSize asked for, especially at a forced scale. Correct from what it paints.
+    width = Math.max(1, width + viewport.width - now.w);
+    height = Math.max(1, height + viewport.height - now.h);
+    yield* inspector.evaluate(`globalThis.__screenplay.resize(${windowId}, ${width}, ${height})`);
     yield* Effect.sleep(100);
     now = yield* measure;
   }
-  if (right(now)) return;
+  if (right(now)) {
+    // innerWidth/innerHeight update before the compositor's backing surface. Starting a
+    // screencast in that interval can retain a frame at the old size as the take's first one.
+    yield* tryBrowser(() =>
+      page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      ),
+    );
+    return;
+  }
   const size = yield* inspector
     .evaluate(`globalThis.__screenplay.sizeOf(${windowId})`)
     .pipe(Effect.flatMap(decoded(WindowSize, "a window's size")));

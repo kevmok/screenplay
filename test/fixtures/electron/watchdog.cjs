@@ -9,8 +9,7 @@ const originalSpawn = cp.spawn;
 const watches = [];
 const directory =
   process.env.SCREENPLAY_MONITOR_LOG_DIR ||
-  fs.mkdtempSync(path.join(os.tmpdir(), "screenplay-watch-"));
-fs.mkdirSync(directory, { recursive: true });
+  path.join(os.tmpdir(), `screenplay-watch-${process.pid}`);
 const stopFile = path.join(directory, "VIOLATION");
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const violationsOf = (r, pid) => {
@@ -30,11 +29,13 @@ function watch(pid) {
   if (existing) return existing;
   const monitor = process.env.SCREENPLAY_WINDOW_MONITOR;
   if (!monitor || !fs.existsSync(monitor)) throw new Error("An external watchdog is required");
+  fs.mkdirSync(directory, { recursive: true });
   if (fs.existsSync(stopFile)) {
     kill(pid);
     throw new Error(`Earlier watchdog violation: ${stopFile}`);
   }
   const ready = path.join(directory, `${pid}.ready`);
+  fs.rmSync(ready, { force: true });
   const logfile = path.join(directory, `${pid}.jsonl`);
   const fd = fs.openSync(logfile, "a");
   const proc = originalSpawn(monitor, ["600", String(pid), String(process.pid)], {
@@ -67,6 +68,7 @@ function watch(pid) {
   proc.on("exit", (code) => {
     if (!w.stopping) fail(`Watchdog exited unexpectedly (${code})`);
   });
+  proc.once("close", () => fs.closeSync(fd));
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(ready) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 10);
   if (!fs.existsSync(ready)) {
