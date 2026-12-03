@@ -155,7 +155,8 @@ describe("the CLI's arguments", () => {
     const noBase = {
       code: 1,
       stdout: "",
-      stderr: "Pass --base <url> when inventorying a URL directly, or use a scenario file.\n",
+      stderr:
+        "Pass --base <url> when inventorying a URL directly, or use a scenario file. `screenplay explore auto` inventories the session's page, or an app session's window, as it is.\n",
     };
     for (const run of [r.listOne, r.listNo, r.listFalse]) assert.deepEqual(run, noBase);
     usage(
