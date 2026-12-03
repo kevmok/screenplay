@@ -75,6 +75,16 @@ Every run had a watchdog that killed the app the moment it became frontmost or s
 
 On Windows, turning off Chromium's native occlusion check (`CalculateNativeWinOcclusion`) changed nothing: the hidden window painted either way.
 
+### Windows integration validation (2026-12-03)
+
+On Thor (Windows 11 Pro build 26200, 100% desktop scaling), the integrated hidden-app path recorded VS Code 1.149.0 / Electron 43.8.13 at 1280x800, with a fresh profile and extensions directory. The full scenario typed in an editor, hovered Explorer, opened the Command Palette by shortcut and context menu, and picked Go > Go to File. VS Code's Windows menus were ARIA renderer menus, so the implementation now drives and logs those as well as native Electron menus. Renderer menu pixels come from the screencast, without a duplicate compositor overlay.
+
+The take contained 993 frames and 896 distinct SHA256 hashes. The 2,674,195-byte MP4 decoded to 1,198 frames over 19.97 seconds. The external watchdog collected 3,589 samples over 26.0 seconds (138 Hz average, 200 Hz target, 29.5 ms maximum scheduling gap), with no visible app window, new visible console, or foreground violation. All observed app processes and the temporary profile were gone afterward. A separate rehearsal passed right-click, app-menu selection while the context menu was still open, and session stop. Killing a fixture's runner also exercised the Windows parent watch: all five Electron processes exited without a visibility or focus violation; its crash-left profile required manual deletion.
+
+Windows fixes included versioned runtime discovery and bundled Electron version reporting, non-client size rounding at forced 2x scale, waiting for the compositor after sizing, hidden session-daemon spawn, and graceful session shutdown over RPC (Windows SIGTERM terminates Node without running finalizers). The fixture also exercised explicit-show, unobservable window-options refusals, jump-list/recent-document guards, dialogs and notifications.
+
+These observations cover the tested Electron APIs and apps. The watchdog samples desktop-intersecting top-level windows and foreground ownership; it does not inspect taskbar, tray or notification-center contents, or prove that arbitrary native addons and child programs cannot affect them. Very short events can fall between samples. Other display scales, monitors, signed-in owner profiles and other installed apps were not tested in this validation. Evidence is in `%USERPROFILE%\screenplay-native-test\e1-win\results.md` on Thor.
+
 ### Without the hook
 
 Driving Electron through plain Playwright (round 2, both OSes) showed why the hook is needed:
@@ -96,7 +106,7 @@ Driving Electron through plain Playwright (round 2, both OSes) showed why the ho
 - **Native menus are never drawn,** so the video wouldn't show them. The hook knows the items and where the menu opened, so the compositor can draw them.
 - **Native dialogs** (open, save, message boxes), notifications and tray icons aren't handled yet.
 - **The Dock icon may blink.** On the Mac the first monitor sample showed the app as a regular app for under 50 ms before the policy changed. Nobody has checked it by eye.
-- **VS Code wasn't tested on Windows,** because Thor doesn't have it installed.
+- **The original spike did not test VS Code on Windows.** The integrated branch's later Windows validation is recorded above.
 - **WebView2 apps** (Tauri, Wails and many .NET apps on Windows) take `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` and `connectOverCDP`, but nothing hides their window. They're untested. Tauri on macOS uses WKWebView, so it goes through the native path.
 - **Deterministic capture (BeginFrame) doesn't carry over.**
 
@@ -150,7 +160,7 @@ On the Mac in round 2, macOS wouldn't report which app had accessibility focus (
   - On the Mac, our ScreenCaptureKit probe captured a fully covered window with the cursor hidden, at 54–60 frames per second.
   - On Windows, our Windows.Graphics.Capture probe captured a fully covered Electron window: 96 frames in 3 s, all different, at 626×473. The probe's frame rate wasn't tuned.
 - **Minimized windows give no frames,** on either OS, because the app stops drawing. CDP screencast is the exception: it keeps going for Electron.
-- **Windows capture border and cursor.** Setting `IsBorderRequired` and `IsCursorCaptureEnabled` to false was accepted and read back false, with no consent request (`RequestAccessAsync`). Nobody has yet looked at the screen during a capture to confirm that the yellow border stays away. `C:\Users\vink_\screenplay-native-test\border-check.ps1` on Thor does that check, for the owner to run while watching.
+- **Windows capture border and cursor.** Setting `IsBorderRequired` and `IsCursorCaptureEnabled` to false was accepted and read back false, with no consent request (`RequestAccessAsync`). Nobody has yet looked at the screen during a capture to confirm that the yellow border stays away. `%USERPROFILE%\screenplay-native-test\border-check.ps1` on Thor does that check, for the owner to run while watching.
 
 ### Lessons
 
@@ -340,7 +350,7 @@ All measurements are outside the repo:
   - `round3-electron-hidden/results.md`: the hook, with `hook-brk.js`, the runners and the watchdog.
   - `research/mac-alternatives.md` and `research/windows-alternatives.md`: the tool and isolation research, with links.
   - `thor-copies/`: a copy of Thor's round 2 and 3 results.
-- **Thor:** `C:\Users\vink_\screenplay-native-test\`
+- **Thor:** `%USERPROFILE%\screenplay-native-test\`
   - `results.md`: round 1.
   - `round2\results.md`
   - `round3-electron-hidden\`
