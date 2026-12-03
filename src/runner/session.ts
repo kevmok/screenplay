@@ -529,6 +529,11 @@ export class Session {
     }
   });
 
+  /** The app's context menu open now, as the take drew it. A rehearsal lists it, since nothing shows on screen. */
+  get openContextMenu(): { items: MenuItemInfo[] } | null {
+    return this.openMenu ? { items: this.openMenu.items } : null;
+  }
+
   /** Close the open context menu as a click elsewhere would. Every input step but a move does. */
   private readonly closeMenu = Effect.fnUntraced({ self: this }, function* () {
     const menu = this.openMenu;

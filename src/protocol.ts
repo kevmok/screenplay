@@ -81,6 +81,8 @@ export const DO_VERBS = [
   "unredact",
   "callout",
   "callout-off",
+  "right-click",
+  "menu",
 ] as const;
 export type DoVerb = (typeof DO_VERBS)[number];
 export const isDoVerb = (verb: string): verb is DoVerb =>
