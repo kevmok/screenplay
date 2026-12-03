@@ -69,6 +69,7 @@ const Report = Schema.Struct({
       focused: Schema.Boolean,
       opacity: Schema.Finite,
       trapped: Schema.Boolean,
+      paints: Schema.Boolean,
       adopted: Schema.Boolean,
       title: Schema.String,
     }),
@@ -339,6 +340,20 @@ const withProfile = (arg: string, profile: string) => arg.split("{profile}").joi
 /** What the app printed, kept short: its last lines say why it stopped. */
 const tail = (text: string) => text.trim().split(/\r?\n/).slice(-12).join("\n");
 
+/** Why the hook ended the app before Electron could show a window, when it did. */
+export const refusalIn = (output: string): string | undefined =>
+  /screenplay-refused: ([^\r\n]+)/.exec(output)?.[1];
+
+/** The error for an app that has exited: refused by the hook, or gone on its own. */
+const endedError = (name: string, child: ChildProcess, output: string, what: string) => {
+  const refused = refusalIn(output);
+  return new BrowserError({
+    message: refused
+      ? `${name} was refused, and ended before it could show a window: ${refused}. Nothing reached the screen. Report it with the app and its Electron version if the app should be recordable.`
+      : `${name} exited ${what} (code ${child.exitCode ?? child.signalCode}).${output.trim() ? `\n${tail(output)}` : ""}`,
+  });
+};
+
 // ---------------------------------------------------------------------------
 // Launch
 // ---------------------------------------------------------------------------
@@ -421,10 +436,7 @@ const until = <A>(
     for (;;) {
       const value = found();
       if (value !== undefined) return value;
-      if (exited(child))
-        return yield* new BrowserError({
-          message: `${name} exited before ${what} (code ${child.exitCode ?? child.signalCode}).${output().trim() ? `\n${tail(output())}` : ""}`,
-        });
+      if (exited(child)) return yield* endedError(name, child, output(), `before ${what}`);
       yield* Effect.sleep(25);
     }
   }).pipe(
@@ -458,10 +470,13 @@ const findWindow = Effect.fnUntraced(function* (
   want: string | undefined,
   ms: number,
   name: string,
+  ended: () => BrowserError | undefined,
 ) {
   const sizeOf = decoded(WindowSize, "a window");
   return yield* Effect.gen(function* () {
     for (;;) {
+      const gone = ended();
+      if (gone) return yield* gone;
       for (const page of context.pages()) {
         const url = page.url();
         if (url.startsWith("devtools://")) continue;
@@ -636,7 +651,30 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   // The app waited for this to be ready: the scripts above apply from its windows' first documents.
   yield* inspector.evaluate("globalThis.__screenplay.release()");
 
-  const { page, windowId } = yield* findWindow(context, inspector, app.window, app.timeout, name);
+  const ended = () =>
+    exited(child) || refusalIn(output)
+      ? endedError(name, child, output, "before it opened a window")
+      : undefined;
+  /**
+   * A call that failed because the app ended, refused by the hook or on its own, says so. The
+   * connections close as the process ends, a moment before its exit and last output arrive.
+   */
+  const orEnded = (e: BrowserError) =>
+    Effect.gen(function* () {
+      for (let i = 0; i < 40 && !ended() && !inspector.open(); i++) yield* Effect.sleep(25);
+      return yield* ended() ?? e;
+    });
+  const { page, windowId } = yield* findWindow(
+    context,
+    inspector,
+    app.window,
+    app.timeout,
+    name,
+    ended,
+  ).pipe(
+    // A refused app closes its DevTools connection as it ends, which the calls above report first.
+    Effect.catchTag("BrowserError", orEnded),
+  );
   page.setDefaultTimeout(config.browser.timeout);
   page.setDefaultNavigationTimeout(config.browser.timeout);
   // `document.hasFocus()` is true without the window ever having the OS's focus. The session stays
@@ -660,14 +698,24 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
     .evaluate("globalThis.__screenplay.report()")
     .pipe(Effect.flatMap(decoded(Report, "a report")));
   const first = yield* report;
-  const bad = first.windows.filter((w) => w.visible || w.focused || !w.trapped || !w.adopted);
+  const bad = first.windows.filter(
+    (w) => w.visible || w.focused || !w.trapped || !w.adopted || !w.paints,
+  );
   if (bad.length || first.violations.length) {
     killTree(pid);
     return yield* new BrowserError({
       message: `${name} is not safe to record: ${[
         ...bad.map(
           (w) =>
-            `window ${w.id} ${w.visible ? "is visible" : w.focused ? "is focused" : "was not made hidden (the app sets paintWhenInitiallyHidden, or builds windows another way)"}`,
+            `window ${w.id} ${
+              w.visible
+                ? "is visible"
+                : w.focused
+                  ? "is focused"
+                  : !w.paints
+                    ? "sets paintWhenInitiallyHidden: false, so it would not paint while hidden and the take would have no frames"
+                    : "was made without screenplay's window trap (the app replaces BrowserWindow's private _init)"
+            }`,
         ),
         ...first.violations.map((v) => `window ${v.window} was ${v.what}`),
       ].join("; ")}. screenplay closed it.`,
@@ -680,7 +728,9 @@ export const acquireApp = Effect.fn("Electron.acquireApp")(function* (
   const launchMs = Date.now() - started;
   log(`${name} is ready, hidden, in ${(launchMs / 1000).toFixed(1)}s (pid ${pid})`);
 
-  const call = (expression: string) => inspector.evaluate(expression);
+  // A window the app makes later and the hook refuses ends the app: the step says why.
+  const call = (expression: string) =>
+    inspector.evaluate(expression).pipe(Effect.catchTag("BrowserError", orEnded));
   const handle: ElectronApp = {
     binary,
     fuses,

@@ -33,6 +33,7 @@ import { Effect, Exit } from "effect";
 import { resolveConfig } from "../src/config.js";
 import { findApp } from "../src/electron/binary.js";
 import { FUSE_SENTINEL } from "../src/electron/fuses.js";
+import { TRAPPED_OPTIONS } from "../src/electron/hook.js";
 import { acquireApp, type AppReport } from "../src/electron/launch.js";
 import { record } from "../src/runner/index.js";
 import { defineScenario } from "../src/scenario.js";
@@ -76,6 +77,33 @@ const watch = (pid: number) => {
 afterAll(() => {
   for (const w of watches) w.proc.kill();
 });
+
+/**
+ * Launch the fixture in `mode` (see main.js), and return what the hook reports once its window is
+ * ready, or why the launch failed. The app is quit after.
+ */
+const launch = (mode: string, env: Record<string, string> = {}) =>
+  Effect.gen(function* () {
+    const cfg = resolveConfig({
+      ...appConfig,
+      app: { ...appConfig.app, env: { SCREENPLAY_FIXTURE_MODE: mode, ...env } },
+    });
+    const from = watches.length;
+    const exit = yield* Effect.exit(
+      Effect.scoped(
+        Effect.flatMap(
+          acquireApp(cfg, cfg.viewport, () => {}, { onSpawn: watch }),
+          ({ app }) => app.report,
+        ),
+      ),
+    );
+    // The watchdogs of this launch, whose samples go on arriving until each ends.
+    const mine = watches.slice(from);
+    return { exit, watched: () => mine };
+  });
+
+/** What an app's watchdogs saw that broke the rule. */
+const brokeTheRule = (ws: Watch[]) => ws.flatMap((w) => w.violations);
 
 const scenario = defineScenario({ name: "electron-fixture", ...appConfig }, async (s) => {
   await s.waitFor("#b");
@@ -273,6 +301,87 @@ describe("the hook's own report", () => {
       "app.relaunch",
     ])
       assert.ok(guarded.has(what), `${what} in ${[...guarded].join(", ")}`);
+  });
+});
+
+describe("an app whose windows ask to be shown", () => {
+  let seen: { report: AppReport | string; watched: () => Watch[] };
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        const { exit, watched } = yield* launch("explicit-show");
+        seen = { report: Exit.isSuccess(exit) ? exit.value : String(exit.cause), watched };
+      }),
+    60_000,
+  );
+
+  it("keeps a BrowserWindow with show, opacity 1 and paintWhenInitiallyHidden hidden, and a full-screen BaseWindow", () => {
+    assert.notStrictEqual(typeof seen.report, "string", String(seen.report));
+    const report = seen.report as AppReport;
+    assert.strictEqual(report.windows.length, 2);
+    for (const w of report.windows) {
+      assert.isFalse(w.visible, `window ${w.id}`);
+      assert.isFalse(w.focused, `window ${w.id}`);
+      assert.strictEqual(w.opacity, 0, `window ${w.id}`);
+      assert.isTrue(w.trapped && w.adopted && w.paints, `window ${w.id}`);
+    }
+    assert.deepStrictEqual(report.violations, []);
+    assert.deepStrictEqual(report.errors, []);
+  });
+
+  it.skipIf(!watched)("never showed either window, watched from outside", () => {
+    assert.isAbove(seen.watched().length, 0);
+    assert.deepStrictEqual(brokeTheRule(seen.watched()), []);
+  });
+});
+
+describe("an app whose window options screenplay can't see", () => {
+  /** A value for each option the trap watches, so the window's options set them all. */
+  const every: Record<(typeof TRAPPED_OPTIONS)[number], unknown> = {
+    enableLargerThanScreen: false,
+    titleBarStyle: "default",
+    paintWhenInitiallyHidden: true,
+    hiddenInMissionControl: false,
+    tabbingIdentifier: "screenplay-fixture",
+    zoomToPageWidth: false,
+    simpleFullscreen: false,
+    visualEffectState: "followWindow",
+    acceptFirstMouse: false,
+    disableAutoHideCursor: false,
+    trafficLightPosition: { x: 12, y: 12 },
+    autoHideMenuBar: false,
+  };
+  const refused: Record<string, { message: string; watched: () => Watch[] }> = {};
+  beforeAll(
+    () =>
+      Effect.gen(function* () {
+        for (const [mode, env] of [
+          ["own-options", { SCREENPLAY_FIXTURE_OWN: JSON.stringify(every) }],
+          ["no-prototype", {}],
+        ] as const) {
+          const { exit, watched } = yield* launch(mode, env);
+          refused[mode] = {
+            message: Exit.isFailure(exit) ? String(exit.cause) : "it launched",
+            watched,
+          };
+        }
+      }),
+    90_000,
+  );
+
+  it("is ended before Electron shows the window, and says why", () => {
+    for (const [mode, { message }] of Object.entries(refused)) {
+      assert.include(message, "was refused, and ended before it could show a window", mode);
+      assert.include(message, "could not see the BrowserWindow", mode);
+      assert.include(message, "Nothing reached the screen", mode);
+    }
+  });
+
+  it.skipIf(!watched)("never showed the window, watched from outside", () => {
+    for (const [mode, { watched: ws }] of Object.entries(refused)) {
+      assert.isAbove(ws().length, 0, mode);
+      assert.deepStrictEqual(brokeTheRule(ws()), [], mode);
+    }
   });
 });
 

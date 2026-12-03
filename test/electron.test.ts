@@ -12,7 +12,7 @@ import {
   startProcess,
 } from "../src/electron/launch.js";
 import { FUSE_SENTINEL, FuseScanner, fuseReport, readFuses } from "../src/electron/fuses.js";
-import { CRITICAL_GUARDS, hookSource } from "../src/electron/hook.js";
+import { CRITICAL_GUARDS, hookSource, TRAPPED_OPTIONS } from "../src/electron/hook.js";
 import { decodeUserConfig } from "../src/schema/config.js";
 
 /** Folders the tests make, removed after them. */
@@ -203,6 +203,8 @@ describe("the hook", () => {
     assert.doesNotThrow(() => new Function(`return ${source};`));
     assert.include(source, '"profile":"/tmp/p"');
     for (const guard of CRITICAL_GUARDS) assert.include(source, `install("${guard}"`);
+    // The window trap watches every option the e2e test sets all of to prove a refusal.
+    assert.include(source, `"trapped":${JSON.stringify(TRAPPED_OPTIONS)}`);
   });
 });
 
