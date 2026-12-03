@@ -216,6 +216,7 @@ export const startDaemon = Effect.fn("SessionStore.startDaemon")(function* (
     try: () =>
       spawn(process.execPath, args, {
         detached: true,
+        windowsHide: true,
         stdio: "ignore",
         env: { ...process.env, SCREENPLAY_SESSION_DAEMON: "1" },
       }),

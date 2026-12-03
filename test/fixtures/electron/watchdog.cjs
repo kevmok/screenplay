@@ -1,0 +1,114 @@
+// Also usable with NODE_OPTIONS=--require=<this file> for CLI/session launches.
+// Electron is still paused at --inspect-brk when its monitor becomes ready.
+const cp = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const readline = require("node:readline");
+const originalSpawn = cp.spawn;
+const watches = [];
+const directory =
+  process.env.SCREENPLAY_MONITOR_LOG_DIR ||
+  fs.mkdtempSync(path.join(os.tmpdir(), "screenplay-watch-"));
+fs.mkdirSync(directory, { recursive: true });
+const stopFile = path.join(directory, "VIOLATION");
+const pause = new Int32Array(new SharedArrayBuffer(4));
+const violationsOf = (r, pid) => {
+  const tree = r.tree || [pid];
+  const out = [];
+  if (r.electronWindows?.length) out.push("a window on screen");
+  if (r.consoleWindows?.length) out.push("a console on screen");
+  if (tree.includes(r.front) || (r.event === "activate" && tree.includes(r.pid)))
+    out.push("frontmost");
+  if (r.eventName === "fired") out.push("watchdog fired");
+  return out;
+};
+const kill = (pid) =>
+  cp.spawnSync("taskkill.exe", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
+function watch(pid) {
+  const existing = watches.find((w) => w.pid === pid);
+  if (existing) return existing;
+  const monitor = process.env.SCREENPLAY_WINDOW_MONITOR;
+  if (!monitor || !fs.existsSync(monitor)) throw new Error("An external watchdog is required");
+  if (fs.existsSync(stopFile)) {
+    kill(pid);
+    throw new Error(`Earlier watchdog violation: ${stopFile}`);
+  }
+  const ready = path.join(directory, `${pid}.ready`);
+  const logfile = path.join(directory, `${pid}.jsonl`);
+  const fd = fs.openSync(logfile, "a");
+  const proc = originalSpawn(monitor, ["600", String(pid), String(process.pid)], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, SCREENPLAY_MONITOR_READY: ready },
+  });
+  const w = { pid, proc, samples: 0, violations: [], stopping: false, logfile };
+  watches.push(w);
+  const fail = (message) => {
+    w.violations.push(message);
+    fs.writeFileSync(stopFile, message);
+    kill(pid);
+  };
+  createLines(proc.stdout, (line) => {
+    fs.writeSync(fd, line + "\n");
+    try {
+      const r = JSON.parse(line);
+      if (r.electronWindows) w.samples++;
+      const bad = violationsOf(r, pid);
+      if (bad.length) fail(`${bad.join(", ")}: ${line}`);
+    } catch (error) {
+      fail(`Invalid watchdog output: ${error.message}`);
+    }
+  });
+  proc.stderr.on("data", (data) =>
+    fs.writeSync(fd, JSON.stringify({ stderr: String(data) }) + "\n"),
+  );
+  proc.on("error", (error) => fail(`Watchdog error: ${error.message}`));
+  proc.on("exit", (code) => {
+    if (!w.stopping) fail(`Watchdog exited unexpectedly (${code})`);
+  });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(ready) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 10);
+  if (!fs.existsSync(ready)) {
+    fail("Watchdog did not become ready");
+    throw new Error(w.violations.at(-1));
+  }
+  return w;
+}
+function createLines(input, callback) {
+  readline.createInterface({ input }).on("line", callback);
+}
+async function stopAll() {
+  await Promise.all(
+    watches.map(
+      (w) =>
+        new Promise((resolve) => {
+          if (w.proc.exitCode !== null) return resolve();
+          w.stopping = true;
+          w.proc.once("exit", resolve);
+          w.proc.stdin.end("stop\n");
+        }),
+    ),
+  );
+}
+// For each CLI subprocess, session daemon, and export verification, attach at spawn too.
+if (process.platform === "win32" && process.env.SCREENPLAY_WINDOW_MONITOR) {
+  cp.spawn = function (file, args, options) {
+    const electron = Array.isArray(args) && args.some((a) => /^--inspect-brk(?:=|$)/.test(a));
+    if (electron && fs.existsSync(stopFile))
+      throw new Error(`Earlier watchdog violation: ${stopFile}`);
+    const child = originalSpawn(file, args, options);
+    if (electron && child.pid) {
+      const w = watch(child.pid);
+      child.once("exit", () =>
+        setTimeout(() => {
+          w.stopping = true;
+          w.proc.stdin.end("stop\n");
+        }, 500).unref(),
+      );
+    }
+    return child;
+  };
+  require("node:module").syncBuiltinESMExports();
+}
+module.exports = { watch, watches, stopAll, violationsOf };

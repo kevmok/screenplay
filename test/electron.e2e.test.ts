@@ -46,7 +46,7 @@ const fixture = resolve("test/fixtures/electron/app");
 const monitor =
   process.env.SCREENPLAY_WINDOW_MONITOR ??
   join(homedir(), "screenplay-native-test/round3-electron-hidden/monitor");
-const watched = process.platform === "darwin" && existsSync(monitor);
+const watched = ["darwin", "win32"].includes(process.platform) && existsSync(monitor);
 const viewport = { width: 900, height: 600, deviceScaleFactor: 2 };
 const appConfig = { app: { path: electron, args: [fixture] }, viewport };
 
@@ -56,9 +56,14 @@ interface Watch {
   samples: number;
   violations: string[];
 }
-const watches: Watch[] = [];
+const windowsWatchdog = createRequire(import.meta.url)("./fixtures/electron/watchdog.cjs");
+const watches: Watch[] = process.platform === "win32" ? windowsWatchdog.watches : [];
 const watch = (pid: number) => {
   if (!watched) return;
+  if (process.platform === "win32") {
+    windowsWatchdog.watch(pid);
+    return;
+  }
   const w: Watch = { proc: spawn(monitor, ["120", String(pid)]), samples: 0, violations: [] };
   createInterface({ input: w.proc.stdout! }).on("line", (line) => {
     const r = JSON.parse(line) as {
@@ -74,8 +79,9 @@ const watch = (pid: number) => {
   });
   watches.push(w);
 };
-afterAll(() => {
-  for (const w of watches) w.proc.kill();
+afterAll(async () => {
+  if (process.platform === "win32") await windowsWatchdog.stopAll();
+  else for (const w of watches) w.proc.kill();
 });
 
 /**
@@ -556,11 +562,22 @@ describe("an app that turned off the inspect fuse", () => {
 
 describe("a rehearsal session on an app", () => {
   const dir = mkdtempSync(join(tmpdir(), "screenplay-electron-session-"));
-  const env = { ...process.env, SCREENPLAY_SESSION_FILE: join(dir, "session.json") };
+  const env = {
+    ...process.env,
+    SCREENPLAY_SESSION_FILE: join(dir, "session.json"),
+    ...(process.platform === "win32" && watched
+      ? {
+          NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require=${JSON.stringify(resolve("test/fixtures/electron/watchdog.cjs"))}`,
+        }
+      : {}),
+  };
   const cli = (...args: string[]) =>
     new Promise<{ code: number; out: string }>((done) =>
-      execFile(process.execPath, [...CLI, ...args], { env, cwd: dir }, (error, stdout, stderr) =>
-        done({ code: error ? 1 : 0, out: stdout + stderr }),
+      execFile(
+        process.execPath,
+        [...CLI, ...args],
+        { env, cwd: dir, windowsHide: true },
+        (error, stdout, stderr) => done({ code: error ? 1 : 0, out: stdout + stderr }),
       ),
     );
   let steps: Record<string, { code: number; out: string }> = {};
@@ -578,6 +595,7 @@ describe("a rehearsal session on an app", () => {
       "--viewport",
       "900x600",
     );
+    assert.strictEqual(started.code, 0, started.out);
     const info = JSON.parse(readFileSync(env.SCREENPLAY_SESSION_FILE, "utf8")) as {
       userDataDir: string;
       app: { pid: number };
