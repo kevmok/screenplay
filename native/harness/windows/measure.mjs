@@ -107,6 +107,15 @@ try {
     assert.equal(unsafe.error.code, "bad_params");
     const noCapture = await step("stop without capture", () => request("captureStop"));
     assert.equal(noCapture.error.code, "capture_not_running");
+    const unknownRoute = await step("unknown route on unsupported control", () =>
+      request("act", {
+        windowId,
+        target: { id: "Apply" },
+        verb: "type",
+        args: { text: "x", route: "unknown" },
+      }),
+    );
+    assert.equal(unknownRoute.error.code, "bad_params");
     const unknown = await step("unknown command preserves id", () => request("unknown"));
     assert.equal(unknown.error.code, "unknown_cmd");
     assert.equal(unknown.id, sequence);
