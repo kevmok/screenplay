@@ -260,6 +260,26 @@ export const checkApp = Effect.fn("Electron.checkApp")(function* (
   return { binary, fuses };
 });
 
+/** What `setup` and `doctor` say about an app: where it is, whether it is Electron, its fuses. */
+export const describeApp = (path: string): Effect.Effect<Record<string, unknown>> =>
+  findApp(path).pipe(
+    Effect.flatMap((binary) =>
+      Effect.map(readFuses(binary.fuseFile), (fuses) => ({
+        path: binary.bundle ?? binary.exe,
+        name: binary.name,
+        electron: binary.electron ?? "unknown",
+        inspectFuse: fuses.inspect,
+        fuses: fuses.fuses,
+        hidden:
+          fuses.inspect === "on" || fuses.inspect === "none"
+            ? "can be recorded with its windows off screen"
+            : "can't be recorded: it turned off EnableNodeCliInspectArguments",
+      })),
+    ),
+    // Reported, which is what setup and doctor are for.
+    Effect.catchTag("BrowserError", (e) => Effect.succeed({ path, error: e.message })),
+  );
+
 /** The app setting for this OS, or the config error that says why there is none. */
 export const appSetting = (config: ScenarioConfig): Effect.Effect<ResolvedApp, ConfigError> => {
   if (!config.app)

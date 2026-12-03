@@ -301,3 +301,29 @@ export function pickRoute(
   });
   return { panels, points };
 }
+
+/**
+ * A native menu as a rehearsal's reply lists it, one item a line: nothing shows on screen, so the
+ * agent reads the menu here.
+ */
+export function menuLines(
+  items: ReadonlyArray<MenuItemInfo>,
+  platform: "mac" | "windows",
+): string[] {
+  return items.map((it) => {
+    if (it.type === "separator") return "  ───";
+    const label = displayLabel(it.label);
+    const marks = [
+      it.checked ? "✓" : "",
+      it.type === "submenu"
+        ? `› ${(it.submenu ?? [])
+            .filter((s) => s.type !== "separator")
+            .map((s) => displayLabel(s.label))
+            .join(" | ")}`
+        : "",
+      it.accelerator ? formatAccelerator(it.accelerator, platform) : "",
+      it.enabled ? "" : "(disabled)",
+    ].filter(Boolean);
+    return `  ${JSON.stringify(label)}${marks.length ? ` ${marks.join("  ")}` : ""}`;
+  });
+}

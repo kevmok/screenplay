@@ -13,6 +13,7 @@ import type { Observation } from "../observe.js";
 import type { JournalLine } from "../protocol.js";
 import type { Session } from "./session.js";
 import type { SelectOption } from "./forms.js";
+import type { AppConfig } from "../types.js";
 import { distinguish } from "../resolver.js";
 import { browserCall, messageOf } from "./browser-call.js";
 
@@ -42,6 +43,10 @@ export type Step =
   | { verb: "say"; text: string }
   | { verb: "sound"; file: string }
   | { verb: "dblclick"; target: PlainTarget }
+  /** A right-click: in an Electron app, what opens its native context menu. */
+  | { verb: "rightClick"; target: PlainTarget }
+  /** An item of an Electron app's native menu: the open context menu's, else the app menu's. */
+  | { verb: "menu"; labels: string[] }
   | { verb: "drag"; from: PlainTarget; to: PlainTarget }
   | { verb: "select"; target: PlainTarget; option: SelectOption }
   /** Absolute paths. The export writes them relative to the scenario file. */
@@ -450,6 +455,10 @@ const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | Br
       return s.soundEffect(step.file);
     case "dblclick":
       return s.clickEffect(live(step.target), { clickCount: 2 });
+    case "rightClick":
+      return s.clickEffect(live(step.target), { button: "right" });
+    case "menu":
+      return s.menuEffect(step.labels);
     case "drag":
       return s.dragEffect(live(step.from), live(step.to));
     case "select":
@@ -554,6 +563,10 @@ export function stepToCode(step: Step, opts: { dir?: string } = {}): string {
       return `await s.sound(${JSON.stringify(step.file)});`;
     case "dblclick":
       return `await s.dblclick(${lit(step.target)});`;
+    case "rightClick":
+      return `await s.click(${lit(step.target)}, { button: "right" });`;
+    case "menu":
+      return `await s.menu(${JSON.stringify(step.labels)});`;
     case "drag":
       return `await s.drag(${lit(step.from)}, ${lit(step.to)});`;
     case "select":
@@ -848,13 +861,14 @@ export function exportScenario(opts: {
   hasSetup?: boolean;
   pkg: string;
   viewport?: { width: number; height: number; deviceScaleFactor: number };
+  /** The app the session ran: the scenario launches it, so it starts with no goto. */
+  app?: AppConfig;
 }): string {
   const cfg = opts.importFrom
     ? `{ ...base.config, name: ${JSON.stringify(opts.name)} }`
-    : `{ name: ${JSON.stringify(opts.name)}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
+    : `{ name: ${JSON.stringify(opts.name)}${opts.app ? `, app: ${JSON.stringify(opts.app)}` : ""}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
   const scenario = `defineScenario(${cfg}, async (s) => {
-${opts.hasSetup ? '    // Log in the same way the session did. Not recorded.\n    await s.run(base.explore!.setup!, "setup");\n' : ""}    await s.goto(${JSON.stringify(opts.startUrl)});
-    await s.ready();
+${opts.hasSetup ? '    // Log in the same way the session did. Not recorded.\n    await s.run(base.explore!.setup!, "setup");\n' : ""}${opts.app ? "" : `    await s.goto(${JSON.stringify(opts.startUrl)});\n`}    await s.ready();
 ${opts.setupBlock ? `\n    // Not recorded: puts the app in the state the video starts from.\n${opts.setupBlock}\n` : ""}
     await s.startRecording();
     await s.wait(800);

@@ -8,7 +8,14 @@ import { errors as playwrightErrors, type Page } from "playwright";
 import { Effect, type Scope } from "effect";
 import { collectInventory, type InventoryBundle, type InventoryPage } from "../inventory.js";
 import { indexFromPages, readIndex, type AvrIndex } from "../resolver.js";
-import { acquireBrowser, acquireSessionBrowser, tryBrowser, type OpenBrowser } from "../browser.js";
+import {
+  acquireBrowser,
+  acquireSessionBrowser,
+  tabOfTarget,
+  tryBrowser,
+  type OpenBrowser,
+} from "../browser.js";
+import { applyClean } from "./clean.js";
 import { currentSession, isSessionAlive } from "./session-store.js";
 import { resolveConfig } from "../config.js";
 import { contactSheet } from "../contact-sheet.js";
@@ -82,12 +89,33 @@ const walk = Effect.fnUntraced(function* (
   if (useSession) {
     log(`Attaching to session ${session!.cdpUrl} (already logged in)`);
     open = yield* acquireSessionBrowser(session!.port, config.browser);
+  } else if (config.app) {
+    const { acquireApp } = yield* Effect.promise(() => import("../electron/launch.js"));
+    open = yield* acquireApp(config, config.viewport, log, {
+      prepare: (context) => applyClean(context, config),
+    });
   } else {
     log(`Launching Chromium (${config.viewport.width}x${config.viewport.height})`);
     open = yield* acquireBrowser(config.browser, config.viewport, log);
   }
   const { context } = open;
-  const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+  // An app's session is its window, which it knows by its DevTools id.
+  const appWindow =
+    useSession && session?.app ? yield* tabOfTarget(context, session.app.target) : undefined;
+  if (useSession && session?.app && !appWindow)
+    return yield* new BrowserError({
+      message: `The session's ${session.app.name} window is gone. \`screenplay session stop\`, then start it again.`,
+    });
+  const page =
+    appWindow ?? open.page ?? context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+  // An app's window is inventoried as it is: its pages are not addresses to go to.
+  const isApp = !!appWindow || (!useSession && !!config.app);
+  const away = isApp ? opts.pages.find((p) => p.path !== "auto") : undefined;
+  if (away)
+    return yield* new StepError({
+      step: `goto ${away.path}`,
+      message: `An app's window is inventoried as it is, so its explore pages take path "auto", not ${JSON.stringify(away.path)}. Use prepare to open a view first.`,
+    });
 
   const pages: InventoryPage[] = [];
   const rawShots: { file: string; label: string }[] = [];
