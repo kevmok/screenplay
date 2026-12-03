@@ -480,14 +480,22 @@ export class Session {
       const fresh = report.guarded.filter((g) => g.t > this.guardedSeen);
       if (fresh.length) {
         this.guardedSeen = Math.max(...fresh.map((g) => g.t));
-        const shown = fresh.filter(
-          (g) =>
-            !/^(BrowserWindow\.|app\.(focus|show|setActivationPolicy|dock)|app\.setPath)/.test(
-              g.what,
-            ),
+        // What would have reached the person at the computer. Every app shows and focuses its
+        // windows and keeps a recent-documents list, which says nothing about this take.
+        const shown = fresh.filter((g) =>
+          /^(shell|dialog|Notification|globalShortcut|autoUpdater|systemPreferences|webContents)\.|^app\.(relaunch|showAboutPanel|setLoginItemSettings|setAsDefaultProtocolClient|moveToApplicationsFolder)$/.test(
+            g.what,
+          ),
         );
-        const calls = shown.slice(0, 8).map((g) => `${g.what}${g.detail ? ` (${g.detail})` : ""}`);
-        if (shown.length > 8) calls.push(`${shown.length - 8} more`);
+        const counted = new Map<string, number>();
+        for (const g of shown) {
+          const call = `${g.what}${g.detail ? ` (${g.detail})` : ""}`;
+          counted.set(call, (counted.get(call) ?? 0) + 1);
+        }
+        const calls = [...counted]
+          .slice(0, 8)
+          .map(([call, n]) => (n > 1 ? `${call} ${n} times` : call));
+        if (counted.size > 8) calls.push(`${counted.size - 8} more`);
         if (calls.length)
           this.note(
             `${app.binary.name} called ${calls.join(", ")} after ${after}; screenplay stopped ${shown.length > 1 ? "them" : "it"}, so nothing reached the screen.`,

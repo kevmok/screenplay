@@ -520,7 +520,20 @@ const sessionStart = command(
         return yield* new UsageError({
           message: "--app-arg passes an argument to an app: name the app with --app <path>.",
         });
-      const overrides = yield* parseOverrides({ config: o.config, viewport: o.viewport });
+      // `--config '{"app":{"args":[…]}}'` beside `--app <path>`: the path goes in before it is checked.
+      const appPath = o.app;
+      const withAppPath = (text: string, path: string) => {
+        try {
+          const json = JSON.parse(text) as Record<string, unknown>;
+          const given = Predicate.isObject(json.app) ? json.app : {};
+          return JSON.stringify({ ...json, app: { ...given, path: resolve(path) } });
+        } catch {
+          // Not JSON: the config's own check says so next, in its words.
+          return text;
+        }
+      };
+      const config = appPath && o.config ? withAppPath(o.config, appPath) : o.config;
+      const overrides = yield* parseOverrides({ config, viewport: o.viewport });
       const app: UserScenarioConfig = o.app
         ? {
             app: {
