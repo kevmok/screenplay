@@ -353,8 +353,12 @@ export class Session {
   private readonly wallNow: () => number;
   /** The app's context menu that is open now, as the viewer sees it drawn. */
   private openMenu: OpenMenu | null = null;
-  /** The last popup and the last stopped call of the app's that the take has looked at. */
+  /**
+   * The last change to the app's context menus that the take has looked at (each popup's open
+   * and close is one), the last popup it saw open, and the last stopped call of the app's.
+   */
   private popupsSeen = 0;
+  private lastPopup = 0;
   private guardedSeen = 0;
 
   /**
@@ -509,21 +513,40 @@ export class Session {
       ),
   );
 
-  /** The context menus the app opened since the last look, logged as the viewer sees them open. */
+  /**
+   * The take's time for a moment the app's main process noted on the wall clock: what happened
+   * between two looks is logged when it happened, not when the take looked.
+   */
+  private atAppTime(wall: number | null) {
+    const now = this.now();
+    return wall === null ? now : Math.min(now, now - (Date.now() - wall));
+  }
+
+  /**
+   * The context menus the app opened or closed since the last look, logged as the viewer sees
+   * them: one the app closes itself (`Menu.closePopup`) closes then, in the video too.
+   */
   private readonly notePopups = Effect.fnUntraced({ self: this }, function* () {
     const app = this.mode.app;
     if (!app) return;
-    const popups = yield* app.popupsAfter(this.popupsSeen);
-    for (const p of popups) {
-      this.popupsSeen = Math.max(this.popupsSeen, p.id);
-      // A new menu replaces the one on screen, as it does for a person.
-      if (this.openMenu) this.log({ type: "menuClose", t: this.now(), id: this.openMenu.id });
-      this.openMenu = null;
-      if (!p.open) continue;
-      const items = p.items.map(eventItem);
-      const at = { x: p.x ?? this.cursor.x, y: p.y ?? this.cursor.y };
-      this.openMenu = { id: p.id, ...at, items, native: p.items };
-      this.log({ type: "menuOpen", t: this.now(), id: p.id, ...at, items });
+    const changes = yield* app.popupsAfter(this.popupsSeen);
+    for (const p of changes) {
+      this.popupsSeen = Math.max(this.popupsSeen, p.seq);
+      if (p.id > this.lastPopup) {
+        this.lastPopup = p.id;
+        const opened = this.atAppTime(p.openedAt);
+        // A new menu replaces the one on screen, as it does for a person.
+        if (this.openMenu) this.log({ type: "menuClose", t: opened, id: this.openMenu.id });
+        const items = p.items.map(eventItem);
+        const at = { x: p.x ?? this.cursor.x, y: p.y ?? this.cursor.y };
+        this.openMenu = { id: p.id, ...at, items, native: p.items };
+        this.log({ type: "menuOpen", t: opened, id: p.id, ...at, items });
+      }
+      // Closed by the app, perhaps between two looks. One screenplay closed is no longer open here.
+      if (!p.open && this.openMenu?.id === p.id) {
+        this.openMenu = null;
+        this.log({ type: "menuClose", t: this.atAppTime(p.closedAt), id: p.id });
+      }
     }
   });
 
@@ -531,10 +554,10 @@ export class Session {
   private readonly awaitPopup = Effect.fnUntraced({ self: this }, function* () {
     if (!this.mode.app) return;
     const deadline = Date.now() + 600;
-    const seen = this.popupsSeen;
+    const seen = this.lastPopup;
     while (Date.now() < deadline) {
       yield* this.notePopups();
-      if (this.popupsSeen > seen) return;
+      if (this.lastPopup > seen) return;
       yield* Effect.sleep(25);
     }
   });

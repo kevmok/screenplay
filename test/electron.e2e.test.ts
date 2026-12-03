@@ -118,6 +118,9 @@ const scenario = defineScenario({ name: "electron-fixture", ...appConfig }, asyn
   await s.menu("Mark red");
   await s.click("#b", { button: "right" });
   await s.press("Escape");
+  // The app closes this menu itself, 300 ms after it opens: the pick goes to the app menu.
+  await s.click("#fleeting", { button: "right" });
+  await s.wait(600);
   await s.menu("Test > Increment");
   await s.click("#greedy");
   await s.wait(400);
@@ -177,6 +180,7 @@ describe("a take of an Electron app, hidden", () => {
       "menu Mark red",
       "right-click #b",
       "press Escape",
+      "right-click #fleeting",
       "menu Test › Increment",
       "click #greedy",
     ]);
@@ -196,8 +200,17 @@ describe("a take of an Electron app, hidden", () => {
       "pick 2 Mark red",
       "open 3 Mark red|—|Share|Select All|Disabled thing",
       "close 3",
+      "open 4 Gone soon",
+      "close 4",
       "pick app Test>Increment",
     ]);
+    // The app's own close is logged when it closed, not when the take next looked: at its pick.
+    const opened = take.manifest.events.find((e) => e.type === "menuOpen" && e.id === 4);
+    const closed = take.manifest.events.find((e) => e.type === "menuClose" && e.id === 4);
+    const appPick = take.manifest.events.find((e) => e.type === "menuPick" && e.id === undefined);
+    assert.ok(opened && closed && appPick);
+    assert.isAbove(closed.t, opened.t);
+    assert.isBelow(closed.t, appPick.t);
     const open = take.manifest.events.find((e) => e.type === "menuOpen");
     assert.ok(open?.type === "menuOpen" && open.x > 0 && open.y > 0);
   });
@@ -540,6 +553,11 @@ describe("a rehearsal session on an app", () => {
     exported = existsSync(join(dir, "rehearsed.ts"))
       ? readFileSync(join(dir, "rehearsed.ts"), "utf8")
       : "";
+    // A menu the app closes itself: once it has, a pick goes to the app menu. After the export,
+    // whose check replays the steps without their waits, before the app has closed it.
+    steps.fleeting = await cli("do", "right-click", "css=#fleeting");
+    steps.waited = await cli("do", "wait", "700");
+    steps.afterClose = await cli("do", "menu", "Test > Increment");
     steps.stop = await cli("session", "stop");
     let alive = true;
     try {
@@ -565,6 +583,10 @@ describe("a rehearsal session on an app", () => {
     assert.include(steps.right.out, '"Disabled thing" (disabled)');
     assert.include(steps.pick.out, 'await s.menu(["Mark red"]);');
     assert.include(steps.app.out, 'await s.menu(["Test","Increment"]);');
+    assert.include(steps.fleeting.out, "Gone soon");
+    assert.strictEqual(steps.afterClose.code, 0, steps.afterClose.out);
+    assert.include(steps.afterClose.out, 'await s.menu(["Test","Increment"]);');
+    assert.notInclude(steps.afterClose.out, "native menu open");
     assert.strictEqual(steps.missing.code, 1);
     assert.include(steps.missing.out, 'The "Test" submenu has no item "Nope". Its items:');
     assert.include(steps.look.out, "view: ");

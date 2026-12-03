@@ -47,10 +47,15 @@ const NativeMenuItem: Schema.Codec<NativeMenuItem> = Schema.Struct({
 
 const Popup = Schema.Struct({
   id: Schema.Finite,
+  /** The change it was last seen at: its open, or its close. */
+  seq: Schema.Finite,
   x: Schema.NullOr(Schema.Finite),
   y: Schema.NullOr(Schema.Finite),
   window: Schema.NullOr(Schema.Finite),
   open: Schema.Boolean,
+  /** When it opened and closed, by the app's wall clock, in epoch ms. */
+  openedAt: Schema.Finite,
+  closedAt: Schema.NullOr(Schema.Finite),
   items: Schema.mutable(Schema.Array(NativeMenuItem)),
 });
 export type Popup = typeof Popup.Type;
@@ -135,7 +140,7 @@ export interface ElectronApp {
   readonly launchMs: number;
   /** The windows, what the hook stopped, and anything that showed. */
   readonly report: Effect.Effect<AppReport, BrowserError>;
-  /** Context menus opened since popup `after`. */
+  /** Context menus that opened or closed since change `after` (a popup's `seq`). */
   readonly popupsAfter: (after: number) => Effect.Effect<ReadonlyArray<Popup>, BrowserError>;
   /** The app's menu bar, or null when it has none. */
   readonly appMenu: Effect.Effect<ReadonlyArray<NativeMenuItem> | null, BrowserError>;

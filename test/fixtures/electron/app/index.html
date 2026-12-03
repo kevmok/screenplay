@@ -42,6 +42,7 @@
     <label>Name <input id="t" /></label>
     <div id="drag" draggable="true">drag me</div>
     <div id="drop">drop here</div>
+    <div id="fleeting">A menu that closes itself</div>
     <input id="file" type="file" />
     <button id="popup">Open a window</button>
     <p id="out"></p>
@@ -67,6 +68,11 @@
       const ipc = require("electron").ipcRenderer;
       ipc.on("greedy-done", () => (window.__state.greedyDone = true));
       document.getElementById("greedy").onclick = () => ipc.send("greedy");
+      // The app opens this one's menu itself, and closes it after a moment.
+      document.getElementById("fleeting").oncontextmenu = (e) => {
+        e.preventDefault();
+        ipc.send("fleeting");
+      };
       // A window the page opens, asking to be shown. Electron opens it without an opener, so
       // window.open returns null.
       document.getElementById("popup").onclick = () =>

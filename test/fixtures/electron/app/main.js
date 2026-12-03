@@ -122,6 +122,14 @@ app.whenReady().then(() => {
       callback: () => run("window.__state.menuClosed++"),
     });
   });
+  // A menu the app closes itself after a moment, as one that follows a hover does.
+  ipcMain.on("fleeting", () => {
+    const menu = Menu.buildFromTemplate([
+      { label: "Gone soon", click: () => run("window.__state.fleeting = true") },
+    ]);
+    menu.popup({ window: win, callback: () => run("window.__state.menuClosed++") });
+    setTimeout(() => menu.closePopup(win), 300);
+  });
   ipcMain.on("greedy", (event) => {
     shell.openExternal("https://example.com/from-the-fixture");
     dialog.showMessageBox(win, {
