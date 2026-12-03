@@ -41,7 +41,11 @@ function watch(pid) {
   const proc = originalSpawn(monitor, ["600", String(pid), String(process.pid)], {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, SCREENPLAY_MONITOR_READY: ready },
+    env: {
+      ...process.env,
+      SCREENPLAY_MONITOR_READY: ready,
+      SCREENPLAY_MONITOR_OUTPUT: path.join(directory, `${pid}.native.jsonl`),
+    },
   });
   const w = { pid, proc, samples: 0, violations: [], stopping: false, logfile };
   watches.push(w);
@@ -65,6 +69,9 @@ function watch(pid) {
     fs.writeSync(fd, JSON.stringify({ stderr: String(data) }) + "\n"),
   );
   proc.on("error", (error) => fail(`Watchdog error: ${error.message}`));
+  proc.stdin.on("error", (error) => {
+    if (!w.stopping) fail(`Watchdog input error: ${error.message}`);
+  });
   proc.on("exit", (code) => {
     if (!w.stopping) fail(`Watchdog exited unexpectedly (${code})`);
   });
@@ -102,12 +109,37 @@ if (process.platform === "win32" && process.env.SCREENPLAY_WINDOW_MONITOR) {
     const child = originalSpawn(file, args, options);
     if (electron && child.pid) {
       const w = watch(child.pid);
-      child.once("exit", () =>
-        setTimeout(() => {
-          w.stopping = true;
-          w.proc.stdin.end("stop\n");
-        }, 500).unref(),
+      const profile = args
+        .find((a) => a.startsWith("--user-data-dir="))
+        ?.slice("--user-data-dir=".length);
+      fs.writeFileSync(
+        path.join(directory, `${child.pid}.launch.json`),
+        JSON.stringify(
+          {
+            pid: child.pid,
+            runnerPid: process.pid,
+            monitorPid: w.proc.pid,
+            exe: file,
+            args,
+            profile,
+          },
+          null,
+          2,
+        ),
       );
+      child.once("exit", () => {
+        const deadline = Date.now() + 15000;
+        const timer = setInterval(() => {
+          // Keep watching through screenplay's own reaper/profile deletion. A watchdog ending
+          // too early would mask a helper the product left running by killing it itself.
+          if (!profile || !fs.existsSync(profile) || Date.now() > deadline) {
+            clearInterval(timer);
+            w.stopping = true;
+            w.proc.stdin.end("stop\n");
+          }
+        }, 100);
+        timer.unref();
+      });
     }
     return child;
   };
