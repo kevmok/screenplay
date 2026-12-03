@@ -584,7 +584,7 @@ const sessionStop = command("stop", "Stop the session browser", {}, () =>
     const store = yield* Effect.promise(() => import("./runner/session-store.js"));
     const info = yield* store.currentSession();
     if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
-    yield* store.stopDaemon(info.pid);
+    yield* store.stopDaemon(info.pid, info.controlPort);
     store.clearSession();
     console.log(JSON.stringify({ status: "stopped", pid: info.pid }, null, 2));
   }),

@@ -1462,6 +1462,12 @@ const CommandsLive = SessionRpcs.toLayer(
     };
 
     return SessionRpcs.of({
+      Shutdown: () =>
+        Effect.sync(() => {
+          // On Windows process.kill(SIGTERM) terminates Node without running finalizers.
+          // Answer first, then use the runtime's own signal listener to release every scope.
+          setTimeout(() => process.emit("SIGTERM"), 100).unref();
+        }),
       Do: (req) => queued(req.verb, budgetOf(req), doCommand(req)),
       Mark: (req) =>
         queued(

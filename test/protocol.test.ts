@@ -26,6 +26,7 @@ const handlers = SessionRpcs.toLayer(
     const queue = yield* CommandQueue;
     const reply = (lines: string[]) => ({ ok: true, lines });
     return SessionRpcs.of({
+      Shutdown: () => Effect.void,
       Do: (req) =>
         queue.run(
           req.verb,
@@ -82,6 +83,7 @@ describe("the session protocol", () => {
     Effect.gen(function* () {
       const controlPort = yield* port;
       const client = yield* makeSessionClient(controlPort);
+      yield* client.Shutdown();
       const reply = yield* client.Do({ verb: "click", args: ["Create", "0"] });
       assert.deepStrictEqual(reply, { ok: true, lines: ["✓ click Create 0"] });
       const look = yield* sessionCommand(session(controlPort), (daemon) =>

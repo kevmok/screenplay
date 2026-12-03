@@ -305,6 +305,7 @@ export const CaptureStopped = Schema.Struct({
 // Commands share one page, so they fail only by running out of time; anything else that goes
 // wrong is in the reply's lines. Capture fails when its tab or capture is gone.
 export class SessionRpcs extends RpcGroup.make(
+  Rpc.make("Shutdown", { success: Schema.Void }),
   Rpc.make("Do", { payload: DoRequest, success: Reply, error: SessionError }),
   Rpc.make("Look", { payload: LookRequest, success: LookReply, error: SessionError }),
   Rpc.make("Journal", { payload: JournalRequest, success: JournalReply, error: SessionError }),
