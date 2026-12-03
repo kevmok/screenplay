@@ -118,6 +118,7 @@ import {
   type BusyGrid,
 } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
+import { menusAt, planMenus, withMenuPicks } from "./menus.js";
 import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline,
@@ -356,11 +357,12 @@ export function planRender(
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
   // Typing stays off the overlay while the take or a box redacted anything, the boxes timed as planRedactions times them.
-  const keyToasts = planKeyToasts(
-    manifest.events,
-    cfg,
-    typingHidden(unedited.manifest, unedited.cfg),
+  // A pick from an app's menu bar is a label among the key overlay's pills.
+  const keyToasts = withMenuPicks(
+    planKeyToasts(manifest.events, cfg, typingHidden(unedited.manifest, unedited.cfg)),
+    events,
   );
+  const menuSpans = planMenus(events);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
@@ -462,6 +464,18 @@ export function planRender(
     const spot = spotlightAt(spots, tSrc);
     const cap = captionAt(captions, tBody);
     const hud = keyHudAt(keyToasts, tSrc);
+    const menus = menuSpans.length
+      ? menusAt(
+          menuSpans,
+          samples,
+          cursorAt(samples, tSrc),
+          tSrc,
+          manifest.viewport,
+          cfg.keys.platform,
+          toComp,
+          uiBase,
+        )
+      : [];
     // A redaction hides what the source frame shows, so it follows the frame's own time.
     const frameT = manifest.frames[fi].t;
     const hide = redactions.at(frameT, tSrc).map((r) => ({
@@ -518,6 +532,7 @@ export function planRender(
         : {}),
       caption: cap,
       card: cardAt(cfg, tAll, introMs, bodyDuration, outroMs),
+      ...(menus.length ? { menus } : {}),
     });
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);

@@ -99,7 +99,8 @@ const windowsApp = Effect.fnUntraced(function* (path: string) {
   if (!existsSync(exe) || !exe.toLowerCase().endsWith(".exe"))
     return yield* notFound(path, "the app's .exe");
   const resources = join(dirname(exe), "resources");
-  if (!existsSync(join(resources, "app.asar")) && !existsSync(join(resources, "app")))
+  // An app ships its code as app.asar or an app folder; the plain Electron runs default_app.asar.
+  if (!["app.asar", "app", "default_app.asar"].some((f) => existsSync(join(resources, f))))
     return yield* new BrowserError({
       message: `${basename(exe)} is not an Electron app: there is no resources\\app.asar or resources\\app beside it. screenplay records Electron apps such as VS Code; other desktop apps are not supported yet.`,
     });
