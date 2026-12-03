@@ -107,6 +107,8 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
     missed: [] as string[],
     popups: [] as any[],
     nextPopup: 1,
+    /** Bumped on every popup's open and close, so screenplay sees a menu the app closes itself. */
+    popupSeq: 0,
     /** Objects Electron read a trapped option from, since the last window was made. */
     seen: [] as any[],
     refused: null as string | null,
@@ -715,6 +717,8 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
   const closePopup = (p: any) => {
     if (!p.open) return;
     p.open = false;
+    p.closedAt = Date.now();
+    p.seq = ++state.popupSeq;
     setImmediate(() => {
       try {
         p.menu.emit("menu-will-close", event(p.menu));
@@ -740,9 +744,13 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
         window: win ? win.id : null,
         callback: typeof options.callback === "function" ? options.callback : null,
         open: true,
+        openedAt: Date.now(),
+        closedAt: null as number | null,
+        seq: 0,
       };
       // One popup at a time, as on screen: a new one closes the last.
       for (const q of state.popups) closePopup(q);
+      p.seq = ++state.popupSeq;
       state.popups.push(p);
       if (state.popups.length > 50) state.popups.shift();
       try {
@@ -832,15 +840,19 @@ function screenplayHook(opts: HookOptions & { trapped: readonly string[] }): str
           ...(i.submenu && depth < 6 ? { submenu: describe(i.submenu, depth + 1) } : {}),
         };
       });
+  /** The popups that opened or closed since change `after`, as they are now. */
   state.popupsAfter = (after: number) =>
     state.popups
-      .filter((p: any) => p.id > after)
+      .filter((p: any) => p.seq > after)
       .map((p: any) => ({
         id: p.id,
+        seq: p.seq,
         x: p.x,
         y: p.y,
         window: p.window,
         open: p.open,
+        openedAt: p.openedAt,
+        closedAt: p.closedAt,
         items: describe(p.menu, 0),
       }));
   state.appMenu = () => {
