@@ -98,9 +98,15 @@ export class Helper {
   }
   request<T = any>(cmd: string, params: Record<string, unknown> = {}): Promise<T> {
     const id = this.next++;
+    // The helper's windowId is an opaque string. The Swift tools and Cua Driver give and take the
+    // window's number, so a number passed here is sent as its decimal string.
+    const wire =
+      typeof params.windowId === "number"
+        ? { ...params, windowId: String(params.windowId) }
+        : params;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.proc.stdin!.write(`${JSON.stringify({ id, cmd, ...params })}\n`);
+      this.proc.stdin!.write(`${JSON.stringify({ id, cmd, ...wire })}\n`);
     });
   }
   async quit() {
