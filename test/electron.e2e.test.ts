@@ -414,6 +414,14 @@ describe("the hook's own report", () => {
       "Notification.show",
       "globalShortcut.register",
       "app.relaunch",
+      ...(process.platform === "win32"
+        ? [
+            "app.setJumpList",
+            "app.setUserTasks",
+            "app.addRecentDocument",
+            "app.clearRecentDocuments",
+          ]
+        : []),
     ])
       assert.ok(guarded.has(what), `${what} in ${[...guarded].join(", ")}`);
   });
@@ -653,7 +661,10 @@ describe("a rehearsal session on an app", () => {
 
   it("exports a scenario that launches the app, verified on a fresh copy", () => {
     assert.include(steps.export.out, "✓ verified");
-    assert.include(steps.export.out, "a fresh copy of Electron");
+    assert.include(
+      steps.export.out,
+      `a fresh copy of ${process.platform === "win32" ? "electron" : "Electron"}`,
+    );
     assert.include(exported, '"args":[');
     assert.include(exported, 'await s.click("#hover", { button: "right" });');
     assert.include(exported, 'await s.menu(["Mark red"]);');

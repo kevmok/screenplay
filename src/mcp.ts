@@ -559,7 +559,7 @@ const session = Effect.fnUntraced(function* (
 const stopSession = Effect.gen(function* () {
   const info = yield* currentSession();
   if (!info) return false;
-  yield* stopDaemon(info.pid);
+  yield* stopDaemon(info.pid, info.controlPort);
   clearSession();
   if (info.pid === startedPid) startedPid = undefined;
   return true;

@@ -131,6 +131,12 @@ app.whenReady().then(() => {
     setTimeout(() => menu.closePopup(win), 300);
   });
   ipcMain.on("greedy", (event) => {
+    if (process.platform === "win32") {
+      app.setJumpList([]);
+      app.setUserTasks([]);
+      app.addRecentDocument(path.join(__dirname, "index.html"));
+      app.clearRecentDocuments();
+    }
     shell.openExternal("https://example.com/from-the-fixture");
     dialog.showMessageBox(win, {
       message: "A dialog from the fixture",

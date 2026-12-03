@@ -242,10 +242,23 @@ const signal = (pid: number, sig: NodeJS.Signals | 0) => {
  * which is when Chromium writes the profile's cookies to disk, so a session started next on the
  * same profile finds them. A daemon still running after 15s is killed.
  */
-export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (pid: number) {
+export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (
+  pid: number,
+  controlPort?: number,
+) {
   // 0 and -1 would signal a whole process group, or every process, and 1 is launchd or init.
   if (!Number.isInteger(pid) || pid <= 1) return;
-  signal(pid, "SIGTERM");
+  const requested =
+    process.platform === "win32" && controlPort
+      ? yield* Effect.scoped(
+          Effect.flatMap(makeSessionClient(controlPort), (client) => client.Shutdown()),
+        ).pipe(
+          Effect.as(true),
+          Effect.timeoutOrElse({ duration: 2000, orElse: () => Effect.succeed(false) }),
+          Effect.catch(() => Effect.succeed(false)),
+        )
+      : false;
+  if (!requested) signal(pid, "SIGTERM");
   yield* Effect.gen(function* () {
     while (signal(pid, 0)) yield* Effect.sleep(100);
   }).pipe(
@@ -453,7 +466,7 @@ export const ensureSessionInfo = Effect.fn("SessionStore.ensureSessionInfo")(fun
     return existing;
   }
   if (existing) {
-    yield* stopDaemon(existing.pid);
+    yield* stopDaemon(existing.pid, existing.controlPort);
     clearSession();
   }
   // A scenario may only set the browser up, so this does not promise a login.
