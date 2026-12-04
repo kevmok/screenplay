@@ -196,3 +196,30 @@ Compared with `origin/native-spike-windows`, `windows/capture.rs` now uses share
 Artifacts: `%USERPROFILE%\screenplay-native-test\native-helper-clean`; contracts `run-1796341689028`, matrix `run-1796341717484`, captures `run-1796341813729`, `run-1796341834899`, `run-1796341860748`, demo `take-1796341760923`. Attempt logs, idle checks, monitor samples and `summary.json` preserve the measurements. All owned helper/fixture/monitor children exited. No real input, activation, elevation, lock, preview, owner-window content inspection or push occurred.
 
 Still untested: lock-state transitions; other apps and safe background launches; AutoSetFocus on; popup capture; fallback selection/ScrollItem and ValuePattern routes on real apps; resize/minimize/high-DPI/multi-monitor capture; bounded backpressure/drop accounting; async-provider-specific verification. The capture slowdown's cause remains unresolved.
+
+## Capture frame rate (2026-12-03)
+
+The clean rerun's 16.6 fps came from the build, not from the capture code. The spike's workspace `Cargo.toml` set `[profile.dev] opt-level = 1`. The merge took the macOS side's file, which has no dev profile, so debug builds became unoptimised, and the Windows harness runs the debug build. Every frame goes through a per-pixel Rust loop that copies the content out of the padded surface and sums and hashes each channel, and unoptimised that loop takes most of the frame.
+
+Five builds were measured on this PC with only the debug optimisation level changed (through `CARGO_PROFILE_DEV_OPT_LEVEL`), each with its own branch's harness and `--capture-only`. That gave three runs per build, 15 runs in all, in a rotating order, all after a 30 s idle check, with the same fixture executable. FPS is (frames − 1) over the first-to-last presentation span.
+
+| Build | Source          | Debug opt-level    | FPS, mean (range)   | Frames  | Encode p50, ms |
+| ----- | --------------- | ------------------ | ------------------- | ------- | -------------- |
+| M0    | merged, c742662 | 0, as merged       | 17.58 (17.54–17.61) | 93      | 58.0–58.5      |
+| M1    | merged          | 1                  | 21.45 (21.23–21.68) | 116–118 | 14.4–14.6      |
+| M3    | merged          | 3                  | 21.52 (20.99–21.89) | 114–119 | 11.9–12.1      |
+| S1    | spike, 029739c  | 1, its own setting | 22.10 (21.89–22.24) | 119–121 | —              |
+| S0    | spike           | 0                  | 17.36 (17.30–17.42) | 91–92   | —              |
+
+Both branches slow to about 17.5 fps without optimisation and run at 21–22 fps with it. Six more runs of the merged build, with temporary timing around each phase of the loop, gave these per-frame p50s in ms:
+
+| Debug opt-level | Surface copy | Pixel loop | JPEG encode | Write and rename |
+| --------------- | ------------ | ---------- | ----------- | ---------------- |
+| 0               | 8.19         | 47.85      | 1.47        | 0.89             |
+| 1               | 8.54         | 3.50       | 1.40        | 0.89             |
+
+The loop is 13.7 times faster at opt-level 1, and the temporary-file-then-rename write costs under 1 ms. Opt-level 3 cuts encode p50 by another 2.5 ms but doesn't raise the frame rate. At opt-level 1 the helper finishes a frame in about 15 ms, and frames arrive about 48.6 ms apart (gap p50) in both branches' builds, so something outside the helper sets the rate, most likely the fixture's own repainting on a 33 ms WinForms timer. The merged build at opt-level 1 still ran 0.65 fps below the spike's, with ranges that don't overlap; that difference isn't isolated.
+
+M0 measured 17.6 fps here against 16.6 fps in the clean rerun shortly before (encode p50 58.5 against 62.0 ms). `native/Cargo.toml` now sets `opt-level = 1` for debug builds again.
+
+Every step and capture monitor was clean. In two runs the full-run samples flagged the fixture as above its cover once, about 245 ms after `captureStop` returned. That is the monitor, not a raise: it counts a target as above the cover when its walk down the window stack meets the target before the cover, and at teardown the cover can close first. The fixture stayed at rank 286 of the stack, 287 during capture, with no input, pointer, foreground or focus change. There were no idle waits or repeated runs. Artifacts: `%USERPROFILE%\screenplay-native-test\capture-fps`.
