@@ -17,6 +17,7 @@ import {
   CuaDaemon,
   HARNESS,
   Helper,
+  HelperError,
   Monitor,
   Standin,
   axplace,
@@ -65,6 +66,8 @@ interface Trial {
   run: () => Promise<Outcome>;
   /** State read back through our own AX reads, before and after: the effect, independently. */
   check?: () => Promise<string>;
+  /** Get the state ready before the trial, unmeasured. */
+  setup?: () => Promise<void>;
   /** Put the state back after the trial, unmeasured. */
   reset?: () => Promise<void>;
 }
@@ -141,6 +144,7 @@ async function trial(app: string, cond: string, pid: number, t: Trial) {
     rows.push({ ...base, skipped: `stopped after ${stopped.get(key)}` });
     return;
   }
+  if (t.setup) await t.setup().catch(() => {});
   const before = t.check ? await t.check().catch((e) => `(check failed: ${e.message})`) : "";
   const file = join(
     OUT,
@@ -286,6 +290,8 @@ try {
     let windowId = 0;
     let st = stage(640, 520);
     const trials: Trial[] = [];
+    /** Undo what the trials changed in the app's saved settings, before it quits. */
+    let restore: (() => Promise<void>) | undefined;
     if (app === "fixture") {
       await standin.cover(st.B);
       await sleep(200);
@@ -739,17 +745,32 @@ try {
         window_id: W,
         element_token: await cuaToken(cua!, pid, W, match),
       });
-      const reset = async () =>
-        void (
-          clear &&
-          (await helper
-            .request("act", {
-              windowId: W,
-              target: { role: "button", name: clear.name },
-              verb: "press",
-            })
-            .catch(() => {}))
-        );
+      const press = (name: string) =>
+        helper.request("act", { windowId: W, target: { role: "button", name }, verb: "press" });
+      const reset = async () => void (clear && (await press(clear.name).catch(() => {})));
+      // macOS 26's Calculator names the item by what it will do, Show or Hide Thousands Separator,
+      // and the separator changes nothing on a display that reads 0.
+      const separators = (to: "Show" | "Hide") =>
+        helper.request("act", {
+          windowId: W,
+          target: null,
+          verb: "menu",
+          args: { path: ["View", `${to} Thousands Separator`] },
+        });
+      // Only a Hide item means they were on. Hiding them on a 0 still fails as no_effect.
+      const separatorsWereOn = await separators("Hide").then(
+        () => true,
+        (e) => !(e instanceof HelperError && e.code === "menu_not_found"),
+      );
+      restore = async () => void (separatorsWereOn && (await separators("Show")));
+      const thousands = async () => {
+        await reset();
+        for (const d of "1234") await press(d);
+      };
+      const separatorsOff = async () => {
+        await separators("Hide").catch(() => {});
+        await reset();
+      };
       if (seven) {
         trials.push(
           {
@@ -778,19 +799,23 @@ try {
           verb: "menu",
           impl: "ours",
           route: "AXPress",
-          run: ours(W, null, "menu", { path: ["View", "Show Thousands Separators"] }),
+          setup: thousands,
+          run: ours(W, null, "menu", { path: ["View", "Show Thousands Separator"] }),
           check: display,
+          reset: separatorsOff,
         },
         {
           verb: "menu",
           impl: "cua",
           route: "invoke_menu",
+          setup: thousands,
           run: viaCua("invoke_menu", async () => ({
             pid,
             window_id: W,
-            path: ["View", "Show Thousands Separators"],
+            path: ["View", "Show Thousands Separator"],
           })),
           check: display,
+          reset: separatorsOff,
         },
       );
     }
@@ -802,6 +827,7 @@ try {
         await trial(app, cond, pid, t);
       }
     }
+    if (restore) await restore().catch(() => {});
     // Done with this app: quit it by its pid.
     process.kill(pid, "SIGTERM");
     await sleep(800);
