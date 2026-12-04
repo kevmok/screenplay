@@ -155,3 +155,44 @@ The standard four-step `demo.mjs` was attempted before and after the fix and aga
 Artifacts and the step-by-step report are under `%USERPROFILE%\screenplay-native-test\native-helper`; final matrix `run-1796339850241`, independent readbacks `readback-1796339737565`, compositor check `render-check-1796339900235`. All owned children exited; a final process-name check found no helper/fixture processes. No real input, focus restoration, elevation, feature changes, unsafe app launch, image/HTML preview, unrelated window contents, or push was used.
 
 Still untested: clean completion of the full contract suite and four-step demo; clean receipts for verbs other than type; exact scroll-percent readback after the merge; lock-state transitions; other apps and their background launches; AutoSetFocus on; popup capture; fallback selection/ScrollItem routes; resize/minimize/high-DPI/multi-monitor capture; bounded backpressure/drop accounting. The earlier limitations above still apply.
+
+## Clean rerun (2026-12-03)
+
+Reran merged head `a189361` on the same Windows 11 Pro build 26200 PC at scale 1, after the owner stopped using it. The native debug rebuild passed; the saved successful 15-test, C# harness and compositor builds were retained. `hello` reports `screenLocked: false`. Every harness command started after GetLastInputInfo showed at least 30 s idle, under its own approximately 200 Hz monitor. All commands passed on their first attempt: zero idle waits, zero input retries. No code changes were needed.
+
+All ten action checks below returned `ok: true`, `verified: true`, with clean receipts and monitors: no last-input, pointer, foreground, native/UIA focus or window-order change. `press` has two checks, covering Invoke with AutoSetFocus off and Toggle. Receipt ms includes readback. The last column is the previous merged run's **input-confounded Node wall time**, not a successful receipt or a directly comparable performance measurement.
+
+| Verb / control        | Route                             | Worked / readback          | Clean receipt ms | Spike receipt ms | Previous merged wall ms | Monitor |
+| --------------------- | --------------------------------- | -------------------------- | ---------------: | ---------------: | ----------------------: | ------- |
+| type / DemoText       | EM_REPLACESEL                     | yes; Native screenplayseed |            731.1 |           648.56 |                     859 | clean   |
+| press / Apply         | UIA.Invoke, AutoSetFocus off      | yes; Presses: 0 -> 1       |            781.6 |           725.40 |                     876 | clean   |
+| press / Preview       | UIA.Toggle                        | yes; 0 -> 1                |            790.5 |           734.58 |                     872 | clean   |
+| setRange / Intensity  | UIA.RangeValue.SetValue           | yes; 20 -> 65              |            787.0 |           731.13 |                     929 | clean   |
+| increment / Intensity | UIA.RangeValue.SetValue           | yes; 65 -> 66              |            802.1 |           736.74 |                     879 | clean   |
+| decrement / Intensity | UIA.RangeValue.SetValue           | yes; 66 -> 65              |            787.8 |           750.29 |                     914 | clean   |
+| scroll / Items        | UIA.Scroll.Scroll                 | yes; vertical 0.0% -> 8.8% |           1021.2 |           991.21 |                    1099 | clean   |
+| selectAll / DemoText  | EM_SETSEL                         | yes; selection [0,21]      |            784.1 |           779.09 |                     895 | clean   |
+| setValue / DemoText   | WM_SETTEXT                        | yes; Replaced safely       |            800.8 |           768.12 |                     887 | clean   |
+| menu / DemoText       | WM_COMMAND(GetMenu/GetMenuItemID) | yes; Menu count: 0 -> 1    |            786.4 |           749.78 |                     906 | clean   |
+
+Routes and readbacks match the spike. These clean receipts are 5-83 ms slower than its receipts; type is faster than the previous merged run's one clean 792.1 ms type receipt. The earlier merged action failures remain input-confounded, rather than failed routes.
+
+**Contracts:** the complete `--contracts` run passed, including unchanged `setValue` returning `no_effect` (1699 ms wall time), unknown forced-route validation, ref invalidation and `no_background_launch`. All 18 contract/setup intervals and all 16 matrix intervals passed their monitors; maximum action/setup sampling gap was 6 ms. This completes the suite that previously stopped at the unchanged-value assertion.
+
+**Covered capture:** the matrix produced 86 frames at 16.230 fps, 2,672,109 JPEG bytes and 85 distinct raw hashes; encode p50/p95 was 62.40/69.43 ms. Three subsequent `--capture-only` runs gave:
+
+| Run | Frames / distinct raw hashes | Delivered fps | Encode p50 / p95 ms | Session s | Monitor |
+| --- | ---------------------------: | ------------: | ------------------: | --------: | ------- |
+| 1   |                      87 / 87 |        16.575 |       62.05 / 67.91 |     5.432 | clean   |
+| 2   |                      87 / 87 |        16.575 |       61.82 / 67.93 |     5.434 | clean   |
+| 3   |                      88 / 88 |        16.656 |       61.99 / 66.18 |     5.463 | clean   |
+
+All captures were 506 x 563, JPEG quality 92, dropped=0, cursor/border off, with shared-format filenames. FPS uses the first-to-last presentation span; the five-second sleep does not make the full session exactly five seconds. Full capture monitors passed at approximately 200 Hz, maximum gap 7 ms for the matrix and 6 ms for the three repeats. These results reproduce the lower rate without owner input: about 20% below the spike's 20.860 fps, close to the previous merged run's 16.808 fps (encode 60.12/66.30 ms). Owner activity alone does not explain it.
+
+Compared with `origin/native-spike-windows`, `windows/capture.rs` now uses shared frame names and temporary-file-then-rename writes instead of direct final-file writes, records arrival/encode timings and a shared summary, and uses shared protocol errors and fractional quality. WGC setup, surface copying, raw hash/mean calculation and JPEG encoding are unchanged. The timing covers copying, hashing, encoding and writing together; these measurements do not isolate a cause or establish that the merge caused the slowdown. Capture code was left unchanged.
+
+**Demo:** the standard four steps completed with four verified receipts and 13 clean measured intervals; its full capture monitor was clean at 200 Hz, maximum gap 6 ms. The validated manifest contains 175 source frames over 11,181.730 ms. The unchanged compositor rendered `output.mp4`: **97,079 bytes, H.264 yuv420p, 720 x 800 at 30 fps, 336 frames, 11.200 s**. With ffprobe unavailable on PATH, the compositor and a full FFmpeg decode independently confirmed the frame count; FFmpeg reported the container duration. The spike had 241 source frames and a 97,637-byte, 331-frame, 11.033 s video. The previous merged run completed no four-step demo; its 159-frame capture-only render remains a separate check.
+
+Artifacts: `%USERPROFILE%\screenplay-native-test\native-helper-clean`; contracts `run-1796341689028`, matrix `run-1796341717484`, captures `run-1796341813729`, `run-1796341834899`, `run-1796341860748`, demo `take-1796341760923`. Attempt logs, idle checks, monitor samples and `summary.json` preserve the measurements. All owned helper/fixture/monitor children exited. No real input, activation, elevation, lock, preview, owner-window content inspection or push occurred.
+
+Still untested: lock-state transitions; other apps and safe background launches; AutoSetFocus on; popup capture; fallback selection/ScrollItem and ValuePattern routes on real apps; resize/minimize/high-DPI/multi-monitor capture; bounded backpressure/drop accounting; async-provider-specific verification. The capture slowdown's cause remains unresolved.
