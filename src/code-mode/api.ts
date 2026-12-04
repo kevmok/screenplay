@@ -332,6 +332,10 @@ const Option = named(
   kind("string | { label: string } | { value: string } | { index: number }", SelectOptionRef),
 );
 const Files = kind("string | string[]", Schema.Union([Schema.String, Schema.Array(Schema.String)]));
+const MenuLabels = kind(
+  "string | string[]",
+  Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+);
 const Factor = kind("number", Schema.Finite.check(Schema.isGreaterThan(1)));
 
 /** A drag's two ends, each sent as `aimed` sends a target: the start as the step's own, the end beside it. */
@@ -495,6 +499,18 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
     doc: "Double-click an element.",
     params: [p("target", Target), p("opts", Pick, true)],
     request: (t, o) => aimed("dblclick", t, [], o),
+  },
+  {
+    name: "rightClick",
+    doc: "Right-click an element. In an Electron app, the reply lists the native menu it opened; pick from it with menu().",
+    params: [p("target", Target), p("opts", Pick, true)],
+    request: (t, o) => aimed("right-click", t, [], o),
+  },
+  {
+    name: "menu",
+    doc: 'Pick an item of an Electron app\'s native menu by its labels: "File > Save", or ["Share", "Copy link"]. From the open context menu if there is one, else from the app menu.',
+    params: [p("labels", MenuLabels)],
+    request: (labels) => step("menu", typeof labels === "string" ? [labels] : [...labels]),
   },
   {
     name: "drag",

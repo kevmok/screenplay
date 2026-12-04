@@ -10,6 +10,7 @@ import { Clock, Effect, Layer, ManagedRuntime, Predicate, Schedule } from "effec
 import type {
   CameraTarget,
   Easing,
+  MenuItemInfo,
   Point,
   Rect,
   RecordedEvent,
@@ -59,6 +60,15 @@ import {
   type RoleTarget,
 } from "../resolver.js";
 import { devErrorNote } from "./clean.js";
+import {
+  displayLabel,
+  menuLabelKey,
+  parseMenuLabels,
+  pickRoute,
+  rendererMenuName,
+  resolveMenuPath,
+} from "../menu-layout.js";
+import { UNSAFE_ROLES, type ElectronApp, type NativeMenuItem } from "../electron/launch.js";
 import {
   describeOption,
   fileInputOf,
@@ -204,6 +214,11 @@ export interface SessionMode {
   rehearsal?: boolean;
   /** The folder a relative upload path is read from: the scenario file's. The working directory when unset. */
   baseDir?: string;
+  /**
+   * The Electron app the page is a window of: its native menus, and the check after every step
+   * that the app stayed off screen.
+   */
+  app?: ElectronApp;
 }
 
 type GotoOptions = {
@@ -216,6 +231,39 @@ type WaitForOptions = {
   edit?: WaitEdit;
 };
 type ReadyOptions = { timeout?: number; settle?: number; edit?: WaitEdit };
+
+/** A native context menu the app opened, as the take logged it, until it is picked from or closed. */
+interface OpenMenu {
+  id: number;
+  x: number;
+  y: number;
+  items: MenuItemInfo[];
+  native: ReadonlyArray<NativeMenuItem>;
+}
+
+/** A native menu item as the event log keeps it: its label as it reads, without its role. */
+const eventItem = (item: NativeMenuItem): MenuItemInfo => ({
+  label: displayLabel(item.label),
+  type: item.type,
+  enabled: item.enabled,
+  ...(item.checked !== undefined ? { checked: item.checked } : {}),
+  ...(item.accelerator ? { accelerator: item.accelerator } : {}),
+  ...(item.submenu ? { submenu: item.submenu.map(eventItem) } : {}),
+});
+
+/** Why the item at `path` must not be clicked in a hidden take, or undefined. */
+const unsafeRole = (items: ReadonlyArray<NativeMenuItem>, path: ReadonlyArray<number>) => {
+  let level: ReadonlyArray<NativeMenuItem> | undefined = items;
+  let item: NativeMenuItem | undefined;
+  for (const i of path) {
+    item = level?.[i];
+    level = item?.submenu;
+  }
+  const role = item?.role?.toLowerCase();
+  return role && Object.hasOwn(UNSAFE_ROLES, role)
+    ? `${JSON.stringify(displayLabel(item!.label))} ${UNSAFE_ROLES[role]}, so screenplay won't pick it in a hidden take.`
+    : undefined;
+};
 
 /** What a step's helpers fail with. A step turns the target errors into its StepError. */
 type Failure = StepError | BrowserError | TargetNotFound | TargetAmbiguous;
@@ -310,6 +358,17 @@ export class Session {
   private readonly runtime: ManagedRuntime.ManagedRuntime<never, never>;
   /** The time the page's clock is read against: the wall clock, or a deterministic take's page time. */
   private readonly wallNow: () => number;
+  /** The app's context menu that is open now, as the viewer sees it drawn. */
+  private openMenu: OpenMenu | null = null;
+  private rendererMenu: { id: number; signature: string; items: MenuItemInfo[] } | null = null;
+  private nextRendererMenu = -1;
+  /**
+   * The last change to the app's context menus that the take has looked at (each popup's open
+   * and close is one), the last popup it saw open, and the last stopped call of the app's.
+   */
+  private popupsSeen = 0;
+  private lastPopup = 0;
+  private guardedSeen = 0;
 
   /**
    * `pace` is the clock the steps' pauses and waits run on, when it is not the wall clock: a
@@ -402,8 +461,281 @@ export class Session {
         `${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`,
       );
       if (devError) this.note(devError);
+      yield* this.checkApp(`${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`);
     },
   );
+
+  // ----------------------------------------------------------------------
+  // An Electron app's window: its native menus, and its staying hidden
+  // ----------------------------------------------------------------------
+
+  /**
+   * After a step: no window of the app showed or took focus, which fails the take, and what the
+   * app tried that the hook stopped, which the take is told about.
+   */
+  private readonly checkApp = Effect.fnUntraced(
+    { self: this },
+    function* (after: string) {
+      const app = this.mode.app;
+      if (!app) return;
+      yield* this.notePopups();
+      const report = yield* app.report;
+      if (report.violations.length)
+        return yield* new StepError({
+          step: after,
+          message: `${app.binary.name} ${report.violations
+            .slice(0, 3)
+            .map((v) => `window ${v.window} was ${v.what}`)
+            .join(
+              "; ",
+            )} after ${after}. screenplay hid it again within 50 ms and stopped the take. The app shows windows a way the hook does not catch; report it with the app and its Electron version (${app.binary.electron ?? "unknown"}).`,
+        });
+      const fresh = report.guarded.filter((g) => g.t > this.guardedSeen);
+      if (fresh.length) {
+        this.guardedSeen = Math.max(...fresh.map((g) => g.t));
+        // What would have reached the person at the computer. Every app shows and focuses its
+        // windows and keeps a recent-documents list, which says nothing about this take.
+        const shown = fresh.filter((g) =>
+          /^(shell|dialog|Notification|globalShortcut|autoUpdater|systemPreferences|webContents|page)\.|^app\.(relaunch|showAboutPanel|setLoginItemSettings|setAsDefaultProtocolClient|moveToApplicationsFolder)$/.test(
+            g.what,
+          ),
+        );
+        const counted = new Map<string, number>();
+        for (const g of shown) {
+          const call = `${g.what}${g.detail ? ` (${g.detail})` : ""}`;
+          counted.set(call, (counted.get(call) ?? 0) + 1);
+        }
+        const calls = [...counted]
+          .slice(0, 8)
+          .map(([call, n]) => (n > 1 ? `${call} ${n} times` : call));
+        if (counted.size > 8) calls.push(`${counted.size - 8} more`);
+        if (calls.length)
+          this.note(
+            `${app.binary.name} called ${calls.join(", ")} after ${after}; screenplay stopped ${shown.length > 1 ? "them" : "it"}, so nothing reached the screen.`,
+          );
+      }
+    },
+    // An app that stops answering its main process fails the step it stopped answering in.
+    (effect, after) =>
+      Effect.catchTag(effect, "BrowserError", (e) =>
+        Effect.fail(new StepError({ step: after, message: e.message, cause: e })),
+      ),
+  );
+
+  /**
+   * The take's time for a moment the app's main process noted on the wall clock: what happened
+   * between two looks is logged when it happened, not when the take looked.
+   */
+  private atAppTime(wall: number | null) {
+    const now = this.now();
+    return wall === null ? now : Math.min(now, now - (Date.now() - wall));
+  }
+
+  /**
+   * The context menus the app opened or closed since the last look, logged as the viewer sees
+   * them: one the app closes itself (`Menu.closePopup`) closes then, in the video too.
+   */
+  private readonly notePopups = Effect.fnUntraced({ self: this }, function* () {
+    const app = this.mode.app;
+    if (!app) return;
+    const changes = yield* app.popupsAfter(this.popupsSeen);
+    for (const p of changes) {
+      this.popupsSeen = Math.max(this.popupsSeen, p.seq);
+      if (p.id > this.lastPopup) {
+        this.lastPopup = p.id;
+        const opened = this.atAppTime(p.openedAt);
+        // A new menu replaces the one on screen, as it does for a person.
+        if (this.openMenu) this.log({ type: "menuClose", t: opened, id: this.openMenu.id });
+        const items = p.items.map(eventItem);
+        const at = { x: p.x ?? this.cursor.x, y: p.y ?? this.cursor.y };
+        this.openMenu = { id: p.id, ...at, items, native: p.items };
+        this.log({ type: "menuOpen", t: opened, id: p.id, ...at, items });
+      }
+      // Closed by the app, perhaps between two looks. One screenplay closed is no longer open here.
+      if (!p.open && this.openMenu?.id === p.id) {
+        this.openMenu = null;
+        this.log({ type: "menuClose", t: this.atAppTime(p.closedAt), id: p.id });
+      }
+    }
+    const rendered = this.page.getByRole("menu").filter({ visible: true }).first();
+    const snapshot = yield* tryPage(async () =>
+      (await rendered.count())
+        ? rendered.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const items = [...element.querySelectorAll('[role^="menuitem"]')].map((item) => {
+              const clone = item.cloneNode(true) as Element;
+              clone.querySelectorAll('.keybinding, [role="menu"]').forEach((e) => e.remove());
+              return {
+                label: item.getAttribute("aria-label") || clone.textContent?.trim() || "",
+                type:
+                  item.getAttribute("aria-haspopup") === "true"
+                    ? ("submenu" as const)
+                    : ("normal" as const),
+                enabled:
+                  item.getAttribute("aria-disabled") !== "true" &&
+                  !item.classList.contains("disabled"),
+              };
+            });
+            return { x: rect.x, y: rect.y, items };
+          })
+        : null,
+    );
+    const signature = snapshot ? JSON.stringify(snapshot.items) : "";
+    if (this.rendererMenu && this.rendererMenu.signature !== signature) {
+      this.log({ type: "menuClose", t: this.now(), id: this.rendererMenu.id });
+      this.rendererMenu = null;
+    }
+    if (snapshot && !this.rendererMenu) {
+      const id = this.nextRendererMenu--;
+      this.rendererMenu = { id, signature, items: snapshot.items };
+      this.log({ type: "menuOpen", t: this.now(), id, renderer: true, ...snapshot });
+    }
+  });
+
+  /** A right-click's menu, once the app has opened it: it asks the main process after the page. */
+  private readonly awaitPopup = Effect.fnUntraced({ self: this }, function* () {
+    if (!this.mode.app) return;
+    const deadline = Date.now() + 600;
+    const seen = this.lastPopup;
+    while (Date.now() < deadline) {
+      yield* this.notePopups();
+      if (this.lastPopup > seen || this.rendererMenu) return;
+      yield* Effect.sleep(25);
+    }
+  });
+
+  /** The app's context menu open now, as the take drew it. A rehearsal lists it, since nothing shows on screen. */
+  get openContextMenu(): { items: MenuItemInfo[] } | null {
+    return this.openMenu ?? this.rendererMenu;
+  }
+
+  /** Close the open context menu as a click elsewhere would. Every input step but a move does. */
+  private readonly closeMenu = Effect.fnUntraced({ self: this }, function* () {
+    const menu = this.openMenu;
+    const app = this.mode.app;
+    if (!menu || !app) return;
+    this.openMenu = null;
+    yield* app.closePopup(menu.id);
+    this.log({ type: "menuClose", t: this.now(), id: menu.id });
+  });
+
+  readonly menuEffect = Effect.fn("Session.menu")(
+    { self: this },
+    function* (
+      labels: string | ReadonlyArray<string>,
+      opts: MoveOptions = {},
+    ): Effect.fn.Return<void, StepError | BrowserError> {
+      const want = parseMenuLabels(labels);
+      const step = `menu ${want.join(" > ")}`;
+      const app = this.mode.app;
+      if (!app)
+        return yield* new StepError({
+          step,
+          message:
+            "s.menu() picks from an Electron app's native menus, and this take records a web page. Click the page's own menu instead.",
+        });
+      const fail = (message: string) => new StepError({ step, message });
+      yield* this.notePopups();
+      if (
+        this.rendererMenu &&
+        want.length > 1 &&
+        !this.rendererMenu.items.some((item) => menuLabelKey(item.label) === menuLabelKey(want[0]))
+      ) {
+        // A fully qualified app command can follow a right-click in a rehearsal. Close the
+        // renderer context menu before opening a top-level menubar item of that name.
+        const top = this.page
+          .getByRole("menubar")
+          .getByRole("menuitem", { name: displayLabel(want[0]), exact: true });
+        if (yield* tryPage(() => top.count())) {
+          yield* tryPage(() => this.page.keyboard.press("Escape"));
+          yield* this.notePopups();
+        }
+      }
+      const menu = this.openMenu;
+      let picked: string[];
+      if (menu) {
+        const found = resolveMenuPath(menu.items, want, "The context menu");
+        if ("error" in found) return yield* fail(found.error);
+        const unsafe = unsafeRole(menu.native, found.path);
+        if (unsafe) return yield* fail(unsafe);
+        // The cursor goes to the item in the menu as it is drawn, opening each submenu on the way:
+        // across into a submenu at the height of the row that opened it, then to the row.
+        const { panels, points } = pickRoute(menu.items, menu, found.path, this.viewport);
+        for (const [i, point] of points.entries()) {
+          if (i > 0) yield* this.moveToPoint({ x: panels[i].x + 14, y: this.cursor.y }, opts);
+          yield* this.moveToPoint(point, opts);
+          if (i < points.length - 1 && !this.mode.fast) yield* pause(250);
+        }
+        yield* this.shownClick();
+        const clicked = yield* app.click({ popup: menu.id, path: found.path });
+        if ("error" in clicked)
+          return yield* fail(
+            clicked.error === "closed"
+              ? "The context menu closed before the pick: the app closed it."
+              : `The pick did not go through: ${clicked.error}.`,
+          );
+        this.openMenu = null;
+        picked = found.labels;
+        this.log({ type: "menuPick", t: this.now(), id: menu.id, labels: picked });
+      } else {
+        const bar = yield* app.appMenu;
+        const renderedContext = this.rendererMenu;
+        if (bar && !renderedContext) {
+          const found = resolveMenuPath(bar.map(eventItem), want, "The app's menu");
+          if ("error" in found) return yield* fail(found.error);
+          const unsafe = unsafeRole(bar, found.path);
+          if (unsafe) return yield* fail(unsafe);
+          const clicked = yield* app.click({ popup: null, path: found.path });
+          if ("error" in clicked)
+            return yield* fail(`The pick did not go through: ${clicked.error}.`);
+          picked = found.labels;
+        } else {
+          // Apps such as VS Code draw their menus in the renderer. Drive their ARIA menus over
+          // CDP inside the hidden window; their pixels are already present in the screencast.
+          const menubar = this.page.getByRole("menubar").filter({ visible: true });
+          if (!want.length || (!renderedContext && !(yield* tryPage(() => menubar.count()))))
+            return yield* fail(
+              `No context menu is open, and ${app.binary.name} has no app menu or renderer menu bar. Right-click first: s.click(target, { button: "right" }).`,
+            );
+          for (const [i, label] of want.entries()) {
+            const scope =
+              i === 0 && !renderedContext
+                ? menubar
+                : this.page.getByRole("menu").filter({ visible: true });
+            const item = scope
+              .getByRole("menuitem", { name: rendererMenuName(label) })
+              .filter({ visible: true });
+            yield* tryPage(() => item.waitFor({ state: "visible" }));
+            if (!(yield* tryPage(() => item.isEnabled())))
+              return yield* fail(`"${label}" is disabled.`);
+            yield* asStep(this.moveToPointFor(item, opts), step);
+            yield* this.pressHere();
+            yield* this.notePopups();
+          }
+          picked = want.map(displayLabel);
+        }
+        this.log({
+          type: "menuPick",
+          t: this.now(),
+          ...(renderedContext ? { id: renderedContext.id } : {}),
+          labels: picked,
+        });
+      }
+      if (!this.mode.fast) yield* pause(200);
+      yield* this.step("menu", picked.join(" › "));
+    },
+  );
+
+  /**
+   * Pick an item of an Electron app's native menu by its labels, `["File", "Save"]` or
+   * `"File > Save"`. With a context menu open (after `s.click(target, { button: "right" })`), from
+   * that menu, the cursor moving to the item as it is drawn. Otherwise from the app's menu bar,
+   * which the video shows as a label, or the renderer's ARIA menu bar when there is no native
+   * app menu. A label ignores case, `&` and a trailing `…`.
+   */
+  async menu(labels: string | ReadonlyArray<string>, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.menuEffect(labels, opts));
+  }
 
   // ----------------------------------------------------------------------
   // Recording control
@@ -595,6 +927,7 @@ export class Session {
       url: string,
       opts: GotoOptions = {},
     ): Effect.fn.Return<void, StepError | BrowserError> {
+      yield* this.closeMenu();
       // Before the page loads, so the config's redactions cover its first frame.
       yield* this.armConfigRedactions();
       const t = this.now();
@@ -1161,6 +1494,7 @@ export class Session {
   readonly clickEffect = Effect.fn("Session.click")(
     { self: this },
     function* (target: Target, opts: ClickOptions = {}): Effect.fn.Return<void, Failure> {
+      yield* this.closeMenu();
       yield* this.moveToPointFor(target, opts);
       const button = opts.button ?? "left";
       const count = opts.clickCount ?? 1;
@@ -1175,8 +1509,10 @@ export class Session {
         this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
         if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
       }
+      // An app's native menu opens in the main process, a moment after the page asks for it.
+      if (button === "right") yield* this.awaitPopup();
       if (!this.mode.fast) yield* pause(opts.settle ?? 150);
-      yield* this.step("click", describe(target));
+      yield* this.step(button === "right" ? "right-click" : "click", describe(target));
     },
     (effect, ...[target]) => asStep(effect, `click ${describe(target)}`),
   );
@@ -1200,6 +1536,7 @@ export class Session {
   readonly dragEffect = Effect.fn("Session.drag")(
     { self: this },
     function* (from: Target, to: Target, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      yield* this.closeMenu();
       yield* this.moveToPointFor(from, opts);
       yield* tryPage(() => this.page.mouse.down());
       this.pressed = true;
@@ -1306,6 +1643,7 @@ export class Session {
       opts: MoveOptions = {},
     ): Effect.fn.Return<void, Failure> {
       const what = describe(target);
+      yield* this.closeMenu();
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
       const kind = yield* tryPage(() => loc.evaluate(selectKind));
@@ -1388,6 +1726,7 @@ export class Session {
           step: `upload ${what}`,
           message: `No file at ${missing.join(", ")}.`,
         });
+      yield* this.closeMenu();
       const loc = yield* this.toLocator(target);
       // A file input is often hidden behind the control that shows, so it only has to be there.
       yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
@@ -1476,6 +1815,7 @@ export class Session {
       text: string,
       opts: TypeOptions = {},
     ): Effect.fn.Return<void, Failure> {
+      yield* this.closeMenu();
       if (target && opts.click !== false) {
         yield* this.clickEffect(target, { settle: 80 });
         let focused = yield* this.focused();
@@ -1546,8 +1886,11 @@ export class Session {
     function* (
       key: string,
       opts: { settle?: number; showKeys?: boolean } = {},
-    ): Effect.fn.Return<void, BrowserError> {
-      yield* tryPage(() => this.page.keyboard.press(key));
+    ): Effect.fn.Return<void, StepError | BrowserError> {
+      // Escape closes an open native menu, and the page never sees it, as for a person.
+      const closesMenu = !!this.openMenu && key === "Escape";
+      yield* this.closeMenu();
+      if (!closesMenu) yield* tryPage(() => this.page.keyboard.press(key));
       // A key that types a character is typing, and hidden as type() hides it: "s", "KeyS" or
       // "Shift+Digit1". A chord with Control, Alt or Meta, or a named key such as Enter, is not.
       const hidden = typesCharacter(key) && this.typingHidden;
@@ -1581,6 +1924,7 @@ export class Session {
       const dx = opts.dx ?? 0,
         dy = opts.dy ?? 0;
       if (dx === 0 && dy === 0) return;
+      yield* this.closeMenu();
       const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
       const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
       const t0 = this.now();
@@ -1607,6 +1951,7 @@ export class Session {
   readonly scrollToEffect = Effect.fn("Session.scrollTo")(
     { self: this },
     function* (target: Target, opts: ScrollOptions = {}): Effect.fn.Return<void, Failure> {
+      yield* this.closeMenu();
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
       const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);

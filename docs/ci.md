@@ -18,6 +18,21 @@ So CI never starts a browser or the CLI: **run `bun run validate` and see it pas
 
 The e2e files are the slow ones: one takes 2 s to 74 s on a CI runner, against well under 1 s for most of the others, and side by side on the runners' 3 or 4 slow cores they starved each other past the 5 s test timeout. The files that stay in CI need no browser: the render and voiceover tests run ffmpeg, which `ffmpeg-static` installs with the dependencies, and the native tests draw with `@napi-rs/canvas`, whose binary differs between Linux and macOS.
 
+## Electron
+
+The Electron tests (`test/electron.e2e.test.ts`) run a fixture app on the `electron` devDependency, pinned to an exact version. Its package has no install script: it downloads the binary the first time something requires `electron`, so CI's install fetches nothing, and the unit tests never require it. On your machine the first `bun run test` downloads it once (about 100 MB, cached in Electron's own cache folder); `node node_modules/electron/install.js` does it ahead of time. On macOS, when the round-3 watchdog is at `SCREENPLAY_WINDOW_MONITOR` (or `~/screenplay-native-test/round3-electron-hidden/monitor`), the tests also check from outside that no window of the app ever reached the screen.
+
+On Windows, compile the watchdog once, then run the Electron tests with its path set:
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Web.Extensions.dll /out:monitor.exe test/fixtures/electron/monitor-windows.cs
+$env:SCREENPLAY_WINDOW_MONITOR = (Resolve-Path monitor.exe).Path
+$env:SCREENPLAY_MONITOR_LOG_DIR = Join-Path $env:TEMP "screenplay-electron-watch"
+bunx vitest run test/electron.e2e.test.ts
+```
+
+The monitor samples the app's process tree, visible non-cloaked windows, foreground pid and new console windows at a target of 200 Hz. It kills only the tracked app tree on a violation. The test preload attaches at spawn, waits for monitor readiness while Electron is paused, and also covers CLI session/export launches. A violation prevents further launches using that evidence folder; keep the folder when investigating, and use a fresh one after a tested fix. JSON-lines logs include creation times and process names, never other windows' titles. `monitor.exe --self-test` checks identity bookkeeping without launching an app; `--proof` briefly shows a 12-pixel no-activate tool window at the bottom of the z-order to prove detection. Do not run the proof without permission to show that test window.
+
 ## Side by side
 
 CI's test files run side by side with vitest's default workers (3 on the Linux runner, 2 on macOS). `bun run test:ci` runs the `unit` project; `bun run test` runs it and `e2e`.

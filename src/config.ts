@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import type {
+  AppConfig,
   CalloutsConfig,
   DeviceConfig,
   LoadingConfig,
@@ -85,6 +86,61 @@ export const defaultConfig: ScenarioConfig = {
   theme: {},
   voiceover: false,
 };
+
+/** How long an app has to open its window when `app.timeout` does not say: VS Code takes 2 to 5 s. */
+export const APP_TIMEOUT = 30_000;
+
+/** An `app` setting for this OS, filled out. */
+export interface ResolvedApp {
+  path: string;
+  args: string[];
+  env: Record<string, string>;
+  profile?: string;
+  window?: string;
+  timeout: number;
+}
+
+/**
+ * The `app` setting filled out for `platform`, or why it can't be: a `{ mac, windows }` path with
+ * no entry for this OS, or an OS screenplay records apps on only through a browser.
+ */
+export function resolveApp(
+  app: AppConfig,
+  platform: NodeJS.Platform = process.platform,
+): ResolvedApp | { error: string } {
+  if (platform !== "darwin" && platform !== "win32")
+    return {
+      error: `app records Electron apps on macOS and Windows; this machine runs ${platform}.`,
+    };
+  const os = platform === "darwin" ? "mac" : "windows";
+  const path = typeof app.path === "string" ? app.path : app.path[os];
+  if (!path)
+    return {
+      error: `app.path has no ${os} entry, so this scenario can't record on ${os === "mac" ? "macOS" : "Windows"}. Add app.path.${os}.`,
+    };
+  return {
+    path,
+    args: app.args ?? [],
+    env: app.env ?? {},
+    profile: app.profile,
+    window: app.window,
+    timeout: app.timeout ?? APP_TIMEOUT,
+  };
+}
+
+/**
+ * The browser settings a scenario sets that do nothing for an app, which runs its own Chromium:
+ * the take says so instead of ignoring them without a word.
+ */
+export function browserSettingsIgnoredByApp(browser: ScenarioConfig["browser"]): string[] {
+  return [
+    browser.executablePath !== undefined && "browser.executablePath",
+    browser.headless === false && "browser.headless",
+    browser.userDataDir !== undefined && "browser.userDataDir",
+    browser.storageState !== undefined && "browser.storageState",
+    browser.args?.length && "browser.args",
+  ].filter((k): k is string => typeof k === "string");
+}
 
 /** A window frame setting, filled out. */
 export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfig | null {

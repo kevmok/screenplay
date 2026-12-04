@@ -1,6 +1,6 @@
 ---
 name: screenplay
-description: Record a web app as a polished demo video with screenplay (the screenplay-video npm package). Covers install and setup, choosing the MCP server or the CLI, rehearsing the path in a live browser with code-mode scripts, exporting the rehearsal as a scenario, recording the take, and reviewing its warnings, step sheet and keyframe sheet. Use whenever a website or web app needs a demo video, GIF, walkthrough, feature clip, tutorial or screen recording, for a README, pull request, docs, launch or social feed, even if screenplay isn't named, and whenever a project has screenplay scenarios, a .screenplay folder or recordings/ takes. Editing a scenario file by hand (timing, overlays, redaction, chapters, phone takes, logins, a clean page) is the screenplay-scenarios skill. Restyling or re-exporting a recorded take (its look, file format, presets, zoom and caption fixes, voiceover) is the screenplay-look skill. Planning, scripting, a human voiceover and editing footage are the demo-video skill.
+description: Record a web app, or an Electron desktop app such as VS Code, as a polished demo video with screenplay (the screenplay-video npm package). Covers setup, the MCP server or the CLI, rehearsing in a live browser or a hidden app with code-mode scripts, exporting the rehearsal as a scenario, recording the take, and reviewing its warnings and sheets. Use whenever a website, web app or Electron app needs a demo video, GIF, walkthrough, feature clip, tutorial or screen recording, for a README, pull request, docs, launch or social feed, even if screenplay isn't named, and whenever a project has screenplay scenarios, a .screenplay folder or recordings/ takes. Editing a scenario file by hand (timing, overlays, redaction, chapters, phone takes, logins, a clean page) is the screenplay-scenarios skill. Restyling or re-exporting a recorded take (its look, file format, presets, zoom and caption fixes, voiceover) is the screenplay-look skill. Planning, scripting, a human voiceover and editing footage are the demo-video skill.
 ---
 
 # screenplay
@@ -270,6 +270,28 @@ What needs to change?
       take keeps its raw frames and where each named element was, and a render takes
       seconds. Try each change as a `--draft` first (screenplay-look, "Draft, then render").
 ```
+
+## Electron apps
+
+screenplay records an Electron app the way it records a page: the app's own binary is launched with its windows kept off screen, so the person at the computer never sees it or loses focus, and its window is rehearsed, recorded and rendered like a tab.
+
+```
+Is the app built on Electron, and does it leave its inspect fuse on?
+`npx screenplay doctor --app "/Applications/Visual Studio Code.app"` (or the .exe) says both.
+├── "inspectFuse": "on" or "none" → record it hidden (below)
+├── "inspectFuse": "off" → screenplay can't keep its windows off screen, and refuses before
+│   launching it. Tell the user, and record the app's web version if it has one.
+└── an error: not Electron → only web pages and Electron apps can be recorded
+```
+
+1. **Start the session on the app**, with what it opens: `npx screenplay session start --app <path> --app-arg <folder> --app-arg <file>`, or `screenplay_start {app, appArgs}`. Each session and each take launches its own copy with an empty profile in a temp folder, so the user's own running copy is untouched and every take starts from the same state. For VS Code add `--app-arg "--extensions-dir={profile}/extensions"`, because it otherwise uses the user's extensions.
+2. **Rehearse as on the web.** Look, click, type, press. The workbench has accessible names, so numbers and plain words work; a code editor has none, so click it by `css=.monaco-editor .view-lines` and type with no target.
+3. **Native menus:** `s.rightClick(target)` (`do right-click`) opens the app's context menu, and its reply lists the items, because the menu is never on screen. `s.menu("Command Palette...")` picks from it; with no menu open, `s.menu("Go > Go to File...")` picks from the app's menu bar. Use `s.menu` for the app's own commands rather than their shortcuts, because a shortcut bound to a native menu item never reaches the app over CDP.
+4. **Export and record as usual.** The scenario carries `app` in its config and starts with no `goto`; export replays it on a fresh copy of the app.
+
+- **The copy starts signed out.** For a signed-in take, sign in once in a profile folder of its own and give it as `app.profile` (screenplay-scenarios, "Electron apps").
+- **A take fails when the app shows a window or takes focus**, with the app and its Electron version: tell the user, and don't retry it, because the same app does the same thing.
+- **The video draws the native menus** screenplay recorded, and an app-menu pick as a label, "Go › Go to File...".
 
 ## Logged-in apps
 

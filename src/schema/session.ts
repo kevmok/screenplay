@@ -22,6 +22,16 @@ export const SessionBrowser = Schema.Struct({
 });
 export interface SessionBrowser extends Types.DeepMutable<typeof SessionBrowser.Type> {}
 
+/** An app a session runs instead of a browser: hidden, with a profile of its own. */
+export const SessionApp = Schema.Struct({
+  name: Schema.String,
+  /** Its `.app` bundle or `.exe`. */
+  path: Schema.String,
+  pid: Schema.Finite,
+  /** Its window's DevTools id, which explore and find attach to. */
+  target: Schema.String,
+});
+
 export const SessionInfo = Schema.Struct({
   pid: Schema.Finite,
   port: Schema.Finite,
@@ -46,6 +56,8 @@ export const SessionInfo = Schema.Struct({
   build: Schema.optional(Schema.String),
   /** What the session's browser was launched with, so `record` can tell whether a tab of it records the same way. */
   browser: Schema.optional(SessionBrowser),
+  /** The Electron app the session runs, when it runs one instead of a browser. */
+  app: Schema.optional(SessionApp),
 });
 export interface SessionInfo extends Types.DeepMutable<typeof SessionInfo.Type> {}
 

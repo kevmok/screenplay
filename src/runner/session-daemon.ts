@@ -54,6 +54,8 @@ import {
   writeSession,
 } from "./session-store.js";
 import { Session } from "./session.js";
+import type { ElectronApp } from "../electron/launch.js";
+import { menuLines, parseMenuLabels } from "../menu-layout.js";
 import { pageData, refind, refindElement } from "../page-data.js";
 import {
   observe,
@@ -161,6 +163,10 @@ class DaemonBrowser extends Context.Service<
     readonly context: BrowserContext;
     readonly page: Page;
     readonly warnings: ReadonlyArray<string>;
+    /** The port DevTools answers on: the browser's, or the app's own. */
+    readonly cdpPort: number;
+    /** With an `app`, the app, hidden, whose window is `page`. */
+    readonly app?: ElectronApp;
   }
 >()("screenplay/runner/session-daemon/DaemonBrowser") {
   static readonly layer = Layer.effect(
@@ -180,6 +186,7 @@ class DaemonBrowser extends Context.Service<
           Effect.orDie,
         ),
       );
+      if (cfg.app) return yield* appSession(cfg);
       yield* Effect.try({
         try: () => ensureChromium(cfg.browser),
         catch: (cause) => new BrowserError({ message: messageOf(cause), cause }),
@@ -323,10 +330,47 @@ class DaemonBrowser extends Context.Service<
       const page = context.pages()[0] ?? (yield* browserCall(() => context.newPage()));
       // On the page and not the context: a take's tab in this browser brings its scenario's own.
       yield* applyClean(page, cfg);
-      return DaemonBrowser.of({ cfg, context, page, warnings });
+      return DaemonBrowser.of({ cfg, context, page, warnings, cdpPort: port });
     }),
   );
 }
+
+/**
+ * An app's session: the app launched hidden, with its own profile, for as long as the session
+ * runs. Stopping the session quits it and deletes the profile. An app that can't start leaves the
+ * reason in the session file, for the command waiting on it.
+ */
+const appSession = Effect.fnUntraced(function* (cfg: ScenarioConfig) {
+  const { acquireApp } = yield* Effect.promise(() => import("../electron/launch.js"));
+  const open = yield* acquireApp(cfg, cfg.viewport, () => {}, {
+    prepare: (context) => applyClean(context, cfg),
+  }).pipe(
+    Effect.tapError((e) =>
+      Effect.sync(() =>
+        writeSession(
+          {
+            pid: process.pid,
+            port,
+            cdpUrl: `http://127.0.0.1:${port}`,
+            userDataDir,
+            startedAt,
+            note: "app",
+            startError: e.message.split("\n")[0],
+          },
+          sessionPath,
+        ),
+      ),
+    ),
+  );
+  return DaemonBrowser.of({
+    cfg,
+    context: open.context,
+    page: open.page,
+    warnings: [],
+    cdpPort: open.app.port,
+    app: open.app,
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Page health: what went wrong on the page since the last command
@@ -425,8 +469,19 @@ class SessionFile extends Context.Service<
   static readonly layer = Layer.effect(
     SessionFile,
     Effect.gen(function* () {
-      const { cfg, page, warnings } = yield* DaemonBrowser;
+      const { cfg, page, warnings, cdpPort, app } = yield* DaemonBrowser;
       const controlPort = yield* serverPort;
+      // An app's window, for explore and find to attach to: they find it by its DevTools id.
+      const target = app
+        ? yield* browserCall(async () => {
+            const cdp = await page.context().newCDPSession(page);
+            const info = (await cdp.send("Target.getTargetInfo")) as {
+              targetInfo: { targetId: string };
+            };
+            await cdp.detach();
+            return info.targetInfo.targetId;
+          })
+        : undefined;
       const build = daemonBuild();
       // Kept from one publish to the next: a step rewrites the file for its URL, and a file
       // without `ready` would read as a session still logging in, which `record` declines.
@@ -437,15 +492,25 @@ class SessionFile extends Context.Service<
           writeSession(
             {
               pid: process.pid,
-              port,
+              port: cdpPort,
               controlPort,
-              cdpUrl: `http://127.0.0.1:${port}`,
-              userDataDir,
+              cdpUrl: `http://127.0.0.1:${cdpPort}`,
+              userDataDir: app?.profile ?? userDataDir,
               startedAt,
               scenario: setupFile,
               url: readiness.ready ? page.url() : undefined,
               build,
               ...(warnings.length ? { warnings: [...warnings] } : {}),
+              ...(app && target
+                ? {
+                    app: {
+                      name: app.binary.name,
+                      path: app.binary.bundle ?? app.binary.exe,
+                      pid: app.pid,
+                      target,
+                    },
+                  }
+                : {}),
               browser: {
                 executablePath: resolveExecutablePath(cfg.browser),
                 headless: cfg.browser.headless,
@@ -529,7 +594,7 @@ const budgetOf = (req: { timeout?: number; budget?: number }) =>
 
 const CommandsLive = SessionRpcs.toLayer(
   Effect.gen(function* () {
-    const { cfg, context, page } = yield* DaemonBrowser;
+    const { cfg, context, page, app } = yield* DaemonBrowser;
     const health = yield* PageHealth;
     const views = yield* Views;
     const sessionFile = yield* SessionFile;
@@ -555,6 +620,17 @@ const CommandsLive = SessionRpcs.toLayer(
 
     const look = (p: Page) => browserCall(() => observe(p));
 
+    /** The app's open context menu, as reply lines: it is drawn in the video, never on screen. */
+    const nativeMenu = () => {
+      const menu = live.openContextMenu;
+      return menu
+        ? [
+            'native menu open (drawn in the video, not on screen); pick with `screenplay do menu "<label>"`:',
+            ...menuLines(menu.items, cfg.keys.platform),
+          ]
+        : [];
+    };
+
     /** Write the view for an observation and make its numbers the current ones. */
     const showView = (obs: Observation, name: string) => {
       lastView = obs;
@@ -562,7 +638,9 @@ const CommandsLive = SessionRpcs.toLayer(
       const hidden = live.redacting
         ? live.redactedRectsEffect().pipe(Effect.map((rects) => stillRects(rects, cfg)))
         : Effect.succeed([]);
-      return Effect.flatMap(hidden, (rects) => views.write(context, page, obs, name, rects)).pipe(
+      return Effect.flatMap(hidden, (rects) =>
+        views.write(context, page, obs, name, rects, !!app),
+      ).pipe(
         // A view that could not be drawn (the page navigated mid-screenshot) only costs the
         // screenshot; the reply's lines still say what changed.
         Effect.catchTag("BrowserError", () => Effect.undefined),
@@ -571,7 +649,8 @@ const CommandsLive = SessionRpcs.toLayer(
 
     /** The view's path, and the page size it shows, so a scaled image is not mistaken for the viewport. */
     const viewLine = (file: string) => {
-      const vp = page.viewportSize();
+      // An app's window has no emulated viewport; it is the config's size, which the launch checked.
+      const vp = page.viewportSize() ?? cfg.viewport;
       return `view: ${file}${vp ? ` (the ${vp.width}x${vp.height} page, scaled down)` : ""}`;
     };
 
@@ -613,6 +692,7 @@ const CommandsLive = SessionRpcs.toLayer(
       dry: true,
       fast: true,
       rehearsal: true,
+      app,
     });
 
     /** Load state, up to `ms`. A page still loading then is what settle goes on to check. */
@@ -840,6 +920,26 @@ const CommandsLive = SessionRpcs.toLayer(
             verb,
             target: yield* resolveQuery(obs, yield* need(a, "a target"), verb, req, notes),
           };
+        case "right-click":
+          return {
+            verb: "rightClick",
+            target: yield* resolveQuery(obs, yield* need(a, "a target"), "click", req, notes),
+          };
+        case "menu": {
+          if (!app)
+            return yield* misstep(
+              verb,
+              "menu picks from an Electron app's native menus, and this session runs a browser. Start one on an app: `screenplay session start --app <path>`.",
+            );
+          // Each arg is a label, or one arg holds them all: "File > Save".
+          const labels = (req.args ?? []).flatMap((x) => parseMenuLabels(x));
+          if (!labels.length)
+            return yield* misstep(
+              verb,
+              'screenplay do menu needs the item\'s labels, such as "File > Save", or "Copy" in an open context menu.',
+            );
+          return { verb: "menu", labels };
+        }
         case "drag": {
           const from = yield* resolveQuery(
             obs,
@@ -1011,6 +1111,8 @@ const CommandsLive = SessionRpcs.toLayer(
       lines.push(`${failure ? "✗" : "✓"} #${entry.id} ${code}`);
       for (const n of notes) lines.push(`  ${n}`);
       if (failure) lines.push(...failure.split("\n").map((l) => `  ${l}`));
+      const menuOpen = nativeMenu();
+      lines.push(...menuOpen);
       let view: string | undefined;
       if (!camera) {
         const waited = step.verb === "waitFor" || step.verb === "waitUrl";
@@ -1024,7 +1126,7 @@ const CommandsLive = SessionRpcs.toLayer(
         } else {
           const diff = diffObservations(before, after);
           if (diff.length) lines.push(...diff);
-          else if (!failure && !waited)
+          else if (!failure && !waited && !menuOpen.length)
             lines.push(
               step.verb === "click" || step.verb === "press"
                 ? "no visible change: the page is in the same state as before (wrong element, or nothing to do?)"
@@ -1082,6 +1184,7 @@ const CommandsLive = SessionRpcs.toLayer(
         ok: true,
         lines: [
           ...formatObservation(obs, req),
+          ...nativeMenu(),
           ...(view ? [viewLine(view)] : []),
           ...health.drain(),
         ],
@@ -1124,22 +1227,48 @@ const CommandsLive = SessionRpcs.toLayer(
         } satisfies JournalReply;
       }).pipe(Effect.withSpan("SessionDaemon.journal"));
 
-    /** Replay the kept steps in a fresh tab of the same logged-in browser. */
+    /**
+     * Replay the kept steps in a fresh tab of the same logged-in browser. An app's are replayed in a
+     * fresh copy of the app, as a take starts from one; it quits once the replay is done.
+     */
     const verify = Effect.fnUntraced(function* (startAt: string, entries: JournalEntry[]) {
+      const fresh = app
+        ? yield* Effect.flatMap(
+            Effect.promise(() => import("../electron/launch.js")),
+            ({ acquireApp }) =>
+              acquireApp(cfg, cfg.viewport, () => {}, {
+                prepare: (c) => applyClean(c, cfg),
+              }),
+          ).pipe(
+            // The session started from this config, so it can't fail it now; if it does, it says why.
+            Effect.catchTag("ConfigError", (e) =>
+              Effect.fail(new BrowserError({ message: e.message, cause: e })),
+            ),
+            Effect.map((open) => ({ tab: open.page, app: open.app })),
+          )
+        : undefined;
       // The tab closes however the replay ends, including when it runs out of time.
-      const tab = yield* Effect.acquireRelease(
-        browserCall(() => context.newPage()),
-        (tab) =>
-          browserCall(() => tab.close()).pipe(
-            // A replay tab that will not close went with its browser.
-            Effect.catchTag("BrowserError", () => Effect.void),
-          ),
-      );
+      const tab =
+        fresh?.tab ??
+        (yield* Effect.acquireRelease(
+          browserCall(() => context.newPage()),
+          (tab) =>
+            browserCall(() => tab.close()).pipe(
+              // A replay tab that will not close went with its browser.
+              Effect.catchTag("BrowserError", () => Effect.void),
+            ),
+        ));
       health.watch(tab);
-      yield* applyClean(tab, cfg);
       const t0 = Date.now();
-      const s = new Session(tab, cfg, () => Date.now() - t0, { dry: true, fast: true });
-      yield* browserCall(() => tab.goto(startAt, { waitUntil: "domcontentloaded" }));
+      const s = new Session(tab, cfg, () => Date.now() - t0, {
+        dry: true,
+        fast: true,
+        app: fresh?.app,
+      });
+      if (!fresh) {
+        yield* applyClean(tab, cfg);
+        yield* browserCall(() => tab.goto(startAt, { waitUntil: "domcontentloaded" }));
+      }
       yield* browserCall(() => s.ready());
       for (const e of entries) {
         const urlWas = tab.url();
@@ -1166,7 +1295,7 @@ const CommandsLive = SessionRpcs.toLayer(
         }
       }
       return [
-        `✓ verified: ${entries.length} steps replay cleanly from ${pathOf(startAt)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
+        `✓ verified: ${entries.length} steps replay cleanly from ${app ? `a fresh copy of ${app.binary.name}` : pathOf(startAt)} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
       ];
     }, Effect.scoped);
 
@@ -1266,6 +1395,7 @@ const CommandsLive = SessionRpcs.toLayer(
           hasSetup,
           pkg: req.pkg,
           viewport: cfg.viewport,
+          app: cfg.app,
         });
       }
       mkdirSync(dirname(file), { recursive: true });
@@ -1332,6 +1462,12 @@ const CommandsLive = SessionRpcs.toLayer(
     };
 
     return SessionRpcs.of({
+      Shutdown: () =>
+        Effect.sync(() => {
+          // On Windows process.kill(SIGTERM) terminates Node without running finalizers.
+          // Answer first, then use the runtime's own signal listener to release every scope.
+          setTimeout(() => process.emit("SIGTERM"), 100).unref();
+        }),
       Do: (req) => queued(req.verb, budgetOf(req), doCommand(req)),
       Mark: (req) =>
         queued(
