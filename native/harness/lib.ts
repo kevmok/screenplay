@@ -3,7 +3,7 @@
  * no-interruption monitor, the fixture app and Cua Driver. Every process started here is
  * remembered by pid and killed by pid at the end, and nothing else is.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
@@ -368,13 +368,37 @@ export class CuaDaemon {
     for (let i = 0; i < 50 && !existsSync(socket); i++) await sleep(100);
     return new CuaDaemon(proc, socket);
   }
-  /** It can take a few seconds to shut down; a daemon still up after 4 s is killed. */
+  /**
+   * `cua-driver serve` runs the daemon in a child process, which outlives a SIGTERM to the one we
+   * spawned, so every process serving this run's own socket is stopped. It can take a few seconds
+   * to shut down; one still up after 4 s is killed.
+   */
   async stop() {
-    if (!this.proc.pid || this.proc.exitCode !== null) return;
-    const exited = new Promise((r) => this.proc.once("exit", r));
-    process.kill(this.proc.pid, "SIGTERM");
-    if ((await Promise.race([exited.then(() => true), sleep(4000).then(() => false)])) === false)
-      process.kill(this.proc.pid, "SIGKILL");
+    const pids = new Set(servingOn(this.socket));
+    if (this.proc.pid && this.proc.exitCode === null) pids.add(this.proc.pid);
+    const signal = (pid: number, s: NodeJS.Signals | 0) => {
+      try {
+        process.kill(pid, s);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (const pid of pids) signal(pid, "SIGTERM");
+    for (let i = 0; i < 40 && [...pids].some((pid) => signal(pid, 0)); i++) await sleep(100);
+    for (const pid of pids) if (signal(pid, 0)) signal(pid, "SIGKILL");
+  }
+}
+
+/** The pids of `cua-driver serve` processes on this socket. */
+function servingOn(socket: string): number[] {
+  try {
+    const out = execFileSync("pgrep", ["-f", "--", `serve --socket ${socket}`], {
+      encoding: "utf8",
+    });
+    return out.split("\n").filter(Boolean).map(Number);
+  } catch {
+    return []; // pgrep exits 1 when nothing matches
   }
 }
 
