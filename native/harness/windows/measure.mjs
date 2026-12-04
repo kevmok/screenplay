@@ -2,10 +2,20 @@ import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { client, delay, metrics } from "./client.mjs";
 
 const native = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const root = process.argv[2] || join(homedir(), "screenplay-native-test", "native-spike");
+const { values: flags, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    contracts: { type: "boolean" },
+    inspect: { type: "boolean" },
+    "capture-only": { type: "boolean" },
+    charmap: { type: "boolean" },
+  },
+});
+const root = positionals[0] || join(homedir(), "screenplay-native-test", "native-spike");
 const run = join(root, `run-${Date.now()}`);
 mkdirSync(run, { recursive: true });
 const report = join(root, "results.md");
@@ -63,7 +73,7 @@ try {
   const windowId = f.windowId;
   const inventory = await step("inventory fixture", () => request("inventory", { windowId }));
   writeFileSync(join(run, "inventory.json"), JSON.stringify(inventory, null, 2));
-  if (process.argv.includes("--contracts")) {
+  if (flags.contracts) {
     const assert = await import("node:assert/strict");
     const text = inventory.result.nodes.find((n) => n.id === "DemoText");
     const t = { ref: text.ref };
@@ -135,7 +145,7 @@ try {
     assert.match(noRoute.error.message, /isolated mode/);
     note("All live protocol contract assertions passed.");
   }
-  if (process.argv.includes("--inspect") || process.argv.includes("--contracts")) {
+  if (flags.inspect || flags.contracts) {
     console.log(`RUN ${run}`);
   } else {
     const nodes = inventory.result.nodes;
@@ -144,7 +154,7 @@ try {
       if (!n) throw new Error(`No ${name}`);
       return { ref: n.ref };
     };
-    for (const [name, verb, args] of process.argv.includes("--capture-only")
+    for (const [name, verb, args] of flags["capture-only"]
       ? []
       : [
           ["DemoText", "type", { text: "Native screenplay" }],
@@ -162,7 +172,7 @@ try {
         request("act", { windowId, target: byName(name), verb, args }),
       );
     }
-    if (process.argv.includes("--charmap")) {
+    if (flags.charmap) {
       throw new Error(
         "Character Map hidden launch was measured unsafe; do not retry it on the shared desktop.",
       );
