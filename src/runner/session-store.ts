@@ -48,6 +48,7 @@ export function sessionMismatch(
   cfg: BrowserConfig,
   deviceScaleFactor?: number,
 ): string | null {
+  if (info.app) return `the session runs ${info.app.name}, not a browser`;
   const b = info.browser;
   if (!b) return "the session was started by an older screenplay";
   // Screenshots follow the tab's own scale; only the screencast needs the browser's to match.
@@ -189,7 +190,12 @@ export const startDaemon = Effect.fn("SessionStore.startDaemon")(function* (
   opts: StartSessionOptions,
 ): Effect.fn.Return<{ pid: number }, BrowserError | ConfigError> {
   const cfg = resolveConfig(opts.config);
-  yield* installChromium(cfg.browser);
+  // An app runs its own Chromium, so none is downloaded. It is checked here, where its errors are
+  // seen: a path that is not Electron, or an app that turned off the fuse the hook needs.
+  if (cfg.app) {
+    const { appSetting, checkApp } = yield* Effect.promise(() => import("../electron/launch.js"));
+    yield* checkApp(yield* appSetting(cfg));
+  } else yield* installChromium(cfg.browser);
   // Made absolute so a relative path always means the folder screenplay was run in.
   const storageState = yield* resolveStorageState(cfg.browser);
   const args = [
@@ -210,6 +216,7 @@ export const startDaemon = Effect.fn("SessionStore.startDaemon")(function* (
     try: () =>
       spawn(process.execPath, args, {
         detached: true,
+        windowsHide: true,
         stdio: "ignore",
         env: { ...process.env, SCREENPLAY_SESSION_DAEMON: "1" },
       }),
@@ -235,10 +242,23 @@ const signal = (pid: number, sig: NodeJS.Signals | 0) => {
  * which is when Chromium writes the profile's cookies to disk, so a session started next on the
  * same profile finds them. A daemon still running after 15s is killed.
  */
-export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (pid: number) {
-  // 0 and -1 would signal a whole process group, or every process.
-  if (!(pid > 0)) return;
-  signal(pid, "SIGTERM");
+export const stopDaemon = Effect.fn("SessionStore.stopDaemon")(function* (
+  pid: number,
+  controlPort?: number,
+) {
+  // 0 and -1 would signal a whole process group, or every process, and 1 is launchd or init.
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  const requested =
+    process.platform === "win32" && controlPort
+      ? yield* Effect.scoped(
+          Effect.flatMap(makeSessionClient(controlPort), (client) => client.Shutdown()),
+        ).pipe(
+          Effect.as(true),
+          Effect.timeoutOrElse({ duration: 2000, orElse: () => Effect.succeed(false) }),
+          Effect.orElseSucceed(() => false),
+        )
+      : false;
+  if (!requested) signal(pid, "SIGTERM");
   yield* Effect.gen(function* () {
     while (signal(pid, 0)) yield* Effect.sleep(100);
   }).pipe(
@@ -396,7 +416,9 @@ export const awaitSession = Effect.fn("SessionStore.awaitSession")(function* (
       if (failed?.pid === pid && failed.startError) {
         clearSession(path);
         return yield* notRunning(
-          `The session browser did not start with the profile ${failed.userDataDir}: ${failed.startError}`,
+          failed.note === "app"
+            ? `The session's app did not start: ${failed.startError}`
+            : `The session browser did not start with the profile ${failed.userDataDir}: ${failed.startError}`,
           failed.port,
         );
       }
@@ -444,7 +466,7 @@ export const ensureSessionInfo = Effect.fn("SessionStore.ensureSessionInfo")(fun
     return existing;
   }
   if (existing) {
-    yield* stopDaemon(existing.pid);
+    yield* stopDaemon(existing.pid, existing.controlPort);
     clearSession();
   }
   // A scenario may only set the browser up, so this does not promise a login.

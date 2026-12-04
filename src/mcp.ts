@@ -123,7 +123,7 @@ REDACT any real customer data on screen: {verb:"redact", target:"css=.customer-n
 Nothing hangs: every call gives up with an error instead.`;
 
 const TARGET_HELP =
-  'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). say: the words the voiceover speaks, with no caption. sound: a sound file path. lapse: how many times faster, such as "8". redact: what to hide; css=… or text=… hides every match. unredact, callout-off: omit to end every one.';
+  'What to act on. A number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, or "x,y". For goto: the URL. press: the key ("Enter", "Control+K"). scroll: pixels ("600"). wait: milliseconds. wait-for: text to wait for. wait-url: a URL regex. caption: the caption text (omit to clear). say: the words the voiceover speaks, with no caption. sound: a sound file path. lapse: how many times faster, such as "8". redact: what to hide; css=… or text=… hides every match. unredact, callout-off: omit to end every one. menu, in an app\'s session: the item\'s labels, "File > Save", from the open context menu or else the app menu. right-click: in an app, the reply lists the native menu it opened.';
 
 const VERBS = [
   "goto",
@@ -154,6 +154,8 @@ const VERBS = [
   "unredact",
   "callout",
   "callout-off",
+  "right-click",
+  "menu",
 ] as const;
 
 const RUN_DESCRIPTION = `Drive the live browser with a script, for every page interaction: the body of an async function, in JavaScript or TypeScript. With no code, only the numbered view of the page and its screenshot.
@@ -353,10 +355,20 @@ export const TOOLS = [
   {
     name: "screenplay_start",
     description:
-      "Start (or restart) the browser session. Optional: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, or to watch the browser (headed).",
+      "Start (or restart) the browser session. Optional: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, to watch the browser (headed), or to rehearse an Electron app (app) launched with its windows kept off screen.",
     inputSchema: {
       type: "object",
       properties: {
+        app: {
+          type: "string",
+          description:
+            "An Electron app to rehearse instead of a web page: its .app bundle or .exe. Its windows never show; its native menus are listed in the replies",
+        },
+        appArgs: {
+          type: "array",
+          items: { type: "string" },
+          description: "Arguments for the app, such as a folder to open",
+        },
         scenario: {
           type: "string",
           description:
@@ -375,6 +387,8 @@ export const TOOLS = [
       url: opt(Text),
       headed: opt(Schema.Boolean),
       viewport: opt(Text),
+      app: opt(Text),
+      appArgs: opt(Schema.Array(Text)),
     }),
   },
   {
@@ -545,7 +559,7 @@ const session = Effect.fnUntraced(function* (
 const stopSession = Effect.gen(function* () {
   const info = yield* currentSession();
   if (!info) return false;
-  yield* stopDaemon(info.pid);
+  yield* stopDaemon(info.pid, info.controlPort);
   clearSession();
   if (info.pid === startedPid) startedPid = undefined;
   return true;
@@ -650,6 +664,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         const [width, height] = a.viewport.split("x").map(Number);
         config.viewport = named ? { ...named } : { width, height };
       }
+      if (a.app)
+        config.app = { path: resolve(a.app), ...(a.appArgs ? { args: [...a.appArgs] } : {}) };
       const info = yield* session({
         scenario: a.scenario ? resolve(a.scenario) : undefined,
         url: a.url,
@@ -657,7 +673,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       });
       const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));
       // A scenario may only set the browser up, so a login is mentioned only when one failed.
-      const head = `Session started${a.scenario ? ` with ${a.scenario}` : ""}${info.setupError ? `. Login setup FAILED: ${info.setupError}` : ""}.`;
+      const head = `Session started${info.app ? ` on ${info.app.name}, hidden` : ""}${a.scenario ? ` with ${a.scenario}` : ""}${info.setupError ? `. Login setup FAILED: ${info.setupError}` : ""}.`;
       const out = reply(r);
       out.content[0] = {
         type: "text",

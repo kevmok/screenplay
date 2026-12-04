@@ -128,6 +128,7 @@ const hungDaemon = layerServe.pipe(
     SessionRpcs.toLayer(
       Effect.succeed(
         SessionRpcs.of({
+          Shutdown: () => Effect.void,
           Do: () => Effect.never,
           Look: () => Effect.never,
           Journal: () => Effect.never,
