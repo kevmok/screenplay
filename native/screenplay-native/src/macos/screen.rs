@@ -140,7 +140,16 @@ fn app_of(a: &NSRunningApplication) -> App {
     }
 }
 
+/// NSWorkspace and NSRunningApplication update their lists and states on the main run loop,
+/// which never runs while the helper's main thread waits on stdin: without this, an app that
+/// started after the first read never shows up. Drain what's pending, without waiting.
+fn pump() {
+    use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
+    CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, std::time::Duration::ZERO, false);
+}
+
 pub fn running() -> Vec<App> {
+    pump();
     let ws = NSWorkspace::sharedWorkspace();
     ws.runningApplications().iter().map(|a| app_of(&a)).collect()
 }
@@ -150,6 +159,7 @@ pub fn app_by_pid(pid: i32) -> Option<App> {
 }
 
 pub fn frontmost_pid() -> Option<i32> {
+    pump();
     NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
 }
 
