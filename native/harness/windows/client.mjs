@@ -65,9 +65,12 @@ export function metrics(path, start, end) {
     focusChanged = changed("focus") || changed("uia_focus");
   const pointerMoved = changed("x") || changed("y");
   const raised = rows.some((r) => r.targets_above_cover !== "");
+  // With the cover gone from the window stack, the monitor can't see a raise. Older samples have
+  // no cover_rank column.
+  const coverMissing = rows.some((r) => r.cover !== "0" && r.cover_rank === "-1");
   const hz = ((rows.length - 1) * 1000) / (Number(rows.at(-1).ms) - Number(b.ms));
   return {
-    valid: hz >= 145,
+    valid: hz >= 145 && !coverMissing,
     count: rows.length,
     hz,
     maxGap: Math.max(...rows.slice(1).map((r, i) => Number(r.ms) - Number(rows[i].ms))),
@@ -76,6 +79,7 @@ export function metrics(path, start, end) {
     focusChanged,
     pointerMoved,
     raised,
+    coverMissing,
     disturbance: raised || (!inputChanged && (foregroundChanged || focusChanged || pointerMoved)),
   };
 }

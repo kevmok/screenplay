@@ -4,13 +4,15 @@ import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { client, delay, metrics } from "./client.mjs";
 import { resolveConfig } from "../../../dist/config.js";
 import { decodeManifestSync } from "../../../dist/schema/manifest.js";
 
 const native = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const root = process.argv[2] || join(homedir(), "screenplay-native-test", "native-spike");
-const take = process.argv[3] || join(root, `take-${Date.now()}`);
+const { positionals } = parseArgs({ allowPositionals: true });
+const root = positionals[0] || join(homedir(), "screenplay-native-test", "native-spike");
+const take = positionals[1] || join(root, `take-${Date.now()}`);
 const logs = join(take, "monitor");
 mkdirSync(logs, { recursive: true });
 const note = (s) =>

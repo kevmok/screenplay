@@ -33,6 +33,9 @@ class RangeTrackBar : TrackBar, IRawElementProviderSimple, IRangeValueProvider {
     }
 }
 
+// Double-buffered so a capture never sees the panel cleared but not yet drawn. Unbuffered, WGC
+// delivered some of those frames, and they counted towards the frame rate.
+class ArtPanel : Panel { public ArtPanel(){DoubleBuffered=true;} }
 class SafeForm : Form {
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams { get { var p=base.CreateParams; p.ExStyle |= 0x08000000 | 0x80; return p; } }
@@ -66,20 +69,23 @@ class Harness {
     static void Monitor() {
         timeBeginPeriod(1); var timer=Stopwatch.StartNew(); long next=0; long frequency=Stopwatch.Frequency;
         using(var output=new StreamWriter(Path.Combine(root,"samples.csv"),false,new UTF8Encoding(false))) {
-            output.WriteLine("ms,qpc,x,y,foreground,foreground_pid,focus,last_input,cover,targets_above_cover,ranks,visible_targets,uia_focus");
+            output.WriteLine("ms,qpc,x,y,foreground,foreground_pid,focus,last_input,cover,targets_above_cover,ranks,visible_targets,uia_focus,cover_rank");
             int count=0;
             while(running) {
                 Point p; GetCursorPos(out p); var fg=GetForegroundWindow(); uint pid; uint tid=GetWindowThreadProcessId(fg,out pid);
                 var g=new Gui(); g.size=Marshal.SizeOf(g); GetGUIThreadInfo(tid,ref g); uint[] last={8,0};GetLastInputInfo(last);
-                var above=new List<long>(); var ranks=new List<string>(); var visible=new List<long>(); int rank=0; bool passedCover=false;
+                var above=new List<long>(); var ranks=new List<string>(); var visible=new List<long>(); int rank=0, coverRank=-1;
                 var current=targets; long currentCover=coverHwnd;
                 for(var h=GetTopWindow(IntPtr.Zero);h!=IntPtr.Zero;h=GetWindow(h,2)) {
-                    long id=h.ToInt64(); if(id==currentCover)passedCover=true;
+                    long id=h.ToInt64(); if(id==currentCover)coverRank=rank;
                     uint wp;GetWindowThreadProcessId(h,out wp);
-                    if(id!=currentCover && (Array.IndexOf(current,id)>=0 || Array.IndexOf(targetPids,wp)>=0)) { ranks.Add(id+":"+rank); if(IsWindowVisible(h)){visible.Add(id);if(!passedCover)above.Add(id);} }
+                    if(id!=currentCover && (Array.IndexOf(current,id)>=0 || Array.IndexOf(targetPids,wp)>=0)) { ranks.Add(id+":"+rank); if(IsWindowVisible(h)){visible.Add(id);if(coverRank<0)above.Add(id);} }
                     rank++;
                 }
-                output.WriteLine(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+","+timer.ElapsedTicks+","+p.X+","+p.Y+","+fg.ToInt64()+","+pid+","+g.focus.ToInt64()+","+last[1]+","+currentCover+","+String.Join("|",above)+","+String.Join("|",ranks)+","+String.Join("|",visible)+","+focusedElement);
+                // Above means met before the cover. With no cover in the stack, before launch or at
+                // teardown when it closes first, every target would count, so none does.
+                if(coverRank<0)above.Clear();
+                output.WriteLine(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+","+timer.ElapsedTicks+","+p.X+","+p.Y+","+fg.ToInt64()+","+pid+","+g.focus.ToInt64()+","+last[1]+","+currentCover+","+String.Join("|",above)+","+String.Join("|",ranks)+","+String.Join("|",visible)+","+focusedElement+","+coverRank);
                 if(++count%25==0)output.Flush();
                 next+=frequency/200; long left=next-timer.ElapsedTicks;
                 if(left>frequency/1000)Thread.Sleep((int)(left*1000/frequency)-1);
@@ -106,7 +112,7 @@ class Harness {
             Add(new CheckBox{Text="Enabled preview"},fixture,"Preview",20,105,350,28);
             Add(new RangeTrackBar{Minimum=0,Maximum=100,Value=20,SmallChange=1,LargeChange=10,TickFrequency=10},fixture,"Intensity",20,145,450,45);
             var list=(ListBox)Add(new ListBox{},fixture,"Items",20,195,450,125);for(int i=0;i<100;i++)list.Items.Add("Item "+i);
-            var art=(Panel)Add(new Panel{BackColor=Color.White},fixture,"Animation",20,370,450,90);int tick=0;
+            var art=(Panel)Add(new ArtPanel{BackColor=Color.White},fixture,"Animation",20,370,450,90);int tick=0;
             art.Paint+=(s,e)=>{e.Graphics.Clear(Color.White);e.Graphics.FillRectangle(Brushes.SteelBlue,(tick*7)%400,20,45,45);};
             var timer=new System.Windows.Forms.Timer{Interval=33};timer.Tick+=(s,e)=>{tick++;art.Invalidate();};timer.Start();
             var fh=fixture.Handle;foreach(Control c in fixture.Controls){var ignored=c.Handle;}
