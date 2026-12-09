@@ -759,9 +759,54 @@ export const CleanConfig = Schema.Struct({
 });
 export interface CleanConfig extends Types.DeepMutable<typeof CleanConfig.Type> {}
 
+/** An app's binary: one path, or one for each OS so a scenario records on both. */
+export const AppPath = Schema.Union([
+  Schema.String,
+  Schema.Struct({ mac: Schema.optional(Schema.String), windows: Schema.optional(Schema.String) }),
+]);
+export type AppPath = Types.DeepMutable<typeof AppPath.Type>;
+
+/**
+ * An Electron app to record instead of a web page. screenplay launches the app's own binary with
+ * its windows kept off screen, and drives and records its window as it does a browser tab.
+ */
+export const AppConfig = Schema.Struct({
+  /**
+   * The app: a macOS `.app` bundle or the binary inside it, or a Windows `.exe`. A string, or
+   * `{ mac, windows }` so one scenario records on both.
+   */
+  path: AppPath,
+  /**
+   * Passed to the app after screenplay's own flags, such as a folder or a file to open.
+   * `{profile}` becomes the take's profile folder, as in `--extensions-dir={profile}/extensions`.
+   */
+  args: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+  /** Set in the app's environment. */
+  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /**
+   * A folder copied as the app's starting profile for every launch, so each take starts from the
+   * same state, signed in included. Default a new empty profile. The copy is deleted after the run.
+   */
+  profile: Schema.optional(Schema.String),
+  /**
+   * Which window to record when the app opens several: a part of its title or URL. Default the
+   * first window that isn't DevTools.
+   */
+  window: Schema.optional(Schema.String),
+  /** How long the app has to open its window, in ms. Default 30000. */
+  timeout: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+});
+export interface AppConfig extends Types.DeepMutable<typeof AppConfig.Type> {}
+
 export const ScenarioConfig = Schema.Struct({
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
+  /**
+   * An Electron app to record instead of a web page. No Chromium is launched, so the browser's
+   * executablePath, headless, userDataDir, storageState and args do not apply; `viewport` sizes the
+   * app's window.
+   */
+  app: Schema.optional(AppConfig),
   viewport: ViewportConfig,
   output: OutputConfig,
   frame: FrameConfig,

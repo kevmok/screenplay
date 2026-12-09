@@ -88,6 +88,8 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   say: { good: ['"Deploys take seconds"'], bad: ["", "1"] },
   sound: { good: ['"click.wav"'], bad: [""] },
   dblclick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
+  rightClick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
+  menu: { good: ['"File > Save"', '["Share", "Copy link"]'], bad: ["", "3"] },
   drag: {
     good: ['"card a", "done"', `${EL}, { role: "region", name: "Done" }`, "3, 7"],
     bad: ['"card a"', '"a", null'],

@@ -1,0 +1,128 @@
+<!doctype html>
+<html>
+  <head>
+    <title>screenplay fixture</title>
+    <style>
+      body {
+        font: 18px system-ui;
+        margin: 24px;
+        background: #f6f6f8;
+      }
+      #raf {
+        position: fixed;
+        top: 8px;
+        right: 8px;
+        background: #ff0;
+        padding: 4px;
+      }
+      #drag {
+        width: 120px;
+        height: 40px;
+        background: #9cf;
+        margin-top: 16px;
+      }
+      #drop {
+        width: 220px;
+        height: 60px;
+        background: #ddd;
+        margin-top: 16px;
+      }
+      #hover:hover {
+        background: #fc6;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Drawn on every frame, so frames keep coming; a canvas, so the page's DOM holds still. -->
+    <canvas id="raf" width="120" height="28"></canvas>
+    <h1>Fixture</h1>
+    <button id="b">Click me</button>
+    <button id="greedy">Be greedy</button>
+    <div id="hover" style="margin-top: 16px; padding: 8px">Hover me</div>
+    <label>Name <input id="t" /></label>
+    <div id="drag" draggable="true">drag me</div>
+    <div id="drop">drop here</div>
+    <div id="fleeting">A menu that closes itself</div>
+    <input id="file" type="file" />
+    <button id="popup">Open a window</button>
+    <p id="out"></p>
+    <script>
+      window.__state = {
+        clicks: 0,
+        menu: 0,
+        drops: 0,
+        hovers: 0,
+        menuClosed: 0,
+        focus: document.hasFocus(),
+      };
+      const out = () =>
+        (document.getElementById("out").textContent = JSON.stringify(window.__state));
+      document.getElementById("b").onclick = () => {
+        window.__state.clicks++;
+        out();
+      };
+      document.getElementById("hover").onmouseenter = () => {
+        window.__state.hovers++;
+        out();
+      };
+      const ipc = require("electron").ipcRenderer;
+      ipc.on("greedy-done", () => (window.__state.greedyDone = true));
+      document.getElementById("greedy").onclick = () => ipc.send("greedy");
+      // The app opens this one's menu itself, and closes it after a moment.
+      document.getElementById("fleeting").oncontextmenu = (e) => {
+        e.preventDefault();
+        ipc.send("fleeting");
+      };
+      // A window the page opens, asking to be shown. Electron opens it without an opener, so
+      // window.open returns null.
+      document.getElementById("popup").onclick = () =>
+        window.open("about:blank", "_blank", "width=300,height=200,show=yes");
+      const drop = document.getElementById("drop");
+      drop.ondragover = (e) => e.preventDefault();
+      drop.ondrop = (e) => {
+        e.preventDefault();
+        window.__state.drops++;
+        drop.textContent = "dropped";
+        out();
+      };
+      // The ways a page reaches the OS without the main process, tried only when a test asks.
+      // Each that can't be stopped once it runs is tried only when screenplay's guard is in place.
+      window.__tryRendererPaths = async () => {
+        const out = {};
+        out.permission = Notification.permission;
+        out.requested = await Notification.requestPermission();
+        if (out.permission === "denied" && out.requested === "denied")
+          out.notification = await new Promise((done) => {
+            const n = new Notification("From the page");
+            n.onshow = () => done("shown");
+            n.onerror = () => done("error");
+          });
+        const { shell } = require("electron");
+        out.shellGuarded = shell.openExternal.__screenplay === true;
+        if (out.shellGuarded) await shell.openExternal("https://example.com/from-the-page");
+        out.confirm = confirm("A confirm from the page");
+        out.printGuarded = window.print.__screenplay === true;
+        if (out.printGuarded) window.print();
+        // The app's own handler decides a permission that doesn't reach the screen.
+        out.midi = (await navigator.permissions.query({ name: "midi" })).state;
+        out.asked = await ipc.invoke("asked");
+        out.picker = await window.showSaveFilePicker().then(
+          () => "opened",
+          (e) => e.name,
+        );
+        return out;
+      };
+      const raf = document.getElementById("raf").getContext("2d");
+      let frames = 0;
+      (function tick() {
+        frames++;
+        raf.fillStyle = "#ff0";
+        raf.fillRect(0, 0, 120, 28);
+        raf.fillStyle = "#000";
+        raf.font = "16px system-ui";
+        raf.fillText("rAF " + frames, 8, 20);
+        requestAnimationFrame(tick);
+      })();
+    </script>
+  </body>
+</html>

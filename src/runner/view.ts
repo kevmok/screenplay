@@ -4,7 +4,7 @@
  * a plain screenshot. The app's own page is never touched, so its DOM, focus and observers
  * see nothing.
  */
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
@@ -68,6 +68,60 @@ function viewHtml(
   return { html, height: H };
 }
 
+/**
+ * The same labelled screenshot drawn on a canvas, for an app's session: an Electron app's DevTools
+ * can't open the throwaway tab the labels are drawn in otherwise.
+ */
+const drawOnCanvas = Effect.fnUntraced(function* (
+  obs: Observation,
+  raw: Buffer,
+  vp: { width: number; height: number },
+  file: string,
+) {
+  const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
+  const canvas = yield* nativeCanvas.pipe(
+    Effect.mapError(
+      (e) => new BrowserErrorCtor({ message: `The view was not drawn: ${e.message}` }),
+    ),
+  );
+  const k = VIEW_WIDTH / vp.width;
+  const H = Math.round(vp.height * k);
+  const c = canvas.createCanvas(VIEW_WIDTH, H);
+  const ctx = c.getContext("2d");
+  const img = yield* Effect.tryPromise({
+    try: () => canvas.loadImage(raw),
+    catch: (cause) =>
+      new BrowserErrorCtor({ message: `The view's screenshot did not decode.`, cause }),
+  });
+  ctx.drawImage(img, 0, 0, VIEW_WIDTH, H);
+  const regions = [...new Set(obs.elements.map((e) => e.region ?? "page"))];
+  ctx.font = "700 11px Menlo, Consolas, monospace";
+  ctx.textBaseline = "middle";
+  for (const e of obs.elements) {
+    if (!e.label || e.offscreen || e.width <= 0 || e.height <= 0) continue;
+    const color = PALETTE[regions.indexOf(e.region ?? "page") % PALETTE.length];
+    const x = Math.max(0, e.x * k),
+      y = Math.max(0, e.y * k),
+      w = e.width * k,
+      h = e.height * k;
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = color;
+    ctx.setLineDash(e.covered ? [4, 3] : []);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+    // As in the HTML view: above the box, else to its left, else in its corner.
+    const bw = 7 * String(e.label).length + 6;
+    const [bx, by] = y >= 15 ? [x, y - 15] : x >= bw + 1 ? [x - bw - 1, y] : [x, y];
+    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = color;
+    ctx.fillRect(bx, by, bw, 15);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#fff";
+    ctx.fillText(String(e.label), bx + 3, by + 8);
+  }
+  writeFileSync(file, c.toBuffer("image/jpeg", 75));
+});
+
 /** The views of one session, in a folder of their own that lasts as long as the session. */
 export class Views extends Context.Service<
   Views,
@@ -83,6 +137,8 @@ export class Views extends Context.Service<
       obs: Observation,
       name: string,
       redact?: RedactRect[],
+      /** Draw the labels on a canvas rather than in a tab, for an app, whose DevTools opens none. */
+      onCanvas?: boolean,
     ) => Effect.Effect<string, BrowserError>;
   }
 >()("screenplay/runner/view/Views") {
@@ -113,8 +169,14 @@ export class Views extends Context.Service<
           obs: Observation,
           name: string,
           redact: RedactRect[] = [],
+          onCanvas = false,
         ) {
-          const vp = page.viewportSize() ?? { width: 1920, height: 1080 };
+          // An app's window has no emulated viewport: it is the window's own size.
+          const vp =
+            page.viewportSize() ??
+            (yield* browserCall(() =>
+              page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
+            ));
           let raw = yield* browserCall(() =>
             page.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 5000 }),
           );
@@ -134,8 +196,13 @@ export class Views extends Context.Service<
             );
             raw = redactJpeg(native, raw, redact, vp.width);
           }
-          const { html, height } = viewHtml(obs, raw, vp);
           const file = join(dir, `${String(++seq).padStart(3, "0")}-${name}.jpg`);
+          if (onCanvas) {
+            yield* drawOnCanvas(obs, raw, vp, file);
+            prune();
+            return file;
+          }
+          const { html, height } = viewHtml(obs, raw, vp);
           yield* Effect.acquireUseRelease(
             browserCall(() => context.newPage()),
             (tab) =>

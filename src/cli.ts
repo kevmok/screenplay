@@ -475,9 +475,23 @@ const warn = (w: string[]) => (w.length ? { warnings: w } : {});
 
 const sessionStart = command(
   "start",
-  "Launch the session browser and log in once (spawns a detached daemon)",
+  "Launch the session browser and log in once, or an Electron app hidden (spawns a detached daemon)",
   {
     scenario: value("scenario", "file", "reuse this scenario's config and explore.setup for login"),
+    app: value(
+      "app",
+      "path",
+      "rehearse an Electron app instead of a web page: its .app bundle or .exe, launched with its windows off screen",
+    ),
+    appArg: Flag.String("app-arg").pipe(
+      Flag.withMetavar("arg"),
+      Flag.withDescription(
+        "with --app, an argument for the app, such as a folder to open; {profile} is the session's profile folder. Repeatable",
+      ),
+      Flag.atLeast(0),
+    ),
+    config: value("config", "json", "JSON config overrides, such as an app's args or the viewport"),
+    viewport,
     url: value("url", "url", "page to open after setup"),
     port: numeric(
       "port",
@@ -502,12 +516,43 @@ const sessionStart = command(
       }
       const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
       const scenario = o.scenario ? yield* importScenario(o.scenario) : undefined;
+      if (o.appArg.length && !o.app && !scenario?.config.app)
+        return yield* new UsageError({
+          message: "--app-arg passes an argument to an app: name the app with --app <path>.",
+        });
+      // `--config '{"app":{"args":[…]}}'` beside `--app <path>`: the path goes in before it is checked.
+      const appPath = o.app;
+      const withAppPath = (text: string, path: string) => {
+        try {
+          const json = JSON.parse(text) as Record<string, unknown>;
+          const given = Predicate.isObject(json.app) ? json.app : {};
+          return JSON.stringify({ ...json, app: { ...given, path: resolve(path) } });
+        } catch {
+          // Not JSON: the config's own check says so next, in its words.
+          return text;
+        }
+      };
+      const config = appPath && o.config ? withAppPath(o.config, appPath) : o.config;
+      const overrides = yield* parseOverrides({ config, viewport: o.viewport });
+      const app: UserScenarioConfig = o.app
+        ? {
+            app: {
+              ...scenario?.config.app,
+              path: resolve(o.app),
+              ...(o.appArg.length ? { args: [...o.appArg] } : {}),
+            },
+          }
+        : o.appArg.length && scenario?.config.app
+          ? { app: { ...scenario.config.app, args: [...o.appArg] } }
+          : {};
       const { pid } = yield* store.startDaemon({
         port: o.port ?? store.sessionPort(),
         userDataDir: resolve(o.profile ?? store.profileFor(store.sessionPort())),
         url: o.url,
         setup: o.scenario ? resolve(o.scenario) : undefined,
-        config: resolveConfig(scenario?.config, { browser: { headless: !o.headed } }),
+        config: resolveConfig(scenario?.config, overrides, app, {
+          browser: { headless: !o.headed },
+        }),
         log,
       });
       const info = yield* store.awaitSession(pid);
@@ -539,7 +584,7 @@ const sessionStop = command("stop", "Stop the session browser", {}, () =>
     const store = yield* Effect.promise(() => import("./runner/session-store.js"));
     const info = yield* store.currentSession();
     if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
-    yield* store.stopDaemon(info.pid);
+    yield* store.stopDaemon(info.pid, info.controlPort);
     store.clearSession();
     console.log(JSON.stringify({ status: "stopped", pid: info.pid }, null, 2));
   }),
@@ -553,7 +598,7 @@ function printReply(reply: { ok: boolean; lines: string[] }) {
 
 const doCmd = command(
   "do",
-  "Act in the live session and see what changed: goto, click, dblclick, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, say, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps",
+  'Act in the live session and see what changed: goto, click, dblclick, right-click, drag, type, select, upload, press, hover, scroll, scroll-to, wait-for, wait-url, wait, zoom, zoom-out, spotlight, spotlight-off, caption, say, sound, redact, unredact, callout, callout-off, and lapse, trim and end around a group of steps. In an app\'s session, menu "File > Save" picks from its native menus',
   {
     verb: Argument.String("verb").pipe(Argument.withDescription("what to do")),
     args: Argument.String("args").pipe(
@@ -808,9 +853,8 @@ const find = command(
   (o) =>
     Effect.gen(function* () {
       const store = yield* Effect.promise(() => import("./runner/session-store.js"));
-      const { acquireBrowser, acquireSessionBrowser, tryBrowser } = yield* Effect.promise(
-        () => import("./browser.js"),
-      );
+      const { acquireBrowser, acquireSessionBrowser, tabOfTarget, tryBrowser } =
+        yield* Effect.promise(() => import("./browser.js"));
       const url = o.url;
       let config = resolveConfig(yield* parseOverrides(o));
       let base = o.base ?? "";
@@ -833,8 +877,14 @@ const find = command(
       if (!base && useSession && session?.url && URL.canParse(session.url))
         base = new URL(session.url).origin;
 
+      // An app's window is searched as it is: it has no address to go to.
+      const inApp = useSession && !!session?.app;
+      if (inApp && url !== "." && url !== "auto")
+        return yield* new UsageError({
+          message: `The session runs ${session!.app!.name}: pass . to search its window as it is.`,
+        });
       const target = /^https?:/.test(url) ? url : `${base}${url}`;
-      if (!/^https?:/.test(target)) {
+      if (!inApp && !/^https?:/.test(target)) {
         return yield* new UsageError({
           message:
             "Pass --base <url>, --scenario <file> with a baseUrl, a full URL, or start a session with an --url.",
@@ -845,7 +895,13 @@ const find = command(
           const { context } = useSession
             ? yield* acquireSessionBrowser(session!.port, config.browser)
             : yield* acquireBrowser(config.browser, config.viewport, log);
-          const page = context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
+          const appWindow = inApp ? yield* tabOfTarget(context, session!.app!.target) : undefined;
+          if (inApp && !appWindow)
+            return yield* new BrowserError({
+              message: `The session's ${session!.app!.name} window is gone. \`screenplay session stop\`, then start it again.`,
+            });
+          const page =
+            appWindow ?? context.pages()[0] ?? (yield* tryBrowser(() => context.newPage()));
           if (setup && !useSession) {
             const login = setup;
             yield* Effect.tryPromise({
@@ -854,11 +910,13 @@ const find = command(
                 new StepError({ step: "explore.setup", message: messageOf(cause), cause }),
             });
           }
-          yield* tryBrowser(() => page.goto(target, { waitUntil: "domcontentloaded" }));
-          // A page that keeps polling never goes idle; searching it as it is beats failing.
-          yield* tryBrowser(() => page.waitForLoadState("networkidle", { timeout: 20000 })).pipe(
-            Effect.catchIf(timedOut, () => Effect.void),
-          );
+          if (!inApp) {
+            yield* tryBrowser(() => page.goto(target, { waitUntil: "domcontentloaded" }));
+            // A page that keeps polling never goes idle; searching it as it is beats failing.
+            yield* tryBrowser(() => page.waitForLoadState("networkidle", { timeout: 20000 })).pipe(
+              Effect.catchIf(timedOut, () => Effect.void),
+            );
+          }
           const waitFor = o.waitFor;
           if (waitFor)
             yield* tryBrowser(() => page.locator(waitFor).first().waitFor({ state: "visible" }));
@@ -947,9 +1005,11 @@ const explore = command(
         overrides.name = undefined;
         for (const p of extra) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle });
       } else {
-        if (!baseUrl)
+        // `auto` inventories wherever the session is: an app's window, or the page it is on.
+        if (!baseUrl && target !== "auto")
           return yield* new UsageError({
-            message: "Pass --base <url> when inventorying a URL directly, or use a scenario file.",
+            message:
+              "Pass --base <url> when inventorying a URL directly, or use a scenario file. `screenplay explore auto` inventories the session's page, or an app session's window, as it is.",
           });
         pages = [{ path: target, waitFor: o.waitFor, settle: o.settle }];
         for (const p of extra) pages.push({ path: p, waitFor: o.waitFor, settle: o.settle });
@@ -1297,8 +1357,15 @@ const SKIA_MISSING =
 
 const doctor = command(
   "doctor",
-  "Check Chromium, ffmpeg and the renderer",
-  { chromium: value("chromium", "path", "Chromium/Chrome executable to use") },
+  "Check Chromium, ffmpeg and the renderer, and with --app an Electron app",
+  {
+    chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
+    app: value(
+      "app",
+      "path",
+      "also check an Electron app: whether it is Electron, its version, and the fuse screenplay needs",
+    ),
+  },
   (o) =>
     Effect.gen(function* () {
       const [{ chromiumInfo }, { nativeRendererError }] = yield* Effect.promise(() =>
@@ -1322,9 +1389,17 @@ const doctor = command(
       const { deterministicProbe } = yield* Effect.promise(() => import("./runner/capture.js"));
       const unsupported = yield* deterministicProbe(cfg.browser);
       const deterministicCapture = unsupported ? { error: unsupported } : "works";
+      const appPath = o.app;
+      const app = appPath
+        ? yield* Effect.flatMap(
+            Effect.promise(() => import("./electron/launch.js")),
+            ({ describeApp }) => describeApp(resolve(appPath)),
+          )
+        : undefined;
       console.log(
         JSON.stringify(
           {
+            ...(app ? { app } : {}),
             chromium,
             ffmpeg: ffmpeg ?? "missing",
             renderer,
@@ -1360,8 +1435,13 @@ const nodeTooOld = Effect.map(
 
 const setup = command(
   "setup",
-  "Get this machine ready to record: download Chromium, check ffmpeg, and prove a headless browser starts. Safe to run again",
+  "Get this machine ready to record: download Chromium, check ffmpeg, and prove a headless browser starts. With --app, check an Electron app instead of Chromium. Safe to run again",
   {
+    app: value(
+      "app",
+      "path",
+      "record this Electron app: check it, its Electron version and fuse, and download no Chromium",
+    ),
     withDeps: on(
       "with-deps",
       "also install the system libraries Chromium needs on Linux (uses sudo when not root)",
@@ -1380,6 +1460,46 @@ const setup = command(
 
       const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
       const browser = yield* Effect.promise(() => import("./browser.js"));
+      const appPath = o.app;
+      if (appPath) {
+        // An app runs its own Chromium, and the session's views and the sheets draw on a canvas,
+        // so none is downloaded.
+        const { describeApp } = yield* Effect.promise(() => import("./electron/launch.js"));
+        const app = yield* describeApp(resolve(appPath));
+        const ok = !("error" in app) && app.inspectFuse !== "off" && app.inspectFuse !== "removed";
+        say(
+          "app",
+          ok,
+          "error" in app
+            ? String(app.error)
+            : `${String(app.name)} (Electron ${String(app.electron)}) at ${String(app.path)}; EnableNodeCliInspectArguments is ${String(app.inspectFuse)}, so it ${String(app.hidden)}`,
+        );
+        const ff = yield* ffmpegLine;
+        say(
+          "ffmpeg",
+          !!ff,
+          ff ? ff.split(" Copyright")[0] : "missing; set FFMPEG_PATH to an ffmpeg binary",
+        );
+        const { nativeRendererError } = yield* Effect.promise(
+          () => import("./compositor/render.js"),
+        );
+        const nativeErr = yield* Effect.promise(nativeRendererError);
+        say(
+          "native renderer",
+          !nativeErr,
+          nativeErr
+            ? `unavailable (${nativeErr.split("\n")[0]}); ${SKIA_MISSING}`
+            : "Skia canvas loads; videos render without a browser",
+        );
+        const ready = steps.every((st) => st.ok);
+        console.log(
+          ready
+            ? `\nReady. Next: npx screenplay session start --app ${JSON.stringify(appPath)}`
+            : "\nNot ready: fix the ✗ lines above and run setup again.",
+        );
+        if (!ready) process.exitCode = 1;
+        return;
+      }
       if (o.withDeps && process.platform === "linux") {
         const { spawnSync } = yield* Effect.promise(() => import("node:child_process"));
         const cli = browser.playwrightCli();
