@@ -1,0 +1,335 @@
+//! Recording one window with Windows.Graphics.Capture (CreateForWindow: no picker, no consent
+//! prompt, cursor and border off). Frames carry QPC presentation times, converted to epoch ms,
+//! are encoded to JPEG by Windows.Graphics.Imaging, and are written under screenplay's own names
+//! through `crate::frames`, so `framesOnDisk` can read the folder back.
+
+use super::Api;
+use crate::frames::{self, Frame, Summary};
+use crate::protocol::*;
+use ::windows::{
+    Foundation::{PropertyType, PropertyValue},
+    Graphics::{
+        Capture::*,
+        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        Imaging::*,
+    },
+    Storage::Streams::{Buffer, DataReader, InMemoryRandomAccessStream},
+    Win32::{
+        Foundation::{HMODULE, HWND},
+        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice},
+        System::{
+            Performance::*,
+            WinRT::{
+                Direct3D11::CreateDirect3D11DeviceFromDXGIDevice,
+                Graphics::Capture::IGraphicsCaptureItemInterop, *,
+            },
+        },
+    },
+    core::{HSTRING, Interface, factory},
+};
+use serde_json::json;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+pub struct Capture {
+    pub origin: f64,
+    /// When the session had started, epoch ms.
+    pub started: f64,
+    pub width: i32,
+    pub height: i32,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<Reply>>,
+}
+impl Capture {
+    pub fn start(hwnd: isize, dir: &str, quality: f64) -> Result<Self, ProtoError> {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).map_err(io_error)?;
+        // Refuse overwriting any existing files, including prior captures.
+        if std::fs::read_dir(&dir).map_err(io_error)?.next().is_some() {
+            return Err(ProtoError::new(
+                "directory_not_empty",
+                "Choose an empty capture directory to preserve existing files.",
+            ));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let setup = unsafe { setup(hwnd) };
+            let (pool, session, width, height, offset) = match setup {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return Ok(json!({}));
+                }
+            };
+            let origin = now_ms();
+            if let Err(e) = session.StartCapture().api() {
+                let _ = tx.send(Err(e));
+                return Ok(json!({}));
+            }
+            let started = now_ms();
+            let _ = tx.send(Ok((origin, started, width, height)));
+            let result = record(&pool, &dir, quality, width, height, offset, origin, started, &flag);
+            let close = session.Close().api().and_then(|_| pool.Close().api());
+            unsafe {
+                RoUninitialize();
+            }
+            result.and_then(|v| close.map(|_| v))
+        });
+        match rx.recv().map_err(|_| {
+            ProtoError::new(
+                "capture_failed",
+                "Restart the helper because capture initialization stopped unexpectedly.",
+            )
+        })? {
+            Ok((origin, started, width, height)) => Ok(Self {
+                origin,
+                started,
+                width,
+                height,
+                stop,
+                worker: Some(worker),
+            }),
+            Err(e) => {
+                let _ = worker.join();
+                Err(e)
+            }
+        }
+    }
+    pub fn stop(mut self) -> Reply {
+        self.stop.store(true, Ordering::Release);
+        self.worker.take().unwrap().join().map_err(|_| {
+            ProtoError::new(
+                "capture_failed",
+                "Restart capture because its worker stopped unexpectedly.",
+            )
+        })?
+    }
+}
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+fn io_error(e: impl std::fmt::Display) -> ProtoError {
+    eprintln!("capture I/O: {e}");
+    ProtoError::new(
+        "capture_failed",
+        "The frames could not be written: choose an empty writable capture directory with enough free space.",
+    )
+}
+unsafe fn setup(
+    hwnd: isize,
+) -> Result<(
+    Direct3D11CaptureFramePool,
+    GraphicsCaptureSession,
+    i32,
+    i32,
+    f64,
+), ProtoError> {
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED).api()?;
+        if !GraphicsCaptureSession::IsSupported().api()? {
+            return Err(ProtoError::new(
+                "capture_unavailable",
+                "Use a Windows build and graphics device supporting Windows.Graphics.Capture.",
+            ));
+        }
+        let mut device = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+        .api()?;
+        let dxgi: IDXGIDevice = device.unwrap().cast().api()?;
+        let device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)
+            .api()?
+            .cast()
+            .api()?;
+        let interop: IGraphicsCaptureItemInterop =
+            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().api()?;
+        let item: GraphicsCaptureItem = interop.CreateForWindow(HWND(hwnd as *mut _)).api()?;
+        let size = item.Size().api()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            3,
+            size,
+        )
+        .api()?;
+        let session = pool.CreateCaptureSession(&item).api()?;
+        session.SetIsCursorCaptureEnabled(false).api()?;
+        session.SetIsBorderRequired(false).api()?;
+        if session.IsCursorCaptureEnabled().api()? || session.IsBorderRequired().api()? {
+            return Err(ProtoError::new(
+                "capture_unsafe",
+                "Use isolated mode because cursor or border suppression was not accepted.",
+            ));
+        }
+        let mut frequency = 0;
+        let mut counter = 0;
+        QueryPerformanceFrequency(&mut frequency).api()?;
+        // Pair wall time with the middle of two QPC reads to limit calibration error.
+        QueryPerformanceCounter(&mut counter).api()?;
+        let wall = now_ms();
+        let mut after = 0;
+        QueryPerformanceCounter(&mut after).api()?;
+        let offset = wall - (counter as f64 + after as f64) * 500.0 / frequency as f64;
+        Ok((pool, session, size.Width, size.Height, offset))
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn record(
+    pool: &Direct3D11CaptureFramePool,
+    dir: &Path,
+    quality: f64,
+    width: i32,
+    height: i32,
+    offset: f64,
+    origin: f64,
+    started: f64,
+    stop: &AtomicBool,
+) -> Reply {
+    let mut frames: Vec<Frame> = vec![];
+    let mut diagnostics = vec![];
+    let mut dropped = 0u64;
+    while !stop.load(Ordering::Acquire) {
+        let frame = match pool.TryGetNextFrame() {
+            Ok(frame) => frame,
+            Err(e) => {
+                // WinRT returns S_OK with a null interface when the pool is empty.
+                // windows-rs represents that null result as Error(S_OK).
+                if e.code().is_ok() || e.code().0 == 0x80004003u32 as i32 {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                return Err(super::os_error(e));
+            }
+        };
+        let size = frame.ContentSize().api()?;
+        if size.Width != width || size.Height != height {
+            dropped += 1;
+            frame.Close().api()?;
+            continue;
+        }
+        let arrived = now_ms();
+        let t = offset + frame.SystemRelativeTime().api()?.Duration as f64 / 10000.0;
+        let encode_start = std::time::Instant::now();
+        let bitmap = SoftwareBitmap::CreateCopyFromSurfaceAsync(&frame.Surface().api()?)
+            .api()?
+            .join()
+            .api()?;
+        let bw = bitmap.PixelWidth().api()? as usize;
+        let bh = bitmap.PixelHeight().api()? as usize;
+        let buffer = Buffer::Create((bw * bh * 4) as u32).api()?;
+        bitmap.CopyToBuffer(&buffer).api()?;
+        let mut pixels = vec![0u8; buffer.Length().api()? as usize];
+        DataReader::FromBuffer(&buffer)
+            .api()?
+            .ReadBytes(&mut pixels)
+            .api()?;
+        bitmap.Close().api()?;
+        frame.Close().api()?;
+        // Frame-pool surfaces may be padded; encode only ContentSize.
+        let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+        let mut sum = [0u64; 3];
+        let mut hash = 14695981039346656037u64;
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let i = (y * bw + x) * 4;
+                bgra.extend_from_slice(&pixels[i..i + 4]);
+                for (c, v) in [pixels[i + 2], pixels[i + 1], pixels[i]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    sum[c] += v as u64;
+                    hash = (hash ^ v as u64).wrapping_mul(1099511628211);
+                }
+            }
+        }
+        let stream = InMemoryRandomAccessStream::new().api()?;
+        let properties = BitmapPropertySet::new().api()?;
+        properties
+            .Insert(
+                &HSTRING::from("ImageQuality"),
+                &BitmapTypedValue::Create(
+                    &PropertyValue::CreateSingle((quality / 100.0) as f32).api()?,
+                    PropertyType::Single,
+                )
+                .api()?,
+            )
+            .api()?;
+        let encoder = BitmapEncoder::CreateWithEncodingOptionsAsync(
+            BitmapEncoder::JpegEncoderId().api()?,
+            &stream,
+            &properties,
+        )
+        .api()?
+        .join()
+        .api()?;
+        encoder
+            .SetPixelData(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                width as u32,
+                height as u32,
+                96.0,
+                96.0,
+                &bgra,
+            )
+            .api()?;
+        encoder.FlushAsync().api()?.join().api()?;
+        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).api()?).api()?;
+        let len = stream.Size().api()? as u32;
+        reader.LoadAsync(len).api()?.join().api()?;
+        let mut jpeg = vec![0u8; len as usize];
+        reader.ReadBytes(&mut jpeg).api()?;
+        reader.Close().api()?;
+        stream.Close().api()?;
+        let file = frames::write_frame(dir, frames.len() as u64, t, origin, |tmp| {
+            std::fs::write(tmp, &jpeg).map_err(|e| e.to_string())
+        })
+        .map_err(io_error)?;
+        let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0;
+        frames.push(Frame { t, file, arrived, encode_ms });
+        diagnostics.push(json!({"t":t,"fnv1a64":format!("{hash:016x}"),"meanRgb":sum.map(|v|v as f64/(width as f64*height as f64))}));
+    }
+    let stopped = now_ms();
+    // Per-frame content hashes and means, for checking the frames changed without opening them.
+    // screenplay's framesOnDisk skips any file not named as a frame.
+    std::fs::write(
+        dir.join("capture-stats.json"),
+        serde_json::to_vec(&json!({"width":width,"height":height,"frames":diagnostics,"dropped":dropped,"cursor":false,"border":false})).unwrap(),
+    )
+    .map_err(io_error)?;
+    Ok(frames::index(
+        frames,
+        Summary {
+            origin,
+            started,
+            stopped,
+            idle: 0,
+            dropped,
+            frame_size: (width as usize, height as usize),
+        },
+    ))
+}
