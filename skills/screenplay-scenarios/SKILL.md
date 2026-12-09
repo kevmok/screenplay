@@ -1,6 +1,6 @@
 ---
 name: screenplay-scenarios
-description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Use when changing an exported scenario's steps, targets, pacing, waits, time-lapses or trims; adding a zoom, spotlight, callout, caption, sound or s.say narration to takes still to record; hiding customer or private data with redact; recording a phone or tablet layout with touch; splitting a long or flaky scenario into chapters, or recording a failed chapter again; logging in (withExplore, storage state, screenplay login); hiding dev badges and cookie banners and pinning the clock with clean; checking an edit with a dry run; recording from code with the SDK; or looking up a scenario method or config key. Rehearsing and exporting in a live browser is the screenplay skill. Changing a take already recorded, including its zooms, captions, spotlights, callouts and redaction boxes, is the screenplay-look skill.
+description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Use when changing an exported scenario's steps, targets, pacing, waits, time-lapses or trims; recording an Electron app (app, s.menu, a signed-in profile); adding a zoom, spotlight, callout, caption, sound or s.say narration to takes still to record; hiding customer or private data with redact; recording a phone or tablet layout with touch; splitting a long or flaky scenario into chapters, or recording a failed chapter again; logging in (withExplore, storage state, screenplay login); hiding dev badges and cookie banners and pinning the clock with clean; checking an edit with a dry run; recording from code with the SDK; or looking up a scenario method or config key. Rehearsing and exporting in a live browser is the screenplay skill. Changing a take already recorded, including its zooms, captions, spotlights, callouts and redaction boxes, is the screenplay-look skill.
 ---
 
 # screenplay scenarios
@@ -267,6 +267,49 @@ What does the error say?
 
 - **Run the printed command; never record every chapter again**, because a plain `record` starts a new take and records them all. `--chapter 3` (repeatable, a number or a name) records into the newest take of the scenario, `-o <take>` names another, and `--from 3` records chapter 3 and every one after. Over MCP: `screenplay_record {file, chapter: [3]}` or `{file, from: 3}`.
 - **Review each chapter as a take**: its `steps.jpg` is in `<take>/chapters/<nn>-<name>/`, tiles numbered chapter.step (`2.3`), and its warnings start with the chapter. Every other chapter error is in the screenplay skill's `references/troubleshooting.md` ("A chapter failed").
+
+## Electron apps
+
+A scenario with `app` records an Electron app's window instead of a page. Each take launches its own copy, its windows kept off screen, with a fresh profile, so it never touches the user's own copy.
+
+```ts
+export default defineScenario(
+  {
+    name: "palette",
+    app: {
+      path: {
+        mac: "/Applications/Visual Studio Code.app",
+        windows: "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+      },
+      args: [
+        "--extensions-dir={profile}/extensions",
+        "--skip-welcome",
+        "--disable-workspace-trust",
+        "./demo-project",
+      ],
+      window: "workbench",
+    },
+    viewport: { width: 1280, height: 800, deviceScaleFactor: 2 },
+  },
+  async (s) => {
+    await s.waitFor(".monaco-editor .view-lines");
+    await s.ready();
+    await s.startRecording();
+    await s.click(".monaco-editor .view-lines", { button: "right" });
+    await s.menu("Command Palette...");
+    await s.press("Escape");
+    await s.menu("Go > Go to File...");
+    await s.stopRecording();
+  },
+);
+```
+
+- **Start with `waitFor` and `ready`, never `goto`**, because the app opens its own window; a `goto` would take the window away from the app's UI.
+- **Give `window` when the app opens several windows**, a part of the title or URL of the one to record, because the default is the first window, which may be a splash.
+- **Pick the app's commands with `s.menu`, not their shortcuts**, because a shortcut bound to a native menu item never reaches the app over CDP. A shortcut the page handles itself, such as VS Code's Cmd+Shift+P, works.
+- **Any input step while a context menu is open closes it**, as a click elsewhere would, and `s.press("Escape")` closes it without reaching the page. A `s.move` leaves it open.
+- **For a signed-in take, ask the user to sign in once in a demo profile, and pass its folder as `app.profile`.** They open the app themselves with `--user-data-dir=<folder>` (VS Code: `code --user-data-dir <folder>`), sign in and quit; you can't, because that window shows. Every take copies the folder and deletes the copy, so it starts signed in and the folder stays as it was. Never point `app.profile` at the user's own profile, because the video would show their account and data.
+- **`capture.mode: "deterministic"` is refused for an app**, and `browser.executablePath`, `headless`, `userDataDir`, `storageState` and `args` do nothing, because the app runs its own Chromium.
 
 ## Logged-in apps
 

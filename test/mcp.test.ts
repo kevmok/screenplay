@@ -145,7 +145,7 @@ describe("mcp tools", () => {
         assert.isTrue(bad.isError);
         assert.match(
           (bad.content[0] as { text: string }).text,
-          /^✗ screenplay_do: verb must be "goto", "click", .* or "callout-off", not "fly"\.$/,
+          /^✗ screenplay_do: verb must be "goto", "click", .* or "menu", not "fly"\.$/,
         );
         // A tool with an outputSchema gives structuredContent on a refused call too.
         const notText = yield* callTool(tool("screenplay_run"), { code: 5 });

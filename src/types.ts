@@ -42,6 +42,8 @@ export type {
   ExploreConfig,
   DryRunConfig,
   CleanConfig,
+  AppConfig,
+  AppPath,
   ScenarioConfig,
   DeepPartial,
   UserScenarioConfig,
@@ -62,4 +64,5 @@ export type {
   RecordedEvent,
   FrameIndexEntry,
   RecordingManifest,
+  MenuItemInfo,
 } from "./schema/manifest.js";

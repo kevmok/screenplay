@@ -108,6 +108,10 @@ interface S {
   sound(file: string): Promise<string>;
   /** Double-click an element. */
   dblclick(target: Target, opts?: Which): Promise<string>;
+  /** Right-click an element. In an Electron app, the reply lists the native menu it opened; pick from it with menu(). */
+  rightClick(target: Target, opts?: Which): Promise<string>;
+  /** Pick an item of an Electron app's native menu by its labels: "File > Save", or ["Share", "Copy link"]. From the open context menu if there is one, else from the app menu. */
+  menu(labels: string | string[]): Promise<string>;
   /** Press on one element, drag to another, and release there. */
   drag(from: Target, to: Target): Promise<string>;
   /** Pick an option of a <select>, a listbox, or a control that opens one: its value or label, { label }, { value } or { index } (from 0). A listbox that is not native is opened with a click and the option clicked. */
@@ -194,6 +198,7 @@ declare function sleep(ms: number): Promise<void>;
 | Record                                 | `screenplay_record {file, presets, chapter, from, take, draft}`   | `npx screenplay record demo.ts` (`--preset`, `--chapter`, `--from`, `-o`, `--draft`)              |
 | Dry run                                | `screenplay_dry_run {file, fast, scale}`                          | `npx screenplay dry-run demo.ts`                                                                  |
 | Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}`              | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts` |
+| Start on an Electron app               | `screenplay_start {app, appArgs, viewport}`                       | `npx screenplay session start --app <path> --app-arg <folder>`                                    |
 | Stop                                   | `screenplay_stop`                                                 | `npx screenplay session stop`                                                                     |
 
 CLI scripts have `journal` too, so either path can tidy and export from a script.

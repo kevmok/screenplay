@@ -1,6 +1,7 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
 import { drawDevice, type DeviceSetup } from "./device.js";
+import { drawMenus, type MenuDraw } from "./menus.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
 import type { LabelLook } from "./theme.js";
 
@@ -75,6 +76,8 @@ export interface FrameInstruction {
   }[];
   /** Labels pointing at elements, their boxes in output px. */
   callouts?: CalloutDraw[];
+  /** An Electron app's open context menus, in composition px, drawn with the page under the camera. */
+  menus?: MenuDraw[];
   /** A title card over the frame: alpha 1 hides the composition entirely. */
   card?: { title: string; subtitle?: string; alpha: number } | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
@@ -301,6 +304,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
         toView();
         drawPage();
         drawSpotlight();
+        if (f.menus?.length) drawMenus(ctx, f.menus, cfg.font);
       });
       return;
     }
@@ -314,6 +318,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     drawPage();
     ctx.restore();
     drawSpotlight();
+    if (f.menus?.length) drawMenus(ctx, f.menus, cfg.font);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   };
 
