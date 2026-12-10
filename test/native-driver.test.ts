@@ -445,6 +445,7 @@ rl.on("line", (line) => {
         Effect.gen(function* () {
           const handle = yield* openNativeApp({ name: "Mock App", driver: "native" }, () => {}, {
             binary: mockHelper,
+            platform: "darwin",
           });
           const cfg = resolveConfig({
             viewport: { width: 640, height: 480, deviceScaleFactor: 2 },
@@ -509,7 +510,7 @@ rl.on("line", (line) => {
           const handle = yield* openNativeApp(
             { name: "Mock App", driver: "native", cua: true },
             () => {},
-            { binary: mockHelper },
+            { binary: mockHelper, platform: "darwin" },
           );
           const cfg = resolveConfig({
             viewport: { width: 640, height: 480, deviceScaleFactor: 2 },
