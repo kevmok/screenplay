@@ -158,6 +158,41 @@ pub fn app_by_pid(pid: i32) -> Option<App> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid).map(|a| app_of(&a))
 }
 
+fn parent_pid(pid: i32) -> Option<i32> {
+    let mut info = ProcBsdShortInfo::default();
+    let size = std::mem::size_of::<ProcBsdShortInfo>() as i32;
+    let n = unsafe { proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &mut info as *mut _ as *mut std::ffi::c_void, size) };
+    if n >= size && info.pbsi_ppid > 0 && info.pbsi_ppid as i32 != pid {
+        Some(info.pbsi_ppid as i32)
+    } else {
+        None
+    }
+}
+
+/// The responsible GUI app above this process: the app macOS attaches Accessibility and Screen
+/// Recording permissions to (e.g. Terminal, VS Code, T3 Code, Claude).
+pub fn permission_host() -> Option<App> {
+    pump();
+    let mut pid = unsafe { getpid() };
+    let mut fallback: Option<App> = None;
+    let mut outer: Option<App> = None;
+    for _ in 0..32 {
+        let Some(ppid) = parent_pid(pid) else { break };
+        if ppid <= 1 {
+            break;
+        }
+        if let Some(app) = app_by_pid(ppid) {
+            if !app.path.is_empty() && app.path.ends_with(".app") && !app.path.contains(".app/Contents/") {
+                outer = Some(app);
+            } else if fallback.is_none() && (!app.name.is_empty() || !app.bundle_id.is_empty()) {
+                fallback = Some(app);
+            }
+        }
+        pid = ppid;
+    }
+    outer.or(fallback)
+}
+
 pub fn frontmost_pid() -> Option<i32> {
     pump();
     NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())

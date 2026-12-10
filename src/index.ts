@@ -46,6 +46,7 @@ export {
 export {
   Session,
   type Target,
+  type IdTarget,
   type ClickOptions,
   type MoveOptions,
   type TypeOptions,

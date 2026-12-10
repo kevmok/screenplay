@@ -298,6 +298,33 @@ pub unsafe fn retain(r: CFTypeRef) -> CFTypeRef {
 pub unsafe fn release(r: CFTypeRef) {
     CFRelease(r)
 }
+
+/// macOS `struct proc_bsdshortinfo` (`<sys/proc_info.h>`, flavor `PROC_PIDT_SHORTBSDINFO = 13`),
+/// used only to walk up our own ancestor PIDs to report which app holds macOS permissions.
+#[repr(C)]
+#[derive(Default)]
+pub struct ProcBsdShortInfo {
+    pub pbsi_pid: u32,
+    pub pbsi_ppid: u32,
+    pub pbsi_pgid: u32,
+    pub pbsi_status: u32,
+    pub pbsi_comm: [u8; 16],
+    pub pbsi_flags: u32,
+    pub pbsi_uid: u32,
+    pub pbsi_gid: u32,
+    pub pbsi_ruid: u32,
+    pub pbsi_rgid: u32,
+    pub pbsi_svuid: u32,
+    pub pbsi_svgid: u32,
+    pub pbsi_rfu: u32,
+}
+
+pub const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+
+extern "C" {
+    pub fn getpid() -> i32;
+    pub fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, buffersize: i32) -> i32;
+}
 pub fn type_id_of(r: CFTypeRef) -> CFTypeID {
     unsafe { CFGetTypeID(r) }
 }

@@ -55,10 +55,13 @@ import {
 } from "./session-store.js";
 import { Session } from "./session.js";
 import type { ElectronApp } from "../electron/launch.js";
+import type { NativeAppHandle } from "../native/driver.js";
+import { captureNativeStill, nativeInventoryPage } from "../native/session-ops.js";
 import { menuLines, parseMenuLabels } from "../menu-layout.js";
 import { pageData, refind, refindElement } from "../page-data.js";
 import {
   observe,
+  observeFromInventory,
   diffObservations,
   formatObservation,
   formatGist,
@@ -84,6 +87,7 @@ import {
   isCameraStep,
   keptEntries,
   markDetours,
+  nativeAddressFor,
   nearest,
   opensGroup,
   parseExplicit,
@@ -167,6 +171,8 @@ class DaemonBrowser extends Context.Service<
     readonly cdpPort: number;
     /** With an `app`, the app, hidden, whose window is `page`. */
     readonly app?: ElectronApp;
+    /** With a native desktop `app`, the `screenplay-native` handle for its window. */
+    readonly native?: NativeAppHandle;
   }
 >()("screenplay/runner/session-daemon/DaemonBrowser") {
   static readonly layer = Layer.effect(
@@ -341,6 +347,50 @@ class DaemonBrowser extends Context.Service<
  * reason in the session file, for the command waiting on it.
  */
 const appSession = Effect.fnUntraced(function* (cfg: ScenarioConfig) {
+  const { isNativeAppConfig, openNativeApp } = yield* Effect.promise(
+    () => import("../native/driver.js"),
+  );
+  if (cfg.app && isNativeAppConfig(cfg.app)) {
+    const native = yield* openNativeApp(cfg.app, () => {}).pipe(
+      Effect.tapError((e) =>
+        Effect.sync(() =>
+          writeSession(
+            {
+              pid: process.pid,
+              port,
+              cdpUrl: `http://127.0.0.1:${port}`,
+              userDataDir,
+              startedAt,
+              note: "native-app",
+              startError: e.message.split("\n")[0],
+            },
+            sessionPath,
+          ),
+        ),
+      ),
+    );
+    const nativeCfg: ScenarioConfig = {
+      ...cfg,
+      viewport: {
+        ...cfg.viewport,
+        width: Math.round(native.window.bounds.width),
+        height: Math.round(native.window.bounds.height),
+        deviceScaleFactor: native.window.scale,
+      },
+      frame: {
+        ...cfg.frame,
+        window: cfg.frame.window === false ? "native" : cfg.frame.window,
+      },
+    };
+    return DaemonBrowser.of({
+      cfg: nativeCfg,
+      context: null as unknown as BrowserContext,
+      page: null as unknown as Page,
+      warnings: [],
+      cdpPort: 0,
+      native,
+    });
+  }
   const { acquireApp } = yield* Effect.promise(() => import("../electron/launch.js"));
   const open = yield* acquireApp(cfg, cfg.viewport, () => {}, {
     prepare: (context) => applyClean(context, cfg),
@@ -391,7 +441,7 @@ class PageHealth extends Context.Service<
   static readonly layer = Layer.effect(
     PageHealth,
     Effect.gen(function* () {
-      const { page, warnings } = yield* DaemonBrowser;
+      const { page, warnings, native } = yield* DaemonBrowser;
       // The first reply, whichever command it answers, says what the session lost on the way in.
       let problems: string[] = [...warnings];
       let crashed = false;
@@ -399,6 +449,7 @@ class PageHealth extends Context.Service<
       const inflight = new Map<Request, number>();
 
       const watch = (p: Page) => {
+        if (!p) return;
         if (p === page) {
           // Streams and long polls never finish; a request older than this is treated as one.
           const LONG_LIVED = /^(websocket|eventsource|media|manifest|other)$/;
@@ -427,7 +478,7 @@ class PageHealth extends Context.Service<
           problems.push("the page crashed (renderer died). Restart the session.");
         });
       };
-      watch(page);
+      if (!native) watch(page);
 
       const drain = () => {
         const counts = new Map<string, number>();
@@ -469,7 +520,7 @@ class SessionFile extends Context.Service<
   static readonly layer = Layer.effect(
     SessionFile,
     Effect.gen(function* () {
-      const { cfg, page, warnings, cdpPort, app } = yield* DaemonBrowser;
+      const { cfg, page, warnings, cdpPort, app, native } = yield* DaemonBrowser;
       const controlPort = yield* serverPort;
       // An app's window, for explore and find to attach to: they find it by its DevTools id.
       const target = app
@@ -494,11 +545,11 @@ class SessionFile extends Context.Service<
               pid: process.pid,
               port: cdpPort,
               controlPort,
-              cdpUrl: `http://127.0.0.1:${cdpPort}`,
+              cdpUrl: cdpPort ? `http://127.0.0.1:${cdpPort}` : "",
               userDataDir: app?.profile ?? userDataDir,
               startedAt,
               scenario: setupFile,
-              url: readiness.ready ? page.url() : undefined,
+              url: readiness.ready ? (native ? `native://${native.label}` : page.url()) : undefined,
               build,
               ...(warnings.length ? { warnings: [...warnings] } : {}),
               ...(app && target
@@ -510,7 +561,16 @@ class SessionFile extends Context.Service<
                       target,
                     },
                   }
-                : {}),
+                : native
+                  ? {
+                      app: {
+                        name: native.label,
+                        path: native.selector.path ?? native.selector.bundleId ?? native.label,
+                        pid: native.window.pid,
+                        target: native.window.windowId,
+                      },
+                    }
+                  : {}),
               browser: {
                 executablePath: resolveExecutablePath(cfg.browser),
                 headless: cfg.browser.headless,
@@ -541,11 +601,11 @@ class SessionFile extends Context.Service<
 /** Out of time, a command is answered and stopped, with where the page is by then. */
 const QueueLive = Layer.unwrap(
   Effect.gen(function* () {
-    const { page } = yield* DaemonBrowser;
+    const { page, native } = yield* DaemonBrowser;
     const health = yield* PageHealth;
     return CommandQueue.layer((what, budgetMs) =>
       [
-        `✗ ${what} ran out of time after ${Math.round(budgetMs / 1000)}s and was stopped. The page may not be responding (now at ${pathOf(page.url())}).`,
+        `✗ ${what} ran out of time after ${Math.round(budgetMs / 1000)}s and was stopped. The ${native ? `app (${native.label})` : `page may not be responding (now at ${pathOf(page.url())})`}.`,
         ...health.drain(),
       ].join("\n"),
     );
@@ -594,7 +654,7 @@ const budgetOf = (req: { timeout?: number; budget?: number }) =>
 
 const CommandsLive = SessionRpcs.toLayer(
   Effect.gen(function* () {
-    const { cfg, context, page, app } = yield* DaemonBrowser;
+    const { cfg, context, page, app, native } = yield* DaemonBrowser;
     const health = yield* PageHealth;
     const views = yield* Views;
     const sessionFile = yield* SessionFile;
@@ -618,7 +678,10 @@ const CommandsLive = SessionRpcs.toLayer(
     /** The last view the agent was shown. Its numbers are what `screenplay do click 12` means. */
     let lastView: Observation | null = null;
 
-    const look = (p: Page) => browserCall(() => observe(p));
+    const look = (p: Page) =>
+      native
+        ? nativeInventoryPage(native).pipe(Effect.map(observeFromInventory))
+        : browserCall(() => observe(p));
 
     /** The app's open context menu, as reply lines: it is drawn in the video, never on screen. */
     const nativeMenu = () => {
@@ -639,7 +702,13 @@ const CommandsLive = SessionRpcs.toLayer(
         ? live.redactedRectsEffect().pipe(Effect.map((rects) => stillRects(rects, cfg)))
         : Effect.succeed([]);
       return Effect.flatMap(hidden, (rects) =>
-        views.write(context, page, obs, name, rects, !!app),
+        native
+          ? captureNativeStill(native).pipe(
+              Effect.flatMap((buf) =>
+                buf ? views.writeBuffer(buf, cfg.viewport, obs, name, rects) : Effect.undefined,
+              ),
+            )
+          : views.write(context, page, obs, name, rects, !!app),
       ).pipe(
         // A view that could not be drawn (the page navigated mid-screenshot) only costs the
         // screenshot; the reply's lines still say what changed.
@@ -650,8 +719,8 @@ const CommandsLive = SessionRpcs.toLayer(
     /** The view's path, and the page size it shows, so a scaled image is not mistaken for the viewport. */
     const viewLine = (file: string) => {
       // An app's window has no emulated viewport; it is the config's size, which the launch checked.
-      const vp = page.viewportSize() ?? cfg.viewport;
-      return `view: ${file}${vp ? ` (the ${vp.width}x${vp.height} page, scaled down)` : ""}`;
+      const vp = native ? cfg.viewport : (page.viewportSize() ?? cfg.viewport);
+      return `view: ${file}${vp ? ` (the ${vp.width}x${vp.height} ${native ? "window" : "page"}, scaled down)` : ""}`;
     };
 
     const misstep = (verb: string, message: string) => new StepError({ step: verb, message });
@@ -693,13 +762,16 @@ const CommandsLive = SessionRpcs.toLayer(
       fast: true,
       rehearsal: true,
       app,
+      native,
     });
 
     /** Load state, up to `ms`. A page still loading then is what settle goes on to check. */
     const loaded = (ms: number) =>
-      browserCall(() => page.waitForLoadState("domcontentloaded", { timeout: ms })).pipe(
-        Effect.catchTag("BrowserError", () => Effect.void),
-      );
+      native
+        ? Effect.void
+        : browserCall(() => page.waitForLoadState("domcontentloaded", { timeout: ms })).pipe(
+            Effect.catchTag("BrowserError", () => Effect.void),
+          );
 
     /**
      * Wait for the page to stop changing after an action, without guessing a fixed sleep: no DOM
@@ -707,6 +779,10 @@ const CommandsLive = SessionRpcs.toLayer(
      * except long-lived ones. Succeeds with false when the page was still busy at the deadline.
      */
     const settle = Effect.fnUntraced(function* (maxMs = 5000) {
+      if (native) {
+        yield* Effect.sleep(100);
+        return true;
+      }
       const deadline = Date.now() + maxMs;
       yield* loaded(maxMs);
       while (Date.now() < deadline) {
@@ -759,7 +835,7 @@ const CommandsLive = SessionRpcs.toLayer(
         const el = req.element
           ? yield* byElement(obs, req.element, req.verb, notes)
           : yield* byNumber(obs, Number(query), notes);
-        const target = yield* addressFor(page, el);
+        const target = native ? nativeAddressFor(el, obs.elements) : yield* addressFor(page, el);
         notes.unshift(`matched ${fmtLabeled(el)}`);
         if (el.disabled) notes.push("warning: this element is disabled");
         if (verb === "click" && el.covered)
@@ -791,7 +867,9 @@ const CommandsLive = SessionRpcs.toLayer(
             .join("\n"),
         );
       }
-      const target = yield* addressFor(page, pick.el);
+      const target = native
+        ? nativeAddressFor(pick.el, obs.elements)
+        : yield* addressFor(page, pick.el);
       notes.push(
         `matched ${pick.el.role} ${JSON.stringify(pick.el.name.slice(0, 56))} at ${pick.el.x + Math.round(pick.el.width / 2)},${pick.el.y + Math.round(pick.el.height / 2)}`,
       );
@@ -807,7 +885,7 @@ const CommandsLive = SessionRpcs.toLayer(
             .join("  ")}`,
         );
       if (pick.el.disabled) notes.push("warning: this element is disabled");
-      if (verb === "click") {
+      if (verb === "click" && !native) {
         const cover = yield* coveredBy(page, pick.el);
         if (cover)
           notes.push(
@@ -926,10 +1004,10 @@ const CommandsLive = SessionRpcs.toLayer(
             target: yield* resolveQuery(obs, yield* need(a, "a target"), "click", req, notes),
           };
         case "menu": {
-          if (!app)
+          if (!app && !native)
             return yield* misstep(
               verb,
-              "menu picks from an Electron app's native menus, and this session runs a browser. Start one on an app: `screenplay session start --app <path>`.",
+              "menu picks from a desktop app's native menus, and this session runs a browser. Start one on an app: `screenplay session start --app <path>`.",
             );
           // Each arg is a label, or one arg holds them all: "File > Save".
           const labels = (req.args ?? []).flatMap((x) => parseMenuLabels(x));
@@ -940,6 +1018,60 @@ const CommandsLive = SessionRpcs.toLayer(
             );
           return { verb: "menu", labels };
         }
+        case "set-value": {
+          const target = yield* resolveQuery(obs, yield* need(a, "a target"), "type", req, notes);
+          return { verb: "setValue", target, value: yield* need(b, "a value") };
+        }
+        case "select-all":
+          return {
+            verb: "selectAll",
+            target: yield* resolveQuery(
+              obs,
+              yield* need(a, "a text field target"),
+              "type",
+              req,
+              notes,
+            ),
+          };
+        case "set-range": {
+          const target = yield* resolveQuery(
+            obs,
+            yield* need(a, "a slider target"),
+            "zoom",
+            req,
+            notes,
+          );
+          const raw = yield* need(b, "a number");
+          const value = Number(raw);
+          if (!Number.isFinite(value))
+            return yield* misstep(
+              verb,
+              `set-range value must be a number, got ${JSON.stringify(raw)}.`,
+            );
+          return { verb: "setRange", target, value };
+        }
+        case "increment":
+          return {
+            verb: "increment",
+            target: yield* resolveQuery(
+              obs,
+              yield* need(a, "a slider or stepper target"),
+              "zoom",
+              req,
+              notes,
+            ),
+          };
+        case "decrement":
+          return {
+            verb: "decrement",
+            target: yield* resolveQuery(
+              obs,
+              yield* need(a, "a slider or stepper target"),
+              "zoom",
+              req,
+              notes,
+            ),
+          };
         case "drag": {
           const from = yield* resolveQuery(
             obs,
@@ -1321,9 +1453,15 @@ const CommandsLive = SessionRpcs.toLayer(
       const lines: string[] = [];
       let ok = true;
       if (req.verify !== false) {
-        const v = yield* verify(startAt, [...setupSteps, ...body]);
-        ok = v[0].startsWith("✓");
-        lines.push(...v);
+        if (native) {
+          lines.push(
+            `✓ native app scenario ready (native background mode attaches to an open window rather than launching a fresh copy; run \`screenplay dry-run ${relative(process.cwd(), resolve(req.file))}\` to verify)`,
+          );
+        } else {
+          const v = yield* verify(startAt, [...setupSteps, ...body]);
+          ok = v[0].startsWith("✓");
+          lines.push(...v);
+        }
       }
       const file = resolve(req.file);
       const from = req.from ?? setupFile;
@@ -1521,9 +1659,14 @@ const CommandsLive = SessionRpcs.toLayer(
 
 const SetupLive = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { cfg, context, page } = yield* DaemonBrowser;
+    const { cfg, context, page, native } = yield* DaemonBrowser;
     const sessionFile = yield* SessionFile;
     yield* sessionFile.publish();
+    if (native) {
+      process.stdout.write(`session ready on native://${native.label}\n`);
+      yield* sessionFile.publish({ ready: true });
+      return;
+    }
     const reason = (e: { readonly message: string }) => Effect.succeed(e.message.split("\n")[0]);
     const loginError = yield* Effect.gen(function* () {
       // A persistent context takes no storageState option, so the file is loaded before the login

@@ -106,15 +106,23 @@ const meantTarget = (u: unknown) =>
         : undefined
     : undefined;
 // An element from a look comes first, so that it is not taken for a role target and loses its box.
+const IdTarget = named("IdTarget", kind("{ id: string }", Schema.Struct({ id: Schema.String })));
 const Target = kind(
   "Target",
-  Schema.Union([Schema.String, Schema.Finite, PageElement, RoleTarget.schema, TextTarget.schema]),
+  Schema.Union([
+    Schema.String,
+    Schema.Finite,
+    PageElement,
+    IdTarget.schema,
+    RoleTarget.schema,
+    TextTarget.schema,
+  ]),
   meantTarget,
 );
 const TargetOrNull = kind("Target | null", Schema.NullOr(Target.schema), meantTarget);
 const WaitTarget = kind(
-  "string | RoleTarget | TextTarget",
-  Schema.Union([Schema.String, RoleTarget.schema, TextTarget.schema]),
+  "string | IdTarget | RoleTarget | TextTarget",
+  Schema.Union([Schema.String, IdTarget.schema, RoleTarget.schema, TextTarget.schema]),
   meantTarget,
 );
 const Caption = kind("string | null", Schema.NullOr(Schema.String));
@@ -181,7 +189,7 @@ const step = (
 class Misuse extends Error {}
 
 /** A scenario's target as the script passed it, before what cannot be sent is refused. */
-type ScenarioTarget = typeof RoleTargetIn.Type | typeof TextTargetIn.Type;
+type ScenarioTarget = { id: string } | typeof RoleTargetIn.Type | typeof TextTargetIn.Type;
 
 const isElement = (t: object): t is PageElement => "box" in t;
 
@@ -198,6 +206,9 @@ function scenarioTarget(
   method: string,
   t: ScenarioTarget,
 ): { readonly target: TargetRef; readonly reads: string } {
+  if ("id" in t) {
+    return { target: { id: t.id }, reads: `id=${t.id}` };
+  }
   const { within, ...rest } = t;
   const isRole = "role" in rest;
   const name = isRole ? rest.name : rest.text;
@@ -508,9 +519,39 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
   },
   {
     name: "menu",
-    doc: 'Pick an item of an Electron app\'s native menu by its labels: "File > Save", or ["Share", "Copy link"]. From the open context menu if there is one, else from the app menu.',
+    doc: 'Pick an item of a desktop app\'s native menu by its labels: "File > Save", or ["Share", "Copy link"]. From the open context menu if there is one (Electron), else from the app menu bar.',
     params: [p("labels", MenuLabels)],
     request: (labels) => step("menu", typeof labels === "string" ? [labels] : [...labels]),
+  },
+  {
+    name: "setValue",
+    doc: "Set a field's value directly (accessibility setValue on native apps, fill on web).",
+    params: [p("target", Target), p("value", Str), p("opts", Pick, true)],
+    request: (t, value, o) => aimed("set-value", t, [value], o),
+  },
+  {
+    name: "selectAll",
+    doc: "Select all text in a field (accessibility selectAll on native apps without stealing focus).",
+    params: [p("target", Target), p("opts", Pick, true)],
+    request: (t, o) => aimed("select-all", t, [], o),
+  },
+  {
+    name: "setRange",
+    doc: "Set a slider or range control to a numeric value.",
+    params: [p("target", Target), p("value", Num), p("opts", Pick, true)],
+    request: (t, value, o) => aimed("set-range", t, [String(value)], o),
+  },
+  {
+    name: "increment",
+    doc: "Increment a slider or stepper control by one step.",
+    params: [p("target", Target), p("opts", Pick, true)],
+    request: (t, o) => aimed("increment", t, [], o),
+  },
+  {
+    name: "decrement",
+    doc: "Decrement a slider or stepper control by one step.",
+    params: [p("target", Target), p("opts", Pick, true)],
+    request: (t, o) => aimed("decrement", t, [], o),
   },
   {
     name: "drag",
@@ -766,7 +807,9 @@ const methodsOf = (verbs: ReadonlyArray<Verb>) =>
 export function apiInterface(): string {
   return [
     '/** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, "x,y", or a target as a scenario writes it. */',
-    "type Target = string | number | PageElement | RoleTarget | TextTarget;",
+    "type Target = string | number | PageElement | IdTarget | RoleTarget | TextTarget;",
+    "/** A native app developer id (macOS AXIdentifier or Windows AutomationId). */",
+    IdTarget.declares,
     "/** As in a scenario, and journaled as written. The name is a string: the element with exactly that name, or else one whose name contains it, in any case. For a RegExp, pass the element s.find(role, /…/) returns. */",
     RoleTarget.declares,
     "/** Text on the page, as in a scenario, and journaled as written. */",

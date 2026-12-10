@@ -122,6 +122,19 @@ pub fn bounds(h: isize) -> RECT {
 pub fn scale(h: isize) -> f64 {
     (unsafe { GetDpiForWindow(h) } as f64 / 96.0).max(1.0)
 }
+pub fn logical_bounds(h: isize) -> Rect {
+    let r = bounds(h);
+    let s = scale(h);
+    Rect {
+        x: r.left as f64 / s,
+        y: r.top as f64 / s,
+        width: (r.right - r.left).max(0) as f64 / s,
+        height: (r.bottom - r.top).max(0) as f64 / s,
+    }
+}
+pub fn minimized(h: isize) -> bool {
+    unsafe { IsIconic(h) != 0 }
+}
 pub fn stage_rect(h: isize, r: RECT) -> Rect {
     let origin = bounds(h);
     let s = scale(h);
@@ -150,10 +163,10 @@ fn exe(pid: u32) -> Option<String> {
     }
 }
 pub fn list_windows(app: &AppSelector) -> Result<Vec<Value>, ProtoError> {
-    if app.pid.is_none() && app.exe.is_none() && app.name.is_none() {
+    if app.pid.is_none() && app.exe.is_none() && app.name.is_none() && app.path.is_none() {
         return Err(ProtoError::new(
             "bad_params",
-            "On Windows, name the app by pid, exe or name (the executable's file name).",
+            "On Windows, name the app by pid, exe, path or name (the executable's file name).",
         ));
     }
     let mut handles = vec![];
@@ -175,12 +188,17 @@ pub fn list_windows(app: &AppSelector) -> Result<Vec<Value>, ProtoError> {
         if app.pid.is_some_and(|p| p != pid as i64) {
             continue;
         }
-        if app.exe.is_some() || app.name.is_some() {
+        if app.exe.is_some() || app.name.is_some() || app.path.is_some() {
             let Some(path) = exe(pid) else {
                 continue;
             };
             let filename = path.rsplit(['\\', '/']).next().unwrap_or("");
             if let Some(filter) = &app.exe {
+                if !path.eq_ignore_ascii_case(filter) && !filename.eq_ignore_ascii_case(filter) {
+                    continue;
+                }
+            }
+            if let Some(filter) = &app.path {
                 if !path.eq_ignore_ascii_case(filter) && !filename.eq_ignore_ascii_case(filter) {
                     continue;
                 }

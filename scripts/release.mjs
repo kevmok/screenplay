@@ -47,6 +47,18 @@ if (!section)
 const versionLine = /^(\s*"version":\s*")[^"]+(")/m;
 if (!versionLine.test(pkgText)) fail('package.json has no "version" line.');
 writeFileSync(pkgFile, pkgText.replace(versionLine, `$1${version}$2`));
+
+// Keep the Rust native helper version in sync with the npm release.
+const cargoTomlFile = join(root, "native", "screenplay-native", "Cargo.toml");
+const cargoLockFile = join(root, "native", "Cargo.lock");
+const cargoToml = readFileSync(cargoTomlFile, "utf8");
+const cargoLock = readFileSync(cargoLockFile, "utf8");
+writeFileSync(cargoTomlFile, cargoToml.replace(/^(version\s*=\s*")[^"]+(")/m, `$1${version}$2`));
+writeFileSync(
+  cargoLockFile,
+  cargoLock.replace(/(name = "screenplay-native"\r?\nversion = ")[^"]+(")/, `$1${version}$2`),
+);
+
 writeFileSync(
   changelogFile,
   changelog.slice(0, unreleased.index) +
@@ -54,7 +66,13 @@ writeFileSync(
     changelog.slice(unreleased.index + unreleased[0].length),
 );
 
-git("add", "package.json", "CHANGELOG.md");
+git(
+  "add",
+  "package.json",
+  "CHANGELOG.md",
+  "native/screenplay-native/Cargo.toml",
+  "native/Cargo.lock",
+);
 git("commit", "--quiet", "-m", `Release ${version}`);
 git("tag", "-a", tag, "-m", `screenplay-video ${version}`);
 

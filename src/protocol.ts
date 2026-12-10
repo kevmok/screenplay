@@ -83,6 +83,11 @@ export const DO_VERBS = [
   "callout-off",
   "right-click",
   "menu",
+  "set-value",
+  "select-all",
+  "set-range",
+  "increment",
+  "decrement",
 ] as const;
 export type DoVerb = (typeof DO_VERBS)[number];
 export const isDoVerb = (verb: string): verb is DoVerb =>
@@ -118,12 +123,17 @@ export const TextTargetRef = Schema.Struct({
   near: Schema.optional(Schema.String),
 });
 
+/** A scenario's `{ id }` target (native developer id: AXIdentifier / AutomationId). */
+export const IdTargetRef = Schema.Struct({
+  id: Schema.String,
+});
+
 /**
  * A scenario's own target, from a script. The step finds it as the recording will, waiting for it
  * as a scenario does, and is journaled with it as written: the export then replays what the
  * rehearsal proved.
  */
-export const TargetRef = Schema.Union([RoleTargetRef, TextTargetRef]);
+export const TargetRef = Schema.Union([IdTargetRef, RoleTargetRef, TextTargetRef]);
 export type TargetRef = typeof TargetRef.Type;
 
 /** Which option `select` picks: its value or label, or by label, value or place from 0. */

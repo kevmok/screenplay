@@ -61,16 +61,31 @@ fn mark(el: &AXUIElement) -> String {
     ax::attr_or(el, "AXMenuItemMarkChar").text()
 }
 
-pub fn run(m: &mut Mac, win: &Win, path: &[String], route: Option<&str>, verify: Duration) -> Done {
-    let route = route.unwrap_or(DEFAULT_ROUTE).to_string();
+pub fn run(m: &mut Mac, win: &Win, path: &[String], route: Option<&str>, allow_cua: bool, verify: Duration) -> Done {
+    let explicit = route.is_some();
+    let mut route = route.unwrap_or(DEFAULT_ROUTE).to_string();
+    if route == "cua.invoke_menu" && !allow_cua {
+        return Err(ProtoError::new(
+            "cua_disabled",
+            "Cua Driver routes are opt-in because they can activate the app or drop keystrokes: pass args.allowCua: true (or set app.cua: true) to allow them.",
+        ));
+    }
     let p = resolve(&win.app, path)?;
     let leaf = p.items.last().unwrap().clone();
     let top = p.items[0].clone();
-    if ax::attr_or(&leaf, "AXEnabled").bool() == Some(false) {
-        return Err(ProtoError::new(
-            "menu_item_disabled",
-            format!("\"{}\" is disabled while the app is in the background: an app enables some commands only for its active window.", path.join(" > ")),
-        ));
+    let disabled = ax::attr_or(&leaf, "AXEnabled").bool() == Some(false);
+    if disabled {
+        if !explicit && allow_cua {
+            route = "cua.invoke_menu".to_string();
+        } else if route != "cua.invoke_menu" {
+            return Err(ProtoError::new(
+                "menu_item_disabled",
+                format!(
+                    "\"{}\" is disabled while the app is in the background: an app enables some commands only for its active window. Set app.cua: true to allow the opt-in Cua route, or record in isolated mode.",
+                    path.join(" > ")
+                ),
+            ));
+        }
     }
     let before = digest(win);
     let mark_before = mark(&leaf);
@@ -123,7 +138,24 @@ pub fn run(m: &mut Mac, win: &Win, path: &[String], route: Option<&str>, verify:
     if route.ends_with(".open") {
         let _ = ax::perform(&top, "AXCancel");
     }
-    effect.map(|e| (route.clone(), e)).ok_or_else(|| no_effect(&route, "neither the window nor the item's mark changed"))
+    if let Some(e) = effect {
+        return Ok((route, e));
+    }
+    if !explicit && allow_cua && route == DEFAULT_ROUTE {
+        let c = super::cua::client(&mut m.cua)?;
+        c.call("invoke_menu", serde_json::json!({ "pid": win.pid, "window_id": win.id, "path": path, "delivery_mode": "background" }))?;
+        let retry = wait_for(verify, || {
+            let m = mark(&leaf);
+            if m != mark_before {
+                return Some(format!("\"{}\" mark \"{}\" -> \"{}\"", path.join(" > "), mark_before, m));
+            }
+            describe(&before, &digest(win))
+        });
+        return retry
+            .map(|e| ("cua.invoke_menu".to_string(), e))
+            .ok_or_else(|| no_effect("cua.invoke_menu", "neither the window nor the item's mark changed"));
+    }
+    Err(no_effect(&route, "neither the window nor the item's mark changed"))
 }
 
 /// The item's key equivalent, as events addressed to the app's process only.
