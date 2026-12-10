@@ -52,12 +52,15 @@ jobs:
         include:
           - target: darwin-arm64
             os: macos-latest
+            rust_target: ""
             bin: native/target/release/screenplay-native
           - target: darwin-x64
-            os: macos-15-intel
-            bin: native/target/release/screenplay-native
+            os: macos-latest
+            rust_target: x86_64-apple-darwin
+            bin: native/target/x86_64-apple-darwin/release/screenplay-native
           - target: win32-x64
             os: windows-latest
+            rust_target: ""
             bin: native/target/release/screenplay-native.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -68,9 +71,15 @@ jobs:
 
       - name: Build and test screenplay-native
         working-directory: native
+        shell: bash
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            rustup target add "${{ matrix.rust_target }}"
+            cargo build --release --locked --target "${{ matrix.rust_target }}"
+          else
+            cargo test --release --locked
+            cargo build --release --locked
+          fi
 
       - name: Ad-hoc sign macOS binary
         if: runner.os == 'macOS'
