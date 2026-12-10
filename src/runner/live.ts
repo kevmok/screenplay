@@ -20,6 +20,7 @@ import { browserCall, messageOf } from "./browser-call.js";
 /** A target that survives JSON: what the journal stores and the exporter prints. */
 export type PlainTarget =
   | string
+  | { id: string }
   | { role: string; name: string; nth?: number; exact?: boolean; near?: string }
   /** A name matched by a pattern, for names that carry a live count or badge. Written as a RegExp. */
   | { role: string; pattern: string; nth?: number; near?: string }
@@ -60,7 +61,12 @@ export type Step =
   | { verb: "redact"; target: PlainTarget }
   | { verb: "unredact"; target?: PlainTarget }
   | { verb: "callout"; target: PlainTarget; text: string }
-  | { verb: "calloutOff"; target?: PlainTarget };
+  | { verb: "calloutOff"; target?: PlainTarget }
+  | { verb: "setValue"; target: PlainTarget; value: string }
+  | { verb: "selectAll"; target: PlainTarget }
+  | { verb: "setRange"; target: PlainTarget; value: number }
+  | { verb: "increment"; target: PlainTarget }
+  | { verb: "decrement"; target: PlainTarget };
 
 /** A step that opens a lapse or a trim, whose steps follow it in the journal. */
 export const opensGroup = (s: Step): s is Extract<Step, { verb: "lapse" | "trim" }> =>
@@ -343,6 +349,29 @@ export const addressFor = Effect.fnUntraced(function* (
   return { x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) };
 });
 
+/**
+ * Durable scenario address for a native app element: prefers unique developer id (`{ id }`),
+ * otherwise `{ role, name }` (with 1-based `nth` when several elements share that role and name).
+ */
+export function nativeAddressFor(
+  el: InventoryElement,
+  all: readonly InventoryElement[],
+): PlainTarget {
+  if (el.stable?.kind === "id" && el.stable.value) {
+    const sameId = all.filter(
+      (e) => e.stable?.kind === "id" && e.stable.value === el.stable!.value,
+    );
+    if (sameId.length === 1) return { id: el.stable.value };
+  }
+  if (el.name) {
+    const same = all.filter((e) => e.role === el.role && e.name === el.name);
+    const idx = same.indexOf(el);
+    if (same.length <= 1) return { role: el.role, name: el.name };
+    if (idx >= 0) return { role: el.role, name: el.name, nth: idx + 1 };
+  }
+  return el.stable?.value ? { id: el.stable.value } : { role: el.role, name: el.name };
+}
+
 /** What sits on top of an element's centre, when it is not the element itself. */
 export const coveredBy = (page: Page, el: InventoryElement): Effect.Effect<string | null> =>
   browserCall(() =>
@@ -477,6 +506,16 @@ const stepProgram = (s: Session, step: Step): Effect.Effect<void, StepError | Br
       return s.calloutEffect(live(step.target), step.text);
     case "calloutOff":
       return s.calloutOffEffect(step.target && live(step.target));
+    case "setValue":
+      return s.setValueEffect(live(step.target), step.value);
+    case "selectAll":
+      return s.selectAllEffect(live(step.target));
+    case "setRange":
+      return s.setRangeEffect(live(step.target), step.value);
+    case "increment":
+      return s.stepRangeEffect("increment", live(step.target));
+    case "decrement":
+      return s.stepRangeEffect("decrement", live(step.target));
   }
 };
 
@@ -587,6 +626,16 @@ export function stepToCode(step: Step, opts: { dir?: string } = {}): string {
       return `await s.callout(${lit(step.target)}, ${JSON.stringify(step.text)});`;
     case "calloutOff":
       return `await s.calloutOff(${step.target ? lit(step.target) : ""});`;
+    case "setValue":
+      return `await s.setValue(${lit(step.target)}, ${JSON.stringify(step.value)});`;
+    case "selectAll":
+      return `await s.selectAll(${lit(step.target)});`;
+    case "setRange":
+      return `await s.setRange(${lit(step.target)}, ${step.value});`;
+    case "increment":
+      return `await s.increment(${lit(step.target)});`;
+    case "decrement":
+      return `await s.decrement(${lit(step.target)});`;
   }
 }
 

@@ -271,7 +271,7 @@ impl Win {
                     .map(|r| stage_rect(h, r))
             })
             .collect();
-        Ok(json!({ "t": now_ms(), "rects": rects }))
+        Ok(json!({ "t": now_ms(), "rects": rects, "bounds": logical_bounds(h), "minimized": minimized(h) }))
     }
 
     fn act(&self, p: &ActParams) -> Reply {
@@ -286,7 +286,18 @@ impl Win {
         let root = self.root(h)?;
         let verify = Duration::from_millis(p.verify_ms.unwrap_or(1000));
         let before_guard = guard();
-        let before = unsafe { state_tree(&root, self.uia()?)? };
+        // Verbs whose effect is directly observable on the target skip the full-tree walk
+        // (which costs ~350 ms per pass on WinForms/UIA). Press, SelectAll, Menu and toVisible
+        // still diff the subtree to catch side effects on other controls.
+        let needs_tree = matches!(
+            p.verb,
+            Verb::Press | Verb::SelectAll | Verb::Menu { .. } | Verb::Scroll { to_visible: true, .. }
+        );
+        let before = if needs_tree {
+            unsafe { state_tree(&root, self.uia()?)? }
+        } else {
+            json!([])
+        };
         let mut expected: Option<Value> = None;
         let mut old: Option<Value> = None;
         let mut scrolled: Option<(IUIAutomationScrollPattern, [f64; 2])> = None;
@@ -341,6 +352,7 @@ impl Win {
             match &p.verb {
                 Verb::Type { text } => {
                     let current = edit_text(native)?;
+                    old = Some(json!(current));
                     let (a, b) = selection(native)?;
                     let mut units: Vec<u16> = current.encode_utf16().collect();
                     let a = (a as usize).min(units.len());
@@ -431,41 +443,75 @@ impl Win {
                 }
             }
         }
-        // Read the window back until it changes or the time is up.
+        // Read the window (or target) back until it changes or the time is up.
         let end = Instant::now() + verify;
-        let mut after = unsafe { state_tree(&root, self.uia()?)? };
-        while after == before && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(25));
+        let values_equal = |a: Option<&Value>, b: Option<&Value>| match (a, b) {
+            (Some(Value::String(x)), Some(Value::String(y))) => {
+                x.trim_end_matches(['\r', '\n']) == y.trim_end_matches(['\r', '\n'])
+            }
+            _ => a == b,
+        };
+        let mut after = json!([]);
+        let mut observed: Option<Value> = None;
+        let mut scroll_after: Option<([f64; 2], [f64; 2])> = None;
+        let changed = if needs_tree {
             after = unsafe { state_tree(&root, self.uia()?)? };
-        }
+            while after == before && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(25));
+                after = unsafe { state_tree(&root, self.uia()?)? };
+            }
+            observed = e.as_ref().and_then(|e| unsafe { value(e) });
+            before != after
+        } else if let Some((sp, at)) = &scrolled {
+            loop {
+                let now = (|| unsafe {
+                    Some([
+                        sp.CurrentHorizontalScrollPercent().ok()?,
+                        sp.CurrentVerticalScrollPercent().ok()?,
+                    ])
+                })();
+                if let Some(cur) = now {
+                    scroll_after = Some((*at, cur));
+                    if (cur[0] - at[0]).abs() > 1e-4 || (cur[1] - at[1]).abs() > 1e-4 {
+                        break true;
+                    }
+                }
+                if Instant::now() >= end {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        } else {
+            loop {
+                observed = e.as_ref().and_then(|e| unsafe { value(e) });
+                let diff = !values_equal(old.as_ref(), observed.as_ref());
+                let matches = expected.is_none() || values_equal(expected.as_ref(), observed.as_ref());
+                if diff && matches {
+                    break true;
+                }
+                if Instant::now() >= end {
+                    break diff && matches;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        };
         if before_guard != guard() {
             return Err(ProtoError::new(
                 "disturbance",
                 "Foreground, focus, pointer or input state changed during the action: stop using this route and record in isolated mode.",
             ));
         }
-        let observed = e.as_ref().and_then(|e| unsafe { value(e) });
-        let expected_matches = match (expected.as_ref(), observed.as_ref()) {
-            (Some(Value::String(a)), Some(Value::String(b))) => {
-                a.trim_end_matches(['\r', '\n']) == b.trim_end_matches(['\r', '\n'])
-            }
-            (Some(a), Some(b)) => a == b,
-            (Some(_), None) => false,
-            _ => true,
-        };
+        let expected_matches = expected.is_none() || values_equal(expected.as_ref(), observed.as_ref());
         let proof = match (&p.verb, &e) {
             (Verb::SelectAll, Some(e)) => unsafe { selection_proof(e, h) },
             _ => None,
         };
-        if before == after || !expected_matches || (matches!(p.verb, Verb::SelectAll) && proof.is_none()) {
+        if !changed || !expected_matches || (matches!(p.verb, Verb::SelectAll) && proof.is_none()) {
             return Err(ProtoError::new(
                 "no_effect",
                 format!("{route} reported success but the read-back did not show the effect: this app ignores that route here, so the step can't run in the background."),
             ));
         }
-        let scroll_after = scrolled.as_ref().and_then(|(sp, at)| unsafe {
-            Some((*at, [sp.CurrentHorizontalScrollPercent().ok()?, sp.CurrentVerticalScrollPercent().ok()?]))
-        });
         let effect = effect(&p.verb, old.as_ref(), observed.as_ref(), proof.as_ref(), scroll_after, &before, &after);
         let mut r = receipt(route, start.elapsed().as_secs_f64() * 1000.0, true, effect);
         r["state"] = json!({ "value": observed, "selection": proof, "changes": differences(&before, &after) });
@@ -497,6 +543,7 @@ impl Win {
             "height": cap.height,
             "scale": s,
             "stage": { "width": cap.width as f64 / s, "height": cap.height as f64 / s },
+            "bounds": logical_bounds(h),
             "filter": "window",
             "startMs": cap.started - cap.origin,
         });

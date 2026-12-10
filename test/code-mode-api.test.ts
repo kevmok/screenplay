@@ -32,6 +32,7 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
       '{ role: "row", name: "x" }',
       '{ role: "button", name: "Delete", nth: 2, near: "acme", exact: true }',
       '{ text: "Deployed" }',
+      '{ id: "increment" }',
     ],
     bad: [
       "",
@@ -90,6 +91,11 @@ const CALLS: Record<string, { good: string[]; bad: string[] }> = {
   dblclick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
   rightClick: { good: ['"Build 102"', EL, '{ role: "row", name: "Build 102" }'], bad: [""] },
   menu: { good: ['"File > Save"', '["Share", "Copy link"]'], bad: ["", "3"] },
+  setValue: { good: ['{ id: "title" }, "Launch"', '5, "Launch"'], bad: ['"title"', '"title", 5'] },
+  selectAll: { good: ['{ id: "title" }', "5"], bad: ["", "true"] },
+  setRange: { good: ['{ id: "volume" }, 75', "5, 50"], bad: ['"volume"', '"volume", "75"'] },
+  increment: { good: ['{ id: "volume" }', "5"], bad: ["", "true"] },
+  decrement: { good: ['{ id: "volume" }', "5"], bad: ["", "true"] },
   drag: {
     good: ['"card a", "done"', `${EL}, { role: "region", name: "Done" }`, "3, 7"],
     bad: ['"card a"', '"a", null'],
@@ -271,7 +277,7 @@ test("a scenario's { role, name } or { text } target goes to the session as itse
   );
   assert.equal(
     refused("waitFor", { text: /deployed/i }),
-    's.waitFor was called wrong: a RegExp text cannot be sent to the session. Give the text as a string, { text: "…" }, which also matches a longer text that contains it. It takes s.waitFor(target: string | RoleTarget | TextTarget, opts?: { gone?: boolean; timeout?: number })',
+    's.waitFor was called wrong: a RegExp text cannot be sent to the session. Give the text as a string, { text: "…" }, which also matches a longer text that contains it. It takes s.waitFor(target: string | IdTarget | RoleTarget | TextTarget, opts?: { gone?: boolean; timeout?: number })',
   );
   assert.equal(
     refused("click", { role: "button", name: "Save", within: "#settings" }),

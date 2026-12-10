@@ -104,6 +104,14 @@ impl Mac {
     }
 
     fn hello(&self) -> Reply {
+        let host = screen::permission_host().map(|a| {
+            json!({
+                "name": a.name,
+                "bundleId": a.bundle_id,
+                "path": a.path,
+                "pid": a.pid,
+            })
+        });
         Ok(json!({
             "os": "macos",
             "arch": std::env::consts::ARCH,
@@ -113,6 +121,7 @@ impl Mac {
                 "accessibility": unsafe { AXIsProcessTrusted() },
                 "screenRecording": unsafe { CGPreflightScreenCaptureAccess() },
             },
+            "permissionHost": host,
             "screenLocked": screen::locked(),
         }))
     }
@@ -299,7 +308,8 @@ impl Mac {
                 Err(_) => Value::Null,
             })
             .collect();
-        Ok(json!({ "t": t, "rects": rects }))
+        let minimized = ax::attr_or(&win.el, "AXMinimized").bool().unwrap_or(false);
+        Ok(json!({ "t": t, "rects": rects, "bounds": win.bounds, "minimized": minimized }))
     }
 }
 

@@ -250,20 +250,29 @@ fn record(
         bitmap.Close().api()?;
         frame.Close().api()?;
         // Frame-pool surfaces may be padded; encode only ContentSize.
-        let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+        let write_stats = std::env::var("SCREENPLAY_NATIVE_CAPTURE_STATS").as_deref() == Ok("1");
+        let row_bytes = width as usize * 4;
+        let mut bgra = Vec::with_capacity(row_bytes * height as usize);
         let mut sum = [0u64; 3];
         let mut hash = 14695981039346656037u64;
-        for y in 0..height as usize {
-            for x in 0..width as usize {
-                let i = (y * bw + x) * 4;
-                bgra.extend_from_slice(&pixels[i..i + 4]);
-                for (c, v) in [pixels[i + 2], pixels[i + 1], pixels[i]]
-                    .into_iter()
-                    .enumerate()
-                {
-                    sum[c] += v as u64;
-                    hash = (hash ^ v as u64).wrapping_mul(1099511628211);
+        if write_stats {
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = (y * bw + x) * 4;
+                    bgra.extend_from_slice(&pixels[i..i + 4]);
+                    for (c, v) in [pixels[i + 2], pixels[i + 1], pixels[i]]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        sum[c] += v as u64;
+                        hash = (hash ^ v as u64).wrapping_mul(1099511628211);
+                    }
                 }
+            }
+        } else {
+            for y in 0..height as usize {
+                let start = y * bw * 4;
+                bgra.extend_from_slice(&pixels[start..start + row_bytes]);
             }
         }
         let stream = InMemoryRandomAccessStream::new().api()?;
@@ -311,16 +320,19 @@ fn record(
         .map_err(io_error)?;
         let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0;
         frames.push(Frame { t, file, arrived, encode_ms });
-        diagnostics.push(json!({"t":t,"fnv1a64":format!("{hash:016x}"),"meanRgb":sum.map(|v|v as f64/(width as f64*height as f64))}));
+        if write_stats {
+            diagnostics.push(json!({"t":t,"fnv1a64":format!("{hash:016x}"),"meanRgb":sum.map(|v|v as f64/(width as f64*height as f64))}));
+        }
     }
     let stopped = now_ms();
-    // Per-frame content hashes and means, for checking the frames changed without opening them.
-    // screenplay's framesOnDisk skips any file not named as a frame.
-    std::fs::write(
-        dir.join("capture-stats.json"),
-        serde_json::to_vec(&json!({"width":width,"height":height,"frames":diagnostics,"dropped":dropped,"cursor":false,"border":false})).unwrap(),
-    )
-    .map_err(io_error)?;
+    // Opt-in per-frame content hashes and means (`SCREENPLAY_NATIVE_CAPTURE_STATS=1`).
+    if std::env::var("SCREENPLAY_NATIVE_CAPTURE_STATS").as_deref() == Ok("1") {
+        std::fs::write(
+            dir.join("capture-stats.json"),
+            serde_json::to_vec(&json!({"width":width,"height":height,"frames":diagnostics,"dropped":dropped,"cursor":false,"border":false})).unwrap(),
+        )
+        .map_err(io_error)?;
+    }
     Ok(frames::index(
         frames,
         Summary {

@@ -113,7 +113,8 @@ export function resolveApp(
       error: `app records Electron apps on macOS and Windows; this machine runs ${platform}.`,
     };
   const os = platform === "darwin" ? "mac" : "windows";
-  const path = typeof app.path === "string" ? app.path : app.path[os];
+  const path =
+    app.path === undefined ? undefined : typeof app.path === "string" ? app.path : app.path[os];
   if (!path)
     return {
       error: `app.path has no ${os} entry, so this scenario can't record on ${os === "mac" ? "macOS" : "Windows"}. Add app.path.${os}.`,
@@ -142,9 +143,9 @@ export function browserSettingsIgnoredByApp(browser: ScenarioConfig["browser"]):
   ].filter((k): k is string => typeof k === "string");
 }
 
-/** A window frame setting, filled out. */
+/** A window frame setting, filled out. `"native"` keeps the app's own title bar without a browser bar. */
 export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfig | null {
-  if (!w) return null;
+  if (!w || w === "native") return null;
   const base: WindowConfig = { style: "macos", dark: false, url: true };
   return typeof w === "string" ? { ...base, style: w } : { ...base, ...w };
 }

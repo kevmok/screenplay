@@ -271,18 +271,19 @@ What needs to change?
       seconds. Try each change as a `--draft` first (screenplay-look, "Draft, then render").
 ```
 
-## Electron apps
+## Desktop apps (Electron and native)
 
-screenplay records an Electron app the way it records a page: the app's own binary is launched with its windows kept off screen, so the person at the computer never sees it or loses focus, and its window is rehearsed, recorded and rendered like a tab.
+screenplay records both **Electron apps** (launched hidden with their own Chromium) and **native macOS / Windows apps** (attached in the background via `screenplay-native`, AX / UI Automation, and ScreenCaptureKit / Windows.Graphics.Capture) while the person at the computer keeps working.
 
 ```
-Is the app built on Electron, and does it leave its inspect fuse on?
-`npx screenplay doctor --app "/Applications/Visual Studio Code.app"` (or the .exe) says both.
-├── "inspectFuse": "on" or "none" → record it hidden (below)
-├── "inspectFuse": "off" → screenplay can't keep its windows off screen, and refuses before
-│   launching it. Tell the user, and record the app's web version if it has one.
-└── an error: not Electron → only web pages and Electron apps can be recorded
+Check the app with `npx screenplay doctor --app <path | bundleId | name>`:
+├── Electron app with "inspectFuse": "on" or "none" → Electron hidden mode (below)
+├── Electron app with "inspectFuse": "off" → can't keep its windows hidden over CDP.
+│   Tell the user; try its web version, or pass driver: "native" if its window is already open.
+└── Native macOS/Windows app → Native background mode (below)
 ```
+
+### Electron apps (hidden)
 
 1. **Start the session on the app**, with what it opens: `npx screenplay session start --app <path> --app-arg <folder> --app-arg <file>`, or `screenplay_start {app, appArgs}`. Each session and each take launches its own copy with an empty profile in a temp folder, so the user's own running copy is untouched and every take starts from the same state. For VS Code add `--app-arg "--extensions-dir={profile}/extensions"`, because it otherwise uses the user's extensions.
 2. **Rehearse as on the web.** Look, click, type, press. The workbench has accessible names, so numbers and plain words work; a code editor has none, so click it by `css=.monaco-editor .view-lines` and type with no target.
@@ -292,6 +293,14 @@ Is the app built on Electron, and does it leave its inspect fuse on?
 - **The copy starts signed out.** For a signed-in take, sign in once in a profile folder of its own and give it as `app.profile` (screenplay-scenarios, "Electron apps").
 - **A take fails when the app shows a window or takes focus**, with the app and its Electron version: tell the user, and don't retry it, because the same app does the same thing.
 - **The video draws the native menus** screenplay recorded, and an app-menu pick as a label, "Go › Go to File...".
+
+### Native desktop apps (background mode)
+
+1. **Make sure the app is already open** (it can stay covered behind other windows, just not minimized) and check permissions with `npx screenplay doctor --app <name | bundleId | path>`. On macOS, Accessibility and Screen Recording must be enabled for the host app `doctor` names (`permissionHost`).
+2. **Start the session:** `npx screenplay session start --app TextEdit` (or `--app com.apple.TextEdit`, `--app /System/Applications/Calculator.app`, or `screenplay_start { app: "TextEdit" }`).
+3. **Rehearse with background-safe verbs:** `click`, `type`, `setValue` (`do set-value`), `selectAll` (`do select-all`), `setRange` (`do set-range`), `increment`, `decrement`, `scroll`, `menu(["File", "Save"])`, plus camera/overlay verbs (`zoom`, `spotlight`, `callout`, `caption`, `redact`). Prefer `{ id }` (AXIdentifier / AutomationId) or `{ role, name }` targets.
+4. **Respect background limits:** hover, pointer drag, right-click context menus, and raw shortcuts fail cleanly with `no_safe_route` instead of interrupting the user. Don't move or resize the target window mid-take. On macOS, `app.cua: true` (`--cua`) opts into Cua Driver routes if a menu item is disabled in the background.
+5. **Export and record:** native takes default to `frame.window: "native"` (keeping the real title bar with rounded corners, shadow and background) and write `layout.jsonl` for render-time edits.
 
 ## Logged-in apps
 

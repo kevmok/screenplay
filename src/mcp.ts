@@ -156,6 +156,11 @@ const VERBS = [
   "callout-off",
   "right-click",
   "menu",
+  "set-value",
+  "select-all",
+  "set-range",
+  "increment",
+  "decrement",
 ] as const;
 
 const RUN_DESCRIPTION = `Drive the live browser with a script, for every page interaction: the body of an async function, in JavaScript or TypeScript. With no code, only the numbered view of the page and its screenshot.
@@ -355,19 +360,29 @@ export const TOOLS = [
   {
     name: "screenplay_start",
     description:
-      "Start (or restart) the browser session. Optional: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, to watch the browser (headed), or to rehearse an Electron app (app) launched with its windows kept off screen.",
+      "Start (or restart) the session. Optional for web: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, to watch the browser (headed), or to rehearse an Electron app (launched hidden) or native desktop app (attached in the background via app path, macOS bundleId, or running app name).",
     inputSchema: {
       type: "object",
       properties: {
         app: {
           type: "string",
           description:
-            "An Electron app to rehearse instead of a web page: its .app bundle or .exe. Its windows never show; its native menus are listed in the replies",
+            "A desktop app to rehearse instead of a web page: an Electron .app/.exe (launched hidden), or a native app's .app/.exe, macOS bundleId (e.g. com.apple.TextEdit), or running app name",
         },
         appArgs: {
           type: "array",
           items: { type: "string" },
-          description: "Arguments for the app, such as a folder to open",
+          description: "Arguments for an Electron app, such as a folder to open",
+        },
+        driver: {
+          type: "string",
+          enum: ["auto", "electron", "native"],
+          description: 'With app: "auto" (default), "electron", or "native"',
+        },
+        cua: {
+          type: "boolean",
+          description:
+            "With a native macOS app, opt in to Cua Driver routes for menu items disabled in the background (default false)",
         },
         scenario: {
           type: "string",
@@ -389,6 +404,8 @@ export const TOOLS = [
       viewport: opt(Text),
       app: opt(Text),
       appArgs: opt(Schema.Array(Text)),
+      driver: opt(Schema.Literals(["auto", "electron", "native"])),
+      cua: opt(Schema.Boolean),
     }),
   },
   {
@@ -664,8 +681,14 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         const [width, height] = a.viewport.split("x").map(Number);
         config.viewport = named ? { ...named } : { width, height };
       }
-      if (a.app)
-        config.app = { path: resolve(a.app), ...(a.appArgs ? { args: [...a.appArgs] } : {}) };
+      if (a.app) {
+        const { appConfigFromArg } = yield* Effect.promise(() => import("./native/driver.js"));
+        config.app = appConfigFromArg(a.app, {
+          driver: a.driver,
+          cua: a.cua,
+          args: a.appArgs,
+        });
+      }
       const info = yield* session({
         scenario: a.scenario ? resolve(a.scenario) : undefined,
         url: a.url,
@@ -705,8 +728,15 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           } satisfies ToolResult;
         args.push(a.text);
       }
-      // The second end of a drag, a select's option, an upload's file (read from the server's folder).
-      if ((verb === "drag" || verb === "select" || verb === "upload") && a.text !== undefined)
+      // The second end of a drag, a select's option, an upload's file, or a native set-value/set-range value.
+      if (
+        (verb === "drag" ||
+          verb === "select" ||
+          verb === "upload" ||
+          verb === "set-value" ||
+          verb === "set-range") &&
+        a.text !== undefined
+      )
         args.push(verb === "upload" ? resolve(a.text) : a.text);
       const isWait = verb === "wait-for" || verb === "wait-url";
       const info = yield* session();

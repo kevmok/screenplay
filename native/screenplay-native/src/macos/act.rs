@@ -23,7 +23,7 @@ pub fn act(m: &mut Mac, p: ActParams) -> Reply {
     let verify = Duration::from_millis(p.verify_ms.unwrap_or(1000));
     let route = p.route.as_deref();
     let done: Done = match &p.verb {
-        Verb::Menu { path } => super::menu::run(m, &win, path, route, verify),
+        Verb::Menu { path } => super::menu::run(m, &win, path, route, p.allow_cua, verify),
         verb => {
             let el = m.resolve(&win, p.target.as_ref().expect("checked in protocol"))?;
             match verb {
