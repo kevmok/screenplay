@@ -192,6 +192,8 @@ pub struct ActParams {
     pub route: Option<String>,
     /// How long to wait for the effect before failing with `no_effect`. Default 1000 ms.
     pub verify_ms: Option<u64>,
+    /// Opt-in flag to allow Cua Driver routes (macOS). Off by default.
+    pub allow_cua: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -311,6 +313,8 @@ fn parse_command(cmd: &str, o: &Map<String, Value>) -> Result<Command, ProtoErro
                 verb,
                 route: args.get("route").and_then(Value::as_str).map(str::to_string),
                 verify_ms: args.get("verifyMs").and_then(Value::as_u64),
+                allow_cua: args.get("allowCua").and_then(Value::as_bool).unwrap_or(false)
+                    || std::env::var("SCREENPLAY_NATIVE_CUA").as_deref() == Ok("1"),
             })
         }
         "rects" => {
@@ -522,14 +526,16 @@ mod tests {
                 verb: Verb::Press,
                 route: None,
                 verify_ms: None,
+                allow_cua: false,
             })
         );
         let Command::Act(a) = parse(
-            r#"{"id":8,"cmd":"act","windowId":"9","target":{"ref":"2.5"},"verb":"type","args":{"text":"hi","route":"AXValue"}}"#,
+            r#"{"id":8,"cmd":"act","windowId":"9","target":{"ref":"2.5"},"verb":"type","args":{"text":"hi","route":"AXValue","allowCua":true}}"#,
         )
         .command else { panic!() };
         assert_eq!(a.verb, Verb::Type { text: "hi".into() });
         assert_eq!(a.route.as_deref(), Some("AXValue"));
+        assert!(a.allow_cua);
         let Command::Act(a) =
             parse(r#"{"id":9,"cmd":"act","windowId":"9","verb":"menu","args":{"path":["Edit","Select All"]}}"#).command
         else { panic!() };

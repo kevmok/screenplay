@@ -313,10 +313,13 @@ export const FrameConfig = Schema.Struct({
   shadow: FrameShadow,
   /**
    * Draw the page inside a browser window with a title bar. `"macos"` or `"minimal"` for the
-   * defaults, an object to tune it, `false` for the bare page. Default false.
+   * defaults, an object to tune it, `"native"` to keep a native desktop app's own title bar
+   * (corners masked, shadow and background added, no synthetic bar), or `false` for the bare page.
+   * Default false (native takes default to `"native"`).
    */
   window: Schema.Union([
     Schema.Literal(false),
+    Schema.Literal("native"),
     WindowStyle,
     WindowConfig.mapFields(Struct.map(Schema.optional)),
   ]),
@@ -767,34 +770,54 @@ export const AppPath = Schema.Union([
 export type AppPath = Types.DeepMutable<typeof AppPath.Type>;
 
 /**
- * An Electron app to record instead of a web page. screenplay launches the app's own binary with
- * its windows kept off screen, and drives and records its window as it does a browser tab.
+ * A desktop app to record instead of a web page: an Electron app (launched hidden with its own
+ * Chromium) or a native macOS/Windows app (driven through OS accessibility and captured through
+ * ScreenCaptureKit / Windows.Graphics.Capture while you keep working).
  */
 export const AppConfig = Schema.Struct({
   /**
-   * The app: a macOS `.app` bundle or the binary inside it, or a Windows `.exe`. A string, or
-   * `{ mac, windows }` so one scenario records on both.
+   * Which driver to use: `"auto"` (default: Electron hidden when `path` is an Electron app,
+   * otherwise native), `"electron"`, or `"native"`.
    */
-  path: AppPath,
+  driver: Schema.optional(Schema.Literals(["auto", "electron", "native"])),
   /**
-   * Passed to the app after screenplay's own flags, such as a folder or a file to open.
+   * The app: a macOS `.app` bundle or the binary inside it, or a Windows `.exe`. A string, or
+   * `{ mac, windows }` so one scenario records on both. Required for Electron apps; optional for
+   * native apps when `bundleId`, `name`, `exe` or `pid` is given.
+   */
+  path: Schema.optional(AppPath),
+  /** macOS bundle identifier for a native app, such as `"com.apple.TextEdit"`. */
+  bundleId: Schema.optional(Schema.String),
+  /** Running app name (macOS localized name, or Windows exe name without `.exe`). String or `{ mac, windows }`. */
+  name: Schema.optional(AppPath),
+  /** Windows executable filename or full path for a native app, such as `"notepad.exe"`. */
+  exe: Schema.optional(Schema.String),
+  /** Process id of an already-running native app window. */
+  pid: Schema.optional(Schema.Finite.check(Schema.isInt(), Schema.isGreaterThan(0))),
+  /**
+   * Passed to an Electron app after screenplay's own flags, such as a folder or a file to open.
    * `{profile}` becomes the take's profile folder, as in `--extensions-dir={profile}/extensions`.
    */
   args: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
-  /** Set in the app's environment. */
+  /** Set in an Electron app's environment. */
   env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   /**
-   * A folder copied as the app's starting profile for every launch, so each take starts from the
-   * same state, signed in included. Default a new empty profile. The copy is deleted after the run.
+   * A folder copied as an Electron app's starting profile for every launch, so each take starts from
+   * the same state, signed in included. Default a new empty profile. The copy is deleted after the run.
    */
   profile: Schema.optional(Schema.String),
   /**
-   * Which window to record when the app opens several: a part of its title or URL. Default the
-   * first window that isn't DevTools.
+   * Which window to record when the app opens several: a part of its title (or URL for Electron).
+   * Default the first non-DevTools window for Electron, or the largest open window for native apps.
    */
   window: Schema.optional(Schema.String),
-  /** How long the app has to open its window, in ms. Default 30000. */
+  /** How long an Electron app has to open its window, in ms. Default 30000. */
   timeout: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /**
+   * Opt in to Cua Driver routes on macOS for native apps (such as menu items an app disables while
+   * in the background). Off by default because Cua can activate the app or drop keystrokes.
+   */
+  cua: Schema.optional(Schema.Boolean),
 });
 export interface AppConfig extends Types.DeepMutable<typeof AppConfig.Type> {}
 

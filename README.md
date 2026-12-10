@@ -447,6 +447,38 @@ To rehearse one, `npx screenplay session start --app <path> --app-arg <folder>` 
 - **Profiles and signing in.** Each take, and each session, launches its own copy with a new empty profile in a temp folder, deleted after the run, so your own running copy never hears from it and every take starts from the same state. A new profile is signed out: to record signed in, sign in once in a profile folder of its own (`code --user-data-dir <folder>`), and give it as `app.profile`. Every take copies it and deletes the copy.
 - **`screenplay setup --app <path>`** checks the app, ffmpeg and the renderer, and downloads no Chromium: the app has its own.
 
+### Native desktop apps (macOS and Windows)
+
+screenplay also records native macOS and Windows apps while you keep working, using the `screenplay-native` helper (installed automatically as an optional `@screenplay-video/native-*` platform package). It sees and acts on an open window through the OS accessibility API (macOS AX / Windows UI Automation) without moving your real pointer, typing on your real keyboard, or raising the window, and captures frames directly via ScreenCaptureKit or Windows.Graphics.Capture.
+
+```ts
+export default defineScenario(
+  {
+    name: "native-notes",
+    app: {
+      bundleId: "com.apple.TextEdit", // macOS bundleId, or name / path: { mac, windows }
+      name: { mac: "TextEdit", windows: "notepad" },
+      window: "Untitled",
+    },
+    frame: { window: "native" }, // default for native takes: keeps the real title bar
+  },
+  async (s) => {
+    await s.startRecording();
+    await s.type({ role: "textbox", name: "Text" }, "Launch plan");
+    await s.selectAll({ role: "textbox", name: "Text" });
+    await s.click({ id: "apply" }); // AXIdentifier (macOS) or AutomationId (Windows)
+    await s.setRange({ id: "volume" }, 75);
+    await s.menu(["File", "Save"]);
+    await s.stopRecording();
+  },
+);
+```
+
+- **Open the app first.** Native background mode never launches an app over your desktop; open the app beforehand (it can stay covered behind your other windows, just not minimized) and keep the window still during the take.
+- **Rehearsal, CLI and MCP:** `npx screenplay session start --app TextEdit` (or `--app com.apple.TextEdit`, `--app /System/Applications/Calculator.app`, or `screenplay_start { app: "TextEdit" }`), then `look`, `do`, `run` and `export`. Targets use `{ id }` (AXIdentifier / AutomationId) or `{ role, name }`. Extra verbs `s.setValue`, `s.selectAll`, `s.setRange`, `s.increment` and `s.decrement` (and `do set-value`, `select-all`, `set-range`, `increment`, `decrement`) work in background mode without real input.
+- **Permissions and `doctor`:** macOS needs Accessibility and Screen Recording granted to the app that runs screenplay (Terminal, VS Code, T3 Code, Claude). `npx screenplay doctor` (and `screenplay setup --app <app>`) checks the helper binary, both permissions, and names the exact host app that holds them. Windows needs no prompts.
+- **Background-safe by default:** Hover, pointer drag, right-click context menus, and raw keyboard shortcuts fail cleanly with `no_safe_route` instead of stealing focus or moving your cursor. On macOS, setting `app.cua: true` (or `--cua`) opts into Cua Driver routes for menu commands an app disables while in the background.
+
 ## The look
 
 Capture and output are configured separately. The default captures a 1920x1080 browser at 2x, so zooms stay sharp, and renders a 1080p, 60 fps MP4. For 4K, raise `output` to 3840x2160 and capture at `deviceScaleFactor: 3`.

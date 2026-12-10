@@ -475,20 +475,25 @@ const warn = (w: string[]) => (w.length ? { warnings: w } : {});
 
 const sessionStart = command(
   "start",
-  "Launch the session browser and log in once, or an Electron app hidden (spawns a detached daemon)",
+  "Launch the session browser and log in once, or attach to an Electron or native desktop app (spawns a detached daemon)",
   {
     scenario: value("scenario", "file", "reuse this scenario's config and explore.setup for login"),
     app: value(
       "app",
-      "path",
-      "rehearse an Electron app instead of a web page: its .app bundle or .exe, launched with its windows off screen",
+      "app",
+      "rehearse a desktop app instead of a web page: an Electron .app/.exe (launched hidden), or a native app's .app/.exe, macOS bundleId, or running app name",
     ),
     appArg: Flag.String("app-arg").pipe(
       Flag.withMetavar("arg"),
       Flag.withDescription(
-        "with --app, an argument for the app, such as a folder to open; {profile} is the session's profile folder. Repeatable",
+        "with --app, an argument for an Electron app, such as a folder to open; {profile} is the session's profile folder. Repeatable",
       ),
       Flag.atLeast(0),
+    ),
+    driver: value("driver", "mode", 'with --app: "auto" (default), "electron", or "native"'),
+    cua: on(
+      "cua",
+      "with a native macOS app, opt in to Cua Driver routes (for menu items disabled in the background)",
     ),
     config: value("config", "json", "JSON config overrides, such as an app's args or the viewport"),
     viewport,
@@ -520,30 +525,47 @@ const sessionStart = command(
         return yield* new UsageError({
           message: "--app-arg passes an argument to an app: name the app with --app <path>.",
         });
-      // `--config '{"app":{"args":[…]}}'` beside `--app <path>`: the path goes in before it is checked.
-      const appPath = o.app;
-      const withAppPath = (text: string, path: string) => {
+      if (o.driver && o.driver !== "auto" && o.driver !== "electron" && o.driver !== "native")
+        return yield* new UsageError({
+          message: `--driver must be "auto", "electron" or "native" (got ${JSON.stringify(o.driver)}).`,
+        });
+      const { appConfigFromArg } = yield* Effect.promise(() => import("./native/driver.js"));
+      const cliApp = o.app
+        ? appConfigFromArg(o.app, {
+            driver: o.driver as "auto" | "electron" | "native" | undefined,
+            cua: o.cua || undefined,
+            args: o.appArg,
+          })
+        : undefined;
+      // `--config '{"app":{"args":[…]}}'` beside `--app <app>`: merge before schema validation.
+      const withApp = (text: string, merged: Record<string, unknown>) => {
         try {
           const json = JSON.parse(text) as Record<string, unknown>;
           const given = Predicate.isObject(json.app) ? json.app : {};
-          return JSON.stringify({ ...json, app: { ...given, path: resolve(path) } });
+          return JSON.stringify({ ...json, app: { ...given, ...merged } });
         } catch {
-          // Not JSON: the config's own check says so next, in its words.
           return text;
         }
       };
-      const config = appPath && o.config ? withAppPath(o.config, appPath) : o.config;
+      const config =
+        cliApp && o.config ? withApp(o.config, cliApp as Record<string, unknown>) : o.config;
       const overrides = yield* parseOverrides({ config, viewport: o.viewport });
-      const app: UserScenarioConfig = o.app
+      const app: UserScenarioConfig = cliApp
         ? {
             app: {
               ...scenario?.config.app,
-              path: resolve(o.app),
-              ...(o.appArg.length ? { args: [...o.appArg] } : {}),
+              ...cliApp,
             },
           }
-        : o.appArg.length && scenario?.config.app
-          ? { app: { ...scenario.config.app, args: [...o.appArg] } }
+        : scenario?.config.app && (o.appArg.length || o.driver || o.cua)
+          ? {
+              app: {
+                ...scenario.config.app,
+                ...(o.appArg.length ? { args: [...o.appArg] } : {}),
+                ...(o.driver ? { driver: o.driver as "auto" | "electron" | "native" } : {}),
+                ...(o.cua ? { cua: true } : {}),
+              },
+            }
           : {};
       const { pid } = yield* store.startDaemon({
         port: o.port ?? store.sessionPort(),
@@ -1357,19 +1379,23 @@ const SKIA_MISSING =
 
 const doctor = command(
   "doctor",
-  "Check Chromium, ffmpeg and the renderer, and with --app an Electron app",
+  "Check Chromium, ffmpeg, the renderer, native helper & permissions, and with --app an Electron or native desktop app",
   {
     chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
     app: value(
       "app",
-      "path",
-      "also check an Electron app: whether it is Electron, its version, and the fuse screenplay needs",
+      "app",
+      "also check a desktop app: Electron fuse/version (for Electron apps) or running window & accessibility coverage (for native apps)",
     ),
   },
   (o) =>
     Effect.gen(function* () {
-      const [{ chromiumInfo }, { nativeRendererError }] = yield* Effect.promise(() =>
-        Promise.all([import("./browser.js"), import("./compositor/render.js")]),
+      const [{ chromiumInfo }, { nativeRendererError }, nativeMod] = yield* Effect.promise(() =>
+        Promise.all([
+          import("./browser.js"),
+          import("./compositor/render.js"),
+          import("./native/driver.js"),
+        ]),
       );
       const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
       const chromium = yield* Effect.try({
@@ -1389,17 +1415,26 @@ const doctor = command(
       const { deterministicProbe } = yield* Effect.promise(() => import("./runner/capture.js"));
       const unsupported = yield* deterministicProbe(cfg.browser);
       const deterministicCapture = unsupported ? { error: unsupported } : "works";
-      const appPath = o.app;
-      const app = appPath
-        ? yield* Effect.flatMap(
-            Effect.promise(() => import("./electron/launch.js")),
-            ({ describeApp }) => describeApp(resolve(appPath)),
-          )
-        : undefined;
+      const appArg = o.app;
+      const appCfg = appArg ? nativeMod.appConfigFromArg(appArg) : undefined;
+      const wantsNativeApp = appCfg ? nativeMod.isNativeAppConfig(appCfg) : false;
+      const native = yield* Effect.scoped(
+        nativeMod.describeNativeHelper(wantsNativeApp ? appCfg : undefined),
+      );
+      const app =
+        appCfg && !wantsNativeApp && typeof appCfg.path === "string"
+          ? yield* Effect.flatMap(
+              Effect.promise(() => import("./electron/launch.js")),
+              ({ describeApp }) => describeApp(appCfg.path as string),
+            )
+          : wantsNativeApp
+            ? native.app
+            : undefined;
       console.log(
         JSON.stringify(
           {
             ...(app ? { app } : {}),
+            native,
             chromium,
             ffmpeg: ffmpeg ?? "missing",
             renderer,
@@ -1460,20 +1495,55 @@ const setup = command(
 
       const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
       const browser = yield* Effect.promise(() => import("./browser.js"));
-      const appPath = o.app;
-      if (appPath) {
-        // An app runs its own Chromium, and the session's views and the sheets draw on a canvas,
-        // so none is downloaded.
-        const { describeApp } = yield* Effect.promise(() => import("./electron/launch.js"));
-        const app = yield* describeApp(resolve(appPath));
-        const ok = !("error" in app) && app.inspectFuse !== "off" && app.inspectFuse !== "removed";
-        say(
-          "app",
-          ok,
-          "error" in app
-            ? String(app.error)
-            : `${String(app.name)} (Electron ${String(app.electron)}) at ${String(app.path)}; EnableNodeCliInspectArguments is ${String(app.inspectFuse)}, so it ${String(app.hidden)}`,
-        );
+      const appArg = o.app;
+      if (appArg) {
+        // Desktop apps need no Playwright Chromium download: Electron uses its own, and native
+        // desktop apps use screenplay-native + OS capture.
+        const nativeMod = yield* Effect.promise(() => import("./native/driver.js"));
+        const appCfg = nativeMod.appConfigFromArg(appArg);
+        if (nativeMod.isNativeAppConfig(appCfg)) {
+          const rep = yield* Effect.scoped(nativeMod.describeNativeHelper(appCfg));
+          say(
+            "native helper",
+            rep.available,
+            rep.available
+              ? `${rep.binary} (${rep.os}/${rep.arch} v${rep.version})`
+              : (rep.error ?? "unavailable"),
+          );
+          if (rep.available) {
+            const permsOk = !rep.permissionWarning && !rep.screenLocked;
+            const host = rep.permissionHost?.name ? ` (${rep.permissionHost.name})` : "";
+            say(
+              "permissions",
+              permsOk,
+              rep.screenLocked
+                ? "screen is locked; unlock the machine to inspect or record native apps"
+                : (rep.permissionWarning ?? `Accessibility and Screen Recording granted${host}`),
+            );
+            if (rep.app) {
+              const appOk = !rep.app.error && !!rep.app.selectedWindow;
+              say(
+                "app",
+                appOk,
+                rep.app.error
+                  ? rep.app.error
+                  : `${rep.app.label}: window ${rep.app.selectedWindow!.windowId} (${rep.app.selectedWindow!.width}x${rep.app.selectedWindow!.height} @${rep.app.selectedWindow!.scale}x, ${rep.app.accessibilityNodes ?? 0} accessibility nodes)`,
+              );
+            }
+          }
+        } else {
+          const { describeApp } = yield* Effect.promise(() => import("./electron/launch.js"));
+          const app = yield* describeApp(resolve(appArg));
+          const ok =
+            !("error" in app) && app.inspectFuse !== "off" && app.inspectFuse !== "removed";
+          say(
+            "app",
+            ok,
+            "error" in app
+              ? String(app.error)
+              : `${String(app.name)} (Electron ${String(app.electron)}) at ${String(app.path)}; EnableNodeCliInspectArguments is ${String(app.inspectFuse)}, so it ${String(app.hidden)}`,
+          );
+        }
         const ff = yield* ffmpegLine;
         say(
           "ffmpeg",
@@ -1494,7 +1564,7 @@ const setup = command(
         const ready = steps.every((st) => st.ok);
         console.log(
           ready
-            ? `\nReady. Next: npx screenplay session start --app ${JSON.stringify(appPath)}`
+            ? `\nReady. Next: npx screenplay session start --app ${JSON.stringify(appArg)}`
             : "\nNot ready: fix the ✗ lines above and run setup again.",
         );
         if (!ready) process.exitCode = 1;
