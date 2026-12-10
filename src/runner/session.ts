@@ -69,6 +69,21 @@ import {
   resolveMenuPath,
 } from "../menu-layout.js";
 import { UNSAFE_ROLES, type ElectronApp, type NativeMenuItem } from "../electron/launch.js";
+import type { NativeAppHandle } from "../native/driver.js";
+import type { NativeTarget } from "../native/client.js";
+import {
+  durableNativeSelector,
+  findNativeRoleTargets,
+  isIdTarget,
+  mapNativeError,
+  matchNativeNodes,
+  measureNativeTargets,
+  nativeInventoryPage,
+  resolveNativeElement,
+  runNativeVerb,
+  type IdTarget,
+  type NativeResolvableTarget,
+} from "../native/session-ops.js";
 import {
   describeOption,
   fileInputOf,
@@ -80,12 +95,12 @@ import {
   type SelectOption,
 } from "./forms.js";
 
-export type { SelectOption };
+export type { SelectOption, IdTarget };
 
 /**
  * Anything that can be pointed at, in order of how durable the address is:
- * a `@eNN` handle from `screenplay explore`, a `{ role, name }` pair, a Playwright locator,
- * a CSS selector, a point, or a rectangle.
+ * a `@eNN` handle from `screenplay explore`, a native developer id `{ id }`, a `{ role, name }`
+ * pair, a Playwright locator, a CSS selector, a point, or a rectangle.
  */
 export type Target =
   | string
@@ -93,6 +108,7 @@ export type Target =
   | Point
   | Rect
   | { x: number | string; y: number | string }
+  | IdTarget
   | RoleTarget
   | TextTarget;
 
@@ -219,6 +235,10 @@ export interface SessionMode {
    * that the app stayed off screen.
    */
   app?: ElectronApp;
+  /**
+   * The native desktop app window driven through `screenplay-native` (macOS AX / Windows UIA).
+   */
+  native?: NativeAppHandle;
 }
 
 type GotoOptions = {
@@ -327,6 +347,10 @@ interface Followed {
   rect?: Rect;
   /** A redaction from the config, which lasts the whole take. */
   fromConfig?: boolean;
+  /** Native app target tracked via `screenplay-native` `rects` polling. */
+  nativeTarget?: NativeTarget;
+  /** Most recent resolved rects for fail-closed native redaction. */
+  lastRects?: Rect[];
 }
 
 /**
@@ -369,6 +393,11 @@ export class Session {
   private popupsSeen = 0;
   private lastPopup = 0;
   private guardedSeen = 0;
+  /** The last text field typed into in native mode, so `s.press("Meta+a")` can delegate to `selectAll`. */
+  private lastNativeTextTarget: NativeResolvableTarget | null = null;
+  /** Periodic poller for native redactions and callouts while recording. */
+  private nativePoll: NodeJS.Timeout | null = null;
+  private nativePollBusy = false;
 
   /**
    * `pace` is the clock the steps' pauses and waits run on, when it is not the wall clock: a
@@ -376,7 +405,7 @@ export class Session {
    * frames are drawn. `clock` should read the same time.
    */
   constructor(
-    readonly page: Page,
+    page: Page | null,
     readonly config: ScenarioConfig,
     private clock: () => number,
     private mode: SessionMode = { dry: false },
@@ -386,15 +415,18 @@ export class Session {
     ) => Promise<void> = async () => {},
     pace?: Clock.Clock,
   ) {
+    this.page = page as Page;
     this.runtime = ManagedRuntime.make(pace ? Layer.succeed(Clock.Clock)(pace) : Layer.empty);
     this.wallNow = pace ? () => pace.currentTimeMillisUnsafe() : Date.now;
     this.cursor = { x: config.viewport.width / 2, y: config.viewport.height / 2 };
     this.rng = mulberry32(1337);
     // The address the title bar shows. History API navigations count: they fire framenavigated too.
-    page.on("framenavigated", (frame) => {
+    page?.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) this.noteUrl(frame.url());
     });
   }
+
+  readonly page: Page;
 
   private lastUrl = "";
 
@@ -454,6 +486,19 @@ export class Session {
       if (onStep) yield* Effect.promise(() => onStep(name, detail));
       // An overlay step leaves the page as it was.
       if (OVERLAY_STEPS.has(name)) return;
+      if (this.mode.native) {
+        yield* this.mode.native.assertPinned.pipe(
+          Effect.mapError(
+            (e) =>
+              new StepError({
+                step: `${name}${detail ? ` ${detail.slice(0, 40)}` : ""}`,
+                message: e.message,
+                cause: e,
+              }),
+          ),
+        );
+        return;
+      }
       const devError = yield* devErrorNote(
         this.page,
         this.config,
@@ -627,12 +672,28 @@ export class Session {
     ): Effect.fn.Return<void, StepError | BrowserError> {
       const want = parseMenuLabels(labels);
       const step = `menu ${want.join(" > ")}`;
+      const native = this.mode.native;
+      if (native) {
+        if (want.length < 2) {
+          return yield* new StepError({
+            step,
+            message:
+              'Native app menu commands need a menu and item path, such as s.menu(["File", "Save"]) or s.menu("File > Save"). Context menus require isolated mode.',
+          });
+        }
+        yield* asStep(runNativeVerb(native, "menu", step, undefined, { path: want }), step);
+        const picked = want.map(displayLabel);
+        this.log({ type: "menuPick", t: this.now(), labels: picked });
+        if (!this.mode.fast) yield* pause(200);
+        yield* this.step("menu", picked.join(" › "));
+        return;
+      }
       const app = this.mode.app;
       if (!app)
         return yield* new StepError({
           step,
           message:
-            "s.menu() picks from an Electron app's native menus, and this take records a web page. Click the page's own menu instead.",
+            "s.menu() picks from an app's native menus, and this take records a web page. Click the page's own menu instead.",
         });
       const fail = (message: string) => new StepError({ step, message });
       yield* this.notePopups();
@@ -761,7 +822,7 @@ export class Session {
     this.log({ type: "recording", t: this.now(), state: "start" });
     this.log({ type: "mouse", t: this.now(), x: this.cursor.x, y: this.cursor.y });
     this.lastUrl = "";
-    this.noteUrl(this.page.url());
+    if (!this.mode.native) this.noteUrl(this.page.url());
   });
 
   /** Begin the recorded portion. Everything before this is setup and not included in the video. */
@@ -796,11 +857,20 @@ export class Session {
   }
 
   readonly stopRecordingEffect = Effect.fn("Session.stopRecording")({ self: this }, function* () {
+    this.stopNativePolling();
     if (this.recordingState === "stopped" || this.recordingState === "idle") return;
     this.recordingState = "stopped";
     this.log({ type: "recording", t: this.now(), state: "stop" });
     yield* this.recordingChange("stop");
   });
+
+  /** Stop any background native tracking timers (called on take teardown). */
+  stopNativePolling() {
+    if (this.nativePoll) {
+      clearInterval(this.nativePoll);
+      this.nativePoll = null;
+    }
+  }
 
   async stopRecording() {
     return this.runtime.runPromise(this.stopRecordingEffect());
@@ -897,7 +967,9 @@ export class Session {
 
   /** Put the cursor at a point at once, off camera: where the chapter before this one left it. */
   async placeCursor(p: Point) {
-    await this.runtime.runPromise(tryPage(() => this.page.mouse.move(p.x, p.y)));
+    if (!this.mode.native) {
+      await this.runtime.runPromise(tryPage(() => this.page.mouse.move(p.x, p.y)));
+    }
     this.cursor = { x: p.x, y: p.y };
   }
 
@@ -927,6 +999,12 @@ export class Session {
       url: string,
       opts: GotoOptions = {},
     ): Effect.fn.Return<void, StepError | BrowserError> {
+      if (this.mode.native) {
+        return yield* new StepError({
+          step: `goto ${url}`,
+          message: "s.goto() navigates a web page and does not apply to a native desktop app.",
+        });
+      }
       yield* this.closeMenu();
       // Before the page loads, so the config's redactions cover its first frame.
       yield* this.armConfigRedactions();
@@ -955,6 +1033,52 @@ export class Session {
       const t = this.now();
       const state = opts.state ?? "visible";
       const timeout = opts.timeout ?? this.config.browser.timeout;
+      const native = this.mode.native;
+      if (native) {
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step: `waitFor ${describe(target)}`,
+            message: `waitFor needs an element selector ({ id }, { role, name }, { text } or string), not ${describe(target)}.`,
+          });
+        }
+        const wantGone = state === "hidden" || state === "detached";
+        const deadline = (yield* Clock.currentTimeMillis) + timeout;
+        const poll: Effect.Effect<void, StepError> = Effect.gen(function* () {
+          for (;;) {
+            const inv = yield* native.client.inventory(native.window.windowId, 2000).pipe(
+              Effect.mapError(
+                (e) =>
+                  new StepError({
+                    step: `waitFor ${describe(target)}`,
+                    message: e.message,
+                    cause: e,
+                  }),
+              ),
+            );
+            const matches = matchNativeNodes(inv.nodes, target);
+            const visible = matches.filter((n) => n.rect && n.rect.width > 0 && n.rect.height > 0);
+            const present =
+              state === "attached" || state === "detached"
+                ? matches.length > 0
+                : visible.length > 0;
+            if (wantGone ? !present : present) return;
+            if ((yield* Clock.currentTimeMillis) >= deadline) {
+              return yield* new StepError({
+                step: `waitFor ${describe(target)}`,
+                message: `waitFor ${describe(target)} (${state}) timed out after ${timeout}ms in ${native.label}.`,
+              });
+            }
+            yield* pause(200);
+          }
+        });
+        yield* this.idle(t, () => `waitFor ${describe(target)}`, opts.edit, poll);
+        return;
+      }
       const wait: Effect.Effect<void, Failure> =
         isRoleTarget(target) || isTextTarget(target)
           ? // A role+name or text target can appear, change name, or disappear, so poll for it
@@ -1051,6 +1175,12 @@ export class Session {
       url: string | RegExp,
       opts: { timeout?: number; edit?: WaitEdit } = {},
     ): Effect.fn.Return<void, StepError> {
+      if (this.mode.native) {
+        return yield* new StepError({
+          step: `waitForURL ${url}`,
+          message: "s.waitForURL() applies to web pages, not native desktop apps.",
+        });
+      }
       const t = this.now();
       yield* this.idle(
         t,
@@ -1075,6 +1205,12 @@ export class Session {
     function* (
       opts: { timeout?: number; edit?: WaitEdit } = {},
     ): Effect.fn.Return<void, StepError> {
+      if (this.mode.native) {
+        return yield* new StepError({
+          step: "networkidle",
+          message: "s.waitForNetworkIdle() applies to web pages, not native desktop apps.",
+        });
+      }
       const t = this.now();
       yield* this.idle(
         t,
@@ -1099,6 +1235,17 @@ export class Session {
     function* (opts: ReadyOptions = {}): Effect.fn.Return<void, StepError> {
       const t = this.now();
       const timeout = opts.timeout ?? this.config.browser.timeout;
+      const native = this.mode.native;
+      if (native) {
+        const inv = yield* native.client
+          .inventory(native.window.windowId, 500)
+          .pipe(
+            Effect.mapError((e) => new StepError({ step: "ready", message: e.message, cause: e })),
+          );
+        if (opts.settle) yield* pause(opts.settle);
+        yield* this.step("ready", `${inv.nodes.length}`);
+        return;
+      }
       const deadline = (yield* Clock.currentTimeMillis) + timeout;
       const page = this.page;
       let prev = -1;
@@ -1291,6 +1438,11 @@ export class Session {
     { self: this },
     function* (target: Target): Effect.fn.Return<Locator, Failure> {
       if (isLocator(target)) return target;
+      if (isIdTarget(target)) {
+        return this.page
+          .locator(`[data-testid=${JSON.stringify(target.id)}], [id=${JSON.stringify(target.id)}]`)
+          .first();
+      }
 
       if (typeof target === "string") {
         if (!isHandle(target)) return this.page.locator(target).first();
@@ -1372,6 +1524,41 @@ export class Session {
       target: Target,
       opts: { scrollIntoView?: boolean } = {},
     ): Effect.fn.Return<Rect, Failure> {
+      const native = this.mode.native;
+      if (native) {
+        if (
+          typeof target === "string" ||
+          isIdTarget(target) ||
+          isRoleTarget(target) ||
+          isTextTarget(target)
+        ) {
+          const resolved = yield* untilPresent(
+            resolveNativeElement(native, target, `resolveRect ${describe(target)}`, {
+              allowScrollIntoView: opts.scrollIntoView !== false,
+            }),
+            this.config.browser.timeout,
+          );
+          return resolved.rect;
+        }
+        if (isLocator(target)) {
+          return yield* new TargetNotFound({
+            message:
+              "Playwright locators cannot be used with a native desktop app: pass { id }, { role, name }, { text } or a string.",
+          });
+        }
+        const misnamed = notAPlace(target);
+        if (misnamed) return yield* new TargetNotFound({ message: misnamed });
+        if ("width" in target && "height" in target) return target as Rect;
+        const vp = this.config.viewport;
+        const p = { x: resolveCoord(target.x, vp.width), y: resolveCoord(target.y, vp.height) };
+        return { x: p.x, y: p.y, width: 0, height: 0 };
+      }
+      if (isIdTarget(target)) {
+        const loc = this.page
+          .locator(`[data-testid=${JSON.stringify(target.id)}], [id=${JSON.stringify(target.id)}]`)
+          .first();
+        return yield* this.rectOf(loc, opts);
+      }
       if (
         typeof target === "string" ||
         isLocator(target) ||
@@ -1439,6 +1626,13 @@ export class Session {
   readonly moveEffect = Effect.fn("Session.move")(
     { self: this },
     function* (target: Target, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      if (this.mode.native) {
+        return yield* new StepError({
+          step: `move ${describe(target)}`,
+          message:
+            "Hover/pointer-only moves have no safe background route in native desktop apps because they require moving the real OS pointer: record this step in isolated mode instead.",
+        });
+      }
       const to = yield* this.resolvePoint(target, opts.offset);
       yield* this.moveToPoint(to, opts);
       yield* this.step("move", describe(target));
@@ -1463,8 +1657,9 @@ export class Session {
       const dist = Math.hypot(to.x - from.x, to.y - from.y);
       if (dist < 0.5) return;
       const m = this.config.motion;
+      const moveReal = !this.mode.native;
       if (this.mode.fast) {
-        yield* tryPage(() => this.page.mouse.move(to.x, to.y));
+        if (moveReal) yield* tryPage(() => this.page.mouse.move(to.x, to.y));
         this.cursor = to;
         this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
         return;
@@ -1479,13 +1674,13 @@ export class Session {
       let elapsed = 0;
       while (elapsed < duration) {
         const p = path(ease(elapsed / duration));
-        yield* tryPage(() => this.page.mouse.move(p.x, p.y));
+        if (moveReal) yield* tryPage(() => this.page.mouse.move(p.x, p.y));
         this.cursor = p;
         this.log({ type: "mouse", t: this.now(), x: p.x, y: p.y });
         yield* pause(interval);
         elapsed = this.now() - start;
       }
-      yield* tryPage(() => this.page.mouse.move(to.x, to.y));
+      if (moveReal) yield* tryPage(() => this.page.mouse.move(to.x, to.y));
       this.cursor = to;
       this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
     },
@@ -1494,6 +1689,71 @@ export class Session {
   readonly clickEffect = Effect.fn("Session.click")(
     { self: this },
     function* (target: Target, opts: ClickOptions = {}): Effect.fn.Return<void, Failure> {
+      const native = this.mode.native;
+      if (native) {
+        const step = `click ${describe(target)}`;
+        const button = opts.button ?? "left";
+        if (button === "right") {
+          return yield* new StepError({
+            step,
+            message:
+              'Right-click context menus have no safe background route in native desktop apps because they open on your desktop or steal focus: use s.menu(["Menu", "Item"]) for menu-bar commands, or record in isolated mode.',
+          });
+        }
+        if (button === "middle") {
+          return yield* new StepError({
+            step,
+            message:
+              "Middle-click has no safe background route in native desktop apps: record this step in isolated mode.",
+          });
+        }
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step,
+            message:
+              "Clicking by raw coordinates has no safe background route in native desktop apps: pass an element target ({ id }, { role, name }, { text } or a string), or record in isolated mode.",
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, target, step, { allowScrollIntoView: true }),
+          this.config.browser.timeout,
+        );
+        const point = {
+          x: resolved.rect.x + resolved.rect.width / 2,
+          y: resolved.rect.y + resolved.rect.height / 2,
+        };
+        yield* this.moveToPoint(point, opts);
+        const count = opts.clickCount ?? 1;
+        for (let i = 0; i < count; i++) {
+          this.pressed = true;
+          this.log({
+            type: "mousedown",
+            t: this.now(),
+            x: this.cursor.x,
+            y: this.cursor.y,
+            button: "left",
+          });
+          yield* runNativeVerb(native, "press", step, resolved.target);
+          if (!this.mode.fast) yield* pause(opts.hold ?? this.config.motion.clickHold);
+          this.pressed = false;
+          this.log({
+            type: "mouseup",
+            t: this.now(),
+            x: this.cursor.x,
+            y: this.cursor.y,
+            button: "left",
+          });
+          if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
+        }
+        if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+        yield* this.step("click", describe(target));
+        return;
+      }
       yield* this.closeMenu();
       yield* this.moveToPointFor(target, opts);
       const button = opts.button ?? "left";
@@ -1536,6 +1796,13 @@ export class Session {
   readonly dragEffect = Effect.fn("Session.drag")(
     { self: this },
     function* (from: Target, to: Target, opts: MoveOptions = {}): Effect.fn.Return<void, Failure> {
+      if (this.mode.native) {
+        return yield* new StepError({
+          step: `drag ${describe(from)} -> ${describe(to)}`,
+          message:
+            "Pointer drag has no safe background route in native desktop apps: use s.setRange()/s.increment()/s.decrement() for sliders, or record real drags in isolated mode.",
+        });
+      }
       yield* this.closeMenu();
       yield* this.moveToPointFor(from, opts);
       yield* tryPage(() => this.page.mouse.down());
@@ -1643,6 +1910,17 @@ export class Session {
       opts: MoveOptions = {},
     ): Effect.fn.Return<void, Failure> {
       const what = describe(target);
+      if (this.mode.native) {
+        if (typeof option === "string" || typeof option === "number") {
+          yield* this.setValueEffect(target, option, opts);
+          return;
+        }
+        return yield* new StepError({
+          step: `select ${what}`,
+          message:
+            "In native desktop apps, s.select() takes a value string/number (via setValue), or use s.setValue() directly.",
+        });
+      }
       yield* this.closeMenu();
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
@@ -1712,6 +1990,13 @@ export class Session {
       opts: MoveOptions = {},
     ): Effect.fn.Return<void, Failure> {
       const what = describe(target);
+      if (this.mode.native) {
+        return yield* new StepError({
+          step: `upload ${what}`,
+          message:
+            "File chooser dialogs cannot be driven in native background mode: record file uploads in isolated mode or open the file via app arguments.",
+        });
+      }
       const paths = (typeof files === "string" ? [files] : [...files]).map((f) =>
         resolvePath(this.mode.baseDir ?? "", f),
       );
@@ -1815,6 +2100,66 @@ export class Session {
       text: string,
       opts: TypeOptions = {},
     ): Effect.fn.Return<void, Failure> {
+      const native = this.mode.native;
+      if (native) {
+        const step = `type ${describe(target)}`;
+        const useTarget = target ?? this.lastNativeTextTarget;
+        if (
+          !useTarget ||
+          (typeof useTarget !== "string" &&
+            !isIdTarget(useTarget) &&
+            !isRoleTarget(useTarget) &&
+            !isTextTarget(useTarget))
+        ) {
+          return yield* new StepError({
+            step,
+            message:
+              "In native desktop apps, s.type() needs a field target ({ id }, { role, name }, { text } or string) so it can write without focusing the app.",
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, useTarget, step, { allowScrollIntoView: true }),
+          this.config.browser.timeout,
+        );
+        this.lastNativeTextTarget = useTarget;
+        const point = {
+          x: resolved.rect.x + resolved.rect.width / 2,
+          y: resolved.rect.y + resolved.rect.height / 2,
+        };
+        if (target && opts.click !== false) {
+          yield* this.moveToPoint(point);
+        }
+        const m = this.config.motion;
+        const wpm = opts.wpm ?? m.wpm;
+        const jitter = opts.jitter ?? m.typingJitter;
+        const base = 60000 / (wpm * 5);
+        const hidden = this.typingHidden;
+        const key = (k: string) => (hidden ? "•" : k);
+        const at = {
+          x: this.cursor.x,
+          y: this.cursor.y,
+          source: "type" as const,
+          show: hidden ? false : opts.showKeys,
+        };
+        if (opts.instant || this.mode.fast || text.length > 60) {
+          yield* runNativeVerb(native, "type", step, resolved.target, { text });
+          this.log({ type: "key", t: this.now(), key: "insertText", ...at });
+        } else {
+          for (const ch of Array.from(text)) {
+            yield* runNativeVerb(native, "type", step, resolved.target, { text: ch });
+            this.log({ type: "key", t: this.now(), key: key(ch), ...at });
+            let delay = base * (1 + (this.rng() * 2 - 1) * jitter);
+            if (ch === " " || ch === "." || ch === ",") delay *= 1.6;
+            yield* pause(delay);
+          }
+        }
+        if (!this.mode.fast) yield* pause(opts.settle ?? 200);
+        yield* this.step(
+          "type",
+          hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text,
+        );
+        return;
+      }
       yield* this.closeMenu();
       if (target && opts.click !== false) {
         yield* this.clickEffect(target, { settle: 80 });
@@ -1887,6 +2232,17 @@ export class Session {
       key: string,
       opts: { settle?: number; showKeys?: boolean } = {},
     ): Effect.fn.Return<void, StepError | BrowserError> {
+      const native = this.mode.native;
+      if (native) {
+        if (/^(Meta|Control|Cmd|Ctrl)\+a$/i.test(key) && this.lastNativeTextTarget) {
+          yield* this.selectAllEffect(this.lastNativeTextTarget, opts);
+          return;
+        }
+        return yield* new StepError({
+          step: `press ${key}`,
+          message: `Key press "${key}" has no safe background route in native desktop apps: use s.menu(["Menu", "Item"]) for menu commands or s.selectAll(target) to select text, or record in isolated mode.`,
+        });
+      }
       // Escape closes an open native menu, and the page never sees it, as for a person.
       const closesMenu = !!this.openMenu && key === "Escape";
       yield* this.closeMenu();
@@ -1915,6 +2271,225 @@ export class Session {
   }
 
   // ----------------------------------------------------------------------
+  // Value, selection and range controls (native & web)
+  // ----------------------------------------------------------------------
+
+  readonly setValueEffect = Effect.fn("Session.setValue")(
+    { self: this },
+    function* (
+      target: Target,
+      value: string | number | boolean,
+      opts: MoveOptions = {},
+    ): Effect.fn.Return<void, Failure> {
+      const step = `setValue ${describe(target)}`;
+      const native = this.mode.native;
+      if (native) {
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step,
+            message: `setValue needs an element target ({ id }, { role, name }, { text } or string), not ${describe(target)}.`,
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, target, step, { allowScrollIntoView: true }),
+          this.config.browser.timeout,
+        );
+        this.lastNativeTextTarget = target;
+        yield* this.moveToPoint(
+          {
+            x: resolved.rect.x + resolved.rect.width / 2,
+            y: resolved.rect.y + resolved.rect.height / 2,
+          },
+          opts,
+        );
+        yield* runNativeVerb(native, "setValue", step, resolved.target, { value });
+        if (!this.mode.fast) yield* pause(150);
+        yield* this.step("setValue", this.typingHidden ? "•••" : String(value).slice(0, 40));
+        return;
+      }
+      yield* this.closeMenu();
+      const loc = yield* this.toLocator(target);
+      yield* this.moveToPointFor(loc, opts);
+      yield* tryPage(() => loc.fill(String(value)));
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step("setValue", this.typingHidden ? "•••" : String(value).slice(0, 40));
+    },
+    (effect, ...[target]) => asStep(effect, `setValue ${describe(target)}`),
+  );
+
+  /** Replace a field's value directly (accessibility `setValue` on native apps, `fill` on web). */
+  async setValue(target: Target, value: string | number | boolean, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.setValueEffect(target, value, opts));
+  }
+
+  readonly selectAllEffect = Effect.fn("Session.selectAll")(
+    { self: this },
+    function* (
+      target: Target,
+      opts: { settle?: number; showKeys?: boolean } = {},
+    ): Effect.fn.Return<void, Failure> {
+      const step = `selectAll ${describe(target)}`;
+      const native = this.mode.native;
+      const chord = process.platform === "darwin" ? "Meta+a" : "Control+a";
+      if (native) {
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step,
+            message: `selectAll needs a text field target ({ id }, { role, name }, { text } or string), not ${describe(target)}.`,
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, target, step, { allowScrollIntoView: true }),
+          this.config.browser.timeout,
+        );
+        this.lastNativeTextTarget = target;
+        yield* this.moveToPoint({
+          x: resolved.rect.x + resolved.rect.width / 2,
+          y: resolved.rect.y + resolved.rect.height / 2,
+        });
+        yield* runNativeVerb(native, "selectAll", step, resolved.target);
+        this.log({
+          type: "key",
+          t: this.now(),
+          key: chord,
+          x: this.cursor.x,
+          y: this.cursor.y,
+          source: "press",
+          show: opts.showKeys,
+        });
+        if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+        yield* this.step("selectAll", describe(target));
+        return;
+      }
+      yield* this.clickEffect(target, { settle: 60 });
+      yield* this.pressEffect(chord, opts);
+    },
+    (effect, ...[target]) => asStep(effect, `selectAll ${describe(target)}`),
+  );
+
+  /** Select all text in a field without stealing focus on native apps. */
+  async selectAll(target: Target, opts: { settle?: number; showKeys?: boolean } = {}) {
+    return this.runtime.runPromise(this.selectAllEffect(target, opts));
+  }
+
+  readonly setRangeEffect = Effect.fn("Session.setRange")(
+    { self: this },
+    function* (
+      target: Target,
+      value: number,
+      opts: MoveOptions = {},
+    ): Effect.fn.Return<void, Failure> {
+      const step = `setRange ${describe(target)}`;
+      const native = this.mode.native;
+      if (native) {
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step,
+            message: `setRange needs a slider/range target ({ id }, { role, name }, { text } or string), not ${describe(target)}.`,
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, target, step, { allowScrollIntoView: true }),
+          this.config.browser.timeout,
+        );
+        yield* this.moveToPoint(
+          {
+            x: resolved.rect.x + resolved.rect.width / 2,
+            y: resolved.rect.y + resolved.rect.height / 2,
+          },
+          opts,
+        );
+        yield* runNativeVerb(native, "setRange", step, resolved.target, { value });
+        if (!this.mode.fast) yield* pause(150);
+        yield* this.step("setRange", `${describe(target)} -> ${value}`);
+        return;
+      }
+      const loc = yield* this.toLocator(target);
+      yield* this.moveToPointFor(loc, opts);
+      yield* tryPage(() => loc.fill(String(value)));
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step("setRange", `${describe(target)} -> ${value}`);
+    },
+    (effect, ...[target]) => asStep(effect, `setRange ${describe(target)}`),
+  );
+
+  /** Set a slider or range control to a numeric value. */
+  async setRange(target: Target, value: number, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.setRangeEffect(target, value, opts));
+  }
+
+  readonly stepRangeEffect = Effect.fn("Session.stepRange")(
+    { self: this },
+    function* (
+      verb: "increment" | "decrement",
+      target: Target,
+      opts: MoveOptions = {},
+    ): Effect.fn.Return<void, Failure> {
+      const step = `${verb} ${describe(target)}`;
+      const native = this.mode.native;
+      if (native) {
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step,
+            message: `${verb} needs a slider/stepper target ({ id }, { role, name }, { text } or string), not ${describe(target)}.`,
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, target, step, { allowScrollIntoView: true }),
+          this.config.browser.timeout,
+        );
+        yield* this.moveToPoint(
+          {
+            x: resolved.rect.x + resolved.rect.width / 2,
+            y: resolved.rect.y + resolved.rect.height / 2,
+          },
+          opts,
+        );
+        yield* runNativeVerb(native, verb, step, resolved.target);
+        if (!this.mode.fast) yield* pause(150);
+        yield* this.step(verb, describe(target));
+        return;
+      }
+      const loc = yield* this.toLocator(target);
+      yield* this.moveToPointFor(loc, opts);
+      yield* tryPage(() => loc.press(verb === "increment" ? "ArrowUp" : "ArrowDown"));
+      if (!this.mode.fast) yield* pause(150);
+      yield* this.step(verb, describe(target));
+    },
+    (effect, ...[verb, target]) => asStep(effect, `${verb} ${describe(target)}`),
+  );
+
+  /** Increment a slider or stepper control by one step. */
+  async increment(target: Target, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.stepRangeEffect("increment", target, opts));
+  }
+
+  /** Decrement a slider or stepper control by one step. */
+  async decrement(target: Target, opts: MoveOptions = {}) {
+    return this.runtime.runPromise(this.stepRangeEffect("decrement", target, opts));
+  }
+
+  // ----------------------------------------------------------------------
   // Scrolling
   // ----------------------------------------------------------------------
 
@@ -1924,6 +2499,49 @@ export class Session {
       const dx = opts.dx ?? 0,
         dy = opts.dy ?? 0;
       if (dx === 0 && dy === 0) return;
+      const native = this.mode.native;
+      if (native) {
+        const step = `scroll ${dx},${dy}`;
+        let target: NativeTarget;
+        if (opts.within) {
+          if (
+            typeof opts.within !== "string" &&
+            !isIdTarget(opts.within) &&
+            !isRoleTarget(opts.within) &&
+            !isTextTarget(opts.within)
+          ) {
+            return yield* new StepError({
+              step,
+              message: `scroll within needs an element target, not ${describe(opts.within)}.`,
+            });
+          }
+          const resolved = yield* untilPresent(
+            resolveNativeElement(native, opts.within, step),
+            this.config.browser.timeout,
+          );
+          target = resolved.target;
+        } else {
+          const inv = yield* native.client
+            .inventory(native.window.windowId, 1000)
+            .pipe(Effect.mapError((e) => mapNativeError(e, step)));
+          const area =
+            inv.nodes.find((n) => n.role === "scrollarea") ??
+            inv.nodes.find((n) => n.actions.includes("scroll"));
+          if (!area) {
+            return yield* new StepError({
+              step,
+              message: `No scrollable area found in ${native.label}. Pass { within: target } to name the scroll container.`,
+            });
+          }
+          target = { ref: area.ref };
+        }
+        const t0 = this.now();
+        yield* runNativeVerb(native, "scroll", step, target, { dx, dy });
+        this.log({ type: "scroll", t: t0, dx, dy });
+        if (!this.mode.fast) yield* pause(150);
+        yield* this.step("scroll", `${dx},${dy}`);
+        return;
+      }
       yield* this.closeMenu();
       const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
       const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
@@ -1951,6 +2569,31 @@ export class Session {
   readonly scrollToEffect = Effect.fn("Session.scrollTo")(
     { self: this },
     function* (target: Target, opts: ScrollOptions = {}): Effect.fn.Return<void, Failure> {
+      const native = this.mode.native;
+      if (native) {
+        const step = `scrollTo ${describe(target)}`;
+        if (
+          typeof target !== "string" &&
+          !isIdTarget(target) &&
+          !isRoleTarget(target) &&
+          !isTextTarget(target)
+        ) {
+          return yield* new StepError({
+            step,
+            message: `scrollTo needs an element target, not ${describe(target)}.`,
+          });
+        }
+        const resolved = yield* untilPresent(
+          resolveNativeElement(native, target, step),
+          this.config.browser.timeout,
+        );
+        const t0 = this.now();
+        yield* runNativeVerb(native, "scroll", step, resolved.target, { toVisible: true });
+        this.log({ type: "scroll", t: t0, dx: 0, dy: 0 });
+        if (!this.mode.fast) yield* pause(150);
+        yield* this.step("scrollTo", describe(target));
+        return;
+      }
       yield* this.closeMenu();
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
@@ -2000,7 +2643,7 @@ export class Session {
         isRoleTarget(target) ||
         isTextTarget(target);
       // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
-      if (isElement && opts.scale === undefined) {
+      if (!this.mode.native && isElement && opts.scale === undefined) {
         const loc = yield* this.toLocator(target);
         rect = (yield* this.inkOf(loc)) ?? rect;
       }
@@ -2082,19 +2725,21 @@ export class Session {
     function* (target: Target, opts: { wait?: number } = {}): Effect.fn.Return<void, Failure> {
       let rect = yield* this.rectOf(target);
       if (
-        typeof target === "string" ||
-        isLocator(target) ||
-        isRoleTarget(target) ||
-        isTextTarget(target)
+        !this.mode.native &&
+        (typeof target === "string" ||
+          isLocator(target) ||
+          isRoleTarget(target) ||
+          isTextTarget(target))
       ) {
         rect = (yield* this.inkOf(yield* this.toLocator(target))) ?? rect;
       }
       this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
       this.spotTarget =
-        typeof target === "string" ||
-        isLocator(target) ||
-        isRoleTarget(target) ||
-        isTextTarget(target)
+        !this.mode.native &&
+        (typeof target === "string" ||
+          isLocator(target) ||
+          isRoleTarget(target) ||
+          isTextTarget(target))
           ? yield* this.toLocator(target)
           : null;
       this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
@@ -2172,8 +2817,29 @@ export class Session {
   /** How far the page's clock is ahead of this process's: `clean.clock` gives a page a clock of its own. */
   private pageSkew = 0;
 
-  /** Ask the page to follow the rules as they are now. Every change, with the page's time, goes to the log. */
+  /** Ask the page (or native poller) to follow the rules as they are now. Every change goes to the log. */
   private readonly retrack = Effect.fnUntraced({ self: this }, function* () {
+    const native = this.mode.native;
+    if (native) {
+      const tracked = [...this.followed.values()].filter((f) => f.nativeTarget);
+      if (!tracked.length) {
+        this.stopNativePolling();
+        return;
+      }
+      if (!this.nativePoll && !this.mode.dry) {
+        this.nativePoll = setInterval(() => {
+          if (this.nativePollBusy) return;
+          this.nativePollBusy = true;
+          void this.runtime
+            .runPromise(this.pollNativeFollowed())
+            .catch((e) => this.note(`native tracking poll failed: ${String(e)}`))
+            .finally(() => {
+              this.nativePollBusy = false;
+            });
+        }, 120);
+      }
+      return;
+    }
     const rules = [...this.followed.values()].flatMap((f) => (f.rule ? [f.rule] : []));
     // The page stamps its reports on its own clock. Taken as this process's, a pinned clock would
     // put every report months away, and each frame would hide where an element ended up.
@@ -2209,8 +2875,35 @@ export class Session {
     }
   }
 
+  /** Poll native followed elements once and emit `track` events (failing closed on missing redactions). */
+  private readonly pollNativeFollowed = Effect.fnUntraced({ self: this }, function* () {
+    const native = this.mode.native;
+    if (!native) return;
+    const list = [...this.followed.values()].filter(
+      (f): f is Followed & { nativeTarget: NativeTarget } => Boolean(f.nativeTarget),
+    );
+    if (!list.length) return;
+    const measured = yield* measureNativeTargets(
+      native,
+      list.map((f) => ({ id: f.id, target: f.nativeTarget, kind: f.kind, last: f.lastRects })),
+    ).pipe(Effect.catchTag("BrowserError", () => Effect.succeed(null)));
+    if (!measured) return;
+    const t = this.now();
+    for (const f of list) {
+      const rects = measured.rects[f.id] ?? [];
+      if (rects.length && JSON.stringify(rects) !== JSON.stringify(f.lastRects)) {
+        f.lastRects = rects;
+        this.log({ type: "track", t, id: f.id, rects });
+      }
+    }
+  });
+
   /** Hand the page the elements of every rule a locator finds, as they are now. */
   private readonly handFollowed = Effect.fnUntraced({ self: this }, function* () {
+    if (this.mode.native) {
+      yield* this.pollNativeFollowed();
+      return;
+    }
     for (const f of this.followed.values()) {
       if (f.locator) yield* giveElements(this.page, f.id, f.locator, f.inset);
     }
@@ -2218,6 +2911,10 @@ export class Session {
 
   /** Log where a rule's elements are now, so the first frame after the step has them without waiting on the page's next report. */
   private readonly measureFollowed = Effect.fnUntraced({ self: this }, function* (ids: string[]) {
+    if (this.mode.native) {
+      yield* this.pollNativeFollowed();
+      return;
+    }
     const now = yield* measureNow(this.page);
     const t = this.now();
     for (const id of ids) if (now[id]) this.log({ type: "track", t, id, rects: now[id] });
@@ -2231,6 +2928,24 @@ export class Session {
     yield* this.armConfigRedactions();
     const redacted = [...this.followed.values()].filter((f) => f.kind === "redact");
     if (!redacted.length) return [] as Rect[];
+    const native = this.mode.native;
+    if (native) {
+      const dynamic = redacted.filter(
+        (f): f is Followed & { nativeTarget: NativeTarget } => !f.rect && Boolean(f.nativeTarget),
+      );
+      const measured = dynamic.length
+        ? yield* measureNativeTargets(
+            native,
+            dynamic.map((f) => ({
+              id: f.id,
+              target: f.nativeTarget,
+              kind: f.kind,
+              last: f.lastRects,
+            })),
+          )
+        : { rects: {} as Record<string, Rect[]> };
+      return redacted.flatMap((f) => (f.rect ? [f.rect] : (measured.rects[f.id] ?? [])));
+    }
     yield* this.handFollowed();
     const now: Tracked = redacted.some((f) => !f.rect) ? yield* measure(this.page) : {};
     return redacted.flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])));
@@ -2280,6 +2995,7 @@ export class Session {
       target: Target,
       prefix = "",
     ): Effect.fn.Return<Target, TargetNotFound | BrowserError> {
+      if (this.mode.native) return target;
       if (typeof target !== "string" || isHandle(target)) return target;
       const what = `${prefix}${JSON.stringify(target)}`;
       const sel = pageSelector(target);
@@ -2303,6 +3019,33 @@ export class Session {
     const id = `r${++this.followSeq.redact}`;
     const label = describe(target);
     const f: Followed = { id, label, kind: "redact", fromConfig };
+    if (this.mode.native) {
+      if (isIdTarget(target)) {
+        f.nativeTarget = { id: target.id };
+      } else if (isRoleTarget(target)) {
+        f.nativeTarget = {
+          role: target.role,
+          ...(typeof target.name === "string" ? { name: target.name } : {}),
+          ...(target.nth !== undefined ? { nth: target.nth - 1 } : {}),
+        };
+      } else if (typeof target === "string") {
+        f.nativeTarget = target.startsWith("id=")
+          ? { id: target.slice(3) }
+          : target.startsWith("#")
+            ? { id: target.slice(1) }
+            : { id: target };
+      }
+      this.followed.set(id, f);
+      this.log({
+        type: "redact",
+        t: this.now(),
+        id,
+        target: unsaid(target),
+        style: opts.style,
+        amount: opts.amount,
+      });
+      return f;
+    }
     if (typeof target === "string" && !isHandle(target)) {
       // CSS, as `followable` left it: the page matches it, and Node hands in what Playwright finds too.
       f.rule = { id, css: target };
@@ -2360,6 +3103,7 @@ export class Session {
       if (
         typeof target === "object" &&
         !isLocator(target) &&
+        !isIdTarget(target) &&
         !isRoleTarget(target) &&
         !isTextTarget(target)
       ) {
@@ -2384,6 +3128,39 @@ export class Session {
         });
         this.log({ type: "track", t: this.now(), id, rects: [rect] });
         return yield* this.step("redact", unsaid(target));
+      }
+      if (
+        this.mode.native &&
+        (isIdTarget(target) ||
+          isRoleTarget(target) ||
+          isTextTarget(target) ||
+          typeof target === "string")
+      ) {
+        const native = this.mode.native;
+        const resolved = yield* resolveNativeElement(
+          native,
+          target,
+          `redact ${describe(target)}`,
+        ).pipe(Effect.option);
+        const f = this.addRedaction(target, opts);
+        if (resolved._tag === "Some") {
+          const inv = yield* native.client
+            .inventory(native.window.windowId, 2000)
+            .pipe(Effect.option);
+          f.nativeTarget =
+            inv._tag === "Some"
+              ? durableNativeSelector(resolved.value.node, inv.value.nodes)
+              : resolved.value.target;
+          f.lastRects = [resolved.value.rect];
+          this.log({ type: "track", t: this.now(), id: f.id, rects: [resolved.value.rect] });
+        } else {
+          this.note(
+            `nothing matching ${unsaid(target)} is on screen yet; redaction fails closed until it appears.`,
+          );
+        }
+        yield* this.retrack();
+        yield* this.step("redact", unsaid(target));
+        return;
       }
       if (typeof target === "string" && isHandle(target)) {
         const loc = yield* this.toLocator(target);
@@ -2434,9 +3211,10 @@ export class Session {
       for (const f of ended) {
         this.followed.delete(f.id);
         this.log({ type: "unredact", t: this.now(), id: f.id });
-        yield* dropRule(this.page, f.id);
+        if (!this.mode.native) yield* dropRule(this.page, f.id);
       }
-      if (ended.some((f) => f.rule)) yield* this.retrack();
+      if (this.mode.native) yield* this.retrack();
+      else if (ended.some((f) => f.rule)) yield* this.retrack();
       yield* this.step("unredact", target === undefined ? undefined : unsaid(target));
     },
   );
@@ -2462,10 +3240,26 @@ export class Session {
       const isElement =
         typeof target === "string" ||
         isLocator(target) ||
+        isIdTarget(target) ||
         isRoleTarget(target) ||
         isTextTarget(target);
       const f: Followed = { id, label, kind: "callout" };
-      if (isElement) {
+      if (this.mode.native && isElement && !isLocator(target)) {
+        const native = this.mode.native;
+        const resolved = yield* resolveNativeElement(native, target, `callout ${label}`).pipe(
+          Effect.option,
+        );
+        if (resolved._tag === "Some") {
+          const inv = yield* native.client
+            .inventory(native.window.windowId, 2000)
+            .pipe(Effect.option);
+          f.nativeTarget =
+            inv._tag === "Some"
+              ? durableNativeSelector(resolved.value.node, inv.value.nodes)
+              : resolved.value.target;
+          f.lastRects = [rect];
+        }
+      } else if (isElement && !isIdTarget(target)) {
         const loc = yield* this.toLocator(target);
         const ink = yield* this.inkOf(loc);
         const box = yield* tryPage(() => loc.boundingBox()).pipe(
@@ -2495,7 +3289,9 @@ export class Session {
         id,
         rects: [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }],
       });
-      if (f.locator) {
+      if (f.nativeTarget) {
+        yield* this.retrack();
+      } else if (f.locator) {
         yield* this.retrack();
         yield* giveElements(this.page, id, f.locator, f.inset);
       }
@@ -2529,8 +3325,9 @@ export class Session {
       for (const f of ended) {
         this.followed.delete(f.id);
         this.log({ type: "calloutOff", t: this.now(), id: f.id });
-        yield* dropRule(this.page, f.id);
+        if (!this.mode.native) yield* dropRule(this.page, f.id);
       }
+      if (this.mode.native) yield* this.retrack();
       yield* this.step("calloutOff", label);
     },
   );
@@ -2599,7 +3396,9 @@ export class Session {
   // ----------------------------------------------------------------------
 
   readonly findEffect = (target: RoleTarget): Effect.Effect<Match[], BrowserError> =>
-    findAllRoleTargetsEffect(this.page, target);
+    this.mode.native
+      ? findNativeRoleTargets(this.mode.native, target)
+      : findAllRoleTargetsEffect(this.page, target);
 
   /**
    * List every element matching a role+name target (a RegExp name matches a group).
@@ -2621,6 +3420,9 @@ export class Session {
   readonly inventoryEffect = Effect.fn("Session.inventory")(
     { self: this },
     function* (opts: { scroll?: boolean } = {}) {
+      if (this.mode.native) {
+        return yield* nativeInventoryPage(this.mode.native, this.config.explore?.max ?? 500);
+      }
       const { collectInventory } = yield* Effect.promise(() => import("../inventory.js"));
       return (yield* tryPage(() =>
         this.page.evaluate(collectInventory, {
@@ -2641,6 +3443,7 @@ export class Session {
 
   /** Handles from the index for the current page, as `handle -> address` pairs. */
   handles(): { handle: string; role: string; name: string; nth: number }[] {
+    if (this.mode.native) return [];
     const index = this.loadIndex();
     if (!index) return [];
     const page = index.pages.find((p) => samePage(p.url, this.page.url()));
@@ -2831,6 +3634,7 @@ export function describe(t: Target | null): string {
   if (t === null) return "focused";
   if (typeof t === "string") return t;
   if (isLocator(t)) return t.toString();
+  if (isIdTarget(t)) return `id=${JSON.stringify(t.id)}`;
   if (isRoleTarget(t))
     return `role=${t.role} name="${t.name}"${t.nth ? ` nth=${t.nth}` : ""}${t.near ? ` near="${t.near}"` : ""}`;
   if (isTextTarget(t))

@@ -140,6 +140,14 @@ export class Views extends Context.Service<
       /** Draw the labels on a canvas rather than in a tab, for an app, whose DevTools opens none. */
       onCanvas?: boolean,
     ) => Effect.Effect<string, BrowserError>;
+    /** Draw the observation's numbers directly onto a raw JPEG buffer (for native desktop apps). */
+    readonly writeBuffer: (
+      raw: Buffer,
+      vp: { width: number; height: number },
+      obs: Observation,
+      name: string,
+      redact?: RedactRect[],
+    ) => Effect.Effect<string, BrowserError>;
   }
 >()("screenplay/runner/view/Views") {
   static readonly layer = (port: number): Layer.Layer<Views> =>
@@ -222,7 +230,35 @@ export class Views extends Context.Service<
           prune();
           return file;
         });
-        return Views.of({ dir, write });
+        const writeBuffer = Effect.fnUntraced(function* (
+          rawInput: Buffer,
+          vp: { width: number; height: number },
+          obs: Observation,
+          name: string,
+          redact: RedactRect[] = [],
+        ) {
+          let raw = rawInput;
+          if (redact.length) {
+            const { nativeCanvas } = yield* Effect.promise(() => import("../compositor/canvas.js"));
+            const { redactJpeg } = yield* Effect.promise(
+              () => import("../compositor/redact-pixels.js"),
+            );
+            const native = yield* nativeCanvas.pipe(
+              Effect.mapError(
+                (e) =>
+                  new BrowserErrorCtor({
+                    message: `The view was not drawn, because the redaction could not be: ${e.message}`,
+                  }),
+              ),
+            );
+            raw = redactJpeg(native, raw, redact, vp.width);
+          }
+          const file = join(dir, `${String(++seq).padStart(3, "0")}-${name}.jpg`);
+          yield* drawOnCanvas(obs, raw, vp, file);
+          prune();
+          return file;
+        });
+        return Views.of({ dir, write, writeBuffer });
       }),
     );
 }

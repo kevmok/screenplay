@@ -17,15 +17,33 @@ The demo-video skill's own `VERSION` is separate from screenplay's, because setu
 Pushing the tag runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
 1. **validate** checks that the tag is `v` plus package.json's version and that CHANGELOG.md has a `## <version>` section, then runs `bun run validate:ci`, the checks CI runs.
-2. **publish** runs `npm publish` with npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm takes the run's OIDC token in place of an npm token, so no token is stored in the repository and no passkey prompt comes up, and the package gets a provenance statement. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. A version already on npm is skipped, so the run can be retried.
-3. **github-release** makes the GitHub release, named after the version, with the CHANGELOG section as its notes.
-4. **readme-media** records the README's media again (see below).
+2. **build-native** builds and tests `screenplay-native` in Rust on `macos-latest` (`darwin-arm64`), `macos-15-intel` (`darwin-x64`), and `windows-latest` (`win32-x64`), ad-hoc signs the macOS binaries, and stages the three `@screenplay-video/native-*` packages with `scripts/native-packages.mjs`.
+3. **publish-native** publishes `@screenplay-video/native-darwin-arm64`, `@screenplay-video/native-darwin-x64`, and `@screenplay-video/native-win32-x64` to npm with trusted publishing (`--access public`).
+4. **publish** injects those three packages into `package.json`'s `optionalDependencies` pinned to the exact release version and runs `npm publish` with npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm takes the run's OIDC token in place of an npm token, so no token is stored in the repository and no passkey prompt comes up, and the package gets a provenance statement. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. A version already on npm is skipped, so the run can be retried.
+5. **github-release** makes the GitHub release, named after the version, with the CHANGELOG section as its notes.
+6. **readme-media** records the README's media again (see below).
 
 A failed job can be re-run from the Actions tab. To publish by hand instead, `npm publish` from your own terminal still works.
 
 ## One-time setup
 
-On npmjs.com, open the package's **Settings**, then **Trusted publishing**, and add a GitHub Actions publisher:
+### 1. Create the `@screenplay-video` npm organization
+
+The prebuilt `screenplay-native` binaries ship as three optional platform packages under the `@screenplay-video` scope:
+
+- `@screenplay-video/native-darwin-arm64`
+- `@screenplay-video/native-darwin-x64`
+- `@screenplay-video/native-win32-x64`
+
+On npmjs.com:
+
+1. Click your profile avatar (top right) → **Add Organization**.
+2. Enter **`screenplay-video`** as the org name and choose **Unlimited public packages** (free).
+3. Because npm only lets you configure Trusted Publishing on a package that exists, publish the initial placeholder (`0.0.1`) or first release of each of the three `@screenplay-video/native-*` packages once (`npm login` + `npm publish --access public`), or add Trusted Publishing to each package right after its first manual publish.
+
+### 2. Add Trusted Publishing for each package
+
+On npmjs.com, open **Settings** → **Trusted publishing** for `screenplay-video` and each of the three `@screenplay-video/native-*` packages, and add a GitHub Actions publisher:
 
 | Field                | Value                |
 | -------------------- | -------------------- |

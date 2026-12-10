@@ -123,6 +123,50 @@ export async function observe(page: Page, opts: { max?: number } = {}): Promise<
   return { ...gist, dialog, url, title: inv.title, elements, behind, fingerprint };
 }
 
+/** Build an `Observation` from a pre-collected `InventoryPage` (used by native desktop apps). */
+export function observeFromInventory(inv: InventoryPage): Observation {
+  const elements = numberElements(inv.elements);
+  const headings = elements
+    .filter((e) => e.role === "heading" && e.name)
+    .map((e) => e.name)
+    .slice(0, 12);
+  const alerts = elements
+    .filter((e) => (e.role === "alert" || e.role === "status") && e.name)
+    .map((e) => e.name)
+    .slice(0, 6);
+  const values = elements
+    .filter((e) => e.state !== undefined)
+    .map((e) => e.state!)
+    .join(" ");
+  const body = elements
+    .filter((e) => e.role === "text" && e.name)
+    .map((e) => e.name)
+    .slice(0, 12)
+    .join(" ")
+    .slice(0, 400);
+  const gist: PageGist = {
+    dialog: inv.dialog ?? null,
+    headings,
+    alerts,
+    body,
+    focus: "",
+    values,
+  };
+  const fingerprint = createHash("sha1")
+    .update(
+      JSON.stringify([
+        inv.url,
+        inv.title,
+        elements.map((e) => `${e.role}|${e.name}|${e.disabled ? 1 : 0}|${e.state ?? ""}`),
+        headings,
+        values,
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 12);
+  return { ...gist, url: inv.url, title: inv.title, elements, behind: 0, fingerprint };
+}
+
 /**
  * Give every element the number the agent sees in the view and on its screenshot. Regions
  * are kept together, in the order they first appear on the page, so the numbers read like

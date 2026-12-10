@@ -43,8 +43,103 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
-  publish:
+  build-native:
     needs: validate
+    name: build-native (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-latest
+            bin: native/target/release/screenplay-native
+          - target: darwin-x64
+            os: macos-15-intel
+            bin: native/target/release/screenplay-native
+          - target: win32-x64
+            os: windows-latest
+            bin: native/target/release/screenplay-native.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and test screenplay-native
+        working-directory: native
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+
+      - name: Ad-hoc sign macOS binary
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - "${{ matrix.bin }}"
+          codesign --verify "${{ matrix.bin }}"
+
+      - name: Stage platform npm package
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          node scripts/native-packages.mjs stage "${{ matrix.target }}" "${{ matrix.bin }}" "staged/${{ matrix.target }}" "$version"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: staged/${{ matrix.target }}
+          retention-days: 1
+
+  publish-native:
+    needs: [validate, build-native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          node-version: "24"
+          chromium: "false"
+          build: "false"
+
+      - name: Update npm
+        run: |
+          npm install --global npm@11
+          npm --version
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: staged
+
+      - name: Publish @screenplay-video/native-* packages to npm
+        env:
+          MODE: ${{ vars.NPM_PUBLISH_MODE }}
+        run: |
+          version=$(jq -r .version package.json)
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          for dir in staged/native-*; do
+            name=$(jq -r .name "$dir/package.json")
+            if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+              echo "$name@$version is already on npm; skipping."
+              continue
+            fi
+            if [ "$MODE" = stage ]; then
+              (cd "$dir" && npm stage publish --access public --tag "$tag")
+            else
+              (cd "$dir" && npm publish --access public --tag "$tag")
+            fi
+          done
+
+  publish:
+    needs: [validate, publish-native]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -67,6 +162,11 @@ jobs:
         run: |
           npm install --global npm@11
           npm --version
+
+      - name: Wire optional platform binary dependencies
+        run: |
+          version=$(jq -r .version package.json)
+          node scripts/native-packages.mjs add-optional-deps "$version"
 
       - name: Publish to npm
         env:

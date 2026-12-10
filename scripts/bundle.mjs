@@ -36,7 +36,15 @@ await build({
   target: "node22",
   chunkNames: "cli-[hash]",
   sourcemap: true,
-  external: ["playwright", "playwright-core", "@napi-rs/canvas", "ffmpeg-static", "tsx", "esbuild"],
+  external: [
+    "playwright",
+    "playwright-core",
+    "@napi-rs/canvas",
+    "ffmpeg-static",
+    "tsx",
+    "esbuild",
+    "@screenplay-video/*",
+  ],
   logLevel: "warning",
 });
 

@@ -12,6 +12,7 @@ import type {
 import { resolveConfig, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import type { ElectronApp } from "../electron/launch.js";
+import type { NativeAppHandle } from "../native/driver.js";
 import {
   currentSession,
   isSessionAlive,
@@ -91,9 +92,12 @@ export interface RecordOptions {
 
 /**
  * A browser to run in, with the tab to use, and the session it belongs to when it is a session
- * tab. With an `app`, the app's own Chromium and its window, with the app itself.
+ * tab. With an `app`, either an Electron app's own Chromium window, or a native desktop app window
+ * driven through `screenplay-native`.
  */
-type Target = OpenBrowser & { page: Page; session?: SessionInfo; app?: ElectronApp };
+type Target =
+  | (OpenBrowser & { page: Page; session?: SessionInfo; app?: ElectronApp; native?: undefined })
+  | { page: null; session?: undefined; app?: undefined; native: NativeAppHandle };
 
 const firstPage = (context: BrowserContext) => {
   const pages = context.pages();
@@ -101,8 +105,8 @@ const firstPage = (context: BrowserContext) => {
 };
 
 /**
- * Where the run happens: an app's own window when the config names an app, else a tab of the live
- * session when it fits, a fresh browser otherwise.
+ * Where the run happens: an app's own window (Electron hidden or native helper) when the config
+ * names an app, else a tab of the live session when it fits, a fresh browser otherwise.
  */
 const openTarget = Effect.fnUntraced(function* (
   config: ScenarioConfig,
@@ -113,6 +117,13 @@ const openTarget = Effect.fnUntraced(function* (
   onAppSpawn?: (pid: number) => void,
 ): Effect.fn.Return<Target, BrowserError | ConfigError, Scope.Scope> {
   if (config.app) {
+    const { isNativeAppConfig, openNativeApp } = yield* Effect.promise(
+      () => import("../native/driver.js"),
+    );
+    if (isNativeAppConfig(config.app)) {
+      const native = yield* openNativeApp(config.app, log);
+      return { page: null, native };
+    }
     // No session tab: a take launches its own copy of the app, with its own profile, so it starts
     // from the same state every time.
     const { acquireApp } = yield* Effect.promise(() => import("../electron/launch.js"));
@@ -510,62 +521,112 @@ const shootTake = Effect.fnUntraced(function* (
     config.capture.mode === "deterministic"
       ? yield* deterministicTarget(config, log)
       : yield* openTarget(config, config.viewport, opts.session, true, log, opts.onAppSpawn);
-  const { page } = target;
+
+  // For native apps, stage dimensions come from the real window, and the default look keeps the
+  // native title bar without drawing a browser bar over it.
+  const takeConfig: ScenarioConfig = target.native
+    ? {
+        ...config,
+        viewport: {
+          ...config.viewport,
+          width: Math.round(target.native.window.bounds.width),
+          height: Math.round(target.native.window.bounds.height),
+          deviceScaleFactor: target.native.window.scale,
+        },
+        frame: {
+          ...config.frame,
+          window: config.frame.window === false ? "native" : config.frame.window,
+        },
+      }
+    : config;
+
   // The capture runs for the whole scenario so the recording boundary can be placed anywhere.
-  const capture: TakeCapture = target.session
-    ? yield* sessionScreencast(target.session, page, framesDir, config.capture)
-    : config.capture.mode === "deterministic"
-      ? yield* deterministic(page, framesDir, config.capture, log, cleanPlan(config)?.clock)
-      : yield* screencast(page, framesDir, config.capture);
+  const capture: TakeCapture = target.native
+    ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
+        Effect.flatMap(({ nativeCapture }) =>
+          nativeCapture(target.native, framesDir, takeConfig.capture),
+        ),
+      )
+    : target.session
+      ? yield* sessionScreencast(target.session, target.page, framesDir, takeConfig.capture)
+      : takeConfig.capture.mode === "deterministic"
+        ? yield* deterministic(
+            target.page,
+            framesDir,
+            takeConfig.capture,
+            log,
+            cleanPlan(takeConfig)?.clock,
+          )
+        : yield* screencast(target.page, framesDir, takeConfig.capture);
 
   // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
   const steps: TakeStep[] = [];
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
-  // The page stamps its reports with the clock the capture's origin is on. A deterministic take's
-  // page reads its page time, so the watcher reads that clock too.
-  const watching = watchLoading(page, (wall) => wall - capture.origin);
-  const loading = yield* (
-    capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
-  ).pipe(
-    // The spans are an edit the render makes. A take without them renders every spinner in real time.
-    Effect.catchTag("BrowserError", (e) =>
-      Effect.sync((): LoadingLog => {
-        log(`Not watching for loading indicators: ${e.message}`);
-        return { spans: () => [] };
-      }),
-    ),
-  );
-  page.on(
-    "pageerror",
-    (e) =>
-      void pageProblems.push({
-        t: capture.now(),
-        problem: `page error: ${e.message.split("\n")[0].slice(0, 160)}`,
-      }),
-  );
-  page.on("response", (r) => {
-    const type = r.request().resourceType();
-    if (r.status() >= 400 && /^(document|xhr|fetch)$/.test(type))
-      pageProblems.push({
-        t: capture.now(),
-        problem: `HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`,
-      });
-  });
+  const loading: LoadingLog = target.native
+    ? { spans: () => [] }
+    : yield* (() => {
+        const watching = watchLoading(target.page, (wall) => wall - capture.origin);
+        return (
+          capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
+        ).pipe(
+          // The spans are an edit the render makes. A take without them renders every spinner in real time.
+          Effect.catchTag("BrowserError", (e) =>
+            Effect.sync((): LoadingLog => {
+              log(`Not watching for loading indicators: ${e.message}`);
+              return { spans: () => [] };
+            }),
+          ),
+        );
+      })();
+  if (target.page) {
+    target.page.on(
+      "pageerror",
+      (e) =>
+        void pageProblems.push({
+          t: capture.now(),
+          problem: `page error: ${e.message.split("\n")[0].slice(0, 160)}`,
+        }),
+    );
+    target.page.on("response", (r) => {
+      const type = r.request().resourceType();
+      if (r.status() >= 400 && /^(document|xhr|fetch)$/.test(type))
+        pageProblems.push({
+          t: capture.now(),
+          problem: `HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`,
+        });
+    });
+  }
   // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
   const services = yield* Effect.context();
   // Where each named element was after each step, so a render can zoom onto one by name.
-  const layout = yield* layoutWriter(
-    page,
-    join(outDir, LAYOUT_FILE),
-    () => capture.now(),
-    config.viewport,
-  );
+  const layout = target.native
+    ? yield* Effect.promise(() => import("../native/session-ops.js")).pipe(
+        Effect.flatMap(({ nativeLayoutWriter }) =>
+          nativeLayoutWriter(
+            target.native,
+            join(outDir, LAYOUT_FILE),
+            () => capture.now(),
+            takeConfig.viewport,
+          ),
+        ),
+      )
+    : yield* layoutWriter(
+        target.page,
+        join(outDir, LAYOUT_FILE),
+        () => capture.now(),
+        takeConfig.viewport,
+      );
   const session: Session = new Session(
-    page,
-    config,
+    target.page,
+    takeConfig,
     () => capture.now(),
-    { dry: false, baseDir: scenario.file && dirname(scenario.file), app: target.app },
+    {
+      dry: false,
+      baseDir: scenario.file && dirname(scenario.file),
+      app: target.app,
+      native: target.native,
+    },
     {
       onStep: (name, detail) =>
         Effect.runPromiseWith(services)(
@@ -574,9 +635,11 @@ const shootTake = Effect.fnUntraced(function* (
             if (name === "mark") return;
             const t = capture.now();
             // A camera move or an overlay leaves the page as it was.
-            const busy = /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|move)$/.test(name)
-              ? null
-              : yield* loadingNow(page);
+            const busy =
+              !target.page ||
+              /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|move)$/.test(name)
+                ? null
+                : yield* loadingNow(target.page);
             steps.push({ t, name, detail, loading: busy ?? undefined });
           }),
         ),
@@ -585,7 +648,8 @@ const shootTake = Effect.fnUntraced(function* (
     },
     async (state) => {
       if (state === "start" || state === "resume") layout.snapshot(state);
-      if (state === "start") {
+      if (state === "start" && target.page) {
+        const page = target.page;
         const t = capture.now();
         setTimeout(
           () =>
@@ -614,13 +678,25 @@ const shootTake = Effect.fnUntraced(function* (
     take.ended ??= ending(take, capture.now());
     const frames = Effect.runSyncWith(services)(Effect.exit(capture.written));
     if (Exit.isFailure(frames)) return `The take was not saved: ${reason(frames.cause)}`;
-    take.saved = save(take, take.ended, capture, config, outDir, framesDir, frames.value, () => {});
+    take.saved = save(
+      take,
+      take.ended,
+      capture,
+      takeConfig,
+      outDir,
+      framesDir,
+      frames.value,
+      () => {},
+    );
     const kept = take.saved.kept;
     return `The take was saved from the ${kept} frames already on disk; any still being written were left out.${kept ? ` \`screenplay render ${opts.outDir}\` renders them as a partial video.` : ""}`;
   };
   // Added after the capture and the tab, so it runs before either is closed.
   yield* Effect.addFinalizer((exit) =>
-    finishTake(take, capture, config, outDir, framesDir, exit, opts.outDir, log),
+    Effect.gen(function* () {
+      session.stopNativePolling();
+      yield* finishTake(take, capture, takeConfig, outDir, framesDir, exit, opts.outDir, log);
+    }),
   );
 
   log("Running scenario");
@@ -632,7 +708,16 @@ const shootTake = Effect.fnUntraced(function* (
     // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
     Effect.catchTag("StepError", (e) => Effect.sync(() => void (take.failure = e))),
   );
-  // Each step checked the app stayed hidden; this covers the time after the last one.
+  // Each step checked the app stayed hidden/pinned; this covers the time after the last one.
+  if (target.native && !take.failure) {
+    const pinned = yield* target.native.assertPinned.pipe(
+      Effect.mapError(
+        (e) => new StepError({ step: "the end of the take", message: e.message, cause: e }),
+      ),
+      Effect.result,
+    );
+    if (pinned._tag === "Failure") take.failure = pinned.failure;
+  }
   const { app } = target;
   if (app && !take.failure) {
     const report = yield* app.report.pipe(
@@ -1055,24 +1140,49 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         }
         return `The steps that ran are listed in ${stepsFile}.`;
       });
-      const { page, app } = yield* openTarget(config, viewport, opts.session, false, log);
+      const target = yield* openTarget(config, viewport, opts.session, false, log);
+      const dryViewport = target.native
+        ? {
+            ...viewport,
+            width: Math.round(target.native.window.bounds.width),
+            height: Math.round(target.native.window.bounds.height),
+            deviceScaleFactor: target.native.window.scale,
+          }
+        : viewport;
+      const dryConfig: ScenarioConfig = { ...config, viewport: dryViewport };
+      const takeShot = (): Effect.Effect<Buffer, BrowserError> =>
+        target.native
+          ? Effect.promise(() => import("../native/session-ops.js")).pipe(
+              Effect.flatMap(({ captureNativeStill }) => captureNativeStill(target.native)),
+              Effect.filterOrFail(
+                (buf): buf is Buffer => buf !== null,
+                () => new BrowserError({ message: "Native window produced no frame for dry-run." }),
+              ),
+            )
+          : stepShot(target.page);
       let index = 0;
       const start = Date.now();
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
       const services = yield* Effect.context();
 
       const session = new Session(
-        page,
-        { ...config, viewport },
+        target.page,
+        dryConfig,
         () => Date.now() - start,
-        { dry: true, fast: opts.fast, baseDir: scenario.file && dirname(scenario.file), app },
+        {
+          dry: true,
+          fast: opts.fast,
+          baseDir: scenario.file && dirname(scenario.file),
+          app: target.app,
+          native: target.native,
+        },
         {
           onStep: (name, detail) =>
             Effect.runPromiseWith(services)(
               Effect.gen(function* () {
                 index++;
                 const file = `step-${String(index).padStart(3, "0")}.jpg`;
-                yield* keepShot(session, yield* stepShot(page), join(shotsDir, file), config);
+                yield* keepShot(session, yield* takeShot(), join(shotsDir, file), dryConfig);
                 steps.push({ index, name, detail, file });
                 log(`  ${index}. ${name}${detail ? ` ${detail}` : ""}`);
               }),
@@ -1083,21 +1193,22 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
       // An interrupted dry run is a result too: an agent that cancels one reads steps.json next.
       // The scenario's code runs on until its tab closes, so the steps are the ones done by now.
       yield* Effect.addFinalizer((exit) =>
-        Exit.hasInterrupts(exit)
-          ? Effect.gen(function* () {
-              const ran = steps.slice();
-              error ??= stoppedAfter((yield* StoppedBy)(), ran);
-              writeSteps(ran, session.drainNotes());
-              log(`${error} Steps -> ${stepsFile}`);
-              // Drawn from small screenshots already on disk, in well under a second.
-              yield* drawSheet(ran).pipe(
-                // The steps are written; a sheet that cannot be drawn only costs the overview.
-                Effect.catchTag("RenderError", (e) =>
-                  Effect.sync(() => void log(`Contact sheet failed: ${e.message}`)),
-                ),
-              );
-            })
-          : Effect.void,
+        Effect.gen(function* () {
+          session.stopNativePolling();
+          if (Exit.hasInterrupts(exit)) {
+            const ran = steps.slice();
+            error ??= stoppedAfter((yield* StoppedBy)(), ran);
+            writeSteps(ran, session.drainNotes());
+            log(`${error} Steps -> ${stepsFile}`);
+            // Drawn from small screenshots already on disk, in well under a second.
+            yield* drawSheet(ran).pipe(
+              // The steps are written; a sheet that cannot be drawn only costs the overview.
+              Effect.catchTag("RenderError", (e) =>
+                Effect.sync(() => void log(`Contact sheet failed: ${e.message}`)),
+              ),
+            );
+          }
+        }),
       );
 
       yield* runScenarioCode(() => scenario.run(session)).pipe(
@@ -1109,8 +1220,8 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
             const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
             // Hidden as every other screenshot is. One that cannot be is not kept: it would show what the scenario hid.
             const shot = yield* Effect.exit(
-              screenshot(page).pipe(
-                Effect.flatMap((jpeg) => keepShot(session, jpeg, join(shotsDir, file), config)),
+              (target.native ? takeShot() : screenshot(target.page)).pipe(
+                Effect.flatMap((jpeg) => keepShot(session, jpeg, join(shotsDir, file), dryConfig)),
               ),
             );
             if (Exit.isSuccess(shot)) steps.push({ index, name: "error", detail: error, file });

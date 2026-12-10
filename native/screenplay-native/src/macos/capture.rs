@@ -244,6 +244,7 @@ pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value
         "height": h_px,
         "scale": scale,
         "stage": { "width": f.size.width, "height": f.size.height },
+        "bounds": { "x": f.origin.x, "y": f.origin.y, "width": f.size.width, "height": f.size.height },
         "filter": p.filter,
         "startMs": started - origin,
     });
