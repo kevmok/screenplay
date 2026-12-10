@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0
+
 ### Added
 
 - **Native desktop apps on macOS and Windows (background mode).** screenplay records native macOS and Windows desktop apps without moving your pointer, stealing focus, or raising the window, using the Rust `screenplay-native` helper (shipped via optional `@screenplay-video/native-darwin-arm64`, `darwin-x64` and `win32-x64` packages): accessibility inspection and verified background verbs (`click`/`press`, `type`, `setValue`, `selectAll`, `setRange`, `increment`, `decrement`, `scroll`, `menu`) paired with ScreenCaptureKit (macOS) and Windows.Graphics.Capture (Windows). `app` auto-detects Electron vs native apps and accepts `path`, `bundleId`, `name`, `exe`, `pid`, `driver` (`"auto" | "electron" | "native"`) and opt-in `cua: true` for macOS Cua Driver menu routes. `frame.window: "native"` (the default for native takes) keeps the app's real title bar while applying corner radius, shadow and background. Native takes support `layout.jsonl`, `dry-run`, fail-closed `s.redact()`, window-move detection, rehearsal (`session start --app`, `look`, `do`, `run`, `export`), MCP (`screenplay_start`), and `screenplay doctor` / `setup --app` (reporting macOS Accessibility and Screen Recording permissions along with the responsible host app).

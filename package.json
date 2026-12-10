@@ -1,6 +1,6 @@
 {
   "name": "screenplay-video",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Scripted, agent-friendly screen recordings of web apps with Screen Studio style cursor, zoom and framing. Runs headless.",
   "keywords": [
     "agent",
