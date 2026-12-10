@@ -1,6 +1,6 @@
 [package]
 name = "screenplay-native"
-version = "0.0.1"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "screenplay's native helper: sees, acts on and records one desktop app window over JSON lines."
