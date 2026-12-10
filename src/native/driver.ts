@@ -209,9 +209,9 @@ const mapProto = (e: NativeProtocolError | BrowserError): BrowserError =>
 export const openNativeApp = Effect.fnUntraced(function* (
   app: AppConfig,
   log: (s: string) => void = () => {},
-  opts: { binary?: string } = {},
+  opts: { binary?: string; platform?: NodeJS.Platform } = {},
 ): Effect.fn.Return<NativeAppHandle, BrowserError | ConfigError, Scope.Scope> {
-  const resolved = resolveNativeAppSelector(app);
+  const resolved = resolveNativeAppSelector(app, opts.platform);
   if ("error" in resolved) {
     return yield* new ConfigError({ message: resolved.error, path: "app" });
   }
