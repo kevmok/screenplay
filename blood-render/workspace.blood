@@ -1,0 +1,9 @@
+Workspace {
+    members: [
+        "blood_yuv",
+        "blood_gif",
+        "blood_encode",
+        "blood_plan",
+        "blood_metal",
+    ]
+}

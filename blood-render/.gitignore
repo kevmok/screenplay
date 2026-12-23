@@ -1,0 +1,7 @@
+.blood/
+target/
+screenplay-gpu
+*.o
+*.a
+*.dylib
+*.dSYM/
