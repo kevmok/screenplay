@@ -1,0 +1,11 @@
+Package {
+    name: "blood_metal"
+    ffi: Ffi {
+        symbols: ["bm_*"]
+        macos: Link {
+            c_sources: ["objc/blood_metal_bridge.m", "objc/test_targets.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Metal", "QuartzCore", "CoreGraphics", "CoreText", "ImageIO", "CoreVideo", "IOSurface", "Foundation"]
+        }
+    }
+}

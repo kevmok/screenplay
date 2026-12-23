@@ -1,0 +1,191 @@
+namespace blood_metal
+
+@repr(C) @derive(Copy)
+pub struct Rect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub const ARROW: u32 = 1
+pub const DOT: u32 = 2
+pub const TOUCH: u32 = 3
+
+@repr(C) @derive(Copy)
+pub struct Cursor {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub size: f32 = 20.0
+    pub alpha: f32 = 1.0
+    pub style: u32 = 0
+    pub color: u32 = 0xffcc00ff
+}
+
+/// Position is the composition point at the output centre. Cursor coordinates are output pixels.
+@repr(C) @derive(Copy)
+pub struct Camera {
+    pub px: f32
+    pub py: f32
+    pub scale: f32 = 1.0
+    pub cursor: Cursor = Cursor {}
+}
+
+@repr(C) @derive(Copy)
+pub struct Ripple {
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub thickness: f32 = 2.0
+    pub alpha: f32 = 1.0
+    pub color: u32 = 0xffffffff
+}
+
+@repr(C) @derive(Copy)
+pub struct Sprite {
+    pub slot_id: u32
+    pub rect: Rect
+    pub alpha: f32 = 1.0
+}
+
+pub const BLUR: u32 = 0
+pub const PIXELATE: u32 = 1
+pub const SOLID: u32 = 2
+
+/// Rect and amount are measured in source pixels, before the camera transform.
+@repr(C) @derive(Copy)
+pub struct Redaction {
+    pub rect: Rect
+    pub style: u32 = BLUR
+    pub amount: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct Scene {
+    pub window: Rect
+    pub content: Rect
+    pub radius: f32 = 0.0
+    pub window_color: u32 = 0xffffffff
+    pub spotlight: Rect = Rect {}
+    pub spotlight_radius: f32 = 12.0
+    pub spotlight_alpha: f32 = 0.0
+}
+
+/// An empty source draws just the backdrop. An empty camera list uses the identity transform.
+pub struct Frame {
+    pub source: str = ""
+    pub scene: Scene
+    pub cameras: Vec<Camera> = []
+    pub redactions: Vec<Redaction> = []
+    pub ripples: Vec<Ripple> = []
+    pub trail: Vec<Cursor> = []
+    pub sprites: Vec<Sprite> = []
+    pub fade_slot: u32 = 0
+    pub fade_alpha: f32 = 1.0
+}
+
+/// Gradient endpoints are in composition pixels. Omit end_color for a solid fill.
+@repr(C) @derive(Copy)
+pub struct Backdrop {
+    pub color: u32
+    pub end_color: u32 = 0
+    pub start_x: f32 = 0.0
+    pub start_y: f32 = 0.0
+    pub end_x: f32 = 0.0
+    pub end_y: f32 = 0.0
+    pub window: Rect = Rect {}
+    pub radius: f32 = 0.0
+    pub shadow_blur: f32 = 0.0
+    pub shadow_y: f32 = 0.0
+    pub shadow_color: u32 = 0
+}
+
+pub linear struct MetalRenderer {
+    priv handle: u64
+}
+
+@derive(Copy)
+pub struct MetalError {
+    pub code: i32
+}
+
+pub extern service Metal {
+    fn create(w: u32, h: u32) -> u64 = "bm_create"
+    fn last_gpu_ns(handle: u64) -> u64 = "bm_last_gpu_ns"
+    fn destroy(handle: u64) = "bm_destroy"
+    fn load(handle: u64, path: [u8]) -> i32 = "bm_load"
+    fn upload(handle: u64, key: [u8], kind: u32, slot: u32, rgba: [u8], w: u32, h: u32) -> i32 = "bm_upload"
+    fn backdrop(handle: u64, config: [Backdrop]) -> i32 = "bm_backdrop"
+    fn render(
+        handle: u64, key: [u8], scene: [Scene], cameras: [Camera], redactions: [Redaction],
+        ripples: [Ripple], trail: [Cursor], sprites: [Sprite], fade_slot: u32, fade_alpha: f32,
+        mode: u32, target: u64, mut bytes: [u8]
+    ) -> i32 = "bm_render"
+}
+
+priv fn checked(code: i32) fails { MetalError } {
+    if code != 0 { fail MetalError { code } }
+}
+
+pub fn MetalRenderer.new(width: u32, height: u32) -> MetalRenderer needs { Metal } fails { MetalError } {
+    let handle = Metal.create(width, height)
+    if handle == 0 { fail MetalError { code: 1 } }
+    MetalRenderer { handle }
+}
+
+pub fn MetalRenderer.close(move renderer: MetalRenderer) needs { Metal } {
+    let MetalRenderer { handle } = renderer
+    Metal.destroy(handle)
+}
+
+pub fn MetalRenderer.load_source_image(mut r: MetalRenderer, path: str) needs { Metal } fails { MetalError } {
+    checked(Metal.load(r.handle, path))?
+}
+
+pub fn MetalRenderer.upload_source_rgba(mut r: MetalRenderer, key: str, rgba: [u8], w: u32, h: u32) needs { Metal } fails { MetalError } {
+    checked(Metal.upload(r.handle, key, 0, 0, rgba, w, h))?
+}
+
+pub fn MetalRenderer.set_backdrop_rgba(mut r: MetalRenderer, rgba: [u8], w: u32, h: u32) needs { Metal } fails { MetalError } {
+    checked(Metal.upload(r.handle, "", 1, 0, rgba, w, h))?
+}
+
+pub fn MetalRenderer.upload_sprite_rgba(mut r: MetalRenderer, slot_id: u32, rgba: [u8], w: u32, h: u32) needs { Metal } fails { MetalError } {
+    checked(Metal.upload(r.handle, "", 2, slot_id, rgba, w, h))?
+}
+
+pub fn MetalRenderer.set_backdrop_solid_or_linear(mut r: MetalRenderer, config: Backdrop) needs { Metal } fails { MetalError } {
+    checked(Metal.backdrop(r.handle, [config]))?
+}
+
+priv fn draw(mut r: MetalRenderer, f: Frame, mode: u32, target: u64, mut bytes: [u8]) needs { Metal } fails { MetalError } {
+    checked(Metal.render(
+        r.handle, f.source, [f.scene], f.cameras, f.redactions, f.ripples, f.trail, f.sprites,
+        f.fade_slot, f.fade_alpha, mode, target, mut bytes
+    ))?
+}
+
+pub fn MetalRenderer.render_to_rgba(mut r: MetalRenderer, frame: Frame, mut out_rgba: [u8]) needs { Metal } fails { MetalError } {
+    draw(mut r, frame, 0, 0, mut out_rgba)?
+}
+
+pub fn MetalRenderer.render_to_yuv420p(mut r: MetalRenderer, frame: Frame, mut out_yuv: [u8]) needs { Metal } fails { MetalError } {
+    draw(mut r, frame, 1, 0, mut out_yuv)?
+}
+
+/// Borrow a live IOSurface-backed 420v buffer until the call returns.
+pub fn MetalRenderer.render_to_cvpixelbuffer(mut r: MetalRenderer, frame: Frame, cv_pixel_buffer_ref: u64) needs { Metal } fails { MetalError } {
+    let empty: Vec<u8> = []
+    draw(mut r, frame, 2, cv_pixel_buffer_ref, mut empty)?
+}
+
+/// Borrow a renderable RGBA8Unorm or BGRA8Unorm texture on the renderer's device.
+pub fn MetalRenderer.render_to_metal_texture(mut r: MetalRenderer, frame: Frame, mtl_texture_ptr: u64) needs { Metal } fails { MetalError } {
+    let empty: Vec<u8> = []
+    draw(mut r, frame, 3, mtl_texture_ptr, mut empty)?
+}
+
+/// GPU time of the most recent completed command buffer, in nanoseconds.
+pub fn MetalRenderer.last_gpu_ns(r: MetalRenderer) -> u64 needs { Metal } {
+    Metal.last_gpu_ns(r.handle)
+}

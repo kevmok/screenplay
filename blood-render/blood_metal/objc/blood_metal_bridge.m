@@ -1,0 +1,645 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreVideo/CoreVideo.h>
+#import <ImageIO/ImageIO.h>
+#import <Metal/Metal.h>
+
+// The first records mirror @repr(C) in metal.blood. Keep scalar alignment on both sides.
+#define BM_RECORDS \
+    typedef struct { float x, y, w, h; } BMRect; \
+    typedef struct { float x, y, size, alpha; uint style, color; } Cursor; \
+    typedef struct { float px, py, scale; Cursor cursor; } Camera; \
+    typedef struct { float x, y, radius, thickness, alpha; uint color; } Ripple; \
+    typedef struct { uint slot; BMRect rect; float alpha; } Sprite; \
+    typedef struct { BMRect rect; uint style; float amount; } Redaction; \
+    typedef struct { BMRect window, content; float radius; uint color; BMRect spot; \
+                     float spotRadius, spotAlpha; } Scene; \
+    typedef struct { BMRect box, region; uint blur; } Patch; \
+    typedef struct { Scene scene; uint fadeSlot; float fadeAlpha; uint width, height, hasSource; \
+                     uint samples, patches, rings, ghosts, quads; \
+                     Camera cameras[16]; Patch patch[16]; Ripple ripple[32]; \
+                     Cursor trail[32]; Sprite sprite[16]; } Uniforms;
+
+BM_RECORDS
+typedef struct {
+    uint color, endColor;
+    float x0, y0, x1, y1;
+    BMRect window;
+    float radius, blur, offset;
+    uint shadow;
+} Backdrop;
+
+#define STRINGIFY(...) #__VA_ARGS__ "\n"
+#define MSL(...) STRINGIFY(__VA_ARGS__)
+static NSString *const shaders = @"#include <metal_stdlib>\nusing namespace metal;\n"
+MSL(BM_RECORDS)
+STRINGIFY(
+    constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
+    constexpr sampler nearestClamp(filter::nearest, address::clamp_to_edge);
+
+    float2 origin(BMRect r) { return float2(r.x, r.y); }
+    float2 extent(BMRect r) { return float2(r.w, r.h); }
+    float2 uv(float2 p, BMRect r) { return (p - origin(r)) / extent(r); }
+    bool inside(float2 p, BMRect r) {
+        return all(p >= origin(r)) && all(p < origin(r) + extent(r));
+    }
+    float rounded(float2 p, BMRect r, float radius, float scale) {
+        float2 h = extent(r) * 0.5;
+        float rad = clamp(radius, 0.f, min(h.x, h.y));
+        float2 q = abs(p - origin(r) - h) - h + rad;
+        float d = length(max(q, 0.f)) + min(max(q.x, q.y), 0.f) - rad;
+        return saturate(0.5 - d * scale);
+    }
+    float4 color(uint c) {
+        float4 v = float4((uint4(c) >> uint4(24,16,8,0)) & 255u) / 255.f;
+        return float4(v.rgb * v.a, v.a);
+    }
+    float4 over(float4 base, float4 ink) { return ink + base * (1.f - ink.a); }
+
+    // Partition the region with shared integer boundaries so every texel contributes.
+    kernel void redact_kernel(texture2d<float, access::read> src [[texture(0)]],
+                              texture2d<float, access::write> dst [[texture(1)]],
+                              constant BMRect& region [[buffer(0)]],
+                              uint2 cell [[threadgroup_position_in_grid]],
+                              uint lane [[thread_index_in_threadgroup]],
+                              uint2 lanes [[threads_per_threadgroup]]) {
+        uint2 grid(dst.get_width(), dst.get_height());
+        uint2 lo = uint2(origin(region)) + cell * uint2(extent(region)) / grid;
+        uint2 hi = uint2(origin(region)) + (cell + 1) * uint2(extent(region)) / grid;
+        uint w = hi.x - lo.x, count = w * (hi.y - lo.y);
+        float4 sum = 0;
+        for (uint i = lane; i < count; i += lanes.x)
+            sum += src.read(lo + uint2(i % w, i / w));
+        // One SIMD group per cell, including a single cell for solid.
+        sum = simd_sum(sum);
+        if (lane == 0) dst.write(sum / float(count), cell);
+    }
+    kernel void box_blur(texture2d<float, access::read> src [[texture(0)]],
+                         texture2d<float, access::write> dst [[texture(1)]],
+                         constant int2& step [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+        int2 last = int2(src.get_width(), src.get_height()) - 1;
+        int radius = max(step.x, step.y);
+        int2 axis = step / radius;
+        float4 sum = 0;
+        for (int i = -radius; i <= radius; ++i)
+            sum += src.read(uint2(clamp(int2(p) + i * axis, int2(0), last)));
+        dst.write(sum / float(2 * radius + 1), p);
+    }
+)
+STRINGIFY(
+    // Signed distance to Screenplay's seven-edge arrow, with the tip at (0,0).
+    float arrow(float2 p) {
+        const float2 points[] = {float2(0,0), float2(0,17), float2(4.5,13),
+            float2(7.5,19.5), float2(10,18.5), float2(7,12.5), float2(12.5,12.5)};
+        float d = 1e6;
+        bool inPath = false;
+        for (uint i = 0; i < 7; ++i) {
+            float2 a = points[i], b = points[(i+1)%7], edge = b-a, v = p-a;
+            float2 q = v - edge * saturate(dot(v,edge)/dot(edge,edge));
+            d = min(d, dot(q,q));
+            if ((a.y > p.y) != (b.y > p.y) && v.x < edge.x * v.y / edge.y)
+                inPath = !inPath;
+        }
+        return (inPath ? -1.f : 1.f) * sqrt(d);
+    }
+    float4 cursor(float4 base, float2 p, Cursor c) {
+        float2 v = p - float2(c.x, c.y);
+        if (!c.style || c.size <= 0 || any(abs(v) > c.size + 3)) return base;
+        float4 ink;
+        if (c.style == 1) {
+            float s = c.size / 19.5;
+            float d = arrow(v / s) * s;
+            ink = mix(float4(0,0,0,1), float4(1), saturate(d + 0.7*s + 0.5))
+                 * saturate(0.5 + 0.7*s - d);
+        } else if (c.style == 2) {
+            ink = color(c.color) * saturate(0.5 + c.size * 0.35 - length(v));
+        } else {
+            float d = length(v) - c.size * 0.62;
+            ink = over(color(0x7878806b) * saturate(0.5 - d),
+                       color(0xffffffe6) * saturate(0.5 + max(0.75f,c.size*0.028f) - abs(d)));
+        }
+        return over(base, ink * saturate(c.alpha));
+    }
+
+    vertex float4 fullscreen(uint i [[vertex_id]]) {
+        return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1);
+    }
+
+    fragment float4 composite_fs(float4 pos [[position]], constant Uniforms& u [[buffer(0)]],
+        texture2d<float> bg [[texture(0)]], texture2d<float> src [[texture(1)]],
+        texture2d<float> fade [[texture(2)]], array<texture2d<float>,16> patches [[texture(3)]],
+        array<texture2d<float>,16> sprites [[texture(19)]]) {
+        Scene s = u.scene;
+        float2 dims(u.width, u.height), p = pos.xy;
+        float4 sum = 0;
+        for (uint i = 0; i < u.samples; ++i) {
+            Camera cam = u.cameras[i];
+            float2 q = (p - dims*0.5) / cam.scale + float2(cam.px, cam.py);
+            float4 layer = bg.sample(linearClamp, q/dims);
+            if (u.hasSource) {
+                float coverage = rounded(q, s.window, s.radius, cam.scale);
+                float4 window = color(s.color);
+                if (coverage > 0 && inside(q, s.content)) {
+                    float2 st = uv(q, s.content);
+                    float2 pixel = st * float2(src.get_width(), src.get_height());
+                    float4 page = src.sample(linearClamp, st);
+                    for (uint j = 0; j < u.patches; ++j) {
+                        Patch patch = u.patch[j];
+                        if (inside(pixel, patch.box)) {
+                            float2 coord = uv(pixel, patch.region);
+                            page = patch.blur ? patches[j].sample(linearClamp, coord)
+                                              : patches[j].sample(nearestClamp, coord);
+                        }
+                    }
+                    window = over(window, page);
+                }
+                layer = over(layer, window * coverage);
+            }
+            if (s.spotAlpha > 0) {
+                float dim = 0.55 * saturate(s.spotAlpha) * (1 - rounded(q,s.spot,s.spotRadius,cam.scale));
+                layer = over(layer, float4(0,0,0,dim));
+            }
+            if (u.samples > 1) layer = cursor(layer, p, cam.cursor);
+            sum += layer;
+        }
+        float4 result = sum / float(u.samples);
+        for (uint j = 0; j < u.rings; ++j) {
+            Ripple r = u.ripple[j];
+            float d = abs(length(p - float2(r.x,r.y)) - r.radius);
+            result = over(result, color(r.color) * saturate(r.alpha) * saturate(0.5 + r.thickness*0.5 - d));
+        }
+        if (u.samples == 1) {
+            for (uint j = 0; j < u.ghosts; ++j) result = cursor(result, p, u.trail[j]);
+            result = cursor(result, p, u.cameras[0].cursor);
+        }
+        for (uint j = 0; j < u.quads; ++j) {
+            Sprite sprite = u.sprite[j];
+            if (inside(p, sprite.rect))
+                result = over(result, sprites[j].sample(linearClamp, uv(p, sprite.rect)) * saturate(sprite.alpha));
+        }
+        if (u.fadeAlpha < 1) result = mix(fade.sample(linearClamp,p/dims),result,saturate(u.fadeAlpha));
+        return result;
+    }
+)
+STRINGIFY(
+    // Both outputs round only once, after summing chroma across the 2x2 block.
+    struct Block { int4 y; int2 uv; };
+    Block bt709(texture2d<float, access::read> rgba, uint2 p) {
+        int3 rgb = 0;
+        Block b;
+        for (uint i = 0; i < 4; ++i) {
+            int3 c = int3(round(rgba.read(p + uint2(i%2,i/2)).rgb * 255.f));
+            b.y[i] = (16*1024 + 512 + 187*c.r + 629*c.g + 63*c.b) >> 10;
+            rgb += c;
+        }
+        b.uv.x = (128*4096 + 2048 - 103*rgb.r - 346*rgb.g + 449*rgb.b) >> 12;
+        b.uv.y = (128*4096 + 2048 + 449*rgb.r - 408*rgb.g - 41*rgb.b) >> 12;
+        return b;
+    }
+    kernel void rgba_to_nv12_bt709(texture2d<float, access::read> rgba [[texture(0)]],
+        texture2d<float, access::write> y [[texture(1)]], texture2d<float, access::write> uvOut [[texture(2)]],
+        uint2 p [[thread_position_in_grid]]) {
+        Block b = bt709(rgba, p*2);
+        for (uint i = 0; i < 4; ++i)
+            y.write(float4(b.y[i]) / 255.f, p*2 + uint2(i%2,i/2));
+        uvOut.write(float4(float2(b.uv),0,0) / 255.f, p);
+    }
+    kernel void rgba_to_i420_bt709(texture2d<float, access::read> rgba [[texture(0)]],
+        device uchar* out [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+        Block b = bt709(rgba, p*2);
+        uint w = rgba.get_width(), n = w*rgba.get_height();
+        uint offset = 2*(p.y*w + p.x), chroma = n + p.y*(w/2) + p.x;
+        for (uint i = 0; i < 4; ++i)
+            out[offset + i%2 + (i/2)*w] = uchar(b.y[i]);
+        out[chroma] = uchar(b.uv.x);
+        out[chroma + n/4] = uchar(b.uv.y);
+    }
+);
+
+enum { OK, InitFailed, Invalid, Missing, ResourceFailed, GPUFailed };
+enum { RGBA, I420, NV12, External };
+typedef id<MTLTexture> Texture;
+typedef id<MTLComputePipelineState> Compute;
+
+@interface BMRenderer : NSObject {
+@public
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLRenderPipelineState> rgbaPipeline, bgraPipeline;
+    Compute reduce, blur, i420, nv12;
+    Texture target, background, patch[16], temp[16];
+    id<MTLBuffer> uniforms, readback;
+    CVMetalTextureCacheRef cache;
+    uint64_t lastGPUTime;
+    NSMutableDictionary<NSString *, id<MTLTexture>> *sources;
+    NSMutableOrderedSet<NSString *> *recent;
+    NSMutableDictionary<NSNumber *, id<MTLTexture>> *sprites;
+}
+@end
+
+static Texture texture(BMRenderer *r, NSUInteger w, NSUInteger h, MTLTextureUsage usage) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:w height:h mipmapped:NO];
+    d.storageMode = usage == MTLTextureUsageShaderRead ? MTLStorageModeShared : MTLStorageModePrivate;
+    d.usage = usage;
+    return [r->device newTextureWithDescriptor:d];
+}
+
+static Compute compute(id<MTLDevice> device, id<MTLLibrary> lib, NSString *name) {
+    NSError *error = nil;
+    Compute pipeline = [device newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
+    if (!pipeline) NSLog(@"blood_metal %@: %@", name, error);
+    return pipeline;
+}
+
+static BOOL dimensions(size_t w, size_t h) {
+    return w && h && w <= 16384 && h <= 16384;
+}
+
+@implementation BMRenderer
+- (instancetype)initWithWidth:(uint)w height:(uint)h {
+    if (!(self = [super init])) return nil;
+    device = MTLCreateSystemDefaultDevice();
+    queue = [device newCommandQueue];
+    if (!queue || CVMetalTextureCacheCreate(NULL,NULL,device,NULL,&cache) != kCVReturnSuccess) return nil;
+    NSError *error = nil;
+    id<MTLLibrary> lib = [device newLibraryWithSource:shaders options:nil error:&error];
+    if (!lib) {
+        NSLog(@"blood_metal MSL: %@", error);
+        return nil;
+    }
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"fullscreen"];
+    d.fragmentFunction = [lib newFunctionWithName:@"composite_fs"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    rgbaPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    bgraPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
+    if (!rgbaPipeline || !bgraPipeline) {
+        NSLog(@"blood_metal pipeline: %@", error);
+        return nil;
+    }
+    reduce = compute(device,lib,@"redact_kernel");
+    blur = compute(device,lib,@"box_blur");
+    nv12 = compute(device,lib,@"rgba_to_nv12_bt709");
+    i420 = compute(device,lib,@"rgba_to_i420_bt709");
+    if (!reduce || !blur || !nv12 || !i420) return nil;
+
+    sources = [NSMutableDictionary dictionary];
+    recent = [NSMutableOrderedSet orderedSet];
+    sprites = [NSMutableDictionary dictionary];
+    uniforms = [device newBufferWithLength:sizeof(Uniforms) options:MTLResourceStorageModeShared];
+    readback = [device newBufferWithLength:4*w*h options:MTLResourceStorageModeShared];
+    target = texture(self,w,h,MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    background = texture(self,1,1,MTLTextureUsageShaderRead);
+    if (!uniforms || !readback || !target || !background) return nil;
+    uint black = 0xff000000;
+    [background replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&black bytesPerRow:4];
+    return self;
+}
+- (void)dealloc {
+    if (cache) CFRelease(cache);
+}
+- (Texture)source:(NSString *)key {
+    Texture t = sources[key];
+    if (t) {
+        [recent removeObject:key];
+        [recent addObject:key];
+    }
+    return t;
+}
+- (void)store:(Texture)t key:(NSString *)key {
+    sources[key] = t;
+    [recent removeObject:key];
+    [recent addObject:key];
+    if (recent.count > 24) {
+        [sources removeObjectForKey:recent.firstObject];
+        [recent removeObjectAtIndex:0];
+    }
+}
+@end
+
+void *bm_create(uint w, uint h) {
+    @autoreleasepool {
+        if (!dimensions(w,h)) return NULL;
+        return (__bridge_retained void *)[[BMRenderer alloc] initWithWidth:w height:h];
+    }
+}
+void bm_destroy(void *ptr) {
+    @autoreleasepool { if (ptr) CFRelease(ptr); }
+}
+
+static NSString *stringKey(const void *bytes, size_t len) {
+    if (!len || memchr(bytes,0,len)) return nil;
+    return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+}
+
+static Texture upload(BMRenderer *r, const void *pixels, size_t w, size_t h) {
+    Texture t = texture(r,w,h,MTLTextureUsageShaderRead);
+    [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:pixels bytesPerRow:w*4];
+    return t;
+}
+
+int bm_upload(void *ptr, const void *bytes, size_t len, uint kind, uint slot,
+              const void *pixels, size_t count, uint w, uint h) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        NSString *key = stringKey(bytes,len);
+        if (!dimensions(w,h) || count != 4*w*h || (!kind && !key) || kind > 2) return Invalid;
+        Texture t = upload(r,pixels,w,h);
+        if (!t) return ResourceFailed;
+        if (!kind) [r store:t key:key];
+        else if (kind == 1) r->background = t;
+        else r->sprites[@(slot)] = t;
+        return OK;
+    }
+}
+
+static CGContextRef bitmap(size_t w, size_t h) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL,w,h,8,w*4,space,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    return ctx;
+}
+
+int bm_load(void *ptr, const void *bytes, size_t len) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        NSString *path = stringKey(bytes,len);
+        if (!path) return Invalid;
+        if ([r source:path]) return OK;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
+        if (!src) return Missing;
+        CGImageRef img = CGImageSourceCreateImageAtIndex(src,0,NULL);
+        CFRelease(src);
+        if (!img) return Missing;
+        size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+        CGContextRef ctx = dimensions(w,h) ? bitmap(w,h) : NULL;
+        if (ctx) CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);
+        CGImageRelease(img);
+        if (!ctx) return ResourceFailed;
+        Texture t = upload(r,CGBitmapContextGetData(ctx),w,h);
+        CGContextRelease(ctx);
+        if (!t) return ResourceFailed;
+        [r store:t key:path];
+        return OK;
+    }
+}
+
+static void components(uint color, CGFloat *out) {
+    for (int i=0; i<4; ++i) out[i] = ((color >> (24-8*i)) & 255) / 255.0;
+}
+
+int bm_backdrop(void *ptr, const Backdrop *b, size_t count) {
+    @autoreleasepool {
+        if (count != 1) return Invalid;
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        size_t w = r->target.width, h = r->target.height;
+        CGContextRef ctx = bitmap(w,h);
+        if (!ctx) return ResourceFailed;
+        CGContextTranslateCTM(ctx,0,h);
+        CGContextScaleCTM(ctx,1,-1);
+        CGFloat colors[8];
+        components(b->color,colors);
+        if (b->endColor && (b->x0 != b->x1 || b->y0 != b->y1)) {
+            components(b->endColor,colors+4);
+            CGGradientRef grad = CGGradientCreateWithColorComponents(CGBitmapContextGetColorSpace(ctx),colors,NULL,2);
+            CGContextDrawLinearGradient(ctx,grad,CGPointMake(b->x0,b->y0),CGPointMake(b->x1,b->y1),
+                kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+            CGGradientRelease(grad);
+        } else {
+            CGContextSetRGBFillColor(ctx,colors[0],colors[1],colors[2],colors[3]);
+            CGContextFillRect(ctx,CGRectMake(0,0,w,h));
+        }
+        BMRect box = b->window;
+        if ((b->shadow & 255) && box.w > 0 && box.h > 0) {
+            components(b->shadow,colors);
+            CGColorRef shadow = CGColorCreate(CGBitmapContextGetColorSpace(ctx),colors);
+            CGFloat rad = fmax(0,fmin(b->radius,fmin(box.w,box.h)*0.5));
+            CGPathRef path = CGPathCreateWithRoundedRect(CGRectMake(box.x,box.y,box.w,box.h),rad,rad,NULL);
+            // Shadow offsets use device space even under the top-left CTM. Cast from offscreen
+            // so the opaque caster cannot darken the window's antialiased edge.
+            CGFloat dx = w + fabs(box.x) + box.w + 1;
+            CGContextTranslateCTM(ctx,-dx,0);
+            CGContextSetShadowWithColor(ctx,CGSizeMake(dx,-b->offset),fmax(0,b->blur),shadow);
+            CGContextSetRGBFillColor(ctx,0,0,0,1);
+            CGContextAddPath(ctx,path);
+            CGContextFillPath(ctx);
+            CGPathRelease(path);
+            CGColorRelease(shadow);
+        }
+        Texture t = upload(r,CGBitmapContextGetData(ctx),w,h);
+        CGContextRelease(ctx);
+        if (!t) return ResourceFailed;
+        r->background = t;
+        return OK;
+    }
+}
+
+static void dispatch(id<MTLComputeCommandEncoder> e, size_t w, size_t h) {
+    [e dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(16,16,1)];
+}
+
+static Texture scratch(BMRenderer *r, Texture old, uint w, uint h) {
+    if (old.width == w && old.height == h) return old;
+    return texture(r,w,h,MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+}
+
+// Match redact-pixels.ts in source space. Never drop a bad patch and continue with exposed pixels.
+static int redact(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Redaction red, uint index) {
+    BMRect b = red.rect;
+    if (!isfinite(b.x) || !isfinite(b.y) || !isfinite(b.w) || !isfinite(b.h) ||
+        !isfinite(red.amount) || red.style > 2 || b.w <= 0 || b.h <= 0) return Invalid;
+    float left = fmaxf(0,b.x), top = fmaxf(0,b.y);
+    float right = fminf(src.width,b.x+b.w), bottom = fminf(src.height,b.y+b.h);
+    if (right <= left || bottom <= top) return Invalid;
+    float size = fmaxf(1,fmaxf(red.amount,(bottom-top)/3));
+    BOOL smooth = red.style == 0;
+    float margin = smooth ? ceilf(size*2) : 0;
+    float x = fmaxf(0,floorf(left-margin)), y = fmaxf(0,floorf(top-margin));
+    BMRect region = {x,y,fminf(src.width,ceilf(right+margin))-x,fminf(src.height,ceilf(bottom+margin))-y};
+    float k = smooth ? fmaxf(1,size/4) : size;
+    uint w = red.style == 2 ? 1 : fmaxf(1,roundf(region.w/k));
+    uint h = red.style == 2 ? 1 : fmaxf(1,roundf(region.h/k));
+    Uniforms *u = r->uniforms.contents;
+    u->patch[index] = (Patch){b,region,smooth};
+    Texture t = r->patch[index] = scratch(r,r->patch[index],w,h);
+    if (!t) return ResourceFailed;
+    id<MTLComputeCommandEncoder> e = [cmd computeCommandEncoder];
+    if (!e) return ResourceFailed;
+    [e setComputePipelineState:r->reduce];
+    [e setTexture:src atIndex:0];
+    [e setTexture:t atIndex:1];
+    [e setBytes:&region length:sizeof(region) atIndex:0];
+    [e dispatchThreadgroups:MTLSizeMake(w,h,1)
+        threadsPerThreadgroup:MTLSizeMake(r->reduce.threadExecutionWidth,1,1)];
+    if (smooth) {
+        Texture other = r->temp[index] = scratch(r,r->temp[index],w,h);
+        if (!other) {
+            [e endEncoding];
+            return ResourceFailed;
+        }
+        int radius = fmaxf(1,roundf(size/k/1.7f));
+        [e setComputePipelineState:r->blur];
+        for (int pass=0; pass<6; ++pass) {
+            int axis[2] = {0,0};
+            axis[pass%2] = radius;
+            [e setTexture:(pass%2 ? other : t) atIndex:0];
+            [e setTexture:(pass%2 ? t : other) atIndex:1];
+            [e setBytes:axis length:sizeof(axis) atIndex:0];
+            dispatch(e,w,h);
+        }
+    }
+    [e endEncoding];
+    return OK;
+}
+
+static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Texture dest) {
+    Uniforms *u = r->uniforms.contents;
+    Texture fade = u->fadeAlpha < 1 ? r->sprites[@(u->fadeSlot)] : r->background;
+    if (!fade) return Missing;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = dest;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [cmd renderCommandEncoderWithDescriptor:pass];
+    if (!e) return ResourceFailed;
+    [e setRenderPipelineState:dest.pixelFormat == MTLPixelFormatBGRA8Unorm ? r->bgraPipeline : r->rgbaPipeline];
+    [e setFragmentBuffer:r->uniforms offset:0 atIndex:0];
+    [e setFragmentTexture:r->background atIndex:0];
+    [e setFragmentTexture:src ?: r->background atIndex:1];
+    [e setFragmentTexture:fade atIndex:2];
+    // Bind valid fallbacks for unused array elements under Metal API validation.
+    for (uint i=0; i<16; ++i) {
+        Texture sprite = i < u->quads ? r->sprites[@(u->sprite[i].slot)] : r->background;
+        if (!sprite) {
+            [e endEncoding];
+            return Missing;
+        }
+        [e setFragmentTexture:i < u->patches ? r->patch[i] : r->background atIndex:3+i];
+        [e setFragmentTexture:sprite atIndex:19+i];
+    }
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+    return OK;
+}
+
+static BOOL wrapPlanes(BMRenderer *r, CVPixelBufferRef pb, CVMetalTextureRef planes[2]) {
+    if (!pb || CVPixelBufferGetPixelFormatType(pb) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        CVPixelBufferGetWidth(pb) != r->target.width || CVPixelBufferGetHeight(pb) != r->target.height ||
+        CVPixelBufferGetPlaneCount(pb) != 2 || !CVPixelBufferGetIOSurface(pb)) return NO;
+    NSDictionary *attrs = @{(__bridge NSString *)kCVMetalTextureUsage: @(MTLTextureUsageShaderWrite)};
+    for (uint i=0; i<2; ++i) {
+        CVReturn status = CVMetalTextureCacheCreateTextureFromImage(NULL,r->cache,pb,
+            (__bridge CFDictionaryRef)attrs,i ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm,
+            r->target.width >> i,r->target.height >> i,i,&planes[i]);
+        if (status != kCVReturnSuccess || !CVMetalTextureGetTexture(planes[i])) return NO;
+    }
+    return YES;
+}
+
+static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTextureRef planes[2],
+                  void *out, size_t length) {
+    NSUInteger w = r->target.width, h = r->target.height;
+    if (mode == RGBA) {
+        id<MTLBlitCommandEncoder> e = [cmd blitCommandEncoder];
+        if (!e) return ResourceFailed;
+        [e copyFromTexture:r->target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(w,h,1) toBuffer:r->readback destinationOffset:0
+            destinationBytesPerRow:w*4 destinationBytesPerImage:w*h*4];
+        [e endEncoding];
+    } else if (mode == I420 || mode == NV12) {
+        id<MTLComputeCommandEncoder> e = [cmd computeCommandEncoder];
+        if (!e) return ResourceFailed;
+        [e setTexture:r->target atIndex:0];
+        if (mode == NV12) {
+            [e setComputePipelineState:r->nv12];
+            [e setTexture:CVMetalTextureGetTexture(planes[0]) atIndex:1];
+            [e setTexture:CVMetalTextureGetTexture(planes[1]) atIndex:2];
+        } else {
+            [e setComputePipelineState:r->i420];
+            [e setBuffer:r->readback offset:0 atIndex:0];
+        }
+        dispatch(e,w/2,h/2);
+        [e endEncoding];
+    }
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        NSLog(@"blood_metal render: %@", cmd.error);
+        return GPUFailed;
+    }
+    r->lastGPUTime = llround((cmd.GPUEndTime - cmd.GPUStartTime)*1e9);
+    if (length) memcpy(out,r->readback.contents,length);
+    return OK;
+}
+
+int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size_t sceneCount,
+              const Camera *cameras, size_t samples, const Redaction *reds, size_t patches,
+              const Ripple *rings, size_t ringCount, const Cursor *trail, size_t ghosts,
+              const Sprite *sprites, size_t quads, uint fadeSlot, float fadeAlpha,
+              uint mode, void *external, void *out, size_t capacity) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        Texture dest = r->target;
+        uint w = (uint)dest.width, h = (uint)dest.height;
+        size_t length = mode == RGBA ? w*h*4 : mode == I420 ? w*h*3/2 : 0;
+        if (sceneCount != 1 || samples > 16 || patches > 16 || ringCount > 32 || ghosts > 32 ||
+            quads > 16 || mode > External || capacity < length || (patches && !len) ||
+            ((mode == I420 || mode == NV12) && ((w|h)&1))) return Invalid;
+        if (mode == External) {
+            dest = (__bridge Texture)external;
+            if (!dest || dest.width != w || dest.height != h || dest.device != r->device ||
+                dest.textureType != MTLTextureType2D || dest.sampleCount != 1 ||
+                (dest.usage && !(dest.usage & MTLTextureUsageRenderTarget)) ||
+                (dest.pixelFormat != MTLPixelFormatRGBA8Unorm && dest.pixelFormat != MTLPixelFormatBGRA8Unorm))
+                return Invalid;
+        }
+        Texture src = nil;
+        if (len) {
+            NSString *key = stringKey(bytes,len);
+            if (!key || !(src = [r source:key])) return Missing;
+        }
+        Uniforms *u = r->uniforms.contents;
+        u->width = w;
+        u->height = h;
+        u->hasSource = src != nil;
+        u->scene = *scene;
+        u->fadeSlot = fadeSlot;
+        u->fadeAlpha = fadeAlpha;
+        u->samples = samples ?: 1;
+        u->patches = patches;
+        u->rings = ringCount;
+        u->ghosts = ghosts;
+        u->quads = quads;
+        u->cameras[0] = (Camera){w*0.5f,h*0.5f,1,{0}};
+        for (uint i=0; i<samples; ++i) {
+            Camera c = cameras[i];
+            if (!(c.scale > 0) || !isfinite(c.scale) || !isfinite(c.px) || !isfinite(c.py)) return Invalid;
+            u->cameras[i] = c;
+        }
+        if (ringCount) memcpy(u->ripple,rings,ringCount*sizeof(Ripple));
+        if (ghosts) memcpy(u->trail,trail,ghosts*sizeof(Cursor));
+        if (quads) memcpy(u->sprite,sprites,quads*sizeof(Sprite));
+
+        id<MTLCommandBuffer> cmd = [r->queue commandBuffer];
+        if (!cmd) return ResourceFailed;
+        for (uint i=0; i<patches; ++i) {
+            int status = redact(r,cmd,src,reds[i],i);
+            if (status) return status;
+        }
+        int status = composite(r,cmd,src,dest);
+        if (status) return status;
+        CVMetalTextureRef planes[2] = {NULL,NULL};
+        if (mode == NV12 && !wrapPlanes(r,external,planes)) status = Invalid;
+        else status = finish(r,cmd,mode,planes,out,length);
+        for (uint i=0; i<2; ++i) if (planes[i]) CFRelease(planes[i]);
+        return status;
+    }
+}
+
+uint64_t bm_last_gpu_ns(void *ptr) {
+    return ((__bridge BMRenderer *)ptr)->lastGPUTime;
+}

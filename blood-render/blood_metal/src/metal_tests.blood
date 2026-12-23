@@ -1,0 +1,302 @@
+namespace blood_metal
+
+priv extern service Targets {
+    fn nv12(w: u32, h: u32) -> u64 = "bm_test_nv12"
+    fn compare(pb: u64, bytes: [u8]) -> i32 = "bm_test_compare"
+    fn bgra(w: u32, h: u32) -> u64 = "bm_test_bgra"
+    fn pixel(texture: u64) -> u32 = "bm_test_pixel"
+    fn release(ptr: u64) = "bm_test_release"
+}
+
+priv fn buffer(n: u64) -> Vec<u8> { Vec.filled(n, 0) }
+
+priv fn full() -> Scene {
+    let rect = Rect { w: 64.0, h: 64.0 }
+    Scene { window: rect, content: rect }
+}
+
+priv fn red(pixels: [u8], x: u64, y: u64) -> u8 {
+    pixels[4 * (y * 64 + x)]
+}
+
+test "initializes runtime pipelines and outputs to an external BGRA texture" {
+    provide { Metal, Targets } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let t = Targets.bgra(64, 64)
+        defer Targets.release(t)
+        assert t != 0
+        r.set_backdrop_solid_or_linear(Backdrop { color: 0xff0000ff })?
+        r.render_to_metal_texture(Frame { scene: full() }, t)?
+        assert Targets.pixel(t) == 0xffff0000
+    }
+}
+
+test "rounded window with inset content and baked shadow" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let window = Rect { x: 12.0, y: 12.0, w: 40.0, h: 40.0 }
+        let content = Rect { x: 12.0, y: 20.0, w: 40.0, h: 32.0 }
+        let scene = Scene { window, content, radius: 10.0, window_color: 0x880000ff }
+        r.upload_source_rgba("page", [0, 255, 0, 255], 1, 1)?
+        r.set_backdrop_solid_or_linear(Backdrop {
+            color: 0xffffffff, window, radius: 10.0, shadow_blur: 8.0,
+            shadow_y: 4.0, shadow_color: 0x000000aa
+        })?
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(Frame { scene, source: "page" }, mut pixels)?
+        assert red(pixels, 0, 0) == 255
+        assert red(pixels, 12, 12) > 200
+        assert red(pixels, 32, 14) == 136
+        assert red(pixels, 32, 32) == 0
+        assert pixels[4 * (32 * 64 + 32) + 1] == 255
+        assert red(pixels, 32, 53) < red(pixels, 32, 59)
+        assert red(pixels, 32, 53) < red(pixels, 32, 10)
+        assert red(pixels, 32, 59) < red(pixels, 32, 63)
+    }
+}
+
+test "camera integrates sixteen sharp samples in a single scene pass" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let source: Vec<u8> = Vec.filled(64 * 4, 255)
+        for x in 0..32 { source[4 * x] = 0 }
+        r.upload_source_rgba("edge", source, 64, 1)?
+        let f = Frame { scene: full(), source: "edge" }
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 31, 32) == 0
+        assert red(pixels, 32, 32) == 255
+        for i in 0..16 {
+            f.cameras.push(Camera { px: 24.0 + i.to_f32(), py: 32.0 })
+        }
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 24, 32) == 0
+        assert red(pixels, 32, 32) == 128
+        assert red(pixels, 40, 32) == 255
+        for x in 24..40 { assert red(pixels, x, 32) < red(pixels, x + 1, 32) }
+    }
+}
+
+test "spotlight dims outside the rounded opening" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_backdrop_rgba([255, 255, 255, 255], 1, 1)?
+        let scene = full()
+        scene.spotlight = Rect { x: 20.0, y: 20.0, w: 24.0, h: 24.0 }
+        scene.spotlight_alpha = 1.0
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(Frame { scene }, mut pixels)?
+        assert red(pixels, 0, 0) == 115
+        assert red(pixels, 20, 20) == 115
+        assert red(pixels, 32, 32) == 255
+    }
+}
+
+test "solid pixelate and blur hide alternating stripes under zoom" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let stripes: Vec<u8> = Vec.filled(64 * 64 * 4, 255)
+        for i in 0..2048 { stripes[i * 8] = 0 }
+        r.upload_source_rgba("bars", stripes, 64, 64)?
+        let pixels = buffer(64 * 64 * 4)
+        let box = Rect { x: 16.0, y: 8.0, w: 32.0, h: 48.0 }
+        let cam = Camera { px: 20.0, py: 32.0, scale: 2.0 }
+        for style in [SOLID, PIXELATE, BLUR] {
+            let patch = Redaction { rect: box, style, amount: 1.0 }
+            let f = Frame { scene: full(), source: "bars", cameras: [cam], redactions: [patch] }
+            r.render_to_rgba(f, mut pixels)?
+            assert red(pixels, 21, 32) < 80
+            assert red(pixels, 22, 32) > 175
+            assert red(pixels, 20, 32) < 80
+            for x in 24..64 {
+                let value = red(pixels, x, 32)
+                assert value >= 126 && value <= 129
+            }
+        }
+    }
+}
+
+test "limited range BT709 in planar and IOSurface NV12" {
+    provide { Metal, Targets } {
+        let r = MetalRenderer.new(6, 2)?
+        defer r.close()
+        let pb = Targets.nv12(6, 2)
+        defer Targets.release(pb)
+        assert pb != 0
+        let row: Vec<u8> = [
+            255, 255, 255, 255, 255, 255, 255, 255,
+            0, 0, 0, 255, 0, 0, 0, 255,
+            255, 0, 0, 255, 255, 0, 0, 255
+        ]
+        r.set_backdrop_rgba(row, 6, 1)?
+        let f = Frame { scene: full() }
+        let yuv = buffer(18)
+        r.render_to_yuv420p(f, mut yuv)?
+        let expected: Vec<u8> = [235, 235, 16, 16, 63, 63, 235, 235, 16, 16, 63, 63, 128, 128, 102, 128, 128, 240]
+        assert yuv == expected
+        r.render_to_cvpixelbuffer(f, pb)?
+        assert Targets.compare(pb, expected) == 1
+    }
+}
+
+test "ImageIO preserves orientation and reuses a decoded PNG after removal" {
+    provide { Metal, std.sys.Host } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close() catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("PNG test cleanup failed") }
+        let path = dir.join("source.png")?
+        // A 1x2 RGB PNG, red above blue.
+        let png: Vec<u8> = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+            0, 0, 0, 1, 0, 0, 0, 2, 8, 2, 0, 0, 0, 22, 227, 33, 112, 0, 0,
+            0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 0, 2, 255, 1, 8,
+            0, 1, 255, 217, 144, 187, 53, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+        ]
+        std.sys.Fs.write(path, png)?
+        r.load_source_image(path)?
+        std.sys.Fs.remove(path)?
+        r.load_source_image(path)?
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(Frame { scene: full(), source: path }, mut pixels)?
+        assert red(pixels, 32, 0) == 255
+        assert red(pixels, 32, 63) == 0
+        assert pixels[4 * (63 * 64 + 32) + 2] == 255
+    }
+}
+
+test "premultiplied sprites, ripple, trail and cursor precede the crossfade" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.upload_sprite_rgba(7, [128, 0, 0, 128], 1, 1)?
+        r.upload_sprite_rgba(8, [255, 255, 255, 255], 1, 1)?
+        let dot = Cursor { x: 40.0, y: 32.0, style: DOT }
+        let ghost = Cursor { x: 20.0, y: 32.0, style: DOT, alpha: 0.5 }
+        let cam = Camera { px: 32.0, py: 32.0, cursor: dot }
+        let ring = Ripple { x: 10.5, y: 10.5, radius: 5.0 }
+        let quad = Sprite { slot_id: 7, rect: Rect { w: 8.0, h: 8.0 }, alpha: 0.5 }
+        let f = Frame { scene: full(), cameras: [cam], ripples: [ring], trail: [ghost], sprites: [quad] }
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 2, 2) == 64
+        assert red(pixels, 10, 5) == 255
+        assert red(pixels, 20, 32) == 128
+        assert red(pixels, 40, 32) == 255
+        f.fade_alpha = 0.5
+        f.fade_slot = 8
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 2, 2) >= 159 && red(pixels, 2, 2) <= 160
+        assert red(pixels, 60, 60) == 128
+        f.fade_alpha = 1.0
+        f.cameras.push(Camera { px: 32.0, py: 32.0 })
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 40, 32) == 128
+        assert red(pixels, 20, 32) == 0
+        assert red(pixels, 10, 5) == 255
+    }
+}
+
+test "rejects short buffers and invalid redactions without drawing" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let pixels = buffer(64 * 64 * 4)
+        r.upload_source_rgba("page", [255, 255, 255, 255], 1, 1)?
+        let f = Frame { scene: full(), source: "page" }
+        let tiny = buffer(4)
+        let short = try r.render_to_rgba(f, mut tiny)
+        assert short.is_err()
+        f.redactions.push(Redaction { rect: full().window, style: 99 })
+        let invalid = try r.render_to_rgba(f, mut pixels)
+        assert invalid.is_err()
+        assert pixels[0] == 0
+    }
+}
+
+test "single 1080p frame timing" {
+    provide { Metal, Targets, std.sys.Host } {
+        let r = MetalRenderer.new(1920, 1080)?
+        defer r.close()
+        let pb = Targets.nv12(1920, 1080)
+        defer Targets.release(pb)
+        let window = Rect { x: 80.0, y: 80.0, w: 1760.0, h: 920.0 }
+        r.set_backdrop_solid_or_linear(Backdrop {
+            color: 0xff0000ff, end_color: 0x0000ffff, end_y: 1080.0,
+            window, radius: 16.0, shadow_blur: 32.0, shadow_color: 0x00000088
+        })?
+        let source: Vec<u8> = Vec.filled(1760 * 920 * 4, 255)
+        r.upload_source_rgba("page", source, 1760, 920)?
+        let f = Frame { scene: Scene { window, content: window, radius: 16.0 }, source: "page" }
+        let start = std.sys.Clock.now()
+        r.render_to_cvpixelbuffer(f, pb)?
+        let elapsed = std.sys.Clock.now() - start
+        std.sys.Stdio.eprintln("1080p NV12 single frame GPU ${r.last_gpu_ns()} ns, wall $elapsed ns")
+    }
+}
+
+test "chroma sums all four RGB pixels before rounding" {
+    provide { Metal, Targets } {
+        let r = MetalRenderer.new(2, 2)?
+        defer r.close()
+        let pb = Targets.nv12(2, 2)
+        defer Targets.release(pb)
+        let block: Vec<u8> = [
+            255, 0, 0, 255, 0, 0, 255, 255,
+            0, 0, 0, 255, 0, 0, 255, 255
+        ]
+        r.set_backdrop_rgba(block, 2, 2)?
+        let f = Frame { scene: full() }
+        let yuv = buffer(6)
+        r.render_to_yuv420p(f, mut yuv)?
+        let expected: Vec<u8> = [63, 32, 16, 32, 177, 151]
+        assert yuv == expected
+        r.render_to_cvpixelbuffer(f, pb)?
+        assert Targets.compare(pb, expected) == 1
+    }
+}
+
+test "source cache evicts the least recently drawn key" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let pixels = buffer(64 * 64 * 4)
+        for i in 0..24 {
+            r.upload_source_rgba("key $i", [255, 0, 0, 255], 1, 1)?
+        }
+        let f = Frame { scene: full(), source: "key 0" }
+        r.render_to_rgba(f, mut pixels)?
+        r.upload_source_rgba("extra", [0, 0, 0, 255], 1, 1)?
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 32) == 255
+        f.source = "key 1"
+        let missing = try r.render_to_rgba(f, mut pixels)
+        assert missing.is_err()
+    }
+}
+
+test "linear backdrop, arrow outline and touch fill" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_backdrop_solid_or_linear(Backdrop { color: 0xffffffff, end_color: 0x000000ff, end_y: 64.0 })?
+        let f = Frame { scene: full() }
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 0) > 245
+        assert red(pixels, 32, 63) < 10
+        let arrow = Cursor { x: 20.5, y: 20.5, style: ARROW }
+        f.cameras.push(Camera { px: 32.0, py: 32.0, cursor: arrow })
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 20, 30) > 240
+        assert red(pixels, 23, 30) < 10
+        f.cameras[0].cursor = Cursor { x: 32.5, y: 16.5, style: TOUCH }
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 16) > 150 && red(pixels, 32, 16) < 170
+    }
+}
