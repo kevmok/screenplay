@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- **Faster shadowed renders.** The compositor now caches the background and window shadow as one layer and clips out the solid window interior under the camera, cutting `examples/hero.ts` draw time by ~54% and full MP4 wall time by ~22% with visually identical output (62.7 dB PSNR / 0.9995 SSIM).
+- **Single-shot native stills & batched Windows UIA reads.** `screenplay-native` adds a dedicated `screenshot` command (ScreenCaptureKit on macOS, WGC on Windows) so `captureNativeStill` no longer starts a 120 ms video capture session (macOS still latency 200.5 → 66.4 ms, falling back gracefully on older helpers), batches Windows UIA tree read-back, and reuses Windows capture buffers.
+
+### Fixed
+
+- **Executable permissions on published macOS native binaries.** The release workflow now smoke-tests staged host binaries, restores `0755` permissions after `actions/download-artifact`, and verifies packed tarball modes before publishing `@screenplay-video/native-*`.
+
 ## 0.5.0
 
 ### Added

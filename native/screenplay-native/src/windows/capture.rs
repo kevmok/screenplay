@@ -36,7 +36,7 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct Capture {
@@ -63,34 +63,9 @@ impl Capture {
         let flag = stop.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
-            let setup = unsafe { setup(hwnd) };
-            let (pool, session, width, height, offset) = match setup {
-                Ok(v) => v,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return Ok(json!({}));
-                }
-            };
-            let origin = now_ms();
-            if let Err(e) = session.StartCapture().api() {
-                let _ = tx.send(Err(e));
-                return Ok(json!({}));
-            }
-            let started = now_ms();
-            let _ = tx.send(Ok((origin, started, width, height)));
-            let result = record(&pool, &dir, quality, width, height, offset, origin, started, &flag);
-            let close = session.Close().api().and_then(|_| pool.Close().api());
-            unsafe {
-                RoUninitialize();
-            }
-            result.and_then(|v| close.map(|_| v))
+            run(hwnd, quality, Output::Recording { dir: &dir, stop: &flag, ready: tx })
         });
-        match rx.recv().map_err(|_| {
-            ProtoError::new(
-                "capture_failed",
-                "Restart the helper because capture initialization stopped unexpectedly.",
-            )
-        })? {
+        match rx.recv() {
             Ok((origin, started, width, height)) => Ok(Self {
                 origin,
                 started,
@@ -99,10 +74,9 @@ impl Capture {
                 stop,
                 worker: Some(worker),
             }),
-            Err(e) => {
-                let _ = worker.join();
-                Err(e)
-            }
+            Err(_) => Err(worker.join().ok().and_then(Result::err).unwrap_or_else(|| {
+                ProtoError::new("capture_failed", "Restart the helper because capture initialization stopped unexpectedly.")
+            })),
         }
     }
     pub fn stop(mut self) -> Reply {
@@ -130,6 +104,39 @@ fn io_error(e: impl std::fmt::Display) -> ProtoError {
         "The frames could not be written: choose an empty writable capture directory with enough free space.",
     )
 }
+
+enum Output<'a> {
+    Recording {
+        dir: &'a Path,
+        stop: &'a AtomicBool,
+        ready: mpsc::SyncSender<(f64, f64, i32, i32)>,
+    },
+    Screenshot { path: &'a str },
+}
+
+pub fn screenshot(hwnd: isize, path: &str, quality: f64) -> Reply {
+    run(hwnd, quality, Output::Screenshot { path })
+}
+
+fn run(hwnd: isize, quality: f64, output: Output<'_>) -> Reply {
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED).api()? };
+    let result = (|| {
+        let (pool, session, width, height, offset) = unsafe { setup(hwnd)? };
+        let origin = now_ms();
+        let result = session.StartCapture().api().and_then(|_| {
+            let started = now_ms();
+            if let Output::Recording { ready, .. } = &output {
+                let _ = ready.send((origin, started, width, height));
+            }
+            record(&pool, output, quality, width, height, offset, origin, started)
+        });
+        let close = session.Close().api().and(pool.Close().api());
+        result.and_then(|v| close.map(|_| v))
+    })();
+    unsafe { RoUninitialize() };
+    result
+}
+
 unsafe fn setup(
     hwnd: isize,
 ) -> Result<(
@@ -140,7 +147,6 @@ unsafe fn setup(
     f64,
 ), ProtoError> {
     unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED).api()?;
         if !GraphicsCaptureSession::IsSupported().api()? {
             return Err(ProtoError::new(
                 "capture_unavailable",
@@ -200,19 +206,44 @@ unsafe fn setup(
 #[allow(clippy::too_many_arguments)]
 fn record(
     pool: &Direct3D11CaptureFramePool,
-    dir: &Path,
+    output: Output<'_>,
     quality: f64,
     width: i32,
     height: i32,
     offset: f64,
     origin: f64,
     started: f64,
-    stop: &AtomicBool,
 ) -> Reply {
     let mut frames: Vec<Frame> = vec![];
     let mut diagnostics = vec![];
     let mut dropped = 0u64;
-    while !stop.load(Ordering::Acquire) {
+    let write_stats = matches!(output, Output::Recording { .. })
+        && std::env::var("SCREENPLAY_NATIVE_CAPTURE_STATS").as_deref() == Ok("1");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut pixels = Vec::new();
+    let mut jpeg = Vec::new();
+    let properties = BitmapPropertySet::new().api()?;
+    properties
+        .Insert(
+            &HSTRING::from("ImageQuality"),
+            &BitmapTypedValue::Create(
+                &PropertyValue::CreateSingle((quality / 100.0) as f32).api()?,
+                PropertyType::Single,
+            )
+            .api()?,
+        )
+        .api()?;
+    let dir = loop {
+        match &output {
+            Output::Recording { stop, dir, .. } if stop.load(Ordering::Acquire) => break dir,
+            Output::Screenshot { .. } if Instant::now() >= deadline => {
+                return Err(ProtoError::new(
+                    "capture_failed",
+                    "No frame arrived within five seconds: check the window is visible and retry.",
+                ));
+            }
+            _ => {}
+        }
         let frame = match pool.TryGetNextFrame() {
             Ok(frame) => frame,
             Err(e) => {
@@ -242,7 +273,7 @@ fn record(
         let bh = bitmap.PixelHeight().api()? as usize;
         let buffer = Buffer::Create((bw * bh * 4) as u32).api()?;
         bitmap.CopyToBuffer(&buffer).api()?;
-        let mut pixels = vec![0u8; buffer.Length().api()? as usize];
+        pixels.resize(buffer.Length().api()? as usize, 0);
         DataReader::FromBuffer(&buffer)
             .api()?
             .ReadBytes(&mut pixels)
@@ -250,43 +281,28 @@ fn record(
         bitmap.Close().api()?;
         frame.Close().api()?;
         // Frame-pool surfaces may be padded; encode only ContentSize.
-        let write_stats = std::env::var("SCREENPLAY_NATIVE_CAPTURE_STATS").as_deref() == Ok("1");
         let row_bytes = width as usize * 4;
-        let mut bgra = Vec::with_capacity(row_bytes * height as usize);
+        if bw < width as usize || bh < height as usize || pixels.len() < bw * bh * 4 {
+            return Err(ProtoError::new("capture_failed", "The frame surface is too small: retry capture."));
+        }
+        if bw != width as usize {
+            for y in 1..height as usize {
+                let start = y * bw * 4;
+                pixels.copy_within(start..start + row_bytes, y * row_bytes);
+            }
+        }
+        let bgra = &pixels[..row_bytes * height as usize];
         let mut sum = [0u64; 3];
         let mut hash = 14695981039346656037u64;
         if write_stats {
-            for y in 0..height as usize {
-                for x in 0..width as usize {
-                    let i = (y * bw + x) * 4;
-                    bgra.extend_from_slice(&pixels[i..i + 4]);
-                    for (c, v) in [pixels[i + 2], pixels[i + 1], pixels[i]]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        sum[c] += v as u64;
-                        hash = (hash ^ v as u64).wrapping_mul(1099511628211);
-                    }
+            for pixel in bgra.chunks_exact(4) {
+                for (c, v) in [pixel[2], pixel[1], pixel[0]].into_iter().enumerate() {
+                    sum[c] += v as u64;
+                    hash = (hash ^ v as u64).wrapping_mul(1099511628211);
                 }
-            }
-        } else {
-            for y in 0..height as usize {
-                let start = y * bw * 4;
-                bgra.extend_from_slice(&pixels[start..start + row_bytes]);
             }
         }
         let stream = InMemoryRandomAccessStream::new().api()?;
-        let properties = BitmapPropertySet::new().api()?;
-        properties
-            .Insert(
-                &HSTRING::from("ImageQuality"),
-                &BitmapTypedValue::Create(
-                    &PropertyValue::CreateSingle((quality / 100.0) as f32).api()?,
-                    PropertyType::Single,
-                )
-                .api()?,
-            )
-            .api()?;
         let encoder = BitmapEncoder::CreateWithEncodingOptionsAsync(
             BitmapEncoder::JpegEncoderId().api()?,
             &stream,
@@ -303,17 +319,24 @@ fn record(
                 height as u32,
                 96.0,
                 96.0,
-                &bgra,
+                bgra,
             )
             .api()?;
         encoder.FlushAsync().api()?.join().api()?;
         let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).api()?).api()?;
         let len = stream.Size().api()? as u32;
         reader.LoadAsync(len).api()?.join().api()?;
-        let mut jpeg = vec![0u8; len as usize];
+        jpeg.resize(len as usize, 0);
         reader.ReadBytes(&mut jpeg).api()?;
         reader.Close().api()?;
         stream.Close().api()?;
+        let dir = match &output {
+            Output::Screenshot { path } => {
+                frames::write_screenshot(path, |tmp| std::fs::write(tmp, &jpeg).map_err(|e| e.to_string()))?;
+                return Ok(json!({ "width": width, "height": height }));
+            }
+            Output::Recording { dir, .. } => dir,
+        };
         let file = frames::write_frame(dir, frames.len() as u64, t, origin, |tmp| {
             std::fs::write(tmp, &jpeg).map_err(|e| e.to_string())
         })
@@ -323,10 +346,10 @@ fn record(
         if write_stats {
             diagnostics.push(json!({"t":t,"fnv1a64":format!("{hash:016x}"),"meanRgb":sum.map(|v|v as f64/(width as f64*height as f64))}));
         }
-    }
+    };
     let stopped = now_ms();
     // Opt-in per-frame content hashes and means (`SCREENPLAY_NATIVE_CAPTURE_STATS=1`).
-    if std::env::var("SCREENPLAY_NATIVE_CAPTURE_STATS").as_deref() == Ok("1") {
+    if write_stats {
         std::fs::write(
             dir.join("capture-stats.json"),
             serde_json::to_vec(&json!({"width":width,"height":height,"frames":diagnostics,"dropped":dropped,"cursor":false,"border":false})).unwrap(),

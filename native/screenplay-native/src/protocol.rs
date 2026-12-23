@@ -199,11 +199,8 @@ pub struct ActParams {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptureParams {
     pub window_id: String,
-    pub dir: String,
     pub quality: f64,
     pub cursor: bool,
-    /// The most frames a second to ask for. Default 60.
-    pub fps: u32,
     /// Spike only: which ScreenCaptureKit filter. `window` (default), `app` or `windows`.
     pub filter: String,
 }
@@ -216,7 +213,8 @@ pub enum Command {
     Inventory { window_id: String, max: usize },
     Act(ActParams),
     Rects { window_id: String, targets: Vec<Target> },
-    CaptureStart(CaptureParams),
+    Screenshot { params: CaptureParams, path: String },
+    CaptureStart { params: CaptureParams, dir: String, fps: u32 },
     CaptureStop,
     Quit,
 }
@@ -327,7 +325,7 @@ fn parse_command(cmd: &str, o: &Map<String, Value>) -> Result<Command, ProtoErro
                 targets: targets.iter().map(Target::parse).collect::<Result<_, _>>()?,
             }
         }
-        "captureStart" => {
+        "screenshot" | "captureStart" => {
             let format = o.get("format").and_then(Value::as_str).unwrap_or("jpeg");
             if format != "jpeg" {
                 return Err(ProtoError::new(
@@ -339,18 +337,22 @@ fn parse_command(cmd: &str, o: &Map<String, Value>) -> Result<Command, ProtoErro
             if !(1.0..=100.0).contains(&quality) {
                 return Err(bad("quality is 1 to 100"));
             }
-            Command::CaptureStart(CaptureParams {
+            let params = CaptureParams {
                 window_id: window_id(o)?,
-                dir: o
-                    .get("dir")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| bad("dir is required: the folder the frames go in"))?
-                    .to_string(),
                 quality,
                 cursor: o.get("cursor").and_then(Value::as_bool).unwrap_or(false),
-                fps: o.get("fps").and_then(Value::as_u64).unwrap_or(60).clamp(1, 240) as u32,
                 filter: o.get("filter").and_then(Value::as_str).unwrap_or("window").to_string(),
-            })
+            };
+            if cmd == "screenshot" {
+                let path = o.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    .ok_or_else(|| bad("path is required: the file the screenshot goes in"))?;
+                Command::Screenshot { params, path: path.to_string() }
+            } else {
+                let dir = o.get("dir").and_then(Value::as_str)
+                    .ok_or_else(|| bad("dir is required: the folder the frames go in"))?;
+                let fps = o.get("fps").and_then(Value::as_u64).unwrap_or(60).clamp(1, 240) as u32;
+                Command::CaptureStart { params, dir: dir.to_string(), fps }
+            }
         }
         "captureStop" => Command::CaptureStop,
         "quit" => Command::Quit,
@@ -585,13 +587,32 @@ mod tests {
 
     #[test]
     fn capture_defaults() {
-        let Command::CaptureStart(c) =
+        let Command::CaptureStart { params: c, fps, .. } =
             parse(r#"{"id":1,"cmd":"captureStart","windowId":"5","dir":"/tmp/f","format":"jpeg"}"#).command
         else { panic!() };
         assert_eq!(c.quality, 92.0);
         assert!(!c.cursor);
-        assert_eq!(c.fps, 60);
+        assert_eq!(fps, 60);
         assert_eq!(c.filter, "window");
+    }
+
+    #[test]
+    fn screenshot_uses_capture_options_and_requires_a_file() {
+        let Command::Screenshot { params, path } =
+            parse(r#"{"id":1,"cmd":"screenshot","windowId":"5","path":"still.jpg"}"#).command
+        else { panic!() };
+        assert_eq!(path, "still.jpg");
+        assert_eq!(params.window_id, "5");
+        assert_eq!(params.quality, 92.0);
+        assert!(!params.cursor);
+        assert_eq!(params.filter, "window");
+        for extra in [r#""dir":"x""#, r#""path":"""#, r#""path":"x","quality":0"#, r#""path":"x","quality":101"#] {
+            assert_eq!(fails(&format!(r#"{{"id":2,"cmd":"screenshot","windowId":"5",{extra}}}"#)), (2, "bad_params"));
+        }
+        assert_eq!(
+            fails(r#"{"id":3,"cmd":"screenshot","windowId":"5","path":"x","format":"png"}"#),
+            (3, "unsupported_format")
+        );
     }
 
     #[test]

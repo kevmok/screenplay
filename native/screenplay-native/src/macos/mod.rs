@@ -322,11 +322,12 @@ impl Backend for Mac {
             Command::Inventory { window_id, max } => self.inventory(&window_id, max),
             Command::Act(p) => act::act(self, p),
             Command::Rects { window_id, targets } => self.rects(&window_id, &targets),
-            Command::CaptureStart(p) => {
-                if self.capture.is_some() {
-                    return Err(ProtoError::new("capture_running", "A capture is already running: stop it first."));
-                }
-                let (running, result) = capture::start(&p, self.out.clone())?;
+            Command::Screenshot { .. } | Command::CaptureStart { .. } if self.capture.is_some() => {
+                Err(ProtoError::new("capture_running", "A capture is already running: stop it first."))
+            }
+            Command::Screenshot { params, path } => capture::screenshot(&params, &path),
+            Command::CaptureStart { params, dir, fps } => {
+                let (running, result) = capture::start(&params, &dir, fps, self.out.clone())?;
                 self.capture = Some(running);
                 Ok(result)
             }

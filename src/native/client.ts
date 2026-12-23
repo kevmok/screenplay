@@ -118,6 +118,15 @@ export interface NativeCaptureStartParams {
   filter?: string;
 }
 
+export interface NativeScreenshotParams extends Omit<NativeCaptureStartParams, "dir" | "fps"> {
+  path: string;
+}
+
+export interface NativeScreenshotResult {
+  width: number;
+  height: number;
+}
+
 export interface NativeCaptureStartResult {
   origin: number;
   width: number;
@@ -160,6 +169,9 @@ export interface NativeClient {
     windowId: string,
     targets: NativeTarget[],
   ): Effect.Effect<NativeRectsResult, NativeProtocolError | BrowserError>;
+  screenshot(
+    params: NativeScreenshotParams,
+  ): Effect.Effect<NativeScreenshotResult, NativeProtocolError | BrowserError>;
   captureStart(
     params: NativeCaptureStartParams,
   ): Effect.Effect<NativeCaptureStartResult, NativeProtocolError | BrowserError>;
@@ -371,6 +383,7 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
         ),
       ),
     rects: (windowId, targets) => request<NativeRectsResult>("rects", { windowId, targets }),
+    screenshot: (params) => request<NativeScreenshotResult>("screenshot", { ...params }),
     captureStart: (params) => request<NativeCaptureStartResult>("captureStart", { ...params }),
     captureStop: request<NativeCaptureStopResult>("captureStop", {}, 10_000),
     quit: request<void>("quit", {}, QUIT_TIMEOUT_MS),

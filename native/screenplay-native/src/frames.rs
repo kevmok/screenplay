@@ -5,6 +5,7 @@
 //! back after a crash. `captureStop` returns the index built here, with each frame's `t` in
 //! absolute epoch ms.
 
+use crate::protocol::ProtoError;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -40,6 +41,19 @@ pub fn write_frame(
         let _ = std::fs::remove_file(&tmp);
     }
     done.map(|_| file)
+}
+
+/// Publish a complete still without overwriting a file the caller already owns.
+pub fn write_screenshot(path: &str, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), ProtoError> {
+    let failed = |e: String| ProtoError::new(
+        "capture_failed",
+        format!("Could not save the screenshot ({e}): choose a new writable path."),
+    );
+    let tmp = format!("{path}.{}.part", std::process::id());
+    std::fs::File::create_new(&tmp).map_err(|e| failed(e.to_string()))?;
+    let result = write(Path::new(&tmp)).and_then(|_| std::fs::hard_link(&tmp, path).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(tmp);
+    result.map_err(failed)
 }
 
 /// What a capture knows about itself when it stops, besides its frames.
@@ -123,6 +137,18 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["f000007-t250.jpg".to_string()]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn screenshot_does_not_publish_partial_files_or_replace_existing_files() {
+        let path = std::env::temp_dir().join(format!("screenplay-native-still-{}.jpg", std::process::id()));
+        let path = path.to_str().unwrap();
+        assert!(write_screenshot(path, |_| Err("encode".into())).is_err());
+        assert!(!Path::new(path).exists());
+        write_screenshot(path, |tmp| std::fs::write(tmp, b"jpeg").map_err(|e| e.to_string())).unwrap();
+        assert!(write_screenshot(path, |_| Ok(())).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"jpeg");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

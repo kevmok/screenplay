@@ -19,6 +19,7 @@ use core_graphics::data_provider::CGDataProvider;
 use core_graphics::image::CGImage;
 use screencapturekit::cm::{CMSampleBufferSCExt, SCFrameStatus};
 use screencapturekit::prelude::*;
+use screencapturekit::screenshot_manager::SCScreenshotManager;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +40,10 @@ struct Job {
     index: u64,
     t: f64,
     arrived: f64,
+    pixels: Pixels,
+}
+
+struct Pixels {
     width: usize,
     height: usize,
     bytes_per_row: usize,
@@ -73,10 +78,19 @@ fn clock_offset_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn encode_jpeg(job: Job, path: &std::path::Path, quality: f64) -> Result<(), String> {
-    let (width, height, bytes_per_row) = (job.width, job.height, job.bytes_per_row);
+fn pixels(sample: &CMSampleBuffer) -> Option<Pixels> {
+    let pb = sample.pixel_buffer()?;
+    let g = pb.lock_read_only().ok()?;
+    let (width, height, bytes_per_row) = (g.width(), g.height(), g.bytes_per_row());
+    let bytes = unsafe { g.as_slice() }?;
+    let data = bytes.get(..bytes_per_row.checked_mul(height)?)?.to_vec();
+    Some(Pixels { width, height, bytes_per_row, data })
+}
+
+fn encode_jpeg(pixels: Pixels, path: &std::path::Path, quality: f64) -> Result<(), String> {
+    let Pixels { width, height, bytes_per_row, data } = pixels;
     let cs = unsafe { CGColorSpace::create_with_name(kCGColorSpaceSRGB) }.ok_or("no sRGB color space")?;
-    let data = Arc::new(job.data);
+    let data = Arc::new(data);
     let provider = CGDataProvider::from_buffer(data);
     // BGRA little-endian with the alpha byte skipped: a window's transparent corners come out black.
     const BYTE_ORDER_32_LITTLE: u32 = 2 << 12;
@@ -117,7 +131,7 @@ fn worker(rx: Arc<Mutex<Receiver<Job>>>, shared: Arc<Shared>, dir: PathBuf, orig
         let Ok(job) = job else { return };
         let (index, t, arrived) = (job.index, job.t, job.arrived);
         let t0 = std::time::Instant::now();
-        match frames::write_frame(&dir, index, t, origin, |tmp| encode_jpeg(job, tmp, quality)) {
+        match frames::write_frame(&dir, index, t, origin, |tmp| encode_jpeg(job.pixels, tmp, quality)) {
             Ok(file) => shared.frames.lock().unwrap().push(Frame {
                 t,
                 file,
@@ -132,15 +146,20 @@ fn worker(rx: Arc<Mutex<Receiver<Job>>>, shared: Arc<Shared>, dir: PathBuf, orig
     }
 }
 
-pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value), ProtoError> {
+struct Source {
+    filter: SCContentFilter,
+    cfg: SCStreamConfiguration,
+    bounds: screencapturekit::cg::CGRect,
+    scale: f64,
+}
+
+fn source(p: &CaptureParams) -> Result<Source, ProtoError> {
     if !unsafe { CGPreflightScreenCaptureAccess() } {
         return Err(ProtoError::new(
             "permission_denied",
             "Screen Recording is off for the app that started screenplay: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording.",
         ));
     }
-    let dir = PathBuf::from(&p.dir);
-    std::fs::create_dir_all(&dir).map_err(|e| failed(format!("Could not make {}: {e}", p.dir)))?;
     let content = SCShareableContent::create()
         .with_exclude_desktop_windows(true)
         .with_on_screen_windows_only(false)
@@ -160,9 +179,7 @@ pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value
         .with_width(w_px)
         .with_height(h_px)
         .with_pixel_format(PixelFormat::BGRA)
-        .with_shows_cursor(p.cursor)
-        .with_fps(p.fps)
-        .with_queue_depth(6);
+        .with_shows_cursor(p.cursor);
     cfg.set_color_space_name("kCGColorSpaceSRGB").map_err(|e| failed(format!("Bad color space ({e})")))?;
 
     let filter = match p.filter.as_str() {
@@ -193,6 +210,27 @@ pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value
     }
     .map_err(|e| failed(format!("Could not make the content filter ({e})")))?;
 
+    Ok(Source { filter, cfg, bounds: f, scale })
+}
+
+pub fn screenshot(p: &CaptureParams, path: &str) -> Reply {
+    let Source { filter, cfg, .. } = source(p)?;
+    // capture_image rejects some offscreen windows. The sample buffer also lets stills
+    // and recordings use exactly the same sRGB conversion and JPEG encoder.
+    let sample = SCScreenshotManager::capture_sample_buffer(&filter, &cfg)
+        .map_err(|e| failed(format!("Could not take a screenshot ({e})")))?;
+    let pixels = pixels(&sample).ok_or_else(|| failed("Could not read screenshot pixels"))?;
+    let (width, height) = (pixels.width, pixels.height);
+    frames::write_screenshot(path, |tmp| encode_jpeg(pixels, tmp, p.quality))?;
+    Ok(json!({ "width": width, "height": height }))
+}
+
+pub fn start(p: &CaptureParams, dir: &str, fps: u32, _out: Out) -> Result<(Running, serde_json::Value), ProtoError> {
+    let Source { filter, cfg, bounds: f, scale } = source(p)?;
+    let cfg = cfg.with_fps(fps).with_queue_depth(6);
+    let (w_px, h_px) = (cfg.width(), cfg.height());
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).map_err(|e| failed(format!("Could not make {}: {e}", dir.display())))?;
     let shared = Arc::new(Shared::default());
     let (tx, rx) = sync_channel::<Job>(12);
     let rx = Arc::new(Mutex::new(rx));
@@ -222,13 +260,10 @@ pub fn start(p: &CaptureParams, _out: Out) -> Result<(Running, serde_json::Value
                 let arrived = now_ms();
                 let Some(pts) = sample.presentation_timestamp().as_seconds() else { return };
                 let t = pts * 1000.0 + offset;
-                let Some(pb) = sample.pixel_buffer() else { return };
-                let Ok(g) = pb.lock_read_only() else { return };
-                let (width, height, bytes_per_row) = (g.width(), g.height(), g.bytes_per_row());
-                let Some(bytes) = (unsafe { g.as_slice() }) else { return };
-                *hs.size.lock().unwrap() = Some((width, height));
+                let Some(pixels) = pixels(&sample) else { return };
+                *hs.size.lock().unwrap() = Some((pixels.width, pixels.height));
                 let index = hs.next.fetch_add(1, Ordering::Relaxed);
-                let job = Job { index, t, arrived, width, height, bytes_per_row, data: bytes[..bytes_per_row * height].to_vec() };
+                let job = Job { index, t, arrived, pixels };
                 if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = handler_tx.try_send(job) {
                     hs.dropped.fetch_add(1, Ordering::Relaxed);
                 }

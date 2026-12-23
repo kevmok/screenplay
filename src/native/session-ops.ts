@@ -6,7 +6,7 @@
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, type Scope } from "effect";
+import { Effect, Result, type Scope } from "effect";
 import { BrowserError, StepError, TargetAmbiguous, TargetNotFound } from "../errors.js";
 import type { InventoryElement, InventoryPage } from "../inventory.js";
 import {
@@ -516,25 +516,34 @@ export const captureNativeStill = Effect.fnUntraced(function* (
   handle: NativeAppHandle,
   quality = 88,
 ): Effect.fn.Return<Buffer | null, never> {
-  const dir = mkdtempSync(join(tmpdir(), "screenplay-native-still-"));
-  const result = yield* Effect.gen(function* () {
-    yield* handle.client.captureStart({
-      windowId: handle.window.windowId,
-      dir,
-      format: "jpeg",
-      quality,
-      cursor: false,
-      fps: 30,
-      filter: "window",
-    });
-    yield* Effect.sleep("120 millis");
-    const stopped = yield* handle.client.captureStop;
-    const latest = stopped.frames[stopped.frames.length - 1];
-    if (!latest) return null;
-    return readFileSync(join(dir, latest.file));
-  }).pipe(Effect.orElseSucceed(() => null));
-  yield* Effect.sync(() => {
-    rmSync(dir, { recursive: true, force: true });
-  }).pipe(Effect.ignore);
-  return result;
+  const options = {
+    windowId: handle.window.windowId,
+    format: "jpeg",
+    quality,
+    cursor: false,
+    filter: "window",
+  } as const;
+  return yield* Effect.acquireUseRelease(
+    Effect.try(() => mkdtempSync(join(tmpdir(), "screenplay-native-still-"))),
+    (dir) =>
+      Effect.gen(function* () {
+        const path = join(dir, "still.jpg");
+        const shot = yield* Effect.result(handle.client.screenshot({ ...options, path }));
+        if (Result.isSuccess(shot)) return yield* Effect.try(() => readFileSync(path));
+
+        // Older helpers only support recording. Never retry permission or capture failures.
+        const error = shot.failure;
+        if (
+          !(error instanceof NativeProtocolError) ||
+          (error.code !== "unknown_cmd" && error.code !== "unknown_command")
+        )
+          return null;
+        yield* handle.client.captureStart({ ...options, dir, fps: 30 });
+        yield* Effect.sleep("120 millis");
+        const stopped = yield* handle.client.captureStop;
+        const latest = stopped.frames.at(-1);
+        return latest ? yield* Effect.try(() => readFileSync(join(dir, latest.file))) : null;
+      }),
+    (dir) => Effect.try(() => rmSync(dir, { recursive: true, force: true })).pipe(Effect.ignore),
+  ).pipe(Effect.orElseSucceed(() => null));
 });

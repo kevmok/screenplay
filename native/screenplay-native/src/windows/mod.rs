@@ -113,24 +113,17 @@ impl Win {
         let mut found = Vec::new();
         let complete;
         unsafe {
-            let cache = a.CreateCacheRequest().api()?;
+            let cache = value_cache(a)?;
             for p in [
                 UIA_ControlTypePropertyId,
-                UIA_NamePropertyId,
-                UIA_AutomationIdPropertyId,
                 UIA_BoundingRectanglePropertyId,
                 UIA_IsEnabledPropertyId,
                 UIA_HasKeyboardFocusPropertyId,
-                UIA_NativeWindowHandlePropertyId,
             ] {
                 cache.AddProperty(p).api()?;
             }
             for p in [
                 UIA_InvokePatternId,
-                UIA_TogglePatternId,
-                UIA_ValuePatternId,
-                UIA_TextPatternId,
-                UIA_RangeValuePatternId,
                 UIA_ScrollPatternId,
                 UIA_ScrollItemPatternId,
             ] {
@@ -175,7 +168,7 @@ impl Win {
                 if !id.is_empty() {
                     n["id"] = json!(id);
                 }
-                if let Some(v) = value(&e) {
+                if let Some(v) = cached_value(&e) {
                     n["value"] = v;
                 }
                 let native = e.CachedNativeWindowHandle().map(|v| v.0 as isize).unwrap_or(0);
@@ -200,22 +193,37 @@ impl Win {
         let root = self.root(h)?;
         let mut found = vec![];
         unsafe {
-            let all = root.FindAll(TreeScope_Subtree, &self.uia()?.CreateTrueCondition().api()?).api()?;
+            let a = self.uia()?;
+            let cache = a.CreateCacheRequest().api()?;
+            match target {
+                Target::Id(_) => cache.AddProperty(UIA_AutomationIdPropertyId).api()?,
+                Target::Role { name, .. } => {
+                    cache.AddProperty(UIA_ControlTypePropertyId).api()?;
+                    if name.is_some() {
+                        cache.AddProperty(UIA_NamePropertyId).api()?;
+                    }
+                }
+                Target::Ref(_) => unreachable!(),
+            }
+            let all = root.FindAllBuildCache(TreeScope_Subtree, &a.CreateTrueCondition().api()?, &cache).api()?;
             for i in 0..all.Length().api()? {
                 let e = all.GetElement(i).api()?;
                 let matched = match target {
-                    Target::Id(id) => e.CurrentAutomationId().api()? == id.as_str(),
+                    Target::Id(id) => e.CachedAutomationId().api()? == id.as_str(),
                     Target::Role { role: r, name, .. } => {
-                        let control = e.CurrentControlType().api()?.0;
+                        let control = e.CachedControlType().api()?.0;
                         (role(control).eq_ignore_ascii_case(r) || native_role(control).eq_ignore_ascii_case(r))
                             && match name {
-                                Some(n) => e.CurrentName().api()? == n.as_str(),
+                                Some(n) => e.CachedName().api()? == n.as_str(),
                                 None => true,
                             }
                     }
                     Target::Ref(_) => unreachable!(),
                 };
                 if matched {
+                    if matches!(target, Target::Role { nth: Some(k), .. } if *k == found.len()) {
+                        return Ok(e);
+                    }
                     found.push(e);
                 }
             }
@@ -239,16 +247,10 @@ impl Win {
                         "target_not_found",
                         format!("No {what} in window {window}: check the inventory."),
                     )),
-                    (n, Some(k)) => {
-                        if *k < n {
-                            Ok(found.remove(*k))
-                        } else {
-                            Err(ProtoError::new(
-                                "target_not_found",
-                                format!("Only {n} of {what}: nth {k} is past the end."),
-                            ))
-                        }
-                    }
+                    (n, Some(k)) => Err(ProtoError::new(
+                        "target_not_found",
+                        format!("Only {n} of {what}: nth {k} is past the end."),
+                    )),
                     (1, None) => Ok(found.remove(0)),
                     (n, None) => Err(ProtoError::new(
                         "target_ambiguous",
@@ -283,18 +285,17 @@ impl Win {
             Some(t) => Some(self.resolve(&p.window_id, h, t)?),
             None => None,
         };
-        let root = self.root(h)?;
         let verify = Duration::from_millis(p.verify_ms.unwrap_or(1000));
         let before_guard = guard();
-        // Verbs whose effect is directly observable on the target skip the full-tree walk
-        // (which costs ~350 ms per pass on WinForms/UIA). Press, SelectAll, Menu and toVisible
-        // still diff the subtree to catch side effects on other controls.
-        let needs_tree = matches!(
-            p.verb,
-            Verb::Press | Verb::SelectAll | Verb::Menu { .. } | Verb::Scroll { to_visible: true, .. }
-        );
-        let before = if needs_tree {
-            unsafe { state_tree(&root, self.uia()?)? }
+        // Only diff the subtree for routes whose receipts include changes on other controls.
+        let tree = match p.verb {
+            Verb::Press | Verb::SelectAll | Verb::Menu { .. } | Verb::Scroll { to_visible: true, .. } => {
+                Some(self.root(h)?)
+            }
+            _ => None,
+        };
+        let before = if let Some(root) = &tree {
+            unsafe { state_tree(root, self.uia()?)? }
         } else {
             json!([])
         };
@@ -454,11 +455,11 @@ impl Win {
         let mut after = json!([]);
         let mut observed: Option<Value> = None;
         let mut scroll_after: Option<([f64; 2], [f64; 2])> = None;
-        let changed = if needs_tree {
-            after = unsafe { state_tree(&root, self.uia()?)? };
+        let changed = if let Some(root) = &tree {
+            after = unsafe { state_tree(root, self.uia()?)? };
             while after == before && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(25));
-                after = unsafe { state_tree(&root, self.uia()?)? };
+                after = unsafe { state_tree(root, self.uia()?)? };
             }
             observed = e.as_ref().and_then(|e| unsafe { value(e) });
             before != after
@@ -518,7 +519,7 @@ impl Win {
         Ok(r)
     }
 
-    fn capture_start(&mut self, p: &CaptureParams) -> Reply {
+    fn capture_window(&self, p: &CaptureParams) -> Result<isize, ProtoError> {
         if self.capture.is_some() {
             return Err(ProtoError::new("capture_running", "A capture is already running: stop it first."));
         }
@@ -534,8 +535,12 @@ impl Win {
                 format!("No capture filter \"{}\" on Windows: only \"window\".", p.filter),
             ));
         }
-        let h = hwnd(&p.window_id)?;
-        let cap = capture::Capture::start(h, &p.dir, p.quality)?;
+        hwnd(&p.window_id)
+    }
+
+    fn capture_start(&mut self, p: &CaptureParams, dir: &str) -> Reply {
+        let h = self.capture_window(p)?;
+        let cap = capture::Capture::start(h, dir, p.quality)?;
         let s = scale(h);
         let result = json!({
             "origin": cap.origin,
@@ -564,7 +569,10 @@ impl Backend for Win {
             Command::Inventory { window_id, max } => self.inventory(&window_id, max),
             Command::Act(p) => self.act(&p),
             Command::Rects { window_id, targets } => self.rects(&window_id, &targets),
-            Command::CaptureStart(p) => self.capture_start(&p),
+            Command::Screenshot { params, path } => {
+                capture::screenshot(self.capture_window(&params)?, &path, params.quality)
+            }
+            Command::CaptureStart { params, dir, .. } => self.capture_start(&params, &dir),
             Command::CaptureStop => match self.capture.take() {
                 Some(c) => c.stop(),
                 None => Err(ProtoError::new("capture_not_running", "No capture is running: call captureStart first.")),
@@ -738,6 +746,46 @@ unsafe fn value(e: &IUIAutomationElement) -> Option<Value> {
     }
 }
 
+/// Batch identity, pattern availability and scalar values in the UIA provider. Text ranges
+/// still need a live read, as do the native Edit messages used for selection proof.
+unsafe fn value_cache(a: &IUIAutomation6) -> Result<IUIAutomationCacheRequest, ProtoError> {
+    unsafe {
+        let cache = a.CreateCacheRequest().api()?;
+        for property in [
+            UIA_AutomationIdPropertyId,
+            UIA_NamePropertyId,
+            UIA_NativeWindowHandlePropertyId,
+            UIA_RangeValueValuePropertyId,
+            UIA_ValueValuePropertyId,
+            UIA_ToggleToggleStatePropertyId,
+        ] {
+            cache.AddProperty(property).api()?;
+        }
+        for pattern in [UIA_RangeValuePatternId, UIA_ValuePatternId, UIA_TextPatternId, UIA_TogglePatternId] {
+            cache.AddPattern(pattern).api()?;
+        }
+        Ok(cache)
+    }
+}
+
+unsafe fn cached_value(e: &IUIAutomationElement) -> Option<Value> {
+    unsafe {
+        if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
+            return p.CachedValue().ok().map(|v| json!(v));
+        }
+        if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            return p.CachedValue().ok().map(|v| json!(v.to_string()));
+        }
+        if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+            return p.DocumentRange().ok()?.GetText(-1).ok().map(|v| json!(v.to_string()));
+        }
+        if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            return p.CachedToggleState().ok().map(|v| json!(v.0));
+        }
+        None
+    }
+}
+
 unsafe fn actions(e: &IUIAutomationElement) -> Vec<&'static str> {
     unsafe {
         let mut actions = vec![];
@@ -768,12 +816,19 @@ unsafe fn actions(e: &IUIAutomationElement) -> Vec<&'static str> {
 
 unsafe fn state_tree(root: &IUIAutomationElement, a: &IUIAutomation6) -> Result<Value, ProtoError> {
     unsafe {
-        let all = root.FindAll(TreeScope_Subtree, &a.CreateTrueCondition().api()?).api()?;
+        // Build a fresh snapshot on each pass. Keep subtree order for changes on sibling controls.
+        let cache = value_cache(a)?;
+        cache.AddPattern(UIA_ScrollPatternId).api()?;
+        cache.AddPattern(UIA_SelectionItemPatternId).api()?;
+        cache.AddProperty(UIA_ScrollHorizontalScrollPercentPropertyId).api()?;
+        cache.AddProperty(UIA_ScrollVerticalScrollPercentPropertyId).api()?;
+        cache.AddProperty(UIA_SelectionItemIsSelectedPropertyId).api()?;
+        let all = root.FindAllBuildCache(TreeScope_Subtree, &a.CreateTrueCondition().api()?, &cache).api()?;
         let mut states = vec![];
         for i in 0..all.Length().api()?.min(1000) {
             let e = all.GetElement(i).api()?;
-            let mut state = json!({"id":e.CurrentAutomationId().api()?.to_string(),"name":e.CurrentName().api()?.to_string(),"value":value(&e)});
-            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+            let mut state = json!({"id":e.CachedAutomationId().api()?.to_string(),"name":e.CachedName().api()?.to_string(),"value":cached_value(&e)});
+            if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
                 if let Ok(s) = p.GetSelection() {
                     let mut strings = vec![];
                     for j in 0..s.Length().api()? {
@@ -782,21 +837,21 @@ unsafe fn state_tree(root: &IUIAutomationElement, a: &IUIAutomation6) -> Result<
                     state["selection"] = json!(strings);
                 }
             }
-            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
+            if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
                 state["scroll"] =
-                    json!([p.CurrentHorizontalScrollPercent().api()?, p.CurrentVerticalScrollPercent().api()?]);
+                    json!([p.CachedHorizontalScrollPercent().api()?, p.CachedVerticalScrollPercent().api()?]);
             }
-            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
-                state["selected"] = json!(p.CurrentIsSelected().api()?.as_bool());
+            if let Ok(p) = e.GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                state["selected"] = json!(p.CachedIsSelected().api()?.as_bool());
             }
-            let native = e.CurrentNativeWindowHandle().api()?.0 as isize;
+            let native = e.CachedNativeWindowHandle().api()?.0 as isize;
             if edit_class(native) {
                 state["nativeText"] = json!(edit_text(native)?);
                 state["nativeSelection"] = json!(selection(native)?);
             }
             states.push(state);
         }
-        Ok(json!(states))
+        Ok(Value::Array(states))
     }
 }
 

@@ -22,6 +22,7 @@ import {
 } from "../src/native/driver.js";
 import { acquireNativeClient, type NativeNode } from "../src/native/client.js";
 import {
+  captureNativeStill,
   durableNativeSelector,
   expandFailClosed,
   matchNativeNodes,
@@ -417,6 +418,16 @@ rl.on("line", (line) => {
     });
     return reply(id, { t: Date.now(), rects, bounds, minimized: false });
   }
+  if (cmd === "screenshot") {
+    if (req.windowId !== "42" || req.format !== "jpeg" || req.cursor !== false || req.filter !== "window") {
+      return fail(id, "bad_params", "invalid still options");
+    }
+    if (req.quality === 70) return fail(id, "unknown_cmd", "old helper");
+    if (req.quality === 71) return fail(id, "unknown_command", "old helper");
+    if (req.quality === 72) return fail(id, "permission_denied", "no capture");
+    if (req.quality !== 73) writeFileSync(req.path, Buffer.from([0xff, 0xd8, req.quality, 0xff, 0xd9]));
+    return reply(id, { width: 1280, height: 960 });
+  }
   if (cmd === "captureStart") {
     const origin = Date.now();
     const file = "f000000-t0.jpg";
@@ -438,6 +449,29 @@ rl.on("line", (line) => {
 `;
   writeFileSync(mockHelper, script);
   chmodSync(mockHelper, 0o755);
+
+  it("takes one still and falls back to recording only on an unknown command", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handle = yield* openNativeApp({ name: "Mock App", driver: "native" }, () => {}, {
+            binary: mockHelper,
+            platform: "darwin",
+          });
+          expect(yield* captureNativeStill(handle)).toEqual(
+            Buffer.from([0xff, 0xd8, 88, 0xff, 0xd9]),
+          );
+          for (const quality of [70, 71]) {
+            expect(yield* captureNativeStill(handle, quality)).toEqual(
+              Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+            );
+          }
+          expect(yield* captureNativeStill(handle, 72)).toBeNull();
+          expect(yield* captureNativeStill(handle, 73)).toBeNull();
+        }),
+      ),
+    );
+  });
 
   it("drives verbs, redaction, opt-in Cua, and catches window movement mid-take", async () => {
     await Effect.runPromise(
