@@ -1,0 +1,274 @@
+/// The contract, tested against plans the TypeScript exporter wrote (`exported_plans_tests.blood`).
+namespace blood_plan
+
+priv fn error_of(text: str) -> Option<PlanError> { (try parse(text)).err() }
+
+/// The code a plan is refused with, or "" when it is taken.
+priv fn code_of(text: str) -> str {
+    match error_of(text) {
+        .Some(e) => e.code()
+        .None => ""
+    }
+}
+
+/// `text` with its first `from` changed, which has to be there.
+priv fn changed(text: str, from: str, to: str) -> str {
+    assert text.contains(from)
+    let at = text.find(from) ?? 0
+    "${text[..at]}$to${text[at + from.len()..]}"
+}
+
+test "an exported plan reads into what it says" {
+    let plan = parse(EVERYTHING)?
+    assert plan.frames_dir == "/take/frames"
+    assert plan.output_path == "/out/demo.mp4"
+    assert plan.format is .Mp4
+    assert plan.encoder is .Videotoolbox
+    assert plan.fps == 10.0
+    assert plan.max_bytes.is_none()
+    assert plan.background == Background.Image { path: "/take/backdrop.png", fit: .Contain }
+    assert plan.fonts.len() == 1 && plan.fonts[0].weight == "600"
+    let setup = plan.setup
+    assert setup.width == 640 && setup.height == 360
+    assert setup.device.is_none()
+    let .Some(bar) = setup.bar else { fail std.NotFound {} }
+    assert bar.style is .Macos
+    let .Some(label) = setup.label else { fail std.NotFound {} }
+    assert label.surface == .Some("#ffffff")
+    assert setup.shadow is .On(_)
+}
+
+test "every exported plan is the same plan after a round trip" {
+    for text in [EVERYTHING.clone(), PHONE.clone()] {
+        let plan = parse(text)?
+        assert parse(plan.to_json_text())? == plan
+    }
+}
+
+test "every overlay arrives with its values" {
+    let plan = parse(EVERYTHING)?
+    let redacted: u64 = 0
+    let blurred: u64 = 0
+    let ripples: u64 = 0
+    let menus: u64 = 0
+    let callouts: u64 = 0
+    let huds: u64 = 0
+    let cards: u64 = 0
+    let spots: u64 = 0
+    for frame in plan.frames {
+        let f = frame.instruction
+        for r in f.redact {
+            assert r.style is .Pixelate
+            assert r.w > 0.0 && r.h > 0.0 && r.amount > 0.0
+            redacted += 1
+        }
+        if f.is_blurred() {
+            assert f.blur.len() <= 3
+            for sample in f.blur {
+                assert sample.scale >= 1.0 && sample.cursor.is_some()
+            }
+            blurred += 1
+        }
+        for m in f.menus {
+            assert m.rows.len() == 3
+            assert m.rows[0].r#type is .Normal && m.rows[0].shortcut.is_some()
+            assert m.rows[1].r#type is .Separator
+            assert m.rows[2].checked == .Some(true) && !m.rows[2].enabled
+            menus += 1
+        }
+        for c in f.callouts {
+            assert c.text == "Deploy" && c.style is .Arrow
+            callouts += 1
+        }
+        if f.hud is .Some(hud) {
+            assert hud.kind is .Shortcut && !hud.groups.is_empty()
+            huds += 1
+        }
+        if f.card is .Some(card) {
+            assert card.title == "Acme" && card.subtitle == .Some("In a minute")
+            cards += 1
+        }
+        if f.caption is .Some(caption) {
+            assert caption.text == "Ship it — “today” 🚀"
+        }
+        if f.spotlight.is_some() {
+            spots += 1
+        }
+        ripples += f.ripples.len()
+    }
+    assert redacted > 0 && blurred > 0 && ripples > 0 && menus > 0
+    assert callouts > 0 && huds > 0 && cards > 0 && spots > 0
+}
+
+test "a crossfade carries the whole frame it comes from" {
+    let plan = parse(EVERYTHING)?
+    let .Some(fade) = plan.frames[plan.frames.len() - 1].instruction.fade else { fail std.NotFound {} }
+    assert fade.alpha == 0.5
+    let under = fade.from.frame.view()
+    assert under.file == plan.frames[0].instruction.file
+    assert under.card.is_some()
+}
+
+test "a phone's geometry, touch cursor and GIF settings arrive" {
+    let plan = parse(PHONE)?
+    assert plan.format is .Gif && plan.encoder is .BloodGif
+    assert plan.max_bytes == .Some(10_000_000)
+    assert plan.background == Background.Css("#0e1118")
+    assert plan.setup.cursor.style is .Touch
+    assert plan.setup.shadow is .Off
+    let .Some(device) = plan.setup.device else { fail std.NotFound {} }
+    assert device.kind is .Phone && device.camera.shape is .Hole
+    assert device.buttons.len() == 4
+    assert device.status.is_some() && device.home.is_some()
+    assert device.shadow is .On(_)
+    assert device.page == plan.setup.content
+    let pressed = false
+    for frame in plan.frames {
+        if frame.instruction.cursor is .Some(cursor) {
+            pressed = pressed || (cursor.pressed && cursor.alpha.is_some())
+        }
+    }
+    assert pressed
+}
+
+test "times are the exporter's to the nanosecond" {
+    let plan = parse(EVERYTHING)?
+    assert plan.total_frames() == 23
+    assert plan.duration_ns()? == 2_300_000_000
+    // 23.976 fps, which no float holds exactly, over frames of unequal length.
+    let phone = parse(PHONE)?
+    let clock = phone.timebase()?
+    assert clock.num() == 2997 && clock.den() == 125
+    let sum: u64 = 0
+    let repeated = false
+    for frame in phone.frames {
+        assert frame.pts_ns == sum
+        sum += frame.duration_ns
+        repeated = repeated || frame.repeat > 1
+    }
+    assert repeated
+    assert phone.duration_ns()? == sum
+}
+
+test "a frame off the clock is refused, by its number" {
+    let first = "\"repeat\":2,\"ptsNs\":0,\"durationNs\":200000000"
+    let wrong = [
+        "\"repeat\":0,\"ptsNs\":0,\"durationNs\":0"
+        "\"repeat\":3,\"ptsNs\":0,\"durationNs\":200000000"
+        "\"repeat\":2,\"ptsNs\":1,\"durationNs\":200000000"
+        "\"repeat\":2,\"ptsNs\":0,\"durationNs\":200000001"
+    ]
+    for timing in wrong {
+        let e = error_of(changed(EVERYTHING, first, timing))
+        assert e is .Some(.Timing { frame: 0, .. })
+    }
+}
+
+test "another version says so, whatever else changed" {
+    let e = error_of("{\"version\":2,\"scenes\":[]}")
+    assert e == .Some(PlanError.Version(2))
+    assert code_of(changed(EVERYTHING, "\"version\":1", "\"version\":0")) == "plan_version"
+}
+
+test "a plan of another shape is refused" {
+    assert code_of("") == "plan_malformed"
+    assert code_of("[]") == "plan_malformed"
+    assert code_of("{\"version\":1}") == "plan_malformed"
+    assert code_of("$EVERYTHING trailing") == "plan_malformed"
+    assert code_of(EVERYTHING[..EVERYTHING.len() - 1]) == "plan_malformed"
+    // A key this version doesn't know, deep inside, is a thing it would leave out of the picture.
+    assert code_of(changed(EVERYTHING, "\"ripples\":", "\"sparkles\":[],\"ripples\":")) == "plan_malformed"
+    assert code_of(changed(EVERYTHING, "\"style\":\"pixelate\"", "\"style\":\"smudge\"")) == "plan_malformed"
+    assert code_of(changed(EVERYTHING, "\"uiBase\":", "\"uiBase\":null,\"x\":")) == "plan_malformed"
+    assert code_of(changed(EVERYTHING, "\"image\":\"/take/backdrop.png\"", "\"css\":\"red\"")) == "plan_malformed"
+    assert code_of(changed(PHONE, "\"shadow\":false", "\"shadow\":true")) == "plan_malformed"
+}
+
+test "a plan nothing can be rendered from is refused" {
+    let bad = [
+        ("\"width\":640", "\"width\":641")
+        ("\"width\":640", "\"width\":0")
+        ("\"fps\":10", "\"fps\":0")
+        ("\"fps\":10", "\"fps\":1001")
+        ("\"encoder\":\"videotoolbox\"", "\"encoder\":\"gifski\"")
+        ("\"lossless\":false", "\"lossless\":true")
+        ("\"maxBytes\":null", "\"maxBytes\":0")
+        ("\"outputPath\":\"/out/demo.mp4\"", "\"outputPath\":\"\"")
+        ("\"scale\":1}", "\"scale\":0}")
+    ]
+    for (from, to) in bad {
+        assert code_of(changed(EVERYTHING, from, to)) == "plan_invalid"
+    }
+    let empty = parse(EVERYTHING)?
+    empty.frames = []
+    assert code_of(empty.to_json_text()) == "plan_invalid"
+}
+
+test "a crossfade from a crossfade is refused" {
+    let plan = parse(EVERYTHING)?
+    let last = plan.frames.len() - 1
+    let fading = plan.frames[last].instruction.clone()
+    plan.frames[last].instruction.fade = .Some(Fade { from: Underlay { frame: Box.new(move fading) }, alpha: 0.5 })
+    assert code_of(plan.to_json_text()) == "plan_invalid"
+}
+
+test "source files come once each, in the order they are needed" {
+    let plan = parse(EVERYTHING)?
+    let files = plan.source_files()
+    let unique: Set<str> = Set.new()
+    for file in files {
+        assert unique.insert(file.clone())
+    }
+    assert files[0] == plan.frames[0].instruction.file
+    for frame in plan.frames {
+        assert unique.contains(frame.instruction.file)
+    }
+    // A crossfade's own frame comes after the one under it.
+    let last = plan.frames[plan.frames.len() - 1].clone()
+    let fade = Fade { from: Underlay { frame: Box.new(Instruction { file: "under.jpg", ..last.instruction.clone() }) }, alpha: 0.5 }
+    last.instruction = Instruction { file: "over.jpg", fade: .Some(move fade), ..last.instruction.clone() }
+    plan.frames = [move last]
+    assert plan.source_files() == ["under.jpg", "over.jpg"]
+}
+
+test "the camera moves evenly and zooms by equal ratios" {
+    let a = Camera { px: 100.0, py: 50.0, scale: 1.0 }
+    let b = Camera { px: 300.0, py: 90.0, scale: 4.0 }
+    let mid = a.lerp(b, 0.5)
+    assert mid.px == 200.0 && mid.py == 70.0
+    assert (mid.scale - 2.0).abs() < 0.000000001
+    assert a.lerp(b, 0.0) == a
+    assert (a.lerp(b, 1.0).scale - 4.0).abs() < 0.000000001
+}
+
+test "a plan loads from a file, and a missing one says which" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/plan.json", EVERYTHING)?
+        assert load("/plan.json")? == parse(EVERYTHING)?
+        let e = (try load("/gone.json")).err()
+        let .Some(gone) = e else { fail std.NotFound {} }
+        assert gone.code() == "plan_unreadable"
+        assert gone.message().contains("/gone.json")
+        std.sys.Fs.write("/bytes.json", b"\xff\xfe")?
+        assert (try load("/bytes.json")).err() is .Some(.Unreadable { .. })
+    }
+}
+
+test "events are the lines the exporter's bridge reads" {
+    assert format_progress(120, 600) == "{\"event\":\"progress\",\"frame\":120,\"total\":600}\n"
+    let stats = Stats {
+        frames: 600
+        drawn: 210
+        decoded: 84
+        wall_ms: 412
+        decode_ms: 85
+        draw_ms: 110
+        encode_ms: 217
+        bytes: 2_451_020
+    }
+    let done = r#"{"event":"done","frames":600,"drawn":210,"decoded":84,"wallMs":412,"decodeMs":85,"drawMs":110,"encodeMs":217,"bytes":2451020}"#
+    assert format_done(stats) == "$done\n"
+    // A message stays on its line.
+    assert format_error("gpu_lost", "It said \"no\"\nand left") == "{\"event\":\"error\",\"code\":\"gpu_lost\",\"message\":\"It said \\\"no\\\"\\nand left\"}\n"
+    assert PlanError.Version(2).format_event().starts_with("{\"event\":\"error\",\"code\":\"plan_version\",")
+}

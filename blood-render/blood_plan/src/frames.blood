@@ -1,0 +1,36 @@
+/// What a frame needs: its source pictures and the camera positions to draw it from.
+namespace blood_plan
+
+/// Every source frame the plan draws, once each, in the order they are first needed. A crossfade
+/// needs the frame it comes from before its own.
+pub fn RenderPlan.source_files(plan: RenderPlan) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let files: Vec<str> = []
+    for frame in plan.frames {
+        if frame.instruction.fade is .Some(fade) {
+            let under = fade.from.frame.view()
+            if seen.insert(under.file.clone()) {
+                files.push(under.file.clone())
+            }
+        }
+        if seen.insert(frame.instruction.file.clone()) {
+            files.push(frame.instruction.file.clone())
+        }
+    }
+    files
+}
+
+/// Whether the frame is the average of its `blur` samples, each with its own camera and cursor.
+/// Otherwise it is drawn once from `cam`, with `cursor` and its trail.
+pub fn Instruction.is_blurred(f: Instruction) -> bool { f.blur.len() > 1 }
+
+/// The camera `t` of the way from `a` to `b`. The centre moves evenly and the scale by equal
+/// ratios, as `addMotionBlur` in `src/compositor/render.ts` does, so a zoom looks steady.
+@budget(max_heap_allocs: 0)
+pub fn Camera.lerp(a: Camera, b: Camera, t: f64) -> Camera {
+    Camera {
+        px: a.px + (b.px - a.px) * t
+        py: a.py + (b.py - a.py) * t
+        scale: std.f64.exp(a.scale.ln() + (b.scale.ln() - a.scale.ln()) * t)
+    }
+}

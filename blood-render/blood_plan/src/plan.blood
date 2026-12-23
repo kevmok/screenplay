@@ -1,0 +1,429 @@
+/// RenderPlan V1, field for field as `src/compositor/blood-bridge.ts` writes it. Sizes and
+/// positions are output or composition px, as `src/compositor/draw.ts` documents them. A key this
+/// version doesn't know is refused: drawing without it would be a wrong picture, not a missing one.
+namespace blood_plan
+
+/// The only `version` this package reads.
+pub const PLAN_VERSION: u64 = 1
+
+/// What the renderer writes to `output_path`: a finished file, or raw frames one after another.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Format { Mp4, Gif, Yuv420p, Rgba }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Encoder {
+    Videotoolbox
+    @std.Json(rename: "x264") X264
+    BloodGif
+    Gifski
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Fit { Cover, Contain }
+
+/// The backdrop: a CSS colour or gradient, or an image file. `{"css"}` or `{"image", "fit"?}` in
+/// the plan; an image without a `fit` covers.
+@derive(Eq, Show)
+pub enum Background {
+    Css(str)
+    Image { path: str, fit: Fit }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct BackgroundKeys {
+    @std.Json(omit_empty: true) css: Option<str>
+    @std.Json(omit_empty: true) image: Option<str>
+    @std.Json(omit_empty: true) fit: Option<Fit>
+}
+
+impl std.Json for Background {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let keys = match x {
+            .Css(css) => BackgroundKeys { css: .Some(css.clone()), image: .None, fit: .None }
+            .Image { path, fit } => BackgroundKeys { css: .None, image: .Some(path.clone()), fit: .Some(fit) }
+        }
+        std.Json.to_json(keys, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let keys: BackgroundKeys = std.Json.from_json_at(bytes, mut at, depth)?
+        match (keys.css, keys.image, keys.fit) {
+            (.Some(css), .None, .None) => Background.Css(css.clone())
+            (.None, .Some(path), fit) => Background.Image { path: path.clone(), fit: fit ?? .Cover }
+            _ => fail std.json.Bad { at: start, expected: "one of `css` or `image`", found: .Open }
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "Background", found: .End }
+    }
+}
+
+/// A font file to register before drawing. `weight` is a CSS `font-weight` value or range, such as
+/// "600" or "1 1000".
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct FontFace { pub family: str, pub weight: str, pub path: str }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct ShadowStyle { pub blur: f64, pub offset_y: f64, pub color: str }
+
+/// A drop shadow, or `false` in the plan for none.
+@derive(Eq, Show)
+pub enum Shadow {
+    Off
+    On(ShadowStyle)
+}
+
+impl std.Json for Shadow {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Off => std.Json.to_json(false, mut out, mut at)
+            .On(style) => std.Json.to_json(style, mut out, mut at)
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '{' {
+            return Shadow.On(std.Json.from_json_at(bytes, mut at, depth)?)
+        }
+        let on: bool = std.Json.from_json_at(bytes, mut at, depth)?
+        if on {
+            fail std.json.Bad { at: start, expected: "a shadow or `false`", found: .True }
+        }
+        Shadow.Off
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "Shadow", found: .End }
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum BarStyle { Macos, Minimal }
+
+/// The browser window's title bar.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct TitleBar { pub height: f64, pub style: BarStyle, pub dark: bool, pub url: bool }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum DeviceKind { Phone, Tablet }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum DeviceColor { Dark, Light }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct StatusBar { pub r#box: Rect, pub font_size: f64, pub time: str }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum LensShape { Hole, Pill, Lens }
+
+/// The device's camera cutout, centred on `x`, `y`.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Lens { pub shape: LensShape, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// A phone or tablet round the page: `DeviceSetup` in `src/compositor/device.ts`, in output px.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Device {
+    pub kind: DeviceKind
+    pub color: DeviceColor
+    pub unit: f64
+    pub body: Rect
+    pub body_radius: f64
+    pub rim: f64
+    pub screen: Rect
+    pub screen_radius: f64
+    pub page: Rect
+    pub status: Option<StatusBar>
+    pub camera: Lens
+    pub buttons: Vec<Rect>
+    pub home: Option<Rect>
+    pub shadow: Shadow
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum CursorStyle { Arrow, Dot, Touch }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct CursorLook { pub size: f64, pub style: CursorStyle, pub color: str, pub click_scale: bool }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Edge { Bottom, Top }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct KeysLook { pub font_size: f64, pub position: Edge, pub offset: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct CaptionsLook { pub font_size: f64, pub position: Edge, pub offset: f64, pub max_width: f64 }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct CalloutsLook { pub font_size: f64, pub color: str, pub max_width: f64 }
+
+/// The theme's look for callout, caption and key labels. What is absent keeps each overlay's own.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct LabelLook {
+    @std.Json(omit_empty: true) pub surface: Option<str>
+    @std.Json(omit_empty: true) pub text: Option<str>
+    @std.Json(omit_empty: true) pub radius: Option<f64>
+}
+
+/// Everything about the look that is the same for every frame: `CompositorSetup`.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Setup {
+    pub width: u64
+    pub height: u64
+    pub content: Rect
+    pub window: Rect
+    pub bar: Option<TitleBar>
+    pub border_radius: f64
+    pub ui_base: f64
+    pub shadow: Shadow
+    @std.Json(omit_empty: true) pub device: Option<Device>
+    pub cursor: CursorLook
+    pub keys: KeysLook
+    pub captions: CaptionsLook
+    @std.Json(omit_empty: true) pub callouts: Option<CalloutsLook>
+    pub font: str
+    @std.Json(omit_empty: true) pub label: Option<LabelLook>
+}
+
+/// The camera: the composition point at the centre of the view, and its magnification.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Camera { pub px: f64, pub py: f64, pub scale: f64 }
+
+/// The cursor in output px. `trail` holds earlier positions within the shutter.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Cursor {
+    pub x: f64
+    pub y: f64
+    pub pressed: bool
+    pub visible: bool
+    @std.Json(omit_empty: true) pub alpha: Option<f64>
+    @std.Json(omit_empty: true) pub trail: Vec<Point>
+}
+
+/// A click ripple, `p` of the way (0..1) through its life.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Ripple { pub x: f64, pub y: f64, pub p: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum HudKind { Shortcut, Text }
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Hud { pub kind: HudKind, pub alpha: f64, pub groups: Vec<Vec<str>> }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Spotlight { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub alpha: f64 }
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Caption { pub text: str, pub alpha: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum RedactStyle { Blur, Pixelate, Solid }
+
+/// A box of the page to hide, in composition px, `amount` too.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Redaction {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub style: RedactStyle
+    pub amount: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum CalloutStyle { Arrow, Box }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Side { Top, Bottom, Left, Right }
+
+/// A label pointing at an element, whose box is in output px.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Callout {
+    pub text: str
+    pub style: CalloutStyle
+    pub side: Side
+    pub shift: f64
+    pub alpha: f64
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum MenuItem { Normal, Separator, Checkbox, Radio, Submenu }
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct MenuRow {
+    pub label: str
+    pub r#type: MenuItem
+    pub enabled: bool
+    @std.Json(omit_empty: true) pub checked: Option<bool>
+    @std.Json(omit_empty: true) pub shortcut: Option<str>
+    pub y: f64
+    pub h: f64
+    pub lit: bool
+}
+
+/// One panel of an open context menu, in composition px.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Menu {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub scale: f64
+    pub alpha: f64
+    pub rows: Vec<MenuRow>
+}
+
+/// A title card over the frame. `alpha` 1 hides the composition.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Card {
+    pub title: str
+    @std.Json(omit_empty: true) pub subtitle: Option<str>
+    pub alpha: f64
+}
+
+/// One camera and cursor position within the shutter, for motion blur.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct BlurSample { pub px: f64, pub py: f64, pub scale: f64, pub cursor: Option<Cursor> }
+
+/// The frame a crossfade comes from: a whole instruction, on the heap since it sits inside one.
+@derive(Eq, Show)
+pub struct Underlay { pub frame: Box<Instruction> }
+
+impl std.Json for Underlay {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(x.frame.view(), mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let frame: Instruction = std.Json.from_json_at(bytes, mut at, depth)?
+        Underlay { frame: Box.new(move frame) }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "FrameInstruction", found: .End }
+    }
+}
+
+/// A crossfade between chapters: `from` drawn whole, this frame over it at `alpha`.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Fade { pub from: Underlay, pub alpha: f64 }
+
+/// Everything drawn on one frame: `FrameInstruction` in `src/compositor/draw.ts`.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Instruction {
+    /// The source frame, from the plan's `frames_dir`.
+    pub file: str
+    pub cam: Camera
+    pub cursor: Option<Cursor>
+    pub ripples: Vec<Ripple>
+    pub ui_scale: f64
+    pub hud: Option<Hud>
+    @std.Json(omit_empty: true) pub url: Option<str>
+    @std.Json(omit_empty: true) pub spotlight: Option<Spotlight>
+    @std.Json(omit_empty: true) pub caption: Option<Caption>
+    @std.Json(omit_empty: true) pub redact: Vec<Redaction>
+    @std.Json(omit_empty: true) pub callouts: Vec<Callout>
+    @std.Json(omit_empty: true) pub menus: Vec<Menu>
+    @std.Json(omit_empty: true) pub card: Option<Card>
+    @std.Json(omit_empty: true) pub blur: Vec<BlurSample>
+    @std.Json(omit_empty: true) pub fade: Option<Fade>
+}
+
+/// A picture drawn once and shown for `repeat` output frames.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct PlannedFrame {
+    pub repeat: u64
+    pub pts_ns: u64
+    pub duration_ns: u64
+    pub instruction: Instruction
+}
+
+/// One file to render.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct RenderPlan {
+    pub version: u64
+    pub frames_dir: str
+    pub output_path: str
+    pub format: Format
+    pub encoder: Encoder
+    pub fps: f64
+    pub crf: f64
+    pub lossless: bool
+    /// The most the file may weigh, or none for no limit.
+    pub max_bytes: Option<u64>
+    pub draft: bool
+    pub background: Background
+    pub fonts: Vec<FontFace>
+    pub setup: Setup
+    pub frames: Vec<PlannedFrame>
+}

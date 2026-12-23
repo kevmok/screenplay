@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **An opt-in hook for a GPU renderer (experimental).** `SCREENPLAY_RENDERER=blood` hands a render's plan to a `screenplay-gpu` binary, which does not ship yet: `SCREENPLAY_GPU_BINARY` names one. Where it can't draw an output, the render says so and uses Skia, and `blood-only` fails instead. Skia stays the default. The contract is in `blood-render/blood_plan`.
+
 ### Changed
 
 - **Faster shadowed renders.** The compositor now caches the background and window shadow as one layer and clips out the solid window interior under the camera, cutting `examples/hero.ts` draw time by ~54% and full MP4 wall time by ~22% with visually identical output (62.7 dB PSNR / 0.9995 SSIM).

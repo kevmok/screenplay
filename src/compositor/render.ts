@@ -107,6 +107,7 @@ import {
   type NativeWorkerData,
 } from "./native-worker.js";
 import { paintBackground } from "./background.js";
+import { bloodRenderer, buildRenderPlanV1, drawStatsOf, runBloodRender } from "./blood-bridge.js";
 import { planRedactions, typingHidden } from "./redact.js";
 import {
   calloutPlacer,
@@ -208,8 +209,11 @@ export interface RenderResult {
   durationMs: number;
   /** Frames drawn, over every output. Outputs that look the same share theirs. */
   frames: number;
-  /** Which renderer drew the frames. Skia is the only one now. */
-  renderer: "native";
+  /**
+   * Which renderer drew the frames: Skia, or with SCREENPLAY_RENDERER set, the experimental
+   * `screenplay-gpu`, when it drew every output.
+   */
+  renderer: "native" | "blood";
   /** Every file written, in the order asked for. */
   outputs: RenderedOutput[];
   /** Subtitle files written: each `-o x.vtt`, and those `output.subtitles` puts next to a video. */
@@ -1088,11 +1092,18 @@ export const render = Effect.fn("render.render")(function* (
 
   const workersOf = (cfg: ScenarioConfig) =>
     clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
+  // The screenplay-gpu to draw each look with, or null for Skia.
+  const gpus = yield* Effect.forEach(plans, ({ group }) =>
+    bloodRenderer(
+      group.map((t) => t.cfg),
+      log,
+    ),
+  );
   // As many workers as the busiest look can use.
   const poolSize = Math.max(
     0,
-    ...plans.map(({ group, plan }) =>
-      workersFor(plan.instructions.length, workersOf(group[0].cfg)),
+    ...plans.map(({ group, plan }, g) =>
+      gpus[g] ? 0 : workersFor(plan.instructions.length, workersOf(group[0].cfg)),
     ),
   );
   yield* Effect.scoped(
@@ -1102,20 +1113,47 @@ export const render = Effect.fn("render.render")(function* (
         const cfg = group[0].cfg;
         const { width: W, height: H, fps } = cfg.output;
         const workers = workersOf(cfg);
+        const gpu = gpus[g];
         const names = group.map((t) => basename(t.file)).join(", ");
         log(
-          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${workers} native worker${workers > 1 ? "s" : ""}${targets.length > 1 ? ` for ${names}` : ""}`,
+          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${gpu ? "screenplay-gpu" : `${workers} native worker${workers > 1 ? "s" : ""}`}${targets.length > 1 ? ` for ${names}` : ""}`,
         );
         if (plan.loading.length) log(loadingLine(plan.loading));
         const segDir = join(root, `draw-${g}`);
         mkdirSync(segDir, { recursive: true });
         const background = yield* nativeBackground(cfg, segDir);
-        const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
         // A chaptered plan names each frame by its chapter's folder.
+        const framesDir = chaptered ? dir : join(dir, "frames");
+        if (gpu) {
+          // It encodes too, so outputs that share a look are each drawn, one after another.
+          const before = done;
+          for (const [i, t] of group.entries()) {
+            const r = yield* bloodTarget(
+              t,
+              gpu,
+              plan,
+              { framesDir, background },
+              join(segDir, `out-${i}`),
+              dir,
+              log,
+              (frame) => {
+                const drawn = i * plan.instructions.length + frame;
+                done = before + Math.floor(drawn / group.length);
+                report();
+              },
+              opts.profile,
+            );
+            written.set(t, r.output);
+            if (r.warning) warnings.push(r.warning);
+          }
+          done = before + plan.instructions.length;
+          continue;
+        }
+        const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
         const frames = pool
           .frames(plan.instructions, {
             setup: plan.setup,
-            framesDir: chaptered ? dir : join(dir, "frames"),
+            framesDir,
             background,
             pixels,
           })
@@ -1260,7 +1298,7 @@ export const render = Effect.fn("render.render")(function* (
     contactSheet: outputs[0]?.contactSheet,
     durationMs: plans[0]?.plan.outDuration ?? first.outDuration,
     frames: totalFrames,
-    renderer: "native",
+    renderer: gpus.length > 0 && gpus.every((gpu) => gpu) ? "blood" : "native",
     outputs,
     subtitles,
     warnings: [...(chaptered?.left ?? []), ...warnings],
@@ -1345,12 +1383,71 @@ const encodeTarget = Effect.fnUntraced(function* (
   );
   if (hasAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
   const bytes = statSync(file).size;
+  return {
+    output: { ...base, width: W, height: H, fps, bytes },
+    warning: overLimit(file, bytes, cfg),
+  };
+});
+
+const overLimit = (file: string, bytes: number, cfg: ScenarioConfig) => {
   const limit = sizeLimit(cfg);
-  const warning =
-    limit !== undefined && bytes > limit
-      ? `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit. Lower output.fps or the size, or trim the take.`
-      : undefined;
-  return { output: { ...base, width: W, height: H, fps, bytes }, warning };
+  return limit !== undefined && bytes > limit
+    ? `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit. Lower output.fps or the size, or trim the take.`
+    : undefined;
+};
+
+/**
+ * Draw and encode one output with `screenplay-gpu` (./blood-bridge.ts), then lay its sound under it
+ * as `encodeTarget` does, the picture copied.
+ */
+const bloodTarget = Effect.fnUntraced(function* (
+  t: Target,
+  gpu: string,
+  plan: RenderPlan,
+  look: Pick<NativeLook, "framesDir" | "background">,
+  segDir: string,
+  dir: string,
+  log: (m: string) => void,
+  onFrame: (frame: number) => void,
+  profile?: DrawStats,
+): Effect.fn.Return<
+  { output: RenderedOutput; warning?: string },
+  RenderError | FfmpegError,
+  Ffmpeg | ChildProcessSpawner.ChildProcessSpawner
+> {
+  const { cfg, file } = t;
+  const { width, height, fps, format } = cfg.output;
+  mkdirSync(segDir, { recursive: true });
+  mkdirSync(dirname(file), { recursive: true });
+  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
+  const withAudio = hasAudio && !isImage(format);
+  const picture = withAudio ? join(segDir, `picture.${format}`) : file;
+  const theme = cfg.theme.font;
+  const v1 = yield* Effect.try({
+    try: () =>
+      buildRenderPlanV1({
+        ...look,
+        cfg,
+        setup: plan.setup,
+        instructions: plan.instructions,
+        outputPath: picture,
+        fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
+        draft: t.draft,
+        withAudio,
+      }),
+    catch: (cause) =>
+      new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
+  });
+  const drawn = yield* runBloodRender(gpu, v1, segDir, onFrame);
+  if (profile) addStats(profile, drawStatsOf(drawn));
+  if (withAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
+  else if (hasAudio && !t.voiced)
+    log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
+  const bytes = statSync(file).size;
+  return {
+    output: { file, preset: t.spec.preset, format, width, height, fps, bytes },
+    warning: overLimit(file, bytes, cfg),
+  };
 });
 
 /**

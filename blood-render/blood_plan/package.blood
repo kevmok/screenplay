@@ -1,0 +1,9 @@
+/// `blood_plan`: the RenderPlan V1 contract between screenplay and its GPU renderer, read, checked
+/// and answered in pure Blood. Reading a plan needs `std.sys.Fs`; everything else needs nothing.
+Package {
+    name: "blood_plan"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Fs]
+    deps: [Dep { name: "timeline", source: .Blood }]
+}

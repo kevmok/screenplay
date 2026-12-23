@@ -1,0 +1,143 @@
+/// Reading a plan and refusing one that can't be rendered as asked, before anything is drawn.
+namespace blood_plan
+
+/// Why a plan was refused. `code` and `message` are what `format_error` reports it with.
+@derive(Eq, Show)
+pub enum PlanError {
+    /// The plan file could not be read as text.
+    Unreadable { path: str, detail: str }
+    /// Not JSON, or not a V1 plan's shape.
+    Malformed { detail: str }
+    /// Another version of the contract.
+    Version { found: u64 }
+    /// The right shape, with a value nothing can be rendered from.
+    Invalid { field: str, detail: str }
+    /// A frame's `repeat`, `ptsNs` and `durationNs` don't follow from `fps`.
+    Timing { frame: u64, detail: str }
+}
+
+/// A stable name for the failure, for the `error` event's `code`.
+pub fn PlanError.code(e: PlanError) -> str {
+    match e {
+        .Unreadable { .. } => "plan_unreadable"
+        .Malformed(_) => "plan_malformed"
+        .Version(_) => "plan_version"
+        .Invalid { .. } => "plan_invalid"
+        .Timing { .. } => "plan_timing"
+    }
+}
+
+/// The failure as a sentence.
+pub fn PlanError.message(e: PlanError) -> str {
+    match e {
+        .Unreadable { path, detail } => "Could not read the render plan $path: $detail"
+        .Malformed(detail) => "The render plan is not a V1 plan: $detail"
+        .Version(found) => "The render plan is version $found, and this renderer reads version $PLAN_VERSION"
+        .Invalid { field, detail } => "The render plan's $field $detail"
+        .Timing { frame, detail } => "The render plan's frames[$frame] $detail"
+    }
+}
+
+/// The plan at `path`, checked.
+pub fn load(path: str) -> RenderPlan needs { std.sys.Fs } fails { PlanError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail PlanError.Unreadable { path: path.clone(), detail: "$kind" }
+        std.Malformed { .. } => fail PlanError.Unreadable { path: path.clone(), detail: "it is not UTF-8" }
+    }
+    parse(text)?
+}
+
+/// A plan from its JSON, checked. The version is read first, so a plan of another version says so
+/// rather than naming the first key that changed.
+pub fn parse(text: str) -> RenderPlan fails { PlanError } {
+    let version = match (try version_of(text)) {
+        .Ok(found) => found
+        .Err(bad) => fail PlanError.Malformed(bad.format())
+    }
+    if version != PLAN_VERSION {
+        fail PlanError.Version(version)
+    }
+    let plan = match move (try std.json.decode<RenderPlan>(text)) {
+        .Ok(read) => read
+        .Err(bad) => fail PlanError.Malformed(bad.format())
+    }
+    plan.validate()?
+    plan
+}
+
+priv fn version_of(text: str) -> u64 fails { std.json.Bad } {
+    std.json.Cursor.new(text).field("version")?.as_u64()?
+}
+
+/// The plan as JSON the parser reads back to an equal plan.
+pub fn RenderPlan.to_json_text(plan: RenderPlan) -> str { std.json.encode(plan) }
+
+priv fn invalid(field: str, detail: str) fails { PlanError } {
+    fail PlanError.Invalid { field: field.clone(), detail: detail.clone() }
+}
+
+/// Fails on a plan whose values contradict each other or draw nothing.
+pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
+    if plan.version != PLAN_VERSION {
+        fail PlanError.Version(plan.version)
+    }
+    if plan.output_path.is_empty() {
+        invalid("outputPath", "is empty")?
+    }
+    let setup = plan.setup
+    if setup.width == 0 || setup.height == 0 || setup.width % 2 != 0 || setup.height % 2 != 0 {
+        invalid("setup", "is ${setup.width}x${setup.height}, and both must be even and above 0")?
+    }
+    if !(setup.ui_base > 0.0) {
+        invalid("setup.uiBase", "is ${setup.ui_base}, and must be above 0")?
+    }
+    if !plan.encoder.writes(plan.format) {
+        invalid("encoder", "${plan.encoder} does not write ${plan.format}")?
+    }
+    if plan.lossless && plan.encoder is .Videotoolbox {
+        invalid("encoder", "Videotoolbox has no lossless mode")?
+    }
+    if plan.lossless && plan.max_bytes.is_some() {
+        invalid("maxBytes", "is set on a lossless file, which no size limit can hold")?
+    }
+    if plan.max_bytes is .Some(0) {
+        invalid("maxBytes", "is 0")?
+    }
+    if plan.frames.is_empty() {
+        invalid("frames", "is empty")?
+    }
+    for i in 0..plan.frames.len() {
+        check_instruction(plan.frames[i].instruction, "frames[$i].instruction")?
+    }
+    plan.verify_timing()?
+}
+
+/// Raw frames have no encoder, so any name is taken for them.
+pub fn Encoder.writes(encoder: Encoder, format: Format) -> bool {
+    match format {
+        .Mp4 => encoder is .Videotoolbox | .X264
+        .Gif => encoder is .BloodGif | .Gifski
+        .Yuv420p | .Rgba => true
+    }
+}
+
+priv fn check_instruction(f: Instruction, at: str) fails { PlanError } {
+    if f.file.is_empty() {
+        invalid("$at.file", "is empty")?
+    }
+    if !(f.cam.scale > 0.0) {
+        invalid("$at.cam.scale", "is ${f.cam.scale}, and must be above 0")?
+    }
+    for sample in f.blur {
+        if !(sample.scale > 0.0) {
+            invalid("$at.blur", "has a scale of ${sample.scale}, and each must be above 0")?
+        }
+    }
+    if f.fade is .Some(fade) {
+        let under = fade.from.frame.view()
+        if under.fade.is_some() {
+            invalid("$at.fade.from", "is a crossfade itself")?
+        }
+        check_instruction(under, "$at.fade.from")?
+    }
+}

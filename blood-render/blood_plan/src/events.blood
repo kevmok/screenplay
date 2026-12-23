@@ -1,0 +1,45 @@
+/// What the renderer says on stdout: one JSON object a line, any number of `progress`, then one
+/// `done` or one `error`. Each `format_*` ends its line, so write what it returns as it is.
+namespace blood_plan
+
+/// What a finished render did and what it cost. Times are whole ms.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Stats {
+    /// Output frames written, repeats counted: the plan's `total_frames`.
+    pub frames: u64
+    /// Pictures drawn.
+    pub drawn: u64
+    /// Source frames decoded.
+    pub decoded: u64
+    pub wall_ms: u64
+    pub decode_ms: u64
+    pub draw_ms: u64
+    pub encode_ms: u64
+    /// The size of the file written.
+    pub bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(tag: "event", rename_all: "lowercase")
+priv enum Event {
+    Progress { frame: u64, total: u64 }
+    Done { @std.Json(flatten: true) stats: Stats }
+    Error { code: str, message: str }
+}
+
+priv fn line(event: Event) -> str { "${std.json.encode(event)}\n" }
+
+/// `{"event":"progress","frame":120,"total":600}`: `frame` of `total` output frames are written.
+pub fn format_progress(frame: u64, total: u64) -> str { line(Event.Progress { frame, total }) }
+
+/// `{"event":"done",...}`: the file is finished and closed.
+pub fn format_done(stats: Stats) -> str { line(Event.Done(stats)) }
+
+/// `{"event":"error","code":"...","message":"..."}`: the render stopped, and why.
+pub fn format_error(code: str, message: str) -> str {
+    line(Event.Error { code: code.clone(), message: message.clone() })
+}
+
+/// The `error` line for a plan that was refused.
+pub fn PlanError.format_event(e: PlanError) -> str { format_error(e.code(), e.message()) }

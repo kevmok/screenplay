@@ -1,0 +1,68 @@
+/// The plan's clock. Output frame `n` is shown at `floor(n * 1e9 / fps)` ns, with `fps` read as
+/// the exact fraction its decimal text names, so a time never drifts and both sides of the
+/// contract get the same integer.
+namespace blood_plan
+
+/// `fps` as an exact fraction: 23.976 is 23976/1000, not the binary float nearest it.
+pub fn RenderPlan.timebase(plan: RenderPlan) -> timeline.Timebase fails { PlanError } {
+    let bad = PlanError.Invalid { field: "fps", detail: "is ${plan.fps}, and must be from 1 to 1000" }
+    if !(plan.fps >= 1.0 && plan.fps <= 1000.0) {
+        fail bad
+    }
+    // In this range a float prints as plain decimal digits, never with an exponent.
+    let text = "${plan.fps}"
+    let num: u64 = 0
+    let den: u64 = 1
+    let past_point = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '.' {
+            past_point = true
+        } else {
+            num = num * 10 + (c - '0').to_u64()
+            if past_point {
+                den *= 10
+            }
+        }
+    }
+    try { timeline.Timebase.new(num, den)? } catch { timeline.Error.Timeline { .. } => fail bad }
+}
+
+/// Output frames, repeats counted.
+pub fn RenderPlan.total_frames(plan: RenderPlan) -> u64 {
+    let total: u64 = 0
+    for frame in plan.frames {
+        total = std.u64.saturating_add(total, frame.repeat)
+    }
+    total
+}
+
+/// The length of the video.
+pub fn RenderPlan.duration_ns(plan: RenderPlan) -> u64 fails { PlanError } {
+    plan.timebase()?.frame_to_ns(plan.total_frames())
+}
+
+/// Fails unless each frame starts where the one before it ends, on the output frame its repeats
+/// put it at.
+pub fn RenderPlan.verify_timing(plan: RenderPlan) fails { PlanError } {
+    let clock = plan.timebase()?
+    let shown: u64 = 0
+    for i in 0..plan.frames.len() {
+        let frame = plan.frames[i]
+        if frame.repeat == 0 {
+            fail PlanError.Timing { frame: i, detail: "has a repeat of 0" }
+        }
+        let start = clock.frame_to_ns(shown)
+        shown = std.u64.saturating_add(shown, frame.repeat)
+        let duration = clock.frame_to_ns(shown) - start
+        if frame.pts_ns != start {
+            fail PlanError.Timing { frame: i, detail: "has ptsNs ${frame.pts_ns}, where output time is $start" }
+        }
+        if frame.duration_ns != duration {
+            fail PlanError.Timing {
+                frame: i
+                detail: "has durationNs ${frame.duration_ns}, where ${frame.repeat} at ${plan.fps} fps last $duration"
+            }
+        }
+    }
+}
