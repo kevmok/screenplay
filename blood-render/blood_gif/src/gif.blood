@@ -1,0 +1,649 @@
+namespace blood_gif
+
+/// Errors returned by `GifEncoder`.
+@derive(Copy, Eq, Show)
+pub enum GifError {
+    /// `width` or `height` is 0.
+    InvalidDimensions { width: u16, height: u16 }
+    /// `max_colors` must be in `2..=256`.
+    InvalidMaxColors { max_colors: u16 }
+    /// Frame buffer length does not equal `width * height * 4`.
+    InvalidBufferLength { expected: u64, actual: u64 }
+}
+
+/// Dithering algorithm applied when quantizing colors.
+@derive(Copy, Eq, Show)
+pub enum DitherMode {
+    /// Nearest palette color with no dithering.
+    None
+    /// 4x4 Bayer ordered dithering (flicker-free for UI animations).
+    Ordered4x4
+    /// Serpentine Floyd-Steinberg error diffusion.
+    FloydSteinberg
+}
+
+/// Palette allocation strategy across frames.
+@derive(Copy, Eq, Show)
+pub enum PaletteMode {
+    /// Emits a local color table per frame for crisp gradients and color changes.
+    PerFrame
+    /// Builds one global color table from the first frame for maximum speed on flat UI.
+    GlobalFirst
+}
+
+/// Configuration for `GifEncoder`.
+@derive(Copy, Eq, Show)
+pub struct GifConfig {
+    pub width: u16
+    pub height: u16
+    pub max_colors: u16 = 256
+    pub loop_count: u16 = 0
+    pub dither: DitherMode = .None
+    pub palette_mode: PaletteMode = .PerFrame
+    pub delta_crop: bool = true
+}
+
+@derive(Copy)
+priv struct DirtyRect {
+    changed: bool
+    x0: u64
+    y0: u64
+    x1: u64
+    y1: u64
+}
+
+/// Streaming pure-Blood animated GIF89a encoder.
+pub struct GifEncoder {
+    priv cfg: GifConfig
+    priv out: std.bytes.Bytes
+    priv header_written: bool
+    priv has_prev: bool
+    priv prev_rgba: Vec<u8>
+    priv has_global_pal: bool
+    priv global_pal: Palette
+    priv global_trans_idx: u8
+    priv global_has_trans: bool
+    priv last_gce_delay_off: u64
+    priv last_delay_cs: u16
+    priv has_frame: bool
+    priv quant: QuantScratch
+    priv lzw: LzwState
+    priv indices: Vec<u8>
+}
+
+@inline
+priv fn table_bits_for(color_count: u64) -> u8 {
+    let bits: u8 = 1
+    while bits < 8 && (1 << bits.to_u32()) < color_count {
+        bits += 1
+    }
+    bits
+}
+
+@inline
+priv fn dither_kind_of(mode: DitherMode) -> u8 {
+    match mode {
+        .None => 0
+        .Ordered4x4 => 1
+        .FloydSteinberg => 2
+    }
+}
+
+priv fn write_header_lsd(mut out: std.bytes.Bytes, width: u16, height: u16, has_gct: bool, gct_bits: u8) {
+    // Signature + version: "GIF89a"
+    out.push_bytes(b"GIF89a")
+    // Logical Screen Descriptor
+    out.push_u16_le(width)
+    out.push_u16_le(height)
+    let packed: u8 = if has_gct {
+        0x80 | (7 << 4) | (gct_bits - 1)
+    } else {
+        7 << 4
+    }
+    out.push_byte(packed)
+    out.push_byte(0) // background color index
+    out.push_byte(0) // pixel aspect ratio
+}
+
+priv fn write_color_table(mut out: std.bytes.Bytes, rgb: [u8], count: u64, table_bits: u8) {
+    let table_entries: u64 = 1 << table_bits.to_u64()
+    let used: u64 = if count > table_entries { table_entries } else { count }
+    out.push_bytes(rgb[0..(used * 3)])
+    let pad: u64 = (table_entries - used) * 3
+    for _ in 0..pad {
+        out.push_byte(0)
+    }
+}
+
+priv fn write_netscape_loop(mut out: std.bytes.Bytes, loop_count: u16) {
+    out.push_bytes(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01")
+    out.push_u16_le(loop_count)
+    out.push_byte(0)
+}
+
+@inline
+priv fn px_equal(a: [u8], b: [u8], off: u64) -> bool {
+    a[off] == b[off]
+        && a[off + 1] == b[off + 1]
+        && a[off + 2] == b[off + 2]
+        && a[off + 3] == b[off + 3]
+}
+
+/// Computes the tight dirty bounding box between `curr` and `prev` using 128-bit SIMD scans.
+priv fn find_dirty_rect(curr: [u8], prev: [u8], width: u64, height: u64) -> DirtyRect {
+    let row_bytes: u64 = width * 4
+    let found: bool = false
+    let min_x: u64 = width
+    let max_x: u64 = 0
+    let min_y: u64 = height
+    let max_y: u64 = 0
+
+    for y in 0..height {
+        let row_start: u64 = y * row_bytes
+        let row_end: u64 = row_start + row_bytes
+
+        // Find first differing 16-byte chunk (4 RGBA pixels) from the left.
+        let pos: u64 = row_start
+        let diff_left: u64 = row_end
+        while pos + 16 <= row_end {
+            let va: simd<u8, 16> = std.simd.u8x16.load(curr, pos)
+            let vb: simd<u8, 16> = std.simd.u8x16.load(prev, pos)
+            if !std.simd.boolx16.all(va == vb) {
+                diff_left = pos
+                break
+            }
+            pos += 16
+        }
+        if diff_left == row_end {
+            // Check scalar tail (< 4 pixels)
+            while pos < row_end {
+                if !px_equal(curr, prev, pos) {
+                    diff_left = pos
+                    break
+                }
+                pos += 4
+            }
+        }
+        if diff_left == row_end {
+            continue
+        }
+
+        // Exact leftmost differing pixel in this row.
+        let scan_l: u64 = diff_left
+        while scan_l < row_end && px_equal(curr, prev, scan_l) {
+            scan_l += 4
+        }
+        let row_x0: u64 = (scan_l - row_start) >> 2
+
+        // Scan backwards in 16-byte chunks to find the rightmost differing pixel.
+        let rpos: u64 = row_end
+        let row_x1: u64 = row_x0
+        // Scalar tail at right edge if row_bytes is not a multiple of 16
+        let tail_rem: u64 = row_bytes & 15
+        let found_r: bool = false
+        if tail_rem > 0 {
+            let tail_end: u64 = row_end
+            while tail_end > row_end - tail_rem {
+                let off: u64 = tail_end - 4
+                if !px_equal(curr, prev, off) {
+                    row_x1 = (off - row_start) >> 2
+                    found_r = true
+                    break
+                }
+                tail_end = off
+            }
+            rpos = row_end - tail_rem
+        }
+        if !found_r {
+            while rpos >= scan_l + 16 {
+                let chunk_start: u64 = rpos - 16
+                let va: simd<u8, 16> = std.simd.u8x16.load(curr, chunk_start)
+                let vb: simd<u8, 16> = std.simd.u8x16.load(prev, chunk_start)
+                if !std.simd.boolx16.all(va == vb) {
+                    let t: u64 = rpos
+                    while t > chunk_start {
+                        let off: u64 = t - 4
+                        if !px_equal(curr, prev, off) {
+                            row_x1 = (off - row_start) >> 2
+                            found_r = true
+                            break
+                        }
+                        t = off
+                    }
+                    break
+                }
+                rpos = chunk_start
+            }
+        }
+        if !found_r {
+            let t: u64 = rpos
+            while t > scan_l {
+                let off: u64 = t - 4
+                if !px_equal(curr, prev, off) {
+                    row_x1 = (off - row_start) >> 2
+                    break
+                }
+                t = off
+            }
+        }
+
+        if !found {
+            found = true
+            min_y = y
+            max_y = y
+            min_x = row_x0
+            max_x = row_x1
+        } else {
+            max_y = y
+            if row_x0 < min_x { min_x = row_x0 }
+            if row_x1 > max_x { max_x = row_x1 }
+        }
+    }
+
+    DirtyRect {
+        changed: found,
+        x0: min_x,
+        y0: min_y,
+        x1: max_x,
+        y1: max_y,
+    }
+}
+
+priv fn frames_equal_simd(a: [u8], b: [u8]) -> bool {
+    let n: u64 = a.len()
+    let pos: u64 = 0
+    while pos + 32 <= n {
+        let va: simd<u8, 32> = std.simd.u8x32.load(a, pos)
+        let vb: simd<u8, 32> = std.simd.u8x32.load(b, pos)
+        if !std.simd.boolx32.all(va == vb) {
+            return false
+        }
+        pos += 32
+    }
+    while pos + 16 <= n {
+        let va: simd<u8, 16> = std.simd.u8x16.load(a, pos)
+        let vb: simd<u8, 16> = std.simd.u8x16.load(b, pos)
+        if !std.simd.boolx16.all(va == vb) {
+            return false
+        }
+        pos += 16
+    }
+    while pos < n {
+        if a[pos] != b[pos] {
+            return false
+        }
+        pos += 1
+    }
+    true
+}
+
+priv fn has_unchanged_in_rect(
+    curr: [u8],
+    prev: [u8],
+    frame_w: u64,
+    x0: u64,
+    y0: u64,
+    sub_w: u64,
+    sub_h: u64,
+) -> bool {
+    for row in 0..sub_h {
+        let base_px: u64 = (y0 + row) * frame_w + x0
+        for col in 0..sub_w {
+            let off: u64 = (base_px + col) * 4
+            if px_equal(curr, prev, off) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn copy_rect_into(mut dst: [u8], src: [u8], frame_w: u64, x0: u64, y0: u64, sub_w: u64, sub_h: u64) {
+    let copy_bytes: u64 = sub_w * 4
+    for row in 0..sub_h {
+        let off: u64 = ((y0 + row) * frame_w + x0) * 4
+        for i in 0..copy_bytes {
+            dst[off + i] = src[off + i]
+        }
+    }
+}
+
+priv fn emit_gce(mut out: std.bytes.Bytes, delay_cs: u16, has_trans: bool, trans_idx: u8) -> u64 {
+    out.push_bytes(b"\x21\xF9\x04")
+    // Disposal method = 1 (Do Not Dispose) in bits 4..2; transparent flag in bit 0.
+    let packed: u8 = if has_trans { 0x05 } else { 0x04 }
+    out.push_byte(packed)
+    let delay_off: u64 = out.len()
+    out.push_u16_le(delay_cs)
+    out.push_byte(if has_trans { trans_idx } else { 0 })
+    out.push_byte(0)
+    delay_off
+}
+
+priv fn emit_image_descriptor(
+    mut out: std.bytes.Bytes,
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+    has_lct: bool,
+    lct_bits: u8,
+) {
+    out.push_byte(0x2C)
+    out.push_u16_le(left)
+    out.push_u16_le(top)
+    out.push_u16_le(width)
+    out.push_u16_le(height)
+    let packed: u8 = if has_lct {
+        0x80 | (lct_bits - 1)
+    } else {
+        0
+    }
+    out.push_byte(packed)
+}
+
+/// Creates a new streaming GIF89a encoder with the given configuration.
+pub fn GifEncoder.new(cfg: GifConfig) -> GifEncoder fails { GifError } {
+    if cfg.width == 0 || cfg.height == 0 {
+        fail GifError.InvalidDimensions { width: cfg.width, height: cfg.height }
+    }
+    if cfg.max_colors < 2 || cfg.max_colors > 256 {
+        fail GifError.InvalidMaxColors { max_colors: cfg.max_colors }
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    let header_written: bool = false
+    if cfg.palette_mode is .PerFrame {
+        write_header_lsd(mut out, cfg.width, cfg.height, false, 0)
+        write_netscape_loop(mut out, cfg.loop_count)
+        header_written = true
+    }
+
+    let frame_bytes: u64 = cfg.width.to_u64() * cfg.height.to_u64() * 4
+    let empty_pal = Palette {
+        rgb: Vec.new(),
+        count: 0,
+        exact: false,
+    }
+
+    GifEncoder {
+        cfg,
+        out,
+        header_written,
+        has_prev: false,
+        prev_rgba: Vec.with_capacity(frame_bytes),
+        has_global_pal: false,
+        global_pal: empty_pal,
+        global_trans_idx: 0,
+        global_has_trans: false,
+        last_gce_delay_off: 0,
+        last_delay_cs: 0,
+        has_frame: false,
+        quant: QuantScratch.new(),
+        lzw: LzwState.new(),
+        indices: Vec.new(),
+    }
+}
+
+priv fn GifEncoder.emit_overflow_noop_frame(mut enc: GifEncoder, delay_cs: u16) {
+    if enc.global_has_trans || enc.cfg.palette_mode is .PerFrame {
+        let trans_idx: u8 = if enc.cfg.palette_mode is .GlobalFirst {
+            enc.global_trans_idx
+        } else {
+            1
+        }
+        let delay_off: u64 = emit_gce(mut enc.out, delay_cs, true, trans_idx)
+        if enc.cfg.palette_mode is .PerFrame {
+            emit_image_descriptor(mut enc.out, 0, 0, 1, 1, true, 1)
+            // 2-entry LCT (unused color 0 + transparent index 1)
+            enc.out.push_bytes(b"\x00\x00\x00\x00\x00\x00")
+            let one_px: [u8; 1] = [trans_idx]
+            enc.lzw.encode_into(one_px, 2, mut enc.out)
+        } else {
+            emit_image_descriptor(mut enc.out, 0, 0, 1, 1, false, 0)
+            let one_px: [u8; 1] = [trans_idx]
+            let gct_bits: u8 = table_bits_for(enc.global_pal.count.to_u64() + 1)
+            let mcs: u8 = if gct_bits < 2 { 2 } else { gct_bits }
+            enc.lzw.encode_into(one_px, mcs, mut enc.out)
+        }
+        enc.last_gce_delay_off = delay_off
+        enc.last_delay_cs = delay_cs
+    } else {
+        // Fallback when GlobalFirst has no transparent slot: emit a 1x1 copy of pixel (0,0).
+        let delay_off: u64 = emit_gce(mut enc.out, delay_cs, false, 0)
+        emit_image_descriptor(mut enc.out, 0, 0, 1, 1, false, 0)
+        let one_idx: [u8; 1] = [0]
+        enc.quant.map_indices(
+            enc.global_pal,
+            .Lut,
+            enc.prev_rgba,
+            enc.prev_rgba,
+            false,
+            0,
+            enc.cfg.width.to_u64(),
+            0,
+            0,
+            1,
+            1,
+            0,
+            mut enc.indices,
+        )
+        one_idx[0] = enc.indices[0]
+        let gct_bits: u8 = table_bits_for(enc.global_pal.count.to_u64())
+        let mcs: u8 = if gct_bits < 2 { 2 } else { gct_bits }
+        enc.lzw.encode_into(one_idx, mcs, mut enc.out)
+        enc.last_gce_delay_off = delay_off
+        enc.last_delay_cs = delay_cs
+    }
+}
+
+priv fn GifEncoder.merge_delay(mut enc: GifEncoder, delay_cs: u16) {
+    let combined: u32 = enc.last_delay_cs.to_u32() + delay_cs.to_u32()
+    if combined <= 65535 {
+        enc.out.put_u16_le(enc.last_gce_delay_off, combined.to_u16())
+        enc.last_delay_cs = combined.to_u16()
+    } else {
+        enc.out.put_u16_le(enc.last_gce_delay_off, 65535)
+        let rem: u16 = (combined - 65535).to_u16()
+        enc.emit_overflow_noop_frame(rem)
+    }
+}
+
+/// Appends one tightly-packed RGBA8 frame (`width * height * 4` bytes) with
+/// duration `delay_cs` centiseconds. Consecutive identical frames merge their
+/// delays instead of emitting redundant image blocks.
+pub fn GifEncoder.add_frame_rgba(mut enc: GifEncoder, rgba: [u8], delay_cs: u16) fails { GifError } {
+    let w: u64 = enc.cfg.width.to_u64()
+    let h: u64 = enc.cfg.height.to_u64()
+    let expected: u64 = w * h * 4
+    if rgba.len() != expected {
+        fail GifError.InvalidBufferLength { expected, actual: rgba.len() }
+    }
+
+    let x0: u64 = 0
+    let y0: u64 = 0
+    let sub_w: u64 = w
+    let sub_h: u64 = h
+    let use_trans: bool = false
+
+    if enc.has_prev {
+        if enc.cfg.delta_crop {
+            let rect = find_dirty_rect(rgba, enc.prev_rgba, w, h)
+            if !rect.changed {
+                enc.merge_delay(delay_cs)
+                return
+            }
+            x0 = rect.x0
+            y0 = rect.y0
+            sub_w = rect.x1 - rect.x0 + 1
+            sub_h = rect.y1 - rect.y0 + 1
+            if enc.cfg.palette_mode is .PerFrame || enc.global_has_trans {
+                use_trans = has_unchanged_in_rect(rgba, enc.prev_rgba, w, x0, y0, sub_w, sub_h)
+            }
+        } else if frames_equal_simd(rgba, enc.prev_rgba) {
+            enc.merge_delay(delay_cs)
+            return
+        }
+    }
+
+    let dither_kind: u8 = dither_kind_of(enc.cfg.dither)
+
+    match enc.cfg.palette_mode {
+        .PerFrame => {
+            let max_c: u16 = if use_trans { enc.cfg.max_colors - 1 } else { enc.cfg.max_colors }
+            let pal = enc.quant.build_palette(
+                rgba,
+                enc.prev_rgba,
+                use_trans,
+                w,
+                x0,
+                y0,
+                sub_w,
+                sub_h,
+                max_c,
+            )
+            let trans_idx: u8 = if use_trans { pal.count.to_u8() } else { 0 }
+            let total_entries: u64 = pal.count.to_u64() + (if use_trans { 1 } else { 0 })
+            let lct_bits: u8 = table_bits_for(total_entries)
+            let mcs: u8 = if lct_bits < 2 { 2 } else { lct_bits }
+
+            let delay_off: u64 = emit_gce(mut enc.out, delay_cs, use_trans, trans_idx)
+            emit_image_descriptor(
+                mut enc.out,
+                x0.to_u16(),
+                y0.to_u16(),
+                sub_w.to_u16(),
+                sub_h.to_u16(),
+                true,
+                lct_bits,
+            )
+            write_color_table(mut enc.out, pal.rgb, pal.count.to_u64(), lct_bits)
+
+            enc.quant.map_indices(
+                pal,
+                .Exact,
+                rgba,
+                enc.prev_rgba,
+                use_trans,
+                trans_idx,
+                w,
+                x0,
+                y0,
+                sub_w,
+                sub_h,
+                dither_kind,
+                mut enc.indices,
+            )
+            enc.lzw.encode_into(enc.indices, mcs, mut enc.out)
+
+            enc.last_gce_delay_off = delay_off
+            enc.last_delay_cs = delay_cs
+        }
+        .GlobalFirst => {
+            if !enc.has_global_pal {
+                let reserve_trans: bool = enc.cfg.delta_crop
+                let max_c: u16 = if reserve_trans { enc.cfg.max_colors - 1 } else { enc.cfg.max_colors }
+                let pal = enc.quant.build_palette(
+                    rgba,
+                    enc.prev_rgba,
+                    false,
+                    w,
+                    0,
+                    0,
+                    w,
+                    h,
+                    max_c,
+                )
+                let trans_idx: u8 = if reserve_trans { pal.count.to_u8() } else { 0 }
+                let total_entries: u64 = pal.count.to_u64() + (if reserve_trans { 1 } else { 0 })
+                let gct_bits: u8 = table_bits_for(total_entries)
+
+                write_header_lsd(mut enc.out, enc.cfg.width, enc.cfg.height, true, gct_bits)
+                write_color_table(mut enc.out, pal.rgb, pal.count.to_u64(), gct_bits)
+                write_netscape_loop(mut enc.out, enc.cfg.loop_count)
+                enc.header_written = true
+
+                // If frame 0 took the exact-color path, initialize the lazy LUT once
+                // so subsequent frames with unseen colors can map cleanly against GCT.
+                if pal.exact {
+                    enc.quant.clear_lut()
+                }
+                enc.global_pal = pal
+                enc.global_trans_idx = trans_idx
+                enc.global_has_trans = reserve_trans
+                enc.has_global_pal = true
+            }
+
+            let trans_idx: u8 = enc.global_trans_idx
+            let total_entries: u64 = enc.global_pal.count.to_u64() + (if enc.global_has_trans { 1 } else { 0 })
+            let gct_bits: u8 = table_bits_for(total_entries)
+            let mcs: u8 = if gct_bits < 2 { 2 } else { gct_bits }
+
+            let delay_off: u64 = emit_gce(mut enc.out, delay_cs, use_trans, trans_idx)
+            emit_image_descriptor(
+                mut enc.out,
+                x0.to_u16(),
+                y0.to_u16(),
+                sub_w.to_u16(),
+                sub_h.to_u16(),
+                false,
+                0,
+            )
+
+            // Frame 0 uses exact table if exact; later frames may introduce unseen colors so use LUT.
+            let lookup: LookupMode = if !enc.has_frame && enc.global_pal.exact { .Exact } else { .Lut }
+            enc.quant.map_indices(
+                enc.global_pal,
+                lookup,
+                rgba,
+                enc.prev_rgba,
+                use_trans,
+                trans_idx,
+                w,
+                x0,
+                y0,
+                sub_w,
+                sub_h,
+                dither_kind,
+                mut enc.indices,
+            )
+            enc.lzw.encode_into(enc.indices, mcs, mut enc.out)
+
+            enc.last_gce_delay_off = delay_off
+            enc.last_delay_cs = delay_cs
+        }
+    }
+
+    if !enc.has_prev {
+        enc.prev_rgba.clear()
+        enc.prev_rgba.reserve(expected)
+        for i in 0..expected {
+            enc.prev_rgba.push(rgba[i])
+        }
+        enc.has_prev = true
+    } else {
+        let prev_mut = enc.prev_rgba.view_of_mut()
+        copy_rect_into(mut prev_mut, rgba, w, x0, y0, sub_w, sub_h)
+    }
+    enc.has_frame = true
+}
+
+/// Finalizes the GIF89a stream (appending trailer `0x3B`) and returns the bytes.
+pub fn GifEncoder.finish(move enc: GifEncoder) -> Vec<u8> {
+    if !enc.header_written {
+        write_header_lsd(mut enc.out, enc.cfg.width, enc.cfg.height, false, 0)
+        write_netscape_loop(mut enc.out, enc.cfg.loop_count)
+    }
+    enc.out.push_byte(0x3B)
+    std.bytes.Bytes.into_vec(move enc.out)
+}
+
+/// Finalizes the GIF89a stream (appending trailer `0x3B`) and appends the bytes into `out`.
+pub fn GifEncoder.finish_into(move enc: GifEncoder, mut out: std.bytes.Bytes) {
+    if !enc.header_written {
+        write_header_lsd(mut enc.out, enc.cfg.width, enc.cfg.height, false, 0)
+        write_netscape_loop(mut enc.out, enc.cfg.loop_count)
+    }
+    enc.out.push_byte(0x3B)
+    out.push_bytes(enc.out.view_of())
+}

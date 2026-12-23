@@ -1,0 +1,200 @@
+namespace blood_gif
+
+const LZW_MAX_CODE: u32 = 4096
+const LZW_HT_SIZE: u64 = 8192
+const LZW_HT_MASK: u32 = 8191
+const LZW_SUB_MAX: u64 = 255
+
+/// Reusable GIF89a variable-width LZW encoder state.
+/// Uses a generation-stamped open-addressing hash table so CLEAR resets are O(1).
+pub struct LzwState {
+    priv ht_key: Vec<u32>
+    priv ht_val: Vec<u16>
+    priv ht_gen: Vec<u32>
+    priv gen: u32
+    priv sub: Vec<u8>
+}
+
+pub fn LzwState.new() -> LzwState {
+    let ht_key: Vec<u32> = Vec.with_capacity(LZW_HT_SIZE)
+    let ht_val: Vec<u16> = Vec.with_capacity(LZW_HT_SIZE)
+    let ht_gen: Vec<u32> = Vec.with_capacity(LZW_HT_SIZE)
+    for _ in 0..LZW_HT_SIZE {
+        ht_key.push(0)
+        ht_val.push(0)
+        ht_gen.push(0)
+    }
+    let sub: Vec<u8> = Vec.with_capacity(LZW_SUB_MAX)
+    for _ in 0..LZW_SUB_MAX {
+        sub.push(0)
+    }
+    LzwState {
+        ht_key,
+        ht_val,
+        ht_gen,
+        gen: 0,
+        sub,
+    }
+}
+
+@overflow(wrap)
+priv fn lzw_hash(key: u32) -> u64 {
+    ((key * 0x9E3779B1) >> 19).to_u64() & LZW_HT_MASK.to_u64()
+}
+
+@inline
+priv fn flush_sub(mut sub: [u8], mut sub_len: u64, mut out: std.bytes.Bytes) {
+    if sub_len > 0 {
+        out.push_byte(sub_len.to_u8())
+        out.push_bytes(sub[0..sub_len])
+        sub_len = 0
+    }
+}
+
+@inline
+priv fn write_bits(
+    code: u32,
+    code_size: u32,
+    mut bit_buf: u32,
+    mut bit_count: u32,
+    mut sub: [u8],
+    mut sub_len: u64,
+    mut out: std.bytes.Bytes,
+) {
+    bit_buf |= code << bit_count
+    bit_count += code_size
+    while bit_count >= 8 {
+        sub[sub_len] = bit_buf.to_u8()
+        sub_len += 1
+        if sub_len == LZW_SUB_MAX {
+            out.push_byte(LZW_SUB_MAX.to_u8())
+            out.push_bytes(sub[0..LZW_SUB_MAX])
+            sub_len = 0
+        }
+        bit_buf >>= 8
+        bit_count -= 8
+    }
+}
+
+priv fn LzwState.bump_gen(mut lzw: LzwState) {
+    lzw.gen += 1
+    if lzw.gen == 0 {
+        let gens = lzw.ht_gen.view_of_mut()
+        for i in 0..LZW_HT_SIZE {
+            gens[i] = 0
+        }
+        lzw.gen = 1
+    }
+}
+
+/// Encodes palette indices into a GIF89a LZW image data block
+/// (minimum code size byte + length-prefixed sub-blocks + 0x00 terminator).
+pub fn LzwState.encode_into(
+    mut lzw: LzwState,
+    indices: [u8],
+    min_code_size: u8,
+    mut out: std.bytes.Bytes,
+) {
+    let mcs: u32 = if min_code_size < 2 { 2 } else { min_code_size.to_u32() }
+    out.push_byte(mcs.to_u8())
+
+    let clear_code: u32 = 1 << mcs
+    let eoi_code: u32 = clear_code + 1
+    let init_code_size: u32 = mcs + 1
+
+    let code_size: u32 = init_code_size
+    let next_code: u32 = clear_code + 2
+    let code_limit: u32 = 1 << code_size
+
+    let bit_buf: u32 = 0
+    let bit_count: u32 = 0
+    let sub_len: u64 = 0
+
+    lzw.bump_gen()
+    let cur_gen: u32 = lzw.gen
+    let sub_slice = lzw.sub.view_of_mut()
+
+    // Initial clear code
+    write_bits(clear_code, code_size, mut bit_buf, mut bit_count, mut sub_slice, mut sub_len, mut out)
+
+    if indices.len() == 0 {
+        write_bits(eoi_code, code_size, mut bit_buf, mut bit_count, mut sub_slice, mut sub_len, mut out)
+        if bit_count > 0 {
+            sub_slice[sub_len] = bit_buf.to_u8()
+            sub_len += 1
+        }
+        flush_sub(mut sub_slice, mut sub_len, mut out)
+        out.push_byte(0)
+        return
+    }
+
+    let keys = lzw.ht_key.view_of_mut()
+    let vals = lzw.ht_val.view_of_mut()
+    let gens = lzw.ht_gen.view_of_mut()
+
+    let prefix: u32 = indices[0].to_u32()
+
+    for i in 1..indices.len() {
+        let k: u32 = indices[i].to_u32()
+        let key: u32 = (prefix << 8) | k
+        let h: u64 = lzw_hash(key)
+
+        let found: bool = false
+        let slot: u64 = h
+        let probe: u64 = 0
+        while probe < LZW_HT_SIZE {
+            if gens[slot] != cur_gen {
+                break
+            }
+            if keys[slot] == key {
+                prefix = vals[slot].to_u32()
+                found = true
+                break
+            }
+            slot = (slot + 1) & LZW_HT_MASK.to_u64()
+            probe += 1
+        }
+
+        if !found {
+            write_bits(prefix, code_size, mut bit_buf, mut bit_count, mut sub_slice, mut sub_len, mut out)
+            if next_code < LZW_MAX_CODE {
+                if next_code == code_limit && code_size < 12 {
+                    code_size += 1
+                    code_limit = 1 << code_size
+                }
+                keys[slot] = key
+                vals[slot] = next_code.to_u16()
+                gens[slot] = cur_gen
+                next_code += 1
+            } else {
+                write_bits(clear_code, code_size, mut bit_buf, mut bit_count, mut sub_slice, mut sub_len, mut out)
+                cur_gen += 1
+                if cur_gen == 0 {
+                    for g in 0..LZW_HT_SIZE {
+                        gens[g] = 0
+                    }
+                    cur_gen = 1
+                }
+                code_size = init_code_size
+                code_limit = 1 << code_size
+                next_code = clear_code + 2
+            }
+            prefix = k
+        }
+    }
+
+    lzw.gen = cur_gen
+
+    write_bits(prefix, code_size, mut bit_buf, mut bit_count, mut sub_slice, mut sub_len, mut out)
+    if next_code == code_limit && code_size < 12 {
+        code_size += 1
+    }
+    write_bits(eoi_code, code_size, mut bit_buf, mut bit_count, mut sub_slice, mut sub_len, mut out)
+
+    if bit_count > 0 {
+        sub_slice[sub_len] = bit_buf.to_u8()
+        sub_len += 1
+    }
+    flush_sub(mut sub_slice, mut sub_len, mut out)
+    out.push_byte(0)
+}

@@ -1,0 +1,760 @@
+namespace blood_gif
+
+// --- Minimal GIF89a parser + LZW decoder for test verification ---
+
+struct DecodedFrame {
+    left: u16
+    top: u16
+    width: u16
+    height: u16
+    delay_cs: u16
+    disposal: u8
+    has_trans: bool
+    trans_idx: u8
+    has_lct: bool
+    lct_count: u64
+    min_code_size: u8
+    rgb: Vec<u8> // length = width * height * 3 (only opaque pixels meaningful)
+    opaque: Vec<bool>
+}
+
+struct DecodedGif {
+    width: u16
+    height: u16
+    has_gct: bool
+    gct_count: u64
+    has_netscape: bool
+    loop_count: u16
+    frames: Vec<DecodedFrame>
+}
+
+fn rd_u16_le(b: [u8], pos: u64) -> u16 {
+    b[pos].to_u16() | (b[pos + 1].to_u16() << 8)
+}
+
+fn lzw_decode(data: [u8], min_code_size: u8, expected_pixels: u64) -> Vec<u8> {
+    let mcs: u32 = min_code_size.to_u32()
+    let clear_code: u32 = 1 << mcs
+    let eoi_code: u32 = clear_code + 1
+    let init_code_size: u32 = mcs + 1
+
+    let code_size: u32 = init_code_size
+    let next_code: u32 = clear_code + 2
+
+    // Dictionary entries: prefix code and suffix byte (-1 / 0xFFFF for root)
+    let dict_prefix: Vec<u16> = Vec.with_capacity(4096)
+    let dict_suffix: Vec<u8> = Vec.with_capacity(4096)
+    let dict_first: Vec<u8> = Vec.with_capacity(4096)
+    for i in 0..4096 {
+        dict_prefix.push(0xFFFF)
+        dict_suffix.push(if i < clear_code.to_u64() { i.to_u8() } else { 0 })
+        dict_first.push(if i < clear_code.to_u64() { i.to_u8() } else { 0 })
+    }
+    let dp = dict_prefix.view_of_mut()
+    let ds = dict_suffix.view_of_mut()
+    let df = dict_first.view_of_mut()
+
+    let out: Vec<u8> = Vec.with_capacity(expected_pixels)
+    let stack: Vec<u8> = Vec.with_capacity(4096)
+
+    let bit_buf: u32 = 0
+    let bit_count: u32 = 0
+    let byte_pos: u64 = 0
+    let prev_code: u32 = 0xFFFFFFFF
+
+    loop {
+        let mask: u32 = (1 << code_size) - 1
+        while bit_count < code_size && byte_pos < data.len() {
+            bit_buf |= data[byte_pos].to_u32() << bit_count
+            bit_count += 8
+            byte_pos += 1
+        }
+        if bit_count < code_size {
+            break
+        }
+        let code: u32 = bit_buf & mask
+        bit_buf >>= code_size
+        bit_count -= code_size
+
+        if code == clear_code {
+            code_size = init_code_size
+            next_code = clear_code + 2
+            prev_code = 0xFFFFFFFF
+            continue
+        }
+        if code == eoi_code {
+            break
+        }
+
+        stack.clear()
+        if prev_code == 0xFFFFFFFF {
+            assert code < clear_code
+            out.push(code.to_u8())
+            prev_code = code
+            continue
+        }
+
+        let walk: u32 = 0
+        if code < next_code {
+            walk = code
+        } else {
+            assert code == next_code
+            stack.push(df[prev_code.to_u64()])
+            walk = prev_code
+        }
+
+        while walk >= clear_code {
+            stack.push(ds[walk.to_u64()])
+            walk = dp[walk.to_u64()].to_u32()
+        }
+        let first_b: u8 = walk.to_u8()
+        stack.push(first_b)
+
+        let k: u64 = stack.len()
+        while k > 0 {
+            k -= 1
+            out.push(stack[k])
+        }
+
+        if next_code < 4096 {
+            dp[next_code.to_u64()] = prev_code.to_u16()
+            ds[next_code.to_u64()] = first_b
+            df[next_code.to_u64()] = df[prev_code.to_u64()]
+            next_code += 1
+            if next_code == (1 << code_size) && code_size < 12 {
+                code_size += 1
+            }
+        }
+        prev_code = code
+    }
+    out
+}
+
+fn decode_gif(bytes: [u8]) -> DecodedGif {
+    assert bytes.len() >= 14
+    assert bytes[0] == 'G'
+    assert bytes[1] == 'I'
+    assert bytes[2] == 'F'
+    assert bytes[3] == '8'
+    assert bytes[4] == '9'
+    assert bytes[5] == 'a'
+
+    let width: u16 = rd_u16_le(bytes, 6)
+    let height: u16 = rd_u16_le(bytes, 8)
+    let packed: u8 = bytes[10]
+    let has_gct: bool = (packed & 0x80) != 0
+    let gct_count: u64 = if has_gct { 1 << ((packed & 0x07).to_u64() + 1) } else { 0 }
+
+    let pos: u64 = 13
+    let gct: Vec<u8> = Vec.new()
+    if has_gct {
+        let gct_bytes: u64 = gct_count * 3
+        assert pos + gct_bytes <= bytes.len()
+        for i in 0..gct_bytes {
+            gct.push(bytes[pos + i])
+        }
+        pos += gct_bytes
+    }
+
+    let has_netscape: bool = false
+    let loop_count: u16 = 0
+    let frames: Vec<DecodedFrame> = Vec.new()
+
+    let pending_delay: u16 = 0
+    let pending_disposal: u8 = 0
+    let pending_has_trans: bool = false
+    let pending_trans_idx: u8 = 0
+
+    let saw_trailer: bool = false
+    while pos < bytes.len() {
+        let tag: u8 = bytes[pos]
+        pos += 1
+        if tag == 0x3B {
+            saw_trailer = true
+            break
+        }
+        if tag == 0x21 {
+            let label: u8 = bytes[pos]
+            pos += 1
+            if label == 0xF9 {
+                let sz: u8 = bytes[pos]
+                assert sz == 4
+                pos += 1
+                let gce_packed: u8 = bytes[pos]
+                pending_disposal = (gce_packed >> 2) & 0x07
+                pending_has_trans = (gce_packed & 0x01) != 0
+                pending_delay = rd_u16_le(bytes, pos + 1)
+                pending_trans_idx = bytes[pos + 3]
+                pos += 4
+                assert bytes[pos] == 0
+                pos += 1
+            } else if label == 0xFF {
+                let sz: u8 = bytes[pos]
+                pos += 1
+                if sz == 11
+                    && bytes[pos] == 'N'
+                    && bytes[pos + 1] == 'E'
+                    && bytes[pos + 2] == 'T'
+                    && bytes[pos + 3] == 'S'
+                    && bytes[pos + 4] == 'C'
+                    && bytes[pos + 5] == 'A'
+                    && bytes[pos + 6] == 'P'
+                    && bytes[pos + 7] == 'E'
+                    && bytes[pos + 8] == '2'
+                    && bytes[pos + 9] == '.'
+                    && bytes[pos + 10] == '0'
+                {
+                    pos += 11
+                    let sub_sz: u8 = bytes[pos]
+                    assert sub_sz == 3
+                    assert bytes[pos + 1] == 1
+                    loop_count = rd_u16_le(bytes, pos + 2)
+                    has_netscape = true
+                    pos += 4
+                    assert bytes[pos] == 0
+                    pos += 1
+                } else {
+                    pos += sz.to_u64()
+                    while bytes[pos] != 0 {
+                        pos += 1 + bytes[pos].to_u64()
+                    }
+                    pos += 1
+                }
+            } else {
+                while bytes[pos] != 0 {
+                    pos += 1 + bytes[pos].to_u64()
+                }
+                pos += 1
+            }
+        } else if tag == 0x2C {
+            let left: u16 = rd_u16_le(bytes, pos)
+            let top: u16 = rd_u16_le(bytes, pos + 2)
+            let fw: u16 = rd_u16_le(bytes, pos + 4)
+            let fh: u16 = rd_u16_le(bytes, pos + 6)
+            let img_packed: u8 = bytes[pos + 8]
+            pos += 9
+
+            let has_lct: bool = (img_packed & 0x80) != 0
+            let lct_count: u64 = if has_lct { 1 << ((img_packed & 0x07).to_u64() + 1) } else { 0 }
+            let lct: Vec<u8> = Vec.new()
+            if has_lct {
+                let lct_bytes: u64 = lct_count * 3
+                assert pos + lct_bytes <= bytes.len()
+                for i in 0..lct_bytes {
+                    lct.push(bytes[pos + i])
+                }
+                pos += lct_bytes
+            }
+
+            let mcs: u8 = bytes[pos]
+            pos += 1
+            assert mcs >= 2 && mcs <= 8
+
+            let lzw_data: Vec<u8> = Vec.new()
+            loop {
+                let sub_len: u8 = bytes[pos]
+                pos += 1
+                if sub_len == 0 {
+                    break
+                }
+                assert pos + sub_len.to_u64() <= bytes.len()
+                for i in 0..sub_len.to_u64() {
+                    lzw_data.push(bytes[pos + i])
+                }
+                pos += sub_len.to_u64()
+            }
+
+            let expected_px: u64 = fw.to_u64() * fh.to_u64()
+            let indices = lzw_decode(lzw_data, mcs, expected_px)
+            assert indices.len() == expected_px
+
+            let pal: [u8] = if has_lct { lct } else { gct }
+            let rgb: Vec<u8> = Vec.with_capacity(expected_px * 3)
+            let opaque: Vec<bool> = Vec.with_capacity(expected_px)
+            for i in 0..expected_px {
+                let idx: u8 = indices[i]
+                if pending_has_trans && idx == pending_trans_idx {
+                    rgb.push(0)
+                    rgb.push(0)
+                    rgb.push(0)
+                    opaque.push(false)
+                } else {
+                    let poff: u64 = idx.to_u64() * 3
+                    rgb.push(pal[poff])
+                    rgb.push(pal[poff + 1])
+                    rgb.push(pal[poff + 2])
+                    opaque.push(true)
+                }
+            }
+
+            frames.push(DecodedFrame {
+                left,
+                top,
+                width: fw,
+                height: fh,
+                delay_cs: pending_delay,
+                disposal: pending_disposal,
+                has_trans: pending_has_trans,
+                trans_idx: pending_trans_idx,
+                has_lct,
+                lct_count,
+                min_code_size: mcs,
+                rgb,
+                opaque,
+            })
+
+            pending_delay = 0
+            pending_disposal = 0
+            pending_has_trans = false
+            pending_trans_idx = 0
+        } else {
+            assert false
+        }
+    }
+
+    assert saw_trailer
+    assert pos == bytes.len()
+
+    DecodedGif {
+        width,
+        height,
+        has_gct,
+        gct_count,
+        has_netscape,
+        loop_count,
+        frames,
+    }
+}
+
+fn composite_frames(gif: DecodedGif) -> Vec<Vec<u8>> {
+    let w: u64 = gif.width.to_u64()
+    let h: u64 = gif.height.to_u64()
+    let canvas: Vec<u8> = Vec.with_capacity(w * h * 3)
+    for _ in 0..(w * h * 3) {
+        canvas.push(0)
+    }
+    let out: Vec<Vec<u8>> = Vec.new()
+    for f_idx in 0..gif.frames.len() {
+        let f = gif.frames[f_idx]
+        let c_mut = canvas.view_of_mut()
+        for row in 0..f.height.to_u64() {
+            for col in 0..f.width.to_u64() {
+                let p_idx: u64 = row * f.width.to_u64() + col
+                if f.opaque[p_idx] {
+                    let dst_off: u64 = ((f.top.to_u64() + row) * w + f.left.to_u64() + col) * 3
+                    let src_off: u64 = p_idx * 3
+                    c_mut[dst_off] = f.rgb[src_off]
+                    c_mut[dst_off + 1] = f.rgb[src_off + 1]
+                    c_mut[dst_off + 2] = f.rgb[src_off + 2]
+                }
+            }
+        }
+        out.push(canvas.clone())
+    }
+    out
+}
+
+fn make_solid_frame(w: u64, h: u64, r: u8, g: u8, b: u8) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for _ in 0..(w * h) {
+        buf.push(r)
+        buf.push(g)
+        buf.push(b)
+        buf.push(255)
+    }
+    buf
+}
+
+fn draw_rect(mut frame: [u8], w: u64, rx: u64, ry: u64, rw: u64, rh: u64, r: u8, g: u8, b: u8) {
+    for y in ry..(ry + rh) {
+        for x in rx..(rx + rw) {
+            let off: u64 = (y * w + x) * 4
+            frame[off] = r
+            frame[off + 1] = g
+            frame[off + 2] = b
+            frame[off + 3] = 255
+        }
+    }
+}
+
+fn make_ui_frame(w: u64, h: u64, cursor_x: u64, cursor_y: u64, active: bool) -> Vec<u8> {
+    let buf = make_solid_frame(w, h, 24, 26, 32)
+    let m = buf.view_of_mut()
+    // Sidebar + top bar + card
+    draw_rect(mut m, w, 0, 0, 28, h, 34, 38, 46)
+    draw_rect(mut m, w, 28, 0, w - 28, 18, 42, 46, 56)
+    draw_rect(mut m, w, 40, 28, w - 56, h - 44, 52, 57, 68)
+    // Button
+    if active {
+        draw_rect(mut m, w, 56, 44, 44, 16, 68, 148, 255)
+    } else {
+        draw_rect(mut m, w, 56, 44, 44, 16, 76, 84, 102)
+    }
+    // Small 6x6 cursor
+    draw_rect(mut m, w, cursor_x, cursor_y, 6, 6, 250, 250, 255)
+    buf
+}
+
+fn make_gradient_frame(w: u64, h: u64, shift: u64) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let r: u8 = ((x * 255 / w) + shift).to_u8()
+            let g: u8 = (y * 255 / h).to_u8()
+            let b: u8 = (((x + y) * 127 / (w + h)) + 64).to_u8()
+            buf.push(r)
+            buf.push(g)
+            buf.push(b)
+            buf.push(255)
+        }
+    }
+    buf
+}
+
+fn assert_canvas_matches_rgba(canvas: [u8], rgba: [u8], w: u64, h: u64, max_err: i32) {
+    for i in 0..(w * h) {
+        let ro: u64 = i * 4
+        let co: u64 = i * 3
+        let dr: i32 = (canvas[co].to_i32() - rgba[ro].to_i32()).abs()
+        let dg: i32 = (canvas[co + 1].to_i32() - rgba[ro + 1].to_i32()).abs()
+        let db: i32 = (canvas[co + 2].to_i32() - rgba[ro + 2].to_i32()).abs()
+        assert dr <= max_err
+        assert dg <= max_err
+        assert db <= max_err
+    }
+}
+
+// --- Tests ---
+
+test "config and buffer validation errors" {
+    let r1 = try {
+        let _ = GifEncoder.new(GifConfig { width: 0, height: 10 })?
+        false
+    } catch {
+        GifError.InvalidDimensions { .. } => true
+        GifError.InvalidMaxColors { .. } => false
+        GifError.InvalidBufferLength { .. } => false
+    }
+    assert r1
+
+    let r2 = try {
+        let _ = GifEncoder.new(GifConfig { width: 10, height: 10, max_colors: 1 })?
+        false
+    } catch {
+        GifError.InvalidDimensions { .. } => false
+        GifError.InvalidMaxColors { .. } => true
+        GifError.InvalidBufferLength { .. } => false
+    }
+    assert r2
+
+    let r3 = try {
+        let _ = GifEncoder.new(GifConfig { width: 10, height: 10, max_colors: 257 })?
+        false
+    } catch {
+        GifError.InvalidDimensions { .. } => false
+        GifError.InvalidMaxColors { .. } => true
+        GifError.InvalidBufferLength { .. } => false
+    }
+    assert r3
+
+    let r4 = try {
+        let enc = GifEncoder.new(GifConfig { width: 8, height: 8 })?
+        let short_buf: Vec<u8> = [0, 1, 2, 3]
+        enc.add_frame_rgba(short_buf, 10)?
+        false
+    } catch {
+        GifError.InvalidDimensions { .. } => false
+        GifError.InvalidMaxColors { .. } => false
+        GifError.InvalidBufferLength { expected: 256, actual: 4 } => true
+        GifError.InvalidBufferLength { .. } => false
+    }
+    assert r4
+}
+
+test "flat UI colors survive quantization with 0 error (<=255 colors, including same 5-bit bucket)" {
+    let w: u64 = 17
+    let h: u64 = 15
+    // 17 * 15 = 255 distinct RGB colors, many sharing identical 5-bit buckets!
+    let frame: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for i in 0..(w * h) {
+        let r: u8 = (i & 255).to_u8()
+        let g: u8 = ((i / 17) * 17).to_u8()
+        let b: u8 = ((i * 7) & 255).to_u8()
+        frame.push(r)
+        frame.push(g)
+        frame.push(b)
+        frame.push(255)
+    }
+
+    let enc = GifEncoder.new(GifConfig {
+        width: w.to_u16(),
+        height: h.to_u16(),
+        max_colors: 256,
+        loop_count: 0,
+        dither: .None,
+        palette_mode: .PerFrame,
+        delta_crop: true,
+    })?
+    enc.add_frame_rgba(frame, 12)?
+    let bytes = enc.finish()
+
+    let gif = decode_gif(bytes)
+    assert gif.width == 17
+    assert gif.height == 15
+    assert gif.has_netscape
+    assert gif.loop_count == 0
+    assert gif.frames.len() == 1
+    assert gif.frames[0].delay_cs == 12
+    assert gif.frames[0].has_lct
+
+    let canvases = composite_frames(gif)
+    assert_canvas_matches_rgba(canvases[0], frame, w, h, 0)
+}
+
+test "two-color palette uses min_code_size 2 per GIF89a spec" {
+    let w: u64 = 8
+    let h: u64 = 8
+    let frame = make_solid_frame(w, h, 10, 20, 30)
+    let m = frame.view_of_mut()
+    draw_rect(mut m, w, 2, 2, 4, 4, 240, 240, 250)
+
+    let enc = GifEncoder.new(GifConfig {
+        width: 8,
+        height: 8,
+        max_colors: 2,
+        loop_count: 3,
+        dither: .None,
+        palette_mode: .PerFrame,
+        delta_crop: false,
+    })?
+    enc.add_frame_rgba(frame, 20)?
+    let bytes = enc.finish()
+
+    let gif = decode_gif(bytes)
+    assert gif.has_netscape
+    assert gif.loop_count == 3
+    assert gif.frames.len() == 1
+    assert gif.frames[0].min_code_size == 2
+    assert gif.frames[0].lct_count == 2
+    let canvases = composite_frames(gif)
+    assert_canvas_matches_rgba(canvases[0], frame, w, h, 0)
+}
+
+test "delta_crop shrinks 10-frame UI recording by >50% with identical pixels" {
+    let w: u64 = 160
+    let h: u64 = 100
+    let frames: Vec<Vec<u8>> = Vec.new()
+    for i in 0..10 {
+        let cx: u64 = 48 + i * 3
+        let cy: u64 = 46 + (i % 3) * 2
+        frames.push(make_ui_frame(w, h, cx, cy, i >= 5))
+    }
+
+    let enc_crop = GifEncoder.new(GifConfig {
+        width: w.to_u16(),
+        height: h.to_u16(),
+        max_colors: 256,
+        loop_count: 0,
+        dither: .None,
+        palette_mode: .PerFrame,
+        delta_crop: true,
+    })?
+    let enc_full = GifEncoder.new(GifConfig {
+        width: w.to_u16(),
+        height: h.to_u16(),
+        max_colors: 256,
+        loop_count: 0,
+        dither: .None,
+        palette_mode: .PerFrame,
+        delta_crop: false,
+    })?
+
+    for i in 0..10 {
+        enc_crop.add_frame_rgba(frames[i], 8)?
+        enc_full.add_frame_rgba(frames[i], 8)?
+    }
+
+    let cropped_bytes = enc_crop.finish()
+    let full_bytes = enc_full.finish()
+
+    // Expect >50% savings from tight dirty bounding boxes + temporal transparency.
+    assert cropped_bytes.len() * 2 < full_bytes.len()
+
+    let gif_crop = decode_gif(cropped_bytes)
+    assert gif_crop.frames.len() == 10
+    assert gif_crop.frames[0].width == 160
+    assert gif_crop.frames[0].height == 100
+    assert gif_crop.frames[1].width < 20
+    assert gif_crop.frames[1].height < 20
+    assert gif_crop.frames[1].disposal == 1
+
+    let canvases = composite_frames(gif_crop)
+    for i in 0..10 {
+        assert_canvas_matches_rgba(canvases[i], frames[i], w, h, 0)
+    }
+}
+
+test "identical consecutive frames merge delay_cs and handle >65535 overflow" {
+    let w: u64 = 120
+    let h: u64 = 80
+    let f1 = make_ui_frame(w, h, 4, 4, false)
+    let f2 = make_ui_frame(w, h, 6, 4, true)
+
+    let enc = GifEncoder.new(GifConfig {
+        width: 120,
+        height: 80,
+        delta_crop: true,
+    })?
+    enc.add_frame_rgba(f1, 10)?
+    enc.add_frame_rgba(f1, 10)?
+    enc.add_frame_rgba(f1, 15)?
+    enc.add_frame_rgba(f2, 20)?
+    enc.add_frame_rgba(f2, 20)?
+    let bytes = enc.finish()
+
+    let gif = decode_gif(bytes)
+    assert gif.frames.len() == 2
+    assert gif.frames[0].delay_cs == 35
+    assert gif.frames[1].delay_cs == 40
+
+    // Same merge behavior when delta_crop is disabled.
+    let enc_nc = GifEncoder.new(GifConfig {
+        width: 120,
+        height: 80,
+        delta_crop: false,
+    })?
+    enc_nc.add_frame_rgba(f1, 12)?
+    enc_nc.add_frame_rgba(f1, 18)?
+    enc_nc.add_frame_rgba(f2, 5)?
+    let nc_bytes = enc_nc.finish()
+    let nc_gif = decode_gif(nc_bytes)
+    assert nc_gif.frames.len() == 2
+    assert nc_gif.frames[0].delay_cs == 30
+    assert nc_gif.frames[1].delay_cs == 5
+
+    // Overflow past 65535 centiseconds preserves total duration.
+    let enc_ov = GifEncoder.new(GifConfig {
+        width: 120,
+        height: 80,
+        delta_crop: true,
+    })?
+    enc_ov.add_frame_rgba(f1, 60000)?
+    enc_ov.add_frame_rgba(f1, 10000)?
+    let ov_bytes = enc_ov.finish()
+    let ov_gif = decode_gif(ov_bytes)
+    assert ov_gif.frames.len() == 2
+    assert ov_gif.frames[0].delay_cs == 65535
+    assert ov_gif.frames[1].delay_cs == 4465
+}
+
+test "GlobalFirst palette mode emits GCT and decodes all frames" {
+    let w: u64 = 96
+    let h: u64 = 64
+    let f0 = make_ui_frame(w, h, 10, 10, false)
+    let f1 = make_ui_frame(w, h, 14, 10, false)
+    let f2 = make_ui_frame(w, h, 14, 10, true)
+
+    let enc = GifEncoder.new(GifConfig {
+        width: w.to_u16(),
+        height: h.to_u16(),
+        max_colors: 256,
+        loop_count: 0,
+        dither: .None,
+        palette_mode: .GlobalFirst,
+        delta_crop: true,
+    })?
+    enc.add_frame_rgba(f0, 5)?
+    enc.add_frame_rgba(f1, 5)?
+    enc.add_frame_rgba(f2, 5)?
+    let bytes = enc.finish()
+
+    let gif = decode_gif(bytes)
+    assert gif.has_gct
+    assert gif.has_netscape
+    assert gif.frames.len() == 3
+    assert !gif.frames[0].has_lct
+    assert !gif.frames[1].has_lct
+    assert !gif.frames[2].has_lct
+
+    let canvases = composite_frames(gif)
+    assert_canvas_matches_rgba(canvases[0], f0, w, h, 0)
+    assert_canvas_matches_rgba(canvases[1], f1, w, h, 0)
+}
+
+test "all dither modes produce valid GIF89a on smooth RGB gradient" {
+    let w: u64 = 48
+    let h: u64 = 32
+    let grad = make_gradient_frame(w, h, 0)
+    let modes: [DitherMode; 3] = [.None, .Ordered4x4, .FloydSteinberg]
+
+    for i in 0..3 {
+        let enc = GifEncoder.new(GifConfig {
+            width: w.to_u16(),
+            height: h.to_u16(),
+            max_colors: 64,
+            loop_count: 0,
+            dither: modes[i],
+            palette_mode: .PerFrame,
+            delta_crop: true,
+        })?
+        enc.add_frame_rgba(grad, 10)?
+        let bytes = enc.finish()
+        let gif = decode_gif(bytes)
+        assert gif.frames.len() == 1
+        assert gif.frames[0].delay_cs == 10
+        let canvases = composite_frames(gif)
+        assert_canvas_matches_rgba(canvases[0], grad, w, h, 48)
+    }
+}
+
+test "LZW clear-code reset round-trips noisy frame pixel-exact" {
+    // 256-color palette (actually 250 exact colors) on pseudo-random pixels
+    // forces >4096 LZW dictionary entries and multiple CLEAR resets.
+    let w: u64 = 128
+    let h: u64 = 96
+    let frame: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let state: u32 = 0x12345678
+    for _ in 0..(w * h) {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let idx: u8 = ((state >> 24) % 250).to_u8()
+        frame.push(idx)
+        frame.push((idx.wrapping_mul(3)))
+        frame.push((idx.wrapping_mul(7)))
+        frame.push(255)
+    }
+
+    let enc = GifEncoder.new(GifConfig {
+        width: w.to_u16(),
+        height: h.to_u16(),
+        max_colors: 256,
+        dither: .None,
+        palette_mode: .PerFrame,
+        delta_crop: false,
+    })?
+    enc.add_frame_rgba(frame, 4)?
+    let bytes = enc.finish()
+
+    let gif = decode_gif(bytes)
+    assert gif.frames.len() == 1
+    let canvases = composite_frames(gif)
+    assert_canvas_matches_rgba(canvases[0], frame, w, h, 0)
+}
+
+test "finish_into matches finish byte-for-byte" {
+    let w: u64 = 120
+    let h: u64 = 80
+    let f = make_ui_frame(w, h, 8, 6, false)
+
+    let enc1 = GifEncoder.new(GifConfig { width: 120, height: 80 })?
+    enc1.add_frame_rgba(f, 10)?
+    let a = enc1.finish()
+
+    let enc2 = GifEncoder.new(GifConfig { width: 120, height: 80 })?
+    enc2.add_frame_rgba(f, 10)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    enc2.finish_into(mut out)
+    let b = std.bytes.Bytes.into_vec(move out)
+
+    assert a.len() == b.len()
+    assert a.view_of().eq(b.view_of())
+}

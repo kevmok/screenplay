@@ -1,0 +1,6 @@
+.blood/
+*.bin
+*.exe
+*.wasm
+*.gif
+/bench_gif
