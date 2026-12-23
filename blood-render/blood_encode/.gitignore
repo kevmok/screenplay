@@ -1,0 +1,12 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+build/
+*.dylib
+*.a
+*.dSYM/

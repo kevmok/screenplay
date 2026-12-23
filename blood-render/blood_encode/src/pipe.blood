@@ -1,0 +1,90 @@
+namespace blood_encode
+
+@derive(Copy)
+pub enum RawFormat { I420, Rgba }
+
+/// Owns one child process. Call finish on success or abort after a failed write.
+pub linear struct PipeSink {
+    priv child: std.sys.IoChild
+    priv frame_size: u64
+    priv width: u32
+    priv height: u32
+    priv y4m: Vec<u8>
+}
+
+priv fn frame_bytes(format: RawFormat, width: u32, height: u32, fps: u32) -> u64 fails { EncodeError } {
+    let n = width.to_u64() * height.to_u64()
+    if n == 0 || n > std.u64.MAX / 4 || fps == 0 {
+        fail EncodeError { message: "Invalid frame size or rate" }
+    }
+    if format is .Rgba { return n * 4 }
+    if width % 2 != 0 || height % 2 != 0 {
+        fail EncodeError { message: "I420 requires even dimensions" }
+    }
+    n + n / 2
+}
+
+priv fn spawn(program: str, move args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    std.sys.spawn_io(cmd, options)?
+}
+
+/// Append codec, muxer and output arguments after the rawvideo input. No shell parsing.
+pub fn PipeSink.ffmpeg(program: str, format: RawFormat, width: u32, height: u32, fps: u32,
+    output_args: Vec<str>) -> PipeSink needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
+    let frame_size = frame_bytes(format, width, height, fps)?
+    let pixel_format = match format { .I420 => "yuv420p", .Rgba => "rgba" }
+    let args: Vec<str> = ["-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", pixel_format,
+                "-video_size", "${width}x$height", "-framerate", "$fps"]
+    if format is .I420 {
+        for option in ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] {
+            args.push(option.clone())
+        }
+    }
+    args.push("-i")
+    args.push("pipe:0")
+    for arg in output_args { args.push(arg.clone()) }
+    PipeSink { child: spawn(program, move args)?, frame_size, width, height, y4m: [] }
+}
+
+/// Accepts RGBA. gifski's stdin protocol is YUV4MPEG2, so reuse one I420 scratch frame.
+/// Alpha is discarded. Composite translucent pixels before calling write_frame.
+pub fn PipeSink.gifski(program: str, width: u32, height: u32, fps: u32,
+    output_args: Vec<str>) -> PipeSink needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
+    let size = frame_bytes(.I420, width, height, fps)?
+    let args: Vec<str> = ["--quiet", "--fps", "$fps", "--y4m-color-override", "bt709"]
+    for arg in output_args { args.push(arg.clone()) }
+    args.push("-")
+    let child = spawn(program, move args)?
+    let header = "YUV4MPEG2 W$width H$height F${fps}:1 Ip A1:1 C420jpeg XCOLORRANGE=LIMITED\n"
+    child.write_all(header) catch { e => { child.abort(); fail e } }
+    PipeSink { child, frame_size: width.to_u64() * height.to_u64() * 4, width, height, y4m: Vec.filled(size, 0) }
+}
+
+pub fn PipeSink.write_frame(mut sink: PipeSink, frame: [u8]) fails { EncodeError, std.sys.IoError } {
+    if frame.len() != sink.frame_size {
+        fail EncodeError { message: "Expected ${sink.frame_size} bytes per frame, received ${frame.len()}" }
+    }
+    if sink.y4m.is_empty() {
+        sink.child.write_all(frame)?
+    } else {
+        blood_yuv.rgba_to_i420_bt709(frame, sink.width, sink.height, mut sink.y4m)
+        sink.child.write_all("FRAME\n")?
+        sink.child.write_all(sink.y4m)?
+    }
+}
+
+pub fn PipeSink.finish(move sink: PipeSink) needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
+    let PipeSink { child, .. } = move sink
+    let status = child.close_exit()?
+    if status != .Code(0) { fail EncodeError { message: "Encoder exited with $status" } }
+}
+
+pub fn PipeSink.abort(move sink: PipeSink) needs { std.sys.Process } {
+    let PipeSink { child, .. } = move sink
+    child.abort()
+}

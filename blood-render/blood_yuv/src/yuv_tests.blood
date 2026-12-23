@@ -1,0 +1,60 @@
+namespace blood_yuv
+
+priv fn solid(rgb: [u8], luma: u8, u: u8, v: u8) {
+    let pixels: Vec<u8> = []
+    for _ in 0..4 {
+        pixels.push_bytes(rgb)
+        pixels.push(255)
+    }
+    let out: Vec<u8> = Vec.filled(6, 0)
+    rgba_to_i420_bt709(pixels, 2, 2, mut out)
+    assert out == [luma, luma, luma, luma, u, v]
+}
+
+test "BT.709 limited range" {
+    solid([255, 255, 255], 235, 128, 128)
+    solid([0, 0, 0], 16, 128, 128)
+    solid([255, 0, 0], 63, 102, 240)
+}
+
+// Independent byte-wise reference, using signed arithmetic and division.
+priv fn parity(width: u32, height: u32, offset: u64) {
+    let w = width.to_u64()
+    let n = w * height.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(n * 4 + offset)
+    let state: u64 = 123456789
+    for _ in 0..(n * 4 + offset) {
+        state = (1664525 * state + 1013904223) & 0xffffffff
+        pixels.push((state >> 24).to_u8())
+    }
+    let src = pixels[offset..pixels.len()]
+    let out: Vec<u8> = Vec.filled(n + n / 2, 0)
+    let y: Vec<u8> = Vec.filled(n, 0)
+    let uv: Vec<u8> = Vec.filled(n / 2, 0)
+    rgba_to_i420_bt709(src, width, height, mut out)
+    rgba_to_nv12_bt709(src, width, height, mut y, mut uv)
+    for o in 0..(n / 4) {
+        let start = (o / (w / 2)) * 2 * w + (o % (w / 2)) * 2
+        let u: i64 = 128 * 4096 + 2048
+        let v: i64 = 128 * 4096 + 2048
+        for k in 0..4 {
+            let i = start + (k / 2) * w + k % 2
+            let r = src[4 * i].to_i64()
+            let g = src[4 * i + 1].to_i64()
+            let b = src[4 * i + 2].to_i64()
+            let luma = 16 + (187 * r + 629 * g + 63 * b + 512) / 1024
+            assert out[i] == luma.to_u8() && y[i] == out[i]
+            u += 449 * b - 103 * r - 346 * g
+            v += 449 * r - 408 * g - 41 * b
+        }
+        assert out[n + o] == (u / 4096).to_u8() && uv[2 * o] == out[n + o]
+        assert out[n + n / 4 + o] == (v / 4096).to_u8() && uv[2 * o + 1] == out[n + n / 4 + o]
+    }
+}
+
+test "I420 and NV12 match scalar for every byte" {
+    parity(2, 2, 0)
+    parity(6, 10, 3)
+    parity(64, 36, 2)
+    parity(1920, 1080, 1)
+}

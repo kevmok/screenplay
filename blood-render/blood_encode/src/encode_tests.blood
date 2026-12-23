@@ -1,0 +1,244 @@
+namespace blood_encode
+
+// The encoder emits one video track. Walk box boundaries, including 64-bit mdat,
+// so payload bytes that happen to spell a box name cannot satisfy these checks.
+priv fn box(data: [u8], name: str) -> [u8] {
+    let offset: u64 = 0
+    while offset + 8 <= data.len() {
+        let size = std.bytes.load_u32_be(data, offset).to_u64()
+        let header: u64 = 8
+        if size == 1 {
+            size = std.bytes.load_u64_be(data, offset + 8)
+            header = 16
+        }
+        assert size >= header && size <= data.len() - offset
+        let kind = std.bytes.load_u32_be(data, offset + 4)
+        if kind == std.bytes.load_u32_be(name, 0) {
+            return data[offset + header..offset + size]
+        }
+        if name == "moov" { assert kind != std.bytes.load_u32_be("mdat", 0) }
+        offset += size
+    }
+    assert false
+    data[0..0]
+}
+
+priv fn verify_atoms(data: [u8], cfg: VideoEncoderConfig, count: u64) {
+    assert std.bytes.load_u32_be(data, 4) == std.bytes.load_u32_be("ftyp", 0)
+    assert box(data, "mdat").len() > 0
+    let media = box(box(box(data, "moov"), "trak"), "mdia")
+    let header = box(media, "mdhd")
+    assert header[0] == 0
+    assert std.bytes.load_u32_be(header, 12) == 60000
+    assert std.bytes.load_u32_be(header, 16) == 120000
+    let table = box(box(media, "minf"), "stbl")
+    assert std.bytes.load_u32_be(box(table, "stsz"), 8).to_u64() == count
+    let description = box(table, "stsd")
+    let codec = match cfg.codec { .H264 => "avc1", .Hevc => "hvc1" }
+    let entry = box(description[8..description.len()], codec)
+    assert std.bytes.load_u16_be(entry, 24).to_u32() == cfg.width
+    assert std.bytes.load_u16_be(entry, 26).to_u32() == cfg.height
+    let color = box(entry[78..entry.len()], "colr")
+    // nclx code 1 means BT.709 for all three color fields.
+    assert std.bytes.load_u32_be(color, 0) == std.bytes.load_u32_be("nclx", 0)
+    for i in 0..3 { assert std.bytes.load_u16_be(color, 4 + i * 2) == 1 }
+    assert color[10] & 128 == 0
+}
+
+priv fn probe(path: str, cfg: VideoEncoderConfig, count: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let .Some(ffprobe) = std.sys.which("ffprobe", .BinaryOnly) else { return }
+    let cmd = std.sys.command(ffprobe)
+    cmd.args = ["-v", "error", "-select_streams", "v:0", "-show_entries",
+        "stream=codec_name,profile,width,height,color_space,color_transfer,color_primaries,color_range,duration,nb_frames",
+        "-of", "default=nw=1", path.clone()]
+    let report = std.sys.Process.run(cmd)?.stdout
+    std.sys.Stdio.write_out(report)?
+    let codec = match cfg.codec { .H264 => "h264", .Hevc => "hevc" }
+    assert report.contains("codec_name=$codec\n")
+    assert report.contains("width=${cfg.width}\n") && report.contains("height=${cfg.height}\n")
+    assert report.contains("color_space=bt709\n") && report.contains("color_range=tv\n")
+    assert report.contains("color_transfer=bt709\n") && report.contains("color_primaries=bt709\n")
+    assert report.contains("nb_frames=$count\n") && report.contains("duration=2.000000\n")
+    if count == 60 {
+        cmd.args = ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,duration",
+            "-of", "csv=p=0", path.clone()]
+        let packets = std.sys.Process.run(cmd)?.stdout
+        assert packets.starts_with("0,1000\n1000,2000\n")
+        assert packets.contains("117000,3000")
+    }
+}
+
+// 60 submitted frames span 120 ticks by collapsing runs of 1, 2 and 3 frames,
+// including an extended final frame. Use all 120 timestamps for the HD smoke test.
+priv fn render(cfg: VideoEncoderConfig, count: u64, path: str) -> EncodeStats needs { VideoToolbox } fails { EncodeError } {
+    let pool = PixelBufferPool.open(cfg.width, cfg.height)?
+    defer pool.close()
+    let n = cfg.width.to_u64() * cfg.height.to_u64()
+    let y: Vec<u8> = Vec.filled(n, 0)
+    let uv: Vec<u8> = Vec.filled(n / 2, 128)
+    let encoder = VideoEncoder.open(path, cfg)?
+    try {
+        let ticks: u64 = 0
+        for index in 0..count {
+            let buf = pool.acquire()?
+            defer pool.release(buf)
+            let pts = ticks * 1000000000 / 60
+            ticks += if count == 60 { 1 + index % 3 } else { 1 }
+            let end = ticks * 1000000000 / 60
+            y.items.fill((16 + index).to_u8())
+            pool.upload_nv12(buf, y, uv)?
+            encoder.push_pixel_buffer(buf, pts.to_i64(), (end - pts).to_i64())?
+        }
+    } catch {
+        e => {
+            encoder.abort()
+            fail e
+        }
+    }
+    encoder.finish()?
+}
+
+priv fn encode_movie(cfg: VideoEncoderConfig, count: u64, path: str)
+    needs { VideoToolbox, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { EncodeError, std.sys.IoError, std.sys.Nonzero } {
+    let stats = render(cfg, count, path)?
+    std.sys.Stdio.write_out("$stats\n")?
+    assert stats.encoded_frames == count && stats.output_bytes > 0
+    let data = std.sys.Fs.read(path)?
+    assert data.len() == stats.output_bytes
+    verify_atoms(data, cfg, count)
+    probe(path, cfg, count)?
+}
+
+test "hardware MP4 with collapsed repeats and BT.709" {
+    provide { VideoToolbox, std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        for codec in [Codec.H264, Codec.Hevc] {
+            let name = match codec { .H264 => "h264.mp4", .Hevc => "hevc.mp4" }
+            let cfg = VideoEncoderConfig { width: 640, height: 360, fps: 60, codec }
+            encode_movie(cfg, 60, tmp.join(name)?)?
+        }
+    }
+}
+
+test "hardware 1080p60 smoke" {
+    provide { VideoToolbox, std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let cfg = VideoEncoderConfig { width: 1920, height: 1080, fps: 60, codec: .H264, max_bitrate_bps: 20000000 }
+        encode_movie(cfg, 120, tmp.join("smoke.mp4")?)?
+    }
+}
+
+priv fn write_pair(move sink: PipeSink, size: u64) needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
+    try {
+        let frame: Vec<u8> = Vec.filled(size, 80)
+        sink.write_frame(frame)?
+        frame.items.fill(200)
+        sink.write_frame(frame)?
+    } catch {
+        e => {
+            sink.abort()
+            fail e
+        }
+    }
+    sink.finish()?
+}
+
+test "stream I420 and RGBA into FFmpeg" {
+    provide { std.sys.Host } {
+        assert (try frame_bytes(.I420, 63, 36, 10)).is_err()
+        if std.sys.which("ffmpeg", .BinaryOnly) is .Some(program) {
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close_quiet()
+            for format in [RawFormat.I420, RawFormat.Rgba] {
+                let file = match format { .I420 => "test i420.mkv", .Rgba => "test rgba.mkv" }
+                let path = tmp.join(file)?
+                let sink = PipeSink.ffmpeg(program, format, 64, 36, 10, ["-c:v", "ffv1", path.clone()])?
+                write_pair(move sink, frame_bytes(format, 64, 36, 10)?)?
+                let video = std.sys.Fs.read(path)?
+                assert video.len() > 0
+            }
+        }
+    }
+}
+
+test "stream RGBA into gifski via YUV4MPEG2" {
+    provide { std.sys.Host } {
+        assert (try frame_bytes(.I420, 64, 36, 0)).is_err()
+        if std.sys.which("gifski", .BinaryOnly) is .Some(program) {
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close_quiet()
+            let path = tmp.join("two frames.gif")?
+            let sink = PipeSink.gifski(program, 64, 36, 10, ["--output", path.clone()])?
+            write_pair(move sink, 64 * 36 * 4)?
+            let gif = std.sys.Fs.read(path)?
+            assert gif.len() > 6 && gif[0] == 71 && gif[1] == 73 && gif[2] == 70
+        }
+    }
+}
+
+priv fn hold(path: str) -> EncodeStats needs { VideoToolbox } fails { EncodeError } {
+    // A non-aligned width exercises CVPixelBuffer row padding.
+    let pool = PixelBufferPool.open(642, 360)?
+    defer pool.close()
+    let buf = pool.acquire()?
+    defer pool.release(buf)
+    let y: Vec<u8> = Vec.filled(642 * 360, 64)
+    let uv: Vec<u8> = Vec.filled(642 * 180, 128)
+    pool.upload_nv12(buf, y, uv)?
+    let cfg = VideoEncoderConfig { width: 642, height: 360, fps: 60, codec: .H264 }
+    let encoder = VideoEncoder.open(path, cfg)?
+    encoder.push_pixel_buffer(buf, 0, 12000000000) catch {
+        e => {
+            encoder.abort()
+            fail e
+        }
+    }
+    encoder.finish()?
+}
+
+test "one long frame fits the sample duration field in MP4 and MOV" {
+    provide { VideoToolbox, std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        for ext in ["mp4", "mov"] {
+            let path = tmp.join("hold.$ext")?
+            let stats = hold(path)?
+            assert stats.encoded_frames == 1 && stats.output_bytes > 0
+            if std.sys.which("ffprobe", .BinaryOnly) is .Some(program) {
+                let cmd = std.sys.command(program)
+                cmd.args = ["-v", "error", "-show_entries", "stream=duration,nb_frames", "-of", "default=nw=1", path.clone()]
+                let report = std.sys.Process.run(cmd)?.stdout
+                assert report.contains("duration=12.000000\n") && report.contains("nb_frames=1\n")
+            }
+        }
+    }
+}
+
+test "pipe failures reach the caller" {
+    provide { std.sys.Host } {
+        let sink = PipeSink.ffmpeg("/usr/bin/false", .Rgba, 64, 36, 10, [])?
+        let write: Option<()> = try sink.write_frame([])
+        let finished: Option<()> = try sink.finish()
+        assert write.is_none() && finished.is_none()
+    }
+}
+
+test "invalid upload, timestamps and empty encodes return errors" {
+    provide { VideoToolbox, std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let pool = PixelBufferPool.open(640, 360)?
+        defer pool.close()
+        let buf = pool.acquire()?
+        defer pool.release(buf)
+        let cfg = VideoEncoderConfig { width: 640, height: 360, fps: 60, codec: .H264 }
+        let encoder = VideoEncoder.open(tmp.join("empty.mp4")?, cfg)?
+        let bad_upload = (try pool.upload_nv12(buf, [], [])).is_err()
+        let bad_time = (try encoder.push_pixel_buffer(buf, 0, 0)).is_err()
+        let empty = (try encoder.finish()).is_err()
+        assert bad_upload && bad_time && empty
+    }
+}

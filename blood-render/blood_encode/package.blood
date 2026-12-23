@@ -1,0 +1,13 @@
+Package {
+    name: "blood_encode"
+    version: "0.1.0"
+    deps: [Dep { name: "blood_yuv", source: .Path { path: "../blood_yuv" } }]
+    ffi: Ffi {
+        symbols: ["be_*"]
+        macos: Link {
+            c_sources: ["objc/blood_encode_bridge.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["VideoToolbox", "AVFoundation", "CoreMedia", "CoreVideo", "IOSurface", "Foundation"]
+        }
+    }
+}

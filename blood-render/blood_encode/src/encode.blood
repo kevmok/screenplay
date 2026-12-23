@@ -1,0 +1,120 @@
+namespace blood_encode
+
+pub extern service VideoToolbox {
+    fn pool_open(width: u32, height: u32, mut handle: u64) -> i32 = "be_pool_open"
+    fn acquire(pool: u64, mut handle: u64) -> i32 = "be_acquire"
+    fn upload(handle: u64, y: [u8], uv: [u8]) -> i32 = "be_upload"
+    fn release(handle: u64) = "be_release"
+    fn pool_close(pool: u64) = "be_pool_close"
+    fn open(path: [u8], width: u32, height: u32, fps: u32, hevc: u32, crf: u32, cap: u64,
+            fast: u32, realtime: u32, mut handle: u64, mut error: [u8]) -> i32 = "be_open"
+    fn push(handle: u64, buffer: u64, pts: i64, duration: i64, mut error: [u8]) -> i32 = "be_push"
+    fn finish(handle: u64, mut frames: u64, mut bytes: u64, mut wall: u64, mut error: [u8]) -> i32 = "be_finish"
+    fn abort(handle: u64) = "be_abort"
+}
+
+@derive(Show)
+pub struct EncodeError {
+    message: str
+}
+
+pub linear struct PixelBufferPool {
+    priv handle: u64
+}
+
+pub fn PixelBufferPool.open(width: u32, height: u32) -> PixelBufferPool needs { VideoToolbox } fails { EncodeError } {
+    let handle: u64 = 0
+    let code = VideoToolbox.pool_open(width, height, mut handle)
+    if code != 0 { fail EncodeError { message: "CVPixelBufferPoolCreate failed ($code)" } }
+    PixelBufferPool { handle }
+}
+
+/// Returns a retained 420v CVPixelBufferRef. Release once after rendering and submission.
+pub fn PixelBufferPool.acquire(pool: PixelBufferPool) -> u64 needs { VideoToolbox } fails { EncodeError } {
+    let handle: u64 = 0
+    let code = VideoToolbox.acquire(pool.handle, mut handle)
+    if code != 0 { fail EncodeError { message: "Cannot acquire IOSurface pixel buffer ($code)" } }
+    handle
+}
+
+pub fn PixelBufferPool.upload_nv12(pool: PixelBufferPool, buf_handle: u64, y: [u8], uv: [u8]) needs { VideoToolbox } fails { EncodeError } {
+    let code = VideoToolbox.upload(buf_handle, y, uv)
+    if code != 0 { fail EncodeError { message: "NV12 upload failed ($code)" } }
+}
+
+pub fn PixelBufferPool.release(pool: PixelBufferPool, buf_handle: u64) needs { VideoToolbox } {
+    VideoToolbox.release(buf_handle)
+}
+
+pub fn PixelBufferPool.close(move pool: PixelBufferPool) needs { VideoToolbox } {
+    let PixelBufferPool { handle } = move pool
+    VideoToolbox.pool_close(handle)
+}
+
+@derive(Copy)
+pub enum Codec { H264, Hevc }
+
+@derive(Copy)
+pub struct VideoEncoderConfig {
+    width: u32
+    height: u32
+    fps: u32
+    codec: Codec
+    crf_equiv: u32 = 18
+    max_bitrate_bps: u64 = 0
+    fast_start: bool = true
+    realtime: bool = false
+}
+
+@derive(Copy, Show)
+pub struct EncodeStats {
+    encoded_frames: u64
+    output_bytes: u64
+    wall_ms: u64
+}
+
+pub linear struct VideoEncoder {
+    priv handle: u64
+}
+
+priv fn flag(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}
+
+priv fn check_status(status: i32, message: [u8]) fails { EncodeError } {
+    if status == 0 { return }
+    let n: u64 = 0
+    while n < message.len() && message[n] != 0 { n += 1 }
+    fail EncodeError { message: std.text.from_utf8_slice(message[0..n]) ?? "VideoToolbox error" }
+}
+
+pub fn VideoEncoder.open(out_path: str, cfg: VideoEncoderConfig) -> VideoEncoder needs { VideoToolbox } fails { EncodeError } {
+    let handle: u64 = 0
+    let error: [u8; 512] = [0; 512]
+    let status = VideoToolbox.open(out_path, cfg.width, cfg.height, cfg.fps, flag(cfg.codec is .Hevc),
+        cfg.crf_equiv, cfg.max_bitrate_bps, flag(cfg.fast_start), flag(cfg.realtime), mut handle, mut error)
+    check_status(status, error)?
+    VideoEncoder { handle }
+}
+
+/// A contiguous timeline starting at zero. Compute durations by subtracting successive
+/// rounded timestamps. The caller may release the buffer when this call returns.
+pub fn VideoEncoder.push_pixel_buffer(mut encoder: VideoEncoder, buf_handle: u64, pts_ns: i64, duration_ns: i64) needs { VideoToolbox } fails { EncodeError } {
+    let error: [u8; 512] = [0; 512]
+    let status = VideoToolbox.push(encoder.handle, buf_handle, pts_ns, duration_ns, mut error)
+    check_status(status, error)?
+}
+
+pub fn VideoEncoder.finish(move encoder: VideoEncoder) -> EncodeStats needs { VideoToolbox } fails { EncodeError } {
+    let VideoEncoder { handle } = move encoder
+    let stats = EncodeStats { encoded_frames: 0, output_bytes: 0, wall_ms: 0 }
+    let error: [u8; 512] = [0; 512]
+    let status = VideoToolbox.finish(handle, mut stats.encoded_frames, mut stats.output_bytes, mut stats.wall_ms, mut error)
+    check_status(status, error)?
+    stats
+}
+
+pub fn VideoEncoder.abort(move encoder: VideoEncoder) needs { VideoToolbox } {
+    let VideoEncoder { handle } = move encoder
+    VideoToolbox.abort(handle)
+}

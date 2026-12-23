@@ -1,0 +1,63 @@
+namespace blood_yuv
+
+/// Tight RGBA8 to limited-range BT.709. Width and height must be even.
+/// Output is width*height Y bytes, then one quarter as many U, then V.
+pub fn rgba_to_i420_bt709(src: [u8], width: u32, height: u32, mut out: [u8]) {
+    let unused: Vec<u8> = []
+    convert(src, width, height, mut out, mut unused, true)
+}
+
+/// Tight RGBA8 to video-range NV12. The UV plane is half the size of Y.
+pub fn rgba_to_nv12_bt709(src: [u8], width: u32, height: u32, mut y_out: [u8], mut uv_out: [u8]) {
+    convert(src, width, height, mut y_out, mut uv_out, false)
+}
+
+@inline
+priv fn lanes(n: u32) -> simd<u32, 4> {
+    std.simd.u32x4.splat(n)
+}
+
+// One SIMD lane per pixel in the 2x2 block. Byte loads allow any RGBA offset.
+@inline
+priv fn convert(src: [u8], width: u32, height: u32, mut y: [u8], mut uv: [u8], planar: bool) {
+    let w = width.to_u64()
+    let n = w * height.to_u64()
+    assert width % 2 == 0 && height % 2 == 0
+    assert src.len() / 4 >= n && y.len() >= n
+    if planar { assert y.len() - n >= n / 2 } else { assert uv.len() >= n / 2 }
+    for row in 0..(height.to_u64() / 2) {
+        for col in 0..(w / 2) {
+            let i = 2 * (row * w + col)
+            let j = i + w
+            let pixels = std.simd.u32x4.from_array([
+                std.bytes.load_u32_le(src, i * 4),
+                std.bytes.load_u32_le(src, i * 4 + 4),
+                std.bytes.load_u32_le(src, j * 4),
+                std.bytes.load_u32_le(src, j * 4 + 4),
+            ])
+            let red = pixels & lanes(255)
+            let green = (pixels >> 8) & lanes(255)
+            let blue = (pixels >> 16) & lanes(255)
+            let luma = (lanes(16 * 1024 + 512) + lanes(187) * red + lanes(629) * green + lanes(63) * blue) >> 10
+            y[i] = luma.lane(0).to_u8()
+            y[i + 1] = luma.lane(1).to_u8()
+            y[j] = luma.lane(2).to_u8()
+            y[j + 1] = luma.lane(3).to_u8()
+
+            // Sum first so chroma rounds only once, after subsampling.
+            let r = red.reduce_add()
+            let g = green.reduce_add()
+            let b = blue.reduce_add()
+            let u = ((128 * 4096 + 2048 - 103 * r - 346 * g + 449 * b) >> 12).to_u8()
+            let v = ((128 * 4096 + 2048 + 449 * r - 408 * g - 41 * b) >> 12).to_u8()
+            let o = row * (w / 2) + col
+            if planar {
+                y[n + o] = u
+                y[n + n / 4 + o] = v
+            } else {
+                uv[2 * o] = u
+                uv[2 * o + 1] = v
+            }
+        }
+    }
+}
