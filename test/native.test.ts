@@ -148,6 +148,105 @@ test("a drawn frame has the background, the page, and the cursor where planned",
   );
 });
 
+test("cached backdrop with interior clip matches separate background and shadow across camera moves", () => {
+  const cfg = resolveConfig({
+    output: { width: 640, height: 360 },
+    frame: {
+      padding: 40,
+      background: "linear-gradient(135deg, #1e1b4b 0%, #be185d 100%)",
+      borderRadius: 16,
+    },
+  });
+  const m = manifest([{ type: "mouse", t: 0, x: 960, y: 540 }], { config: cfg });
+  const plan = planRender(m, cfg);
+  const { width: W, height: H, window: Wn, borderRadius, shadow } = plan.setup;
+  assert.ok(shadow, "default config has a window shadow");
+
+  const bg = createCanvas(W, H);
+  paintBackground(bg.getContext("2d"), cfg.frame.background as string, W, H);
+  const src = createCanvas(384, 216);
+  const sctx = src.getContext("2d");
+  sctx.fillStyle = "#f4f6f8";
+  sctx.fillRect(0, 0, 384, 216);
+  const img = new Image();
+  img.src = src.toBuffer("image/png");
+
+  // Reference shadow layer drawn separately (matching drawComposite's quadratic roundRect).
+  const refShadow = createCanvas(W, H);
+  const rsc = refShadow.getContext("2d");
+  rsc.shadowBlur = shadow.blur;
+  rsc.shadowOffsetY = shadow.offsetY;
+  rsc.shadowColor = shadow.color;
+  rsc.fillStyle = "#000";
+  const r = borderRadius;
+  rsc.beginPath();
+  rsc.moveTo(Wn.x + r, Wn.y);
+  rsc.lineTo(Wn.x + Wn.w - r, Wn.y);
+  rsc.quadraticCurveTo(Wn.x + Wn.w, Wn.y, Wn.x + Wn.w, Wn.y + r);
+  rsc.lineTo(Wn.x + Wn.w, Wn.y + Wn.h - r);
+  rsc.quadraticCurveTo(Wn.x + Wn.w, Wn.y + Wn.h, Wn.x + Wn.w - r, Wn.y + Wn.h);
+  rsc.lineTo(Wn.x + r, Wn.y + Wn.h);
+  rsc.quadraticCurveTo(Wn.x, Wn.y + Wn.h, Wn.x, Wn.y + Wn.h - r);
+  rsc.lineTo(Wn.x, Wn.y + r);
+  rsc.quadraticCurveTo(Wn.x, Wn.y, Wn.x + r, Wn.y);
+  rsc.closePath();
+  rsc.fill();
+
+  // Unclipped merged backdrop (no evenodd interior clip, because shadow is false on refEnv).
+  const refBackdrop = createCanvas(W, H);
+  const rbc = refBackdrop.getContext("2d");
+  rbc.drawImage(bg, 0, 0, W, H);
+  rbc.drawImage(refShadow, 0, 0);
+
+  const cams = [
+    { px: W / 2, py: H / 2, scale: 1 },
+    { px: Wn.x + 80, py: Wn.y + 60, scale: 1.75 },
+    { px: Wn.x + Wn.w - 40, py: Wn.y + Wn.h - 40, scale: 2.3 },
+    { px: W / 2, py: H / 2, scale: 0.9 },
+  ];
+
+  const actualCanvas = createCanvas(W, H);
+  const env: DrawEnv = {
+    ctx: actualCanvas.getContext("2d"),
+    canvas: actualCanvas,
+    setup: plan.setup,
+    img,
+    bg,
+    makeCanvas: (w, h) => createCanvas(w, h),
+    makePath: (d) => new Path2D(d),
+    cache: {},
+  };
+
+  const refCanvas = createCanvas(W, H);
+  const refEnv: DrawEnv = {
+    ctx: refCanvas.getContext("2d"),
+    canvas: refCanvas,
+    setup: { ...plan.setup, shadow: false },
+    img,
+    bg: refBackdrop,
+    makeCanvas: (w, h) => createCanvas(w, h),
+    makePath: (d) => new Path2D(d),
+    cache: {},
+  };
+
+  for (const cam of cams) {
+    const ins = { ...plan.instructions[0], cam, cursor: null, blur: undefined };
+    drawComposite(env, ins);
+    drawComposite(refEnv, ins);
+    const actual = actualCanvas.data();
+    const expected = refCanvas.data();
+
+    let maxDiff = 0;
+    for (let i = 0; i < actual.length; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        const d = Math.abs(actual[i + c] - expected[i + c]);
+        if (d > maxDiff) maxDiff = d;
+      }
+    }
+    assert.ok(maxDiff <= 4, `cam=${JSON.stringify(cam)} max channel diff ${maxDiff} > 4`);
+  }
+});
+
 test("a render worker loads no Effect, which would hold up every worker's first frame", async () => {
   // Every package the worker's own modules import, as a bundle of it would leave them to Node.
   const { metafile } = await build({

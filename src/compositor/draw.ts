@@ -125,17 +125,19 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     c.closePath();
   };
 
-  // Static shadow layer, drawn once per worker.
-  if (cfg.shadow && !env.cache.shadow) {
+  // The background with the window's shadow on it, drawn once per worker and look: the camera moves
+  // the two together, so every sample of a blurred frame draws one layer instead of two.
+  if (cfg.shadow && !cfg.device && !env.cache.backdrop) {
     const layer = env.makeCanvas(W, H);
     const sc = layer.getContext("2d");
+    if (env.bg) sc.drawImage(env.bg, 0, 0, W, H);
     sc.shadowBlur = cfg.shadow.blur;
     sc.shadowOffsetY = cfg.shadow.offsetY;
     sc.shadowColor = cfg.shadow.color;
     sc.fillStyle = "#000";
     roundRect(sc, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
     sc.fill();
-    env.cache.shadow = layer;
+    env.cache.backdrop = layer;
   }
   if (!env.cache.arrow)
     env.cache.arrow = env.makePath("M0 0 L0 17 L4.5 13 L7.5 19.5 L10 18.5 L7 12.5 L12.5 12.5 Z");
@@ -261,6 +263,35 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     }
   }
 
+  // The background and shadow under the camera. The shadow is cast by a solid black window, so inside
+  // it the layer is the black the scene starts from, and drawing it there would change nothing. That
+  // part is most of the frame, so it is clipped out, on whole output pixels so no edge is blended.
+  const drawBackdrop = (cam: { px: number; py: number; scale: number }, toView: () => void) => {
+    const layer = env.cache.backdrop ?? env.bg;
+    if (!layer) return;
+    const s = cam.scale;
+    ctx.save();
+    if (env.cache.backdrop && s >= 1) {
+      // Clear of the rounded corners, and of the pixels at the edge that scaling mixes.
+      const inset = cfg.borderRadius + 2;
+      const outX = (x: number) => Math.min(W, Math.max(0, W / 2 + (x - cam.px) * s));
+      const outY = (y: number) => Math.min(H, Math.max(0, H / 2 + (y - cam.py) * s));
+      const x0 = Math.ceil(outX(Wn.x + inset)),
+        y0 = Math.ceil(outY(Wn.y + inset)),
+        x1 = Math.floor(outX(Wn.x + Wn.w - inset)),
+        y1 = Math.floor(outY(Wn.y + Wn.h - inset));
+      if (x1 > x0 && y1 > y0) {
+        ctx.beginPath();
+        ctx.rect(0, 0, W, H);
+        ctx.rect(x0, y0, x1 - x0, y1 - y0);
+        ctx.clip("evenodd");
+      }
+    }
+    toView();
+    ctx.drawImage(layer, 0, 0, W, H);
+    ctx.restore();
+  };
+
   // The camera-space composition: background, shadow, window, page, redaction, spotlight. The
   // camera's view fills the output, or with a device only the screen's page box, so the body stays still.
   const drawScene = (cam: { px: number; py: number; scale: number }) => {
@@ -308,9 +339,8 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       });
       return;
     }
+    drawBackdrop(cam, toView);
     toView();
-    if (env.bg) ctx.drawImage(env.bg, 0, 0, W, H);
-    if (env.cache.shadow) ctx.drawImage(env.cache.shadow, 0, 0);
     ctx.save();
     roundRect(ctx, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
     ctx.clip();
