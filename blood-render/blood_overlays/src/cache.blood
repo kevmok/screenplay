@@ -1,0 +1,414 @@
+/// Pure-Blood in-memory content-hash LRU sprite cache.
+/// Deduplicates CoreText rasterization across video frames and assigns bounded
+/// GPU texture slot IDs ready for `blood_metal.upload_sprite_rgba(...)`.
+namespace blood_overlays
+
+/// Deterministic 64-bit FNV-1a hash of a byte slice (for cache keys).
+@overflow(wrap)
+pub fn fnv1a_64(bytes: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+    for i in 0..bytes.len() {
+        h = (h ^ bytes[i].to_u64()) * prime
+    }
+    h
+}
+
+/// Secondary mixing hash with a distinct seed to make accidental 64-bit collisions negligible.
+@overflow(wrap)
+fn fnv1a_64_alt(bytes: [u8]) -> u64 {
+    let h: u64 = 1099511628211
+    let prime: u64 = 14695981039346656037
+    for i in 0..bytes.len() {
+        h = (h ^ (bytes[i].to_u64() + 17)) * prime
+    }
+    h ^ bytes.len()
+}
+
+/// Canonical content key for a rendered overlay sprite.
+@derive(Copy, Eq, Hash)
+pub struct SpriteKey {
+    pub h1: u64
+    pub h2: u64
+}
+
+pub fn SpriteKey.from_bytes(bytes: [u8]) -> SpriteKey {
+    SpriteKey { h1: fnv1a_64(bytes), h2: fnv1a_64_alt(bytes) }
+}
+
+priv fn push_key_str(mut buf: std.bytes.Bytes, s: str) {
+    let b = std.bytes.of_str(s)
+    buf.push_u32_le(b.len().to_u32())
+    buf.push_bytes(b)
+}
+
+priv fn push_key_f32(mut buf: std.bytes.Bytes, v: f32) {
+    // Normalize -0.0 to +0.0 so equivalent coordinates share one cache key.
+    let norm = if (v == 0.0) { 0.0 } else { v }
+    buf.push_u32_le(std.f32.to_bits(norm))
+}
+
+priv fn push_key_color(mut buf: std.bytes.Bytes, c: Color) {
+    push_key_f32(mut buf, c.r)
+    push_key_f32(mut buf, c.g)
+    push_key_f32(mut buf, c.b)
+    push_key_f32(mut buf, c.a)
+}
+
+priv fn push_key_opt_color(mut buf: std.bytes.Bytes, c: Option<Color>) {
+    match c {
+        .Some(v) => {
+            buf.push_byte(1)
+            push_key_color(mut buf, v)
+        }
+        .None => buf.push_byte(0),
+    }
+}
+
+priv fn push_key_opt_f32(mut buf: std.bytes.Bytes, v: Option<f32>) {
+    match v {
+        .Some(x) => {
+            buf.push_byte(1)
+            push_key_f32(mut buf, x)
+        }
+        .None => buf.push_byte(0),
+    }
+}
+
+priv fn push_key_label(mut buf: std.bytes.Bytes, label: LabelLook) {
+    push_key_opt_color(mut buf, label.surface)
+    push_key_opt_color(mut buf, label.text)
+    push_key_opt_f32(mut buf, label.radius)
+}
+
+pub fn key_caption(spec: CaptionSpec) -> SpriteKey {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(1)
+    push_key_str(mut buf, spec.text)
+    push_key_str(mut buf, spec.font)
+    push_key_f32(mut buf, spec.frame_w)
+    push_key_f32(mut buf, spec.frame_h)
+    push_key_f32(mut buf, spec.font_size)
+    buf.push_byte(position_to_i32(spec.position).to_u8())
+    push_key_f32(mut buf, spec.offset)
+    push_key_f32(mut buf, spec.max_width)
+    push_key_f32(mut buf, spec.alpha)
+    push_key_label(mut buf, spec.label)
+    SpriteKey.from_bytes(buf.view_of())
+}
+
+pub fn key_hud(spec: HudSpec) -> SpriteKey {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(2)
+    buf.push_byte(match spec.kind { .Shortcut => 1, .Text => 0 })
+    buf.push_u32_le(spec.groups.len().to_u32())
+    for g in spec.groups {
+        buf.push_u32_le(g.len().to_u32())
+        for k in g {
+            push_key_str(mut buf, k)
+        }
+    }
+    push_key_str(mut buf, spec.font)
+    push_key_f32(mut buf, spec.frame_w)
+    push_key_f32(mut buf, spec.frame_h)
+    push_key_f32(mut buf, spec.font_size)
+    buf.push_byte(position_to_i32(spec.position).to_u8())
+    push_key_f32(mut buf, spec.offset)
+    push_key_opt_f32(mut buf, spec.cap_top)
+    push_key_f32(mut buf, spec.alpha)
+    push_key_label(mut buf, spec.label)
+    SpriteKey.from_bytes(buf.view_of())
+}
+
+pub fn key_callout(spec: CalloutSpec) -> SpriteKey {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(3)
+    push_key_str(mut buf, spec.text)
+    buf.push_byte(callout_style_to_i32(spec.style).to_u8())
+    buf.push_byte(callout_side_to_i32(spec.side).to_u8())
+    push_key_f32(mut buf, spec.shift)
+    push_key_f32(mut buf, spec.x)
+    push_key_f32(mut buf, spec.y)
+    push_key_f32(mut buf, spec.w)
+    push_key_f32(mut buf, spec.h)
+    push_key_f32(mut buf, spec.frame_w)
+    push_key_f32(mut buf, spec.frame_h)
+    push_key_color(mut buf, spec.color)
+    push_key_f32(mut buf, spec.font_size)
+    push_key_f32(mut buf, spec.max_width)
+    push_key_f32(mut buf, spec.alpha)
+    push_key_str(mut buf, spec.font)
+    push_key_label(mut buf, spec.label)
+    SpriteKey.from_bytes(buf.view_of())
+}
+
+pub fn key_menu(spec: MenuSpec) -> SpriteKey {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(4)
+    push_key_f32(mut buf, spec.x)
+    push_key_f32(mut buf, spec.y)
+    push_key_f32(mut buf, spec.w)
+    push_key_f32(mut buf, spec.h)
+    push_key_f32(mut buf, spec.scale)
+    push_key_f32(mut buf, spec.alpha)
+    push_key_str(mut buf, spec.font)
+    buf.push_u32_le(spec.rows.len().to_u32())
+    for row in spec.rows {
+        push_key_str(mut buf, row.label)
+        buf.push_byte(menu_row_kind_to_i32(row.kind).to_u8())
+        buf.push_byte(if (row.enabled) { 1 } else { 0 })
+        buf.push_byte(if (row.checked) { 1 } else { 0 })
+        buf.push_byte(if (row.lit) { 1 } else { 0 })
+        match row.shortcut {
+            .Some(sc) => {
+                buf.push_byte(1)
+                push_key_str(mut buf, sc)
+            }
+            .None => buf.push_byte(0),
+        }
+        push_key_f32(mut buf, row.y)
+        push_key_f32(mut buf, row.h)
+    }
+    SpriteKey.from_bytes(buf.view_of())
+}
+
+pub fn key_browser_bar(spec: BrowserBarSpec) -> SpriteKey {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(5)
+    push_key_f32(mut buf, spec.width)
+    push_key_f32(mut buf, spec.height)
+    buf.push_byte(browser_style_to_i32(spec.style).to_u8())
+    buf.push_byte(if (spec.dark) { 1 } else { 0 })
+    match spec.url {
+        .Some(u) => {
+            buf.push_byte(1)
+            push_key_str(mut buf, u)
+        }
+        .None => buf.push_byte(0),
+    }
+    push_key_f32(mut buf, spec.border_radius)
+    push_key_str(mut buf, spec.font)
+    SpriteKey.from_bytes(buf.view_of())
+}
+
+pub fn key_title_card(spec: TitleCardSpec) -> SpriteKey {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(6)
+    push_key_f32(mut buf, spec.frame_w)
+    push_key_f32(mut buf, spec.frame_h)
+    push_key_str(mut buf, spec.title)
+    match spec.subtitle {
+        .Some(s) => {
+            buf.push_byte(1)
+            push_key_str(mut buf, s)
+        }
+        .None => buf.push_byte(0),
+    }
+    push_key_str(mut buf, spec.font)
+    push_key_f32(mut buf, spec.alpha)
+    SpriteKey.from_bytes(buf.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// Bounded LRU sprite cache
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct CacheEntry {
+    slot_id: u32
+    x: f32
+    y: f32
+    width: u32
+    height: u32
+    cap_top: Option<f32>
+    last_used: u64
+}
+
+/// Result of a cache lookup or insert, ready for `blood_metal.upload_sprite_rgba(...)`.
+/// When `is_new` is `false`, `rgba` is empty and the caller reuses the texture already in `slot_id`.
+pub struct CacheResult {
+    pub slot_id: u32
+    pub is_new: bool
+    pub x: f32
+    pub y: f32
+    pub width: u32
+    pub height: u32
+    pub cap_top: Option<f32>
+    pub rgba: Vec<u8>
+}
+
+pub struct SpriteCache {
+    capacity: u64
+    tick: u64
+    next_slot: u32
+    pub hits: u64
+    pub misses: u64
+    pub evictions: u64
+    entries: Map<SpriteKey, CacheEntry>
+}
+
+pub fn SpriteCache.new(capacity: u64) -> SpriteCache {
+    SpriteCache {
+        capacity: capacity,
+        tick: 0,
+        next_slot: 0,
+        hits: 0,
+        misses: 0,
+        evictions: 0,
+        entries: Map.new(),
+    }
+}
+
+pub fn SpriteCache.len(c: SpriteCache) -> u64 {
+    c.entries.len()
+}
+
+pub fn SpriteCache.capacity(c: SpriteCache) -> u64 {
+    c.capacity
+}
+
+pub fn SpriteCache.clear(mut c: SpriteCache) {
+    c.entries = Map.new()
+    c.next_slot = 0
+    c.tick = 0
+}
+
+/// Looks up `key` in the cache. On hit, updates its LRU timestamp and returns `is_new: false`.
+pub fn SpriteCache.lookup(mut c: SpriteCache, key: SpriteKey) -> Option<CacheResult> {
+    let found = c.entries.lookup(key)
+    let .Some(entry) = found else {
+        return .None
+    }
+    c.tick += 1
+    c.hits += 1
+    let updated = CacheEntry {
+        slot_id: entry.slot_id,
+        x: entry.x,
+        y: entry.y,
+        width: entry.width,
+        height: entry.height,
+        cap_top: entry.cap_top,
+        last_used: c.tick,
+    }
+    c.entries.insert(key, updated)
+    .Some(CacheResult {
+        slot_id: entry.slot_id,
+        is_new: false,
+        x: entry.x,
+        y: entry.y,
+        width: entry.width,
+        height: entry.height,
+        cap_top: entry.cap_top,
+        rgba: [],
+    })
+}
+
+/// Inserts a freshly rendered sprite for `key`, evicting the least-recently-used entry if full.
+/// Reuses the evicted entry's `slot_id` so GPU texture slots remain bounded at `capacity`.
+pub fn SpriteCache.insert(
+    mut c: SpriteCache,
+    key: SpriteKey,
+    move sprite: SpriteOutput,
+    cap_top: Option<f32>,
+) -> CacheResult {
+    c.misses += 1
+    if (c.capacity == 0) {
+        return CacheResult {
+            slot_id: 0,
+            is_new: true,
+            x: sprite.x,
+            y: sprite.y,
+            width: sprite.width,
+            height: sprite.height,
+            cap_top: cap_top,
+            rgba: sprite.rgba,
+        }
+    }
+    c.tick += 1
+    let slot_id: u32 = if (c.entries.lookup(key) is .Some(existing)) {
+        existing.slot_id
+    } else if (c.entries.len() < c.capacity) {
+        let s = c.next_slot
+        c.next_slot += 1
+        s
+    } else {
+        // Find the least-recently-used entry and reuse its slot_id.
+        let victim_key: Option<SpriteKey> = .None
+        let victim_tick: u64 = std.u64.MAX
+        let victim_slot: u32 = 0
+        c.entries.for_each { k, e =>
+            if (e.last_used < victim_tick) {
+                victim_tick = e.last_used
+                victim_key = .Some(k)
+                victim_slot = e.slot_id
+            }
+        }
+        if (victim_key is .Some(vk)) {
+            let _ = c.entries.remove(vk)
+            c.evictions += 1
+        }
+        victim_slot
+    }
+    let entry = CacheEntry {
+        slot_id: slot_id,
+        x: sprite.x,
+        y: sprite.y,
+        width: sprite.width,
+        height: sprite.height,
+        cap_top: cap_top,
+        last_used: c.tick,
+    }
+    c.entries.insert(key, entry)
+    CacheResult {
+        slot_id: slot_id,
+        is_new: true,
+        x: sprite.x,
+        y: sprite.y,
+        width: sprite.width,
+        height: sprite.height,
+        cap_top: cap_top,
+        rgba: sprite.rgba,
+    }
+}
+
+pub fn SpriteCache.get_or_render_caption(mut c: SpriteCache, spec: CaptionSpec) -> CacheResult needs { CoreTextBridge } {
+    let key = key_caption(spec)
+    if (c.lookup(key) is .Some(hit)) { return hit }
+    let res = render_caption(spec)
+    c.insert(key, move res.sprite, res.cap_top)
+}
+
+pub fn SpriteCache.get_or_render_hud(mut c: SpriteCache, spec: HudSpec) -> CacheResult needs { CoreTextBridge } {
+    let key = key_hud(spec)
+    if (c.lookup(key) is .Some(hit)) { return hit }
+    let sprite = render_hud(spec)
+    c.insert(key, move sprite, .None)
+}
+
+pub fn SpriteCache.get_or_render_callout(mut c: SpriteCache, spec: CalloutSpec) -> CacheResult needs { CoreTextBridge } {
+    let key = key_callout(spec)
+    if (c.lookup(key) is .Some(hit)) { return hit }
+    let sprite = render_callout(spec)
+    c.insert(key, move sprite, .None)
+}
+
+pub fn SpriteCache.get_or_render_menu(mut c: SpriteCache, spec: MenuSpec) -> CacheResult needs { CoreTextBridge } {
+    let key = key_menu(spec)
+    if (c.lookup(key) is .Some(hit)) { return hit }
+    let sprite = render_menu(spec)
+    c.insert(key, move sprite, .None)
+}
+
+pub fn SpriteCache.get_or_render_browser_bar(mut c: SpriteCache, spec: BrowserBarSpec) -> CacheResult needs { CoreTextBridge } {
+    let key = key_browser_bar(spec)
+    if (c.lookup(key) is .Some(hit)) { return hit }
+    let sprite = render_browser_bar(spec)
+    c.insert(key, move sprite, .None)
+}
+
+pub fn SpriteCache.get_or_render_title_card(mut c: SpriteCache, spec: TitleCardSpec) -> CacheResult needs { CoreTextBridge } {
+    let key = key_title_card(spec)
+    if (c.lookup(key) is .Some(hit)) { return hit }
+    let sprite = render_title_card(spec)
+    c.insert(key, move sprite, .None)
+}

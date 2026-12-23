@@ -1,0 +1,634 @@
+namespace blood_overlays
+
+fn register_inter() -> bool needs { CoreTextBridge } {
+    let m = register_font("../../assets/fonts/Inter-Medium.woff2", "Screenplay Inter", "500")
+    let s = register_font("../../assets/fonts/Inter-SemiBold.woff2", "Screenplay Inter", "600")
+    let b = register_font("../../assets/fonts/Inter-Bold.woff2", "Screenplay Inter", "700")
+    m && s && b
+}
+
+fn alpha_nonzero_count(s: SpriteOutput) -> u64 {
+    let n: u64 = 0
+    let px_count = (s.width.to_u64()) * (s.height.to_u64())
+    for i in 0..px_count {
+        if (s.rgba[i * 4 + 3] > 0) {
+            n += 1
+        }
+    }
+    n
+}
+
+fn check_premultiplied(s: SpriteOutput) -> bool {
+    let expected = s.width.to_u64() * s.height.to_u64() * 4
+    if (s.rgba.len() != expected) {
+        return false
+    }
+    let px_count = s.width.to_u64() * s.height.to_u64()
+    for i in 0..px_count {
+        let r = s.rgba[i * 4]
+        let g = s.rgba[i * 4 + 1]
+        let b = s.rgba[i * 4 + 2]
+        let a = s.rgba[i * 4 + 3]
+        if (r > a || g > a || b > a) {
+            return false
+        }
+    }
+    true
+}
+
+fn has_amber_pixel(s: SpriteOutput) -> bool {
+    let px_count = s.width.to_u64() * s.height.to_u64()
+    for i in 0..px_count {
+        let r = s.rgba[i * 4]
+        let g = s.rgba[i * 4 + 1]
+        let b = s.rgba[i * 4 + 2]
+        let a = s.rgba[i * 4 + 3]
+        if (a > 120 && r > 180 && g > 100 && b < 80) {
+            return true
+        }
+    }
+    false
+}
+
+fn has_blue_highlight_pixel(s: SpriteOutput) -> bool {
+    let px_count = s.width.to_u64() * s.height.to_u64()
+    for i in 0..px_count {
+        let r = s.rgba[i * 4]
+        let g = s.rgba[i * 4 + 1]
+        let b = s.rgba[i * 4 + 2]
+        let a = s.rgba[i * 4 + 3]
+        if (a > 200 && b > 180 && r < 90 && g > 80 && g < 150) {
+            return true
+        }
+    }
+    false
+}
+
+fn has_light_panel_pixel(s: SpriteOutput) -> bool {
+    let px_count = s.width.to_u64() * s.height.to_u64()
+    for i in 0..px_count {
+        let r = s.rgba[i * 4]
+        let g = s.rgba[i * 4 + 1]
+        let b = s.rgba[i * 4 + 2]
+        let a = s.rgba[i * 4 + 3]
+        if (a > 230 && r > 230 && g > 230 && b > 230) {
+            return true
+        }
+    }
+    false
+}
+
+fn has_traffic_light_color(s: SpriteOutput, want_r: u8, want_g: u8, want_b: u8) -> bool {
+    let px_count = s.width.to_u64() * s.height.to_u64()
+    for i in 0..px_count {
+        let a = s.rgba[i * 4 + 3]
+        if (a < 240) { continue }
+        let dr = if (s.rgba[i * 4] > want_r) { s.rgba[i * 4] - want_r } else { want_r - s.rgba[i * 4] }
+        let dg = if (s.rgba[i * 4 + 1] > want_g) { s.rgba[i * 4 + 1] - want_g } else { want_g - s.rgba[i * 4 + 1] }
+        let db = if (s.rgba[i * 4 + 2] > want_b) { s.rgba[i * 4 + 2] - want_b } else { want_b - s.rgba[i * 4 + 2] }
+        if (dr <= 6 && dg <= 6 && db <= 6) {
+            return true
+        }
+    }
+    false
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if (v < 0.0) { -v } else { v }
+}
+
+fn sample_r(s: SpriteOutput, x: u32, y: u32) -> u8 {
+    let idx = (y.to_u64() * s.width.to_u64() + x.to_u64()) * 4
+    s.rgba[idx]
+}
+
+test "register bundled Inter fonts and reject missing file" {
+    provide { CoreTextBridge } {
+        let ok = register_inter()
+        // Allow fallback pass only if bundled assets were stripped; on this checkout they exist.
+        assert ok
+        // Re-registration is idempotent.
+        assert register_font("../../assets/fonts/Inter-SemiBold.woff2", "Screenplay Inter", "600")
+        // Missing font returns false cleanly.
+        assert !register_font("../../assets/fonts/DoesNotExist.woff2", "Missing", "400")
+    }
+}
+
+test "render caption bottom, top, wrapped, themed, and empty" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+
+    let bottom = render_caption(CaptionSpec {
+        text: "Click New Project to get started",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 28.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.78,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !bottom.sprite.is_empty()
+    assert check_premultiplied(bottom.sprite)
+    assert alpha_nonzero_count(bottom.sprite) > 500
+    assert bottom.cap_top is .Some(_)
+    let cap_y = bottom.cap_top ?? 0.0
+    assert cap_y > 400.0 && cap_y < 700.0
+    let center_x = bottom.sprite.x + bottom.sprite.width.to_f32() * 0.5
+    assert abs_f32(center_x - 640.0) < 8.0
+
+    let top = render_caption(CaptionSpec {
+        text: "Top caption",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 24.0,
+        position: .Top,
+        offset: 0.06,
+        max_width: 0.78,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !top.sprite.is_empty()
+    assert top.cap_top is .None
+    assert top.sprite.y < 100.0
+
+    let wrapped = render_caption(CaptionSpec {
+        text: "This is a deliberately long caption line that should wrap onto multiple lines inside a narrow frame width limit",
+        font: DEFAULT_FONT,
+        frame_w: 800.0,
+        frame_h: 600.0,
+        font_size: 26.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.5,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert wrapped.sprite.height > bottom.sprite.height
+
+    let light_look = LabelLook {
+        surface: .Some(Color.rgba8(245, 245, 247, 0.95)),
+        text: .Some(Color.rgba8(20, 20, 24, 1.0)),
+        radius: .Some(6.0),
+    }
+    let themed = render_caption(CaptionSpec {
+        text: "Themed",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 28.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.78,
+        alpha: 1.0,
+        label: light_look,
+    })
+    assert !themed.sprite.is_empty()
+    assert has_light_panel_pixel(themed.sprite)
+
+    let empty = render_caption(CaptionSpec {
+        text: "Hidden",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 28.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.78,
+        alpha: 0.0,
+        label: LabelLook.default(),
+    })
+    assert empty.sprite.is_empty()
+    assert empty.cap_top is .None
+    }
+}
+
+test "render key HUD shortcut with symbols, text mode, and cap_top stacking" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+
+    let shortcut = render_hud(HudSpec {
+        kind: .Shortcut,
+        groups: [["⌘", "K"], ["⇧", "Enter"]],
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 24.0,
+        position: .Bottom,
+        offset: 0.08,
+        cap_top: .None,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !shortcut.is_empty()
+    assert check_premultiplied(shortcut)
+    assert alpha_nonzero_count(shortcut) > 400
+    let cx = shortcut.x + shortcut.width.to_f32() * 0.5
+    assert abs_f32(cx - 640.0) < 8.0
+
+    let text_hud = render_hud(HudSpec {
+        kind: .Text,
+        groups: [["File › Save"]],
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 24.0,
+        position: .Bottom,
+        offset: 0.08,
+        cap_top: .None,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !text_hud.is_empty()
+    assert check_premultiplied(text_hud)
+
+    // Stack above a bottom caption at y = 580.
+    let cap_top: f32 = 580.0
+    let stacked = render_hud(HudSpec {
+        kind: .Shortcut,
+        groups: [["⌘", "K"]],
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 24.0,
+        position: .Bottom,
+        offset: 0.08,
+        cap_top: .Some(cap_top),
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    let unstacked = render_hud(HudSpec {
+        kind: .Shortcut,
+        groups: [["⌘", "K"]],
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 24.0,
+        position: .Bottom,
+        offset: 0.08,
+        cap_top: .None,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !stacked.is_empty()
+    assert stacked.y < unstacked.y
+    assert stacked.y < cap_top - 40.0
+    }
+}
+
+test "render callouts arrow and box styles with clamping" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+    let accent = default_callout_color()
+
+    let arrow_top = render_callout(CalloutSpec {
+        text: "Search bar",
+        style: .Arrow,
+        side: .Top,
+        shift: 0.0,
+        x: 520.0,
+        y: 300.0,
+        w: 220.0,
+        h: 48.0,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        color: accent,
+        font_size: 20.0,
+        max_width: 300.0,
+        alpha: 1.0,
+        font: DEFAULT_FONT,
+        label: LabelLook.default(),
+    })
+    assert !arrow_top.is_empty()
+    assert check_premultiplied(arrow_top)
+    assert has_amber_pixel(arrow_top)
+    // Top callout sits above the target element.
+    assert arrow_top.y < 290.0
+
+    let arrow_right = render_callout(CalloutSpec {
+        text: "Export",
+        style: .Arrow,
+        side: .Right,
+        shift: 0.0,
+        x: 200.0,
+        y: 300.0,
+        w: 120.0,
+        h: 44.0,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        color: accent,
+        font_size: 20.0,
+        max_width: 300.0,
+        alpha: 1.0,
+        font: DEFAULT_FONT,
+        label: LabelLook.default(),
+    })
+    assert !arrow_right.is_empty()
+    assert has_amber_pixel(arrow_right)
+    assert arrow_right.x + arrow_right.width.to_f32() > 360.0
+
+    let box_call = render_callout(CalloutSpec {
+        text: "Highlighted control",
+        style: .Box,
+        side: .Bottom,
+        shift: 0.0,
+        x: 400.0,
+        y: 260.0,
+        w: 180.0,
+        h: 56.0,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        color: accent,
+        font_size: 20.0,
+        max_width: 300.0,
+        alpha: 1.0,
+        font: DEFAULT_FONT,
+        label: LabelLook.default(),
+    })
+    assert !box_call.is_empty()
+    assert check_premultiplied(box_call)
+    assert has_amber_pixel(box_call)
+    assert box_call.x <= 400.0
+    assert box_call.y <= 260.0
+    assert box_call.x + box_call.width.to_f32() >= 580.0
+
+    // Element near top-left edge: pill must clamp inside frame (margin = 0.8 * fs = 16).
+    let clamped = render_callout(CalloutSpec {
+        text: "Clamped inside frame",
+        style: .Box,
+        side: .Top,
+        shift: -400.0,
+        x: 20.0,
+        y: 20.0,
+        w: 60.0,
+        h: 32.0,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        color: accent,
+        font_size: 20.0,
+        max_width: 300.0,
+        alpha: 1.0,
+        font: DEFAULT_FONT,
+        label: LabelLook.default(),
+    })
+    assert !clamped.is_empty()
+    // Shadow extends slightly past pill edge, but stays near the frame origin (not at -400).
+    assert clamped.x > -40.0
+    assert clamped.y > -40.0
+    }
+}
+
+test "render Electron context menu with lit row, checkmark, shortcut, submenu, separator" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+    let rows: Vec<MenuRowSpec> = [
+        MenuRowSpec {
+            label: "New File",
+            kind: .Normal,
+            enabled: true,
+            checked: false,
+            shortcut: .Some("⌘N"),
+            y: 105.0,
+            h: 24.0,
+            lit: true,
+        },
+        MenuRowSpec {
+            label: "Auto Save",
+            kind: .Checkbox,
+            enabled: true,
+            checked: true,
+            shortcut: .None,
+            y: 129.0,
+            h: 24.0,
+            lit: false,
+        },
+        MenuRowSpec {
+            label: "",
+            kind: .Separator,
+            enabled: false,
+            checked: false,
+            shortcut: .None,
+            y: 153.0,
+            h: 9.0,
+            lit: false,
+        },
+        MenuRowSpec {
+            label: "Export As",
+            kind: .Submenu,
+            enabled: true,
+            checked: false,
+            shortcut: .None,
+            y: 162.0,
+            h: 24.0,
+            lit: false,
+        },
+        MenuRowSpec {
+            label: "Disabled Item",
+            kind: .Normal,
+            enabled: false,
+            checked: false,
+            shortcut: .Some("⇧⌘D"),
+            y: 186.0,
+            h: 24.0,
+            lit: true,
+        },
+    ]
+    let menu = render_menu(MenuSpec {
+        x: 200.0,
+        y: 100.0,
+        w: 220.0,
+        h: 115.0,
+        scale: 1.5,
+        alpha: 1.0,
+        rows: rows,
+        font: DEFAULT_FONT,
+    })
+    assert !menu.is_empty()
+    assert check_premultiplied(menu)
+    assert has_light_panel_pixel(menu)
+    assert has_blue_highlight_pixel(menu)
+    }
+}
+
+test "render macOS and minimal browser title bars" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+
+    let mac_light = render_browser_bar(BrowserBarSpec {
+        width: 960.0,
+        height: 44.0,
+        style: .Macos,
+        dark: false,
+        url: .Some("https://example.com/demos/very/long/path/that/should/truncate/cleanly"),
+        border_radius: 12.0,
+        font: DEFAULT_FONT,
+    })
+    assert mac_light.width == 960
+    assert mac_light.height == 44
+    assert check_premultiplied(mac_light)
+    // Rounded top-left corner is transparent; bottom-left corner is opaque.
+    assert mac_light.rgba[3] == 0
+    assert mac_light.rgba[((43 * 960) * 4) + 3] == 255
+    // macOS traffic light dots: #ff5f57, #febc2e, #28c840
+    assert has_traffic_light_color(mac_light, 255, 95, 87)
+    assert has_traffic_light_color(mac_light, 254, 188, 46)
+    assert has_traffic_light_color(mac_light, 40, 200, 64)
+
+    let mac_dark = render_browser_bar(BrowserBarSpec {
+        width: 960.0,
+        height: 44.0,
+        style: .Macos,
+        dark: true,
+        url: .Some("localhost:3000"),
+        border_radius: 12.0,
+        font: DEFAULT_FONT,
+    })
+    assert !mac_dark.is_empty()
+    assert check_premultiplied(mac_dark)
+    // Sample bar background to the right of the URL pill (#2a2a2e -> r = 42).
+    assert sample_r(mac_dark, 940, 22) < 60
+
+    let minimal = render_browser_bar(BrowserBarSpec {
+        width: 960.0,
+        height: 44.0,
+        style: .Minimal,
+        dark: false,
+        url: .Some("https://screenplay.dev"),
+        border_radius: 0.0,
+        font: DEFAULT_FONT,
+    })
+    assert !minimal.is_empty()
+    assert check_premultiplied(minimal)
+    assert !has_traffic_light_color(minimal, 255, 95, 87)
+    assert minimal.rgba[3] == 255
+    }
+}
+
+test "render title card centered with subtitle sizing" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+
+    let with_sub = render_title_card(TitleCardSpec {
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        title: "Launch Demo",
+        subtitle: .Some("Fast GPU rendering on macOS"),
+        font: DEFAULT_FONT,
+        alpha: 1.0,
+    })
+    assert !with_sub.is_empty()
+    assert check_premultiplied(with_sub)
+    assert alpha_nonzero_count(with_sub) > 800
+    let cx = with_sub.x + with_sub.width.to_f32() * 0.5
+    let cy = with_sub.y + with_sub.height.to_f32() * 0.5
+    assert abs_f32(cx - 640.0) < 12.0
+    assert abs_f32(cy - 360.0) < 20.0
+
+    let title_only = render_title_card(TitleCardSpec {
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        title: "Launch Demo",
+        subtitle: .None,
+        font: DEFAULT_FONT,
+        alpha: 1.0,
+    })
+    assert !title_only.is_empty()
+    assert with_sub.height > title_only.height
+
+    let hidden = render_title_card(TitleCardSpec {
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        title: "Launch Demo",
+        subtitle: .None,
+        font: DEFAULT_FONT,
+        alpha: 0.0,
+    })
+    assert hidden.is_empty()
+    }
+}
+
+test "SpriteCache hits, misses, slot reuse, and LRU eviction" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+    let cache = SpriteCache.new(2)
+
+    let spec_a = CaptionSpec {
+        text: "Alpha",
+        font: DEFAULT_FONT,
+        frame_w: 640.0,
+        frame_h: 360.0,
+        font_size: 20.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.8,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    }
+    let spec_b = CaptionSpec {
+        text: "Beta",
+        font: DEFAULT_FONT,
+        frame_w: 640.0,
+        frame_h: 360.0,
+        font_size: 20.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.8,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    }
+    let spec_c = CaptionSpec {
+        text: "Gamma",
+        font: DEFAULT_FONT,
+        frame_w: 640.0,
+        frame_h: 360.0,
+        font_size: 20.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.8,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    }
+
+    let r1 = cache.get_or_render_caption(spec_a)
+    assert r1.is_new
+    assert r1.slot_id == 0
+    assert !r1.rgba.is_empty()
+    assert r1.cap_top is .Some(_)
+
+    let r2 = cache.get_or_render_caption(spec_b)
+    assert r2.is_new
+    assert r2.slot_id == 1
+    assert cache.len() == 2
+
+    // Touch A so B becomes least-recently-used.
+    let r1_hit = cache.get_or_render_caption(spec_a)
+    assert !r1_hit.is_new
+    assert r1_hit.slot_id == 0
+    assert r1_hit.rgba.is_empty()
+    assert r1_hit.cap_top is .Some(_)
+    assert cache.hits == 1
+    assert cache.misses == 2
+
+    // Inserting C must evict B and reuse slot 1.
+    let r3 = cache.get_or_render_caption(spec_c)
+    assert r3.is_new
+    assert r3.slot_id == 1
+    assert cache.len() == 2
+    assert cache.evictions == 1
+
+    // A is still cached; B must miss now.
+    let a_still = cache.get_or_render_caption(spec_a)
+    assert !a_still.is_new
+    assert a_still.slot_id == 0
+
+    let b_evicted = cache.get_or_render_caption(spec_b)
+    assert b_evicted.is_new
+    assert cache.evictions == 2
+
+    cache.clear()
+    assert cache.len() == 0
+    }
+}

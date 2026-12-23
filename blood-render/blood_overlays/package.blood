@@ -1,0 +1,11 @@
+Package {
+    name: "blood_overlays"
+    ffi: Ffi {
+        symbols: ["bo_*"]
+        macos: Link {
+            c_sources: ["objc/blood_overlays_bridge.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["CoreGraphics", "CoreText", "CoreFoundation", "Foundation"]
+        }
+    }
+}

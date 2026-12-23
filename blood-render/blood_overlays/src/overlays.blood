@@ -1,0 +1,643 @@
+/// CoreText + CoreGraphics overlay sprite rasterizer for macOS.
+/// Matches screenplay's Skia compositor layout and styling (draw.ts, callouts.ts, menus.ts, theme.ts).
+namespace blood_overlays
+
+// ---------------------------------------------------------------------------
+// C ABI mirror structs (must match objc/blood_overlays_bridge.m)
+// ---------------------------------------------------------------------------
+
+@repr(C) @derive(Copy)
+pub struct Color {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+pub fn Color.rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
+    Color { r: r, g: g, b: b, a: a }
+}
+
+pub fn Color.rgba8(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color { r: r.to_f32() / 255.0, g: g.to_f32() / 255.0, b: b.to_f32() / 255.0, a: a }
+}
+
+pub fn Color.white() -> Color {
+    Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}
+
+@repr(C) @derive(Copy)
+priv struct BoMeta {
+    x: f32
+    y: f32
+    width: u32
+    height: u32
+    extra: f32
+    byte_len: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct BoKeySpan {
+    off: u32
+    len: u32
+    group_idx: u32
+    pad: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct BoMenuRow {
+    label_off: u32
+    label_len: u32
+    shortcut_off: u32
+    shortcut_len: u32
+    kind: i32
+    enabled: i32
+    checked: i32
+    lit: i32
+    y: f32
+    h: f32
+}
+
+// ---------------------------------------------------------------------------
+// Foreign CoreText / CoreGraphics bridge
+// ---------------------------------------------------------------------------
+
+pub shareable extern service CoreTextBridge {
+    fn register_font(
+        path: [u8],
+        family: [u8],
+        weight: [u8],
+    ) -> i32 = "bo_register_font"
+
+    fn sprite_copy_rgba(
+        handle: std.ffi.MutPtr<u8>,
+        mut dst: [u8],
+    ) -> i32 = "bo_sprite_copy_rgba"
+
+    fn sprite_free(
+        handle: std.ffi.MutPtr<u8>,
+    ) = "bo_sprite_free"
+
+    fn render_caption(
+        text: [u8],
+        font: [u8],
+        frame_w: f32,
+        frame_h: f32,
+        font_size: f32,
+        position_top: i32,
+        offset: f32,
+        max_width_ratio: f32,
+        alpha: f32,
+        surface: Color,
+        text_color: Color,
+        radius: f32,
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_caption"
+
+    fn render_hud(
+        is_shortcut: i32,
+        text_buf: [u8],
+        spans: [BoKeySpan],
+        font: [u8],
+        frame_w: f32,
+        frame_h: f32,
+        font_size: f32,
+        position_top: i32,
+        offset: f32,
+        has_cap_top: i32,
+        cap_top: f32,
+        alpha: f32,
+        surface: Color,
+        text_color: Color,
+        radius: f32,
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_hud"
+
+    fn render_callout(
+        text: [u8],
+        style: i32,
+        side: i32,
+        shift: f32,
+        el_x: f32,
+        el_y: f32,
+        el_w: f32,
+        el_h: f32,
+        frame_w: f32,
+        frame_h: f32,
+        accent: Color,
+        font_size: f32,
+        max_width: f32,
+        alpha: f32,
+        font: [u8],
+        surface: Color,
+        text_color: Color,
+        radius: f32,
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_callout"
+
+    fn render_menu(
+        panel_x: f32,
+        panel_y: f32,
+        panel_w: f32,
+        panel_h: f32,
+        scale: f32,
+        alpha: f32,
+        text_buf: [u8],
+        rows: [BoMenuRow],
+        font: [u8],
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_menu"
+
+    fn render_browser_bar(
+        width: f32,
+        height: f32,
+        style: i32,
+        dark: i32,
+        url: [u8],
+        border_radius: f32,
+        font: [u8],
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_browser_bar"
+
+    fn render_title_card(
+        frame_w: f32,
+        frame_h: f32,
+        title: [u8],
+        subtitle: [u8],
+        font: [u8],
+        alpha: f32,
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_title_card"
+}
+
+// ---------------------------------------------------------------------------
+// Public configuration & output types
+// ---------------------------------------------------------------------------
+
+/// Default overlay CSS font family list (matches src/compositor/fonts.ts).
+pub const DEFAULT_FONT: str = "\"Screenplay Inter\", \"Inter\", \"SF Pro Text\", \"SF Pro Display\", \"Helvetica Neue\", sans-serif"
+
+/// Default callout accent color (#ffb020 from src/compositor/theme.ts).
+pub fn default_callout_color() -> Color {
+    Color.rgba8(255, 176, 32, 1.0)
+}
+
+/// Optional theme overrides for caption, key HUD, and callout labels.
+@derive(Copy)
+pub struct LabelLook {
+    pub surface: Option<Color>
+    pub text: Option<Color>
+    pub radius: Option<f32>
+}
+
+pub fn LabelLook.default() -> LabelLook {
+    LabelLook { surface: .None, text: .None, radius: .None }
+}
+
+/// Tightly-cropped premultiplied RGBA8 sprite positioned in output frame coordinates.
+pub struct SpriteOutput {
+    pub x: f32
+    pub y: f32
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+pub fn SpriteOutput.empty() -> SpriteOutput {
+    SpriteOutput { x: 0.0, y: 0.0, width: 0, height: 0, rgba: [] }
+}
+
+pub fn SpriteOutput.is_empty(s: SpriteOutput) -> bool {
+    s.width == 0 || s.height == 0 || s.rgba.is_empty()
+}
+
+/// Vertical anchor for captions and key HUD pills.
+@derive(Copy, Eq)
+pub enum Position {
+    Bottom
+    Top
+}
+
+/// Caption sprite output plus `cap_top` (the top Y of a bottom-anchored caption, for HUD stacking).
+pub struct CaptionResult {
+    pub sprite: SpriteOutput
+    pub cap_top: Option<f32>
+}
+
+/// Caption pill parameters (matches draw.ts drawCaption).
+pub struct CaptionSpec {
+    pub text: str
+    pub font: str
+    pub frame_w: f32
+    pub frame_h: f32
+    pub font_size: f32
+    pub position: Position
+    pub offset: f32
+    pub max_width: f32
+    pub alpha: f32
+    pub label: LabelLook
+}
+
+@derive(Copy, Eq)
+pub enum HudKind {
+    Shortcut
+    Text
+}
+
+/// Key HUD pill parameters (matches draw.ts drawHud).
+pub struct HudSpec {
+    pub kind: HudKind
+    pub groups: Vec<Vec<str>>
+    pub font: str
+    pub frame_w: f32
+    pub frame_h: f32
+    pub font_size: f32
+    pub position: Position
+    pub offset: f32
+    pub cap_top: Option<f32>
+    pub alpha: f32
+    pub label: LabelLook
+}
+
+@derive(Copy, Eq)
+pub enum CalloutStyle {
+    Arrow
+    Box
+}
+
+@derive(Copy, Eq)
+pub enum CalloutSide {
+    Top
+    Bottom
+    Left
+    Right
+}
+
+/// Callout annotation parameters (matches callouts.ts drawCallouts).
+pub struct CalloutSpec {
+    pub text: str
+    pub style: CalloutStyle
+    pub side: CalloutSide
+    pub shift: f32
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub frame_w: f32
+    pub frame_h: f32
+    pub color: Color
+    pub font_size: f32
+    pub max_width: f32
+    pub alpha: f32
+    pub font: str
+    pub label: LabelLook
+}
+
+@derive(Copy, Eq)
+pub enum MenuRowKind {
+    Normal
+    Separator
+    Submenu
+    Checkbox
+    Radio
+}
+
+/// One row of a native Electron context menu (matches menus.ts MenuDraw.rows).
+pub struct MenuRowSpec {
+    pub label: str
+    pub kind: MenuRowKind
+    pub enabled: bool
+    pub checked: bool
+    pub shortcut: Option<str>
+    pub y: f32
+    pub h: f32
+    pub lit: bool
+}
+
+/// Native Electron context menu panel parameters (matches menus.ts drawMenus).
+pub struct MenuSpec {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub scale: f32
+    pub alpha: f32
+    pub rows: Vec<MenuRowSpec>
+    pub font: str
+}
+
+@derive(Copy, Eq)
+pub enum BrowserBarStyle {
+    Macos
+    Minimal
+}
+
+/// Browser window title bar parameters (matches draw.ts drawBar).
+pub struct BrowserBarSpec {
+    pub width: f32
+    pub height: f32
+    pub style: BrowserBarStyle
+    pub dark: bool
+    pub url: Option<str>
+    pub border_radius: f32
+    pub font: str
+}
+
+/// Title card parameters (matches draw.ts drawCard).
+pub struct TitleCardSpec {
+    pub frame_w: f32
+    pub frame_h: f32
+    pub title: str
+    pub subtitle: Option<str>
+    pub font: str
+    pub alpha: f32
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+fn empty_meta() -> BoMeta {
+    BoMeta { x: 0.0, y: 0.0, width: 0, height: 0, extra: 0.0, byte_len: 0 }
+}
+
+fn position_to_i32(p: Position) -> i32 {
+    match p {
+        .Bottom => 0,
+        .Top => 1,
+    }
+}
+
+fn callout_style_to_i32(s: CalloutStyle) -> i32 {
+    match s {
+        .Arrow => 0,
+        .Box => 1,
+    }
+}
+
+fn callout_side_to_i32(s: CalloutSide) -> i32 {
+    match s {
+        .Top => 0,
+        .Bottom => 1,
+        .Left => 2,
+        .Right => 3,
+    }
+}
+
+fn menu_row_kind_to_i32(k: MenuRowKind) -> i32 {
+    match k {
+        .Normal => 0,
+        .Separator => 1,
+        .Submenu => 2,
+        .Checkbox => 3,
+        .Radio => 4,
+    }
+}
+
+fn browser_style_to_i32(s: BrowserBarStyle) -> i32 {
+    match s {
+        .Macos => 0,
+        .Minimal => 1,
+    }
+}
+
+fn finish_sprite(handle: Option<std.ffi.MutPtr<u8>>, meta: BoMeta) -> SpriteOutput needs { CoreTextBridge } {
+    let .Some(ptr) = handle else {
+        return SpriteOutput.empty()
+    }
+    defer { CoreTextBridge.sprite_free(ptr) }
+    let byte_len = meta.byte_len.to_u64()
+    if (byte_len == 0 || meta.width == 0 || meta.height == 0) {
+        return SpriteOutput.empty()
+    }
+    let buf = std.bytes.Bytes.zeroed(byte_len)
+    let copied = CoreTextBridge.sprite_copy_rgba(ptr, mut buf.slice_mut(0, byte_len))
+    if (copied == 0) {
+        return SpriteOutput.empty()
+    }
+    SpriteOutput {
+        x: meta.x,
+        y: meta.y,
+        width: meta.width,
+        height: meta.height,
+        rgba: std.bytes.Bytes.into_vec(move buf),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public rasterization API
+// ---------------------------------------------------------------------------
+
+/// Registers a `.ttf`, `.otf`, `.woff`, or `.woff2` font file in process scope
+/// under the logical alias `family` covering CSS weight `weight` (e.g. `"600"` or `"1 1000"`).
+/// Returns `true` on success (including if already registered).
+pub fn register_font(path: str, family: str, weight: str) -> bool needs { CoreTextBridge } {
+    let p = std.bytes.of_str(path)
+    let f = std.bytes.of_str(family)
+    let w = std.bytes.of_str(weight)
+    CoreTextBridge.register_font(p, f, w) != 0
+}
+
+/// Renders a caption pill matching `draw.ts` `drawCaption`.
+/// Returns the cropped RGBA8 sprite and `cap_top` (the top Y of a bottom-positioned caption).
+pub fn render_caption(spec: CaptionSpec) -> CaptionResult needs { CoreTextBridge } {
+    let text = std.bytes.of_str(spec.text)
+    let font = std.bytes.of_str(spec.font)
+    let surface = spec.label.surface ?? Color.rgba8(14, 14, 18, 0.82)
+    let text_color = spec.label.text ?? Color.white()
+    let radius = spec.label.radius ?? -1.0
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_caption(
+        text,
+        font,
+        spec.frame_w,
+        spec.frame_h,
+        spec.font_size,
+        position_to_i32(spec.position),
+        spec.offset,
+        spec.max_width,
+        spec.alpha,
+        surface,
+        text_color,
+        radius,
+        mut meta,
+    )
+    let sprite = finish_sprite(handle, meta)
+    let cap_top: Option<f32> = if (meta.extra >= 0.0 && !sprite.is_empty()) {
+        .Some(meta.extra)
+    } else {
+        .None
+    }
+    CaptionResult { sprite: sprite, cap_top: cap_top }
+}
+
+/// Renders a key shortcut or text HUD pill matching `draw.ts` `drawHud`.
+/// When `position == .Bottom` and `cap_top` is `.Some(y)`, sits above the caption.
+pub fn render_hud(spec: HudSpec) -> SpriteOutput needs { CoreTextBridge } {
+    let text_buf = std.bytes.Bytes.new()
+    let spans: Vec<BoKeySpan> = []
+    for gi in 0..spec.groups.len() {
+        let g = spec.groups[gi]
+        for ki in 0..g.len() {
+            let off = text_buf.len().to_u32()
+            let key_bytes = std.bytes.of_str(g[ki])
+            text_buf.push_bytes(key_bytes)
+            spans.push(BoKeySpan {
+                off: off,
+                len: key_bytes.len().to_u32(),
+                group_idx: gi.to_u32(),
+                pad: 0,
+            })
+        }
+    }
+    let font = std.bytes.of_str(spec.font)
+    let surface = spec.label.surface ?? Color.rgba8(18, 18, 22, 0.82)
+    let text_color = spec.label.text ?? Color.white()
+    let radius = spec.label.radius ?? -1.0
+    let is_shortcut = match spec.kind {
+        .Shortcut => 1,
+        .Text => 0,
+    }
+    let has_cap_top = if (spec.cap_top is .Some(_)) { 1 } else { 0 }
+    let cap_top = spec.cap_top ?? 0.0
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_hud(
+        is_shortcut,
+        text_buf.view_of(),
+        spans,
+        font,
+        spec.frame_w,
+        spec.frame_h,
+        spec.font_size,
+        position_to_i32(spec.position),
+        spec.offset,
+        has_cap_top,
+        cap_top,
+        spec.alpha,
+        surface,
+        text_color,
+        radius,
+        mut meta,
+    )
+    finish_sprite(handle, meta)
+}
+
+/// Renders an arrow or box callout matching `callouts.ts` `drawCallouts`.
+/// The label pill is clamped inside frame bounds with margin `0.8 * font_size`.
+pub fn render_callout(spec: CalloutSpec) -> SpriteOutput needs { CoreTextBridge } {
+    let text = std.bytes.of_str(spec.text)
+    let font = std.bytes.of_str(spec.font)
+    let surface = spec.label.surface ?? Color.rgba8(14, 14, 18, 0.86)
+    let text_color = spec.label.text ?? Color.white()
+    let radius = spec.label.radius ?? -1.0
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_callout(
+        text,
+        callout_style_to_i32(spec.style),
+        callout_side_to_i32(spec.side),
+        spec.shift,
+        spec.x,
+        spec.y,
+        spec.w,
+        spec.h,
+        spec.frame_w,
+        spec.frame_h,
+        spec.color,
+        spec.font_size,
+        spec.max_width,
+        spec.alpha,
+        font,
+        surface,
+        text_color,
+        radius,
+        mut meta,
+    )
+    finish_sprite(handle, meta)
+}
+
+/// Renders a native Electron context menu panel matching `menus.ts` `drawMenus`.
+pub fn render_menu(spec: MenuSpec) -> SpriteOutput needs { CoreTextBridge } {
+    let text_buf = std.bytes.Bytes.new()
+    let c_rows: Vec<BoMenuRow> = []
+    for row in spec.rows {
+        let label_off = text_buf.len().to_u32()
+        let label_bytes = std.bytes.of_str(row.label)
+        text_buf.push_bytes(label_bytes)
+        let shortcut_off = text_buf.len().to_u32()
+        let shortcut_len: u32 = match row.shortcut {
+            .Some(sc) => {
+                let sc_bytes = std.bytes.of_str(sc)
+                text_buf.push_bytes(sc_bytes)
+                sc_bytes.len().to_u32()
+            }
+            .None => 0,
+        }
+        c_rows.push(BoMenuRow {
+            label_off: label_off,
+            label_len: label_bytes.len().to_u32(),
+            shortcut_off: shortcut_off,
+            shortcut_len: shortcut_len,
+            kind: menu_row_kind_to_i32(row.kind),
+            enabled: if (row.enabled) { 1 } else { 0 },
+            checked: if (row.checked) { 1 } else { 0 },
+            lit: if (row.lit) { 1 } else { 0 },
+            y: row.y,
+            h: row.h,
+        })
+    }
+    let font = std.bytes.of_str(spec.font)
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_menu(
+        spec.x,
+        spec.y,
+        spec.w,
+        spec.h,
+        spec.scale,
+        spec.alpha,
+        text_buf.view_of(),
+        c_rows,
+        font,
+        mut meta,
+    )
+    finish_sprite(handle, meta)
+}
+
+/// Renders a browser window title bar (macOS traffic lights or minimal, light or dark)
+/// matching `draw.ts` `drawBar`.
+pub fn render_browser_bar(spec: BrowserBarSpec) -> SpriteOutput needs { CoreTextBridge } {
+    let url_str = spec.url ?? ""
+    let url_bytes = std.bytes.of_str(url_str)
+    let font = std.bytes.of_str(spec.font)
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_browser_bar(
+        spec.width,
+        spec.height,
+        browser_style_to_i32(spec.style),
+        if (spec.dark) { 1 } else { 0 },
+        url_bytes,
+        spec.border_radius,
+        font,
+        mut meta,
+    )
+    finish_sprite(handle, meta)
+}
+
+/// Renders centered title (700 weight, 0.07*H) and optional subtitle (500 weight, 0.032*H)
+/// over transparent background, matching `draw.ts` `drawCard` sizing for compositing over a backdrop.
+pub fn render_title_card(spec: TitleCardSpec) -> SpriteOutput needs { CoreTextBridge } {
+    let title = std.bytes.of_str(spec.title)
+    let sub_str = spec.subtitle ?? ""
+    let subtitle = std.bytes.of_str(sub_str)
+    let font = std.bytes.of_str(spec.font)
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_title_card(
+        spec.frame_w,
+        spec.frame_h,
+        title,
+        subtitle,
+        font,
+        spec.alpha,
+        mut meta,
+    )
+    finish_sprite(handle, meta)
+}
