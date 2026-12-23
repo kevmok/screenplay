@@ -8,7 +8,7 @@ One crate builds for both OSes: the protocol, the command loop and the frame wri
 
 ## Build
 
-The crate is not part of the npm build or `validate`, so CI needs no Rust. Both OSes build from the same `Cargo.lock`, with `unicode-ident` held at 1.0.0 for its licence ([LICENSES.md](LICENSES.md)).
+The crate is not part of the root npm build or `bun run validate`, so pull-request CI stays fast on Linux with no Rust. On pushes to `main` and manual runs, `.github/workflows/ci.yml` runs `cargo test --release --locked` and `cargo build --release --locked` on `macos-latest` and `windows-latest`; releases build and publish all three platform packages in `.github/workflows/release.yml`. Both OSes build from the same `Cargo.lock`, with `unicode-ident` held at 1.0.0 for its licence ([LICENSES.md](LICENSES.md)).
 
 ### macOS
 

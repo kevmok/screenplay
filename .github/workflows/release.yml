@@ -93,6 +93,15 @@ jobs:
           version=$(node -p "require('./package.json').version")
           node scripts/native-packages.mjs stage "${{ matrix.target }}" "${{ matrix.bin }}" "staged/${{ matrix.target }}" "$version"
 
+      - name: Smoke test staged binary
+        if: matrix.rust_target == ''
+        shell: bash
+        run: |
+          bin="staged/${{ matrix.target }}/bin/$(basename '${{ matrix.bin }}')"
+          out=$(printf '{"id":1,"cmd":"hello"}\n' | "$bin")
+          echo "$out"
+          printf '%s\n' "$out" | grep -q '"ok":true'
+
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.target }}
@@ -126,6 +135,27 @@ jobs:
         with:
           pattern: native-*
           path: staged
+
+      - name: Restore executable permissions and verify staged packages
+        run: |
+          for dir in staged/native-*; do
+            bin="$dir/bin/screenplay-native"
+            if [ -f "$bin" ]; then
+              # actions/upload-artifact strips Unix execute bits; restore 0755 before packing.
+              chmod 0755 "$bin"
+              test -x "$bin"
+            fi
+            tgz=$(cd "$dir" && npm pack --silent)
+            if [ -f "$bin" ]; then
+              mode=$(tar -tvzf "$dir/$tgz" package/bin/screenplay-native | awk '{print $1}')
+              echo "$dir: package/bin/screenplay-native mode=$mode"
+              case "$mode" in
+                *x*) ;;
+                *) echo "::error::$dir binary is not executable in packed tarball ($mode)"; exit 1 ;;
+              esac
+            fi
+            rm -f "$dir/$tgz"
+          done
 
       - name: Publish @screenplay-video/native-* packages to npm
         env:
