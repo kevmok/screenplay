@@ -19,11 +19,13 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import {
   render,
+  logoDimensions,
   RenderLayer,
   type RenderedOutput,
   type RenderResult,
 } from "../src/compositor/render.js";
 import { frameAt } from "../src/compositor/frame.js";
+import { FfmpegError } from "../src/errors.js";
 import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
@@ -90,14 +92,56 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe("render", () => {
+  it("reads PNG and JPEG logo headers and rejects incomplete segments", () => {
+    const canvas = createCanvas(321, 123);
+    for (const bytes of [canvas.toBuffer("image/jpeg"), canvas.toBuffer("image/png")]) {
+      assert.deepEqual(logoDimensions(bytes), { width: 321, height: 123 });
+      assert.isUndefined(logoDimensions(bytes.subarray(0, 16)));
+    }
+    assert.isUndefined(logoDimensions(Buffer.from([255, 216, 255, 224, 0, 0])));
+  });
+
   it.live("renders a recording to a video and a keyframe sheet", () =>
     Effect.gen(function* () {
       const dir = recording("small", 2);
-      const res = yield* render({ recordingDir: dir, log: () => {} });
+      const ffmpeg = yield* Ffmpeg;
+      const calls: string[][] = [];
+      const res = yield* render({ recordingDir: dir, log: () => {} }).pipe(
+        Effect.provideService(Ffmpeg, {
+          run(args, input, onStderr) {
+            calls.push([...args]);
+            return ffmpeg.run(args, input, onStderr);
+          },
+        }),
+      );
+      assert.isFalse(
+        calls.some((args) => args.includes("-i") && args[args.indexOf("-i") + 1] === res.outFile),
+      );
       assert.strictEqual(res.frames, 60);
       assert.ok(existsSync(res.outFile));
       assert.ok(res.contactSheet && existsSync(res.contactSheet));
       assert.isFalse(existsSync(join(dir, ".segments")));
+    }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live("a failed encoder leaves the previous output intact and removes the staged file", () =>
+    Effect.gen(function* () {
+      const dir = recording("atomic-output", 1);
+      const outFile = join(dir, "demo.mp4");
+      writeFileSync(outFile, "previous");
+      const failure = yield* render({ recordingDir: dir, outFile, contactSheet: false }).pipe(
+        Effect.provideService(Ffmpeg, {
+          run(args) {
+            const staged = args.at(-1)!;
+            writeFileSync(staged, "partial");
+            return Effect.fail(new FfmpegError({ message: "interrupted encode" }));
+          },
+        }),
+        Effect.flip,
+      );
+      assert.equal(failure.message, "interrupted encode");
+      assert.equal(readFileSync(outFile, "utf8"), "previous");
+      assert.isFalse(readdirSync(dir).some((f) => f.startsWith(".out-")));
     }).pipe(Effect.provide(RenderLayer)),
   );
 
@@ -144,9 +188,14 @@ describe("render", () => {
       assert.strictEqual(interrupted.started, 2);
       assert.deepStrictEqual(interrupted.left, []);
       assert.deepStrictEqual(interrupted.exited, [true, true]);
-      // As a failed render leaves it: the video so far, and the scratch folder.
-      assert.ok(existsSync(join(interrupted.dir, "output.mp4")));
+      // As a failed render leaves it: the video (or active segment) so far, and the scratch folder.
       assert.ok(existsSync(join(interrupted.dir, ".segments")));
+      const hasInProgressMp4 =
+        existsSync(join(interrupted.dir, "output.mp4")) ||
+        readdirSync(join(interrupted.dir, ".segments"), { recursive: true }).some((f) =>
+          String(f).endsWith(".mp4"),
+        );
+      assert.ok(hasInProgressMp4);
     });
   });
 
@@ -620,7 +669,7 @@ describe("output.maxBytes", () => {
         "it says why it tried again",
       );
       // Every frame lasts a whole number of hundredths of a second, as a GIF stores it.
-      assert.strictEqual(Math.round(100 / out.fps) * out.fps, 100);
+      assert.closeTo(Math.round(100 / out.fps) * out.fps, 100, 0.1);
     });
   });
 

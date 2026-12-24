@@ -71,7 +71,7 @@ export const defaultConfig: ScenarioConfig = {
   idleTrim: { enabled: true, threshold: 1500, keep: 600, protectCamera: true },
   loading: { speed: 4, minDuration: 1000, ramp: 250 },
   browser: { headless: true, timeout: 15000, sameTabLinks: true },
-  capture: { format: "jpeg", quality: 92, mode: "screencast", fps: 60 },
+  capture: { format: "jpeg", quality: 92, mode: "screencast", fps: 60, pacing: "fast" },
   keys: {
     mode: "shortcuts",
     hold: 1200,
@@ -83,7 +83,7 @@ export const defaultConfig: ScenarioConfig = {
   },
   captions: { fontSize: 36, position: "bottom", offset: 0.06, maxWidth: 0.72 },
   cards: {},
-  chapters: { transition: "cut" },
+  chapters: { transition: "cut", parallel: true },
   audio: { musicVolume: 0.35, fadeIn: 600, fadeOut: 1800 },
   dryRun: { scale: 0.5, contactSheet: true, columns: 3 },
   explore: { index: ".screenplay/inventory.json", max: 250, scroll: true },

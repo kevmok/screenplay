@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { errors as playwrightErrors, type BrowserContext, type Page } from "playwright";
-import { Cause, Clock, Effect, Exit, Scope } from "effect";
+import { Cause, Clock, Effect, Exit, Fiber, Scope } from "effect";
 import type {
   FrameIndexEntry,
   RecordedEvent,
@@ -29,17 +29,27 @@ import {
   type TakeCapture,
 } from "./capture.js";
 import { applyClean, cleanPlan } from "./clean.js";
-import { Session } from "./session.js";
+import { Session, type SessionHooks } from "./session.js";
 import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
 import { loadingNow, watchLoading, type LoadingLog } from "./loading.js";
 import { LAYOUT_FILE } from "../layout-log.js";
 import type { Scenario } from "../scenario.js";
 import { contactSheet as drawContactSheet } from "../contact-sheet.js";
-import { planLoading, recordingSegments } from "../compositor/plan.js";
+import {
+  buildTimeline,
+  cameraBusyWindows,
+  planCamera,
+  planLoading,
+  readingTime,
+  recordingSegments,
+  sourceToOut,
+} from "../compositor/plan.js";
 import {
   ChapterRecorder,
   clearChapters,
   type ChapterSelection,
+  type ChapterReview,
+  type RecordTab,
   type Rerecord,
   type SavedTake,
 } from "./chapters.js";
@@ -237,20 +247,10 @@ export type RecordError =
   | RenderError;
 
 /** A take while it runs and once its scope has closed. */
-interface Take {
+interface Take extends ChapterReview {
   session: Session;
-  /**
-   * Each step's moment, so the take can be reviewed as one labelled sheet without a dry run, and
-   * the loading indicator on screen after it. Which steps the viewer saw is known once the take is
-   * over: see `onCamera`.
-   */
-  steps: TakeStep[];
-  /** The loading indicator on screen as recording started, for each start that had one. */
-  loadingAtStart: { t: number; busy: string }[];
   /** Every loading indicator the page showed, as spans, for the render to speed up. */
   loading: LoadingLog;
-  /** What went wrong on the page, and when. */
-  pageProblems: { t: number; problem: string }[];
   /** Why the scenario failed. The take is still saved. */
   failure?: StepError;
   /**
@@ -272,14 +272,7 @@ interface Take {
   captureNotes?: string[];
 }
 
-interface TakeStep {
-  /** When the step ended, on the capture's clock. */
-  t: number;
-  name: string;
-  detail?: string;
-  /** The loading indicator on screen after the step, when there was one. */
-  loading?: string;
-}
+type TakeStep = ChapterReview["steps"][number];
 
 /**
  * What the viewer saw: the steps and page problems inside the recording, and the warnings about
@@ -398,7 +391,7 @@ export const record = Effect.fn("Runner.record")(function* (
     ...take.session.drainNotes(),
     ...(take.captureNotes ?? []),
     ...shown.warnings,
-    ...(yield* stillStretches(manifest, outDir)),
+    ...stillStretches(manifest),
   ];
   for (const w of warnings) log(`! ${w}`);
   const stepSheet = yield* takeSheet(manifest, shown.steps, outDir, config).pipe(
@@ -433,21 +426,20 @@ const recordedChapters = Effect.fnUntraced(function* (
       list
         .filter((x) => x.t >= ch.start && x.t <= ch.end)
         .map((x) => ({ ...x, t: x.t - ch.start }));
+    const review = ch.review ?? take;
     const shown = onCamera(
       {
-        steps: within(take.steps),
-        loadingAtStart: within(take.loadingAtStart),
-        pageProblems: within(take.pageProblems),
+        steps: within(review.steps),
+        loadingAtStart: within(review.loadingAtStart),
+        pageProblems: within(review.pageProblems),
       },
       ch.manifest,
       config,
     );
     const about = `chapter ${ch.index} ${JSON.stringify(ch.name)}`;
-    const warnings = [
-      ...ch.notes,
-      ...shown.warnings,
-      ...(yield* stillStretches(ch.manifest, ch.dir)),
-    ].map((w) => `${about}: ${w}`);
+    const warnings = [...ch.notes, ...shown.warnings, ...stillStretches(ch.manifest)].map(
+      (w) => `${about}: ${w}`,
+    );
     for (const w of warnings) log(`! ${w}`);
     const stepSheet = yield* takeSheet(
       ch.manifest,
@@ -498,49 +490,17 @@ const emptyManifest = (config: ScenarioConfig): RecordingManifest => ({
   duration: 0,
 });
 
-const shootTake = Effect.fnUntraced(function* (
+/** One page, its capture, and every observer on that capture's clock. */
+const startTake = Effect.fnUntraced(function* (
+  target: Target,
+  takeConfig: ScenarioConfig,
   scenario: Scenario,
-  config: ScenarioConfig,
-  opts: RecordOptions,
   outDir: string,
   framesDir: string,
   chapters: ChapterRecorder,
   log: (s: string) => void,
-): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
-  // Left first, so a second signal finds it until the browser has closed.
-  let lastWord: LastWord = () => "Nothing had been captured yet.";
-  yield* leaveLastWord(() => lastWord());
-  // Added before the layout log, so it runs once the log's last reads are written.
-  yield* Effect.addFinalizer(() => chapters.splitLayout(outDir, log));
-  if (config.app && config.capture.mode === "deterministic")
-    return yield* new CaptureError({
-      message:
-        'capture.mode "deterministic" needs a headless Chromium screenplay launches itself, and an app runs its own. Record the app with the default capture.mode "screencast".',
-    });
-  const target =
-    config.capture.mode === "deterministic"
-      ? yield* deterministicTarget(config, log)
-      : yield* openTarget(config, config.viewport, opts.session, true, log, opts.onAppSpawn);
-
-  // For native apps, stage dimensions come from the real window, and the default look keeps the
-  // native title bar without drawing a browser bar over it.
-  const takeConfig: ScenarioConfig = target.native
-    ? {
-        ...config,
-        viewport: {
-          ...config.viewport,
-          width: Math.round(target.native.window.bounds.width),
-          height: Math.round(target.native.window.bounds.height),
-          deviceScaleFactor: target.native.window.scale,
-        },
-        frame: {
-          ...config.frame,
-          window: config.frame.window === false ? "native" : config.frame.window,
-        },
-      }
-    : config;
-
-  // The capture runs for the whole scenario so the recording boundary can be placed anywhere.
+  recordTab?: RecordTab | "isolated",
+) {
   const capture: TakeCapture = target.native
     ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
         Effect.flatMap(({ nativeCapture }) =>
@@ -557,16 +517,23 @@ const shootTake = Effect.fnUntraced(function* (
             log,
             cleanPlan(takeConfig)?.clock,
           )
-        : yield* screencast(target.page, framesDir, takeConfig.capture);
+        : yield* screencast(target.page, framesDir, takeConfig.capture, {
+            writing: recordTab !== "isolated",
+          });
+  // Isolated tabs install their inherited redactions before setup and startRecording.
+  if (recordTab === "isolated" && target.session) capture.setWriting(false);
 
   // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
   const steps: TakeStep[] = [];
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
   const loading: LoadingLog = target.native
-    ? { spans: () => [] }
+    ? { spans: () => [], active: () => false }
     : yield* (() => {
-        const watching = watchLoading(target.page, (wall) => wall - capture.origin);
+        const watching = watchLoading(
+          target.page,
+          (wall) => capture.timeline?.toTake(wall) ?? wall - capture.origin,
+        );
         return (
           capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
         ).pipe(
@@ -574,7 +541,7 @@ const shootTake = Effect.fnUntraced(function* (
           Effect.catchTag("BrowserError", (e) =>
             Effect.sync((): LoadingLog => {
               log(`Not watching for loading indicators: ${e.message}`);
-              return { spans: () => [] };
+              return { spans: () => [], active: () => false };
             }),
           ),
         );
@@ -617,35 +584,38 @@ const shootTake = Effect.fnUntraced(function* (
         () => capture.now(),
         takeConfig.viewport,
       );
+  const hooks: SessionHooks = {
+    onStep: (name, detail) =>
+      Effect.runPromiseWith(services)(
+        Effect.gen(function* () {
+          if (!leavesPageAsItWas(name)) layout.snapshot(name);
+          if (name === "mark") return;
+          const t = capture.now();
+          // A camera move or an overlay leaves the page as it was.
+          const busy =
+            !target.page ||
+            /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|move)$/.test(name)
+              ? null
+              : yield* loadingNow(target.page);
+          steps.push({ t, name, detail, loading: busy ?? undefined });
+        }),
+      ),
+    onWaited: () => layout.snapshot("wait"),
+  };
   const session: Session = new Session(
     target.page,
     takeConfig,
     () => capture.now(),
     {
       dry: false,
+      timeline: capture.timeline,
+      probeLastFrame: capture.probeLastFrame,
+      isLoading: () => loading.active(),
       baseDir: scenario.file && dirname(scenario.file),
       app: target.app,
       native: target.native,
     },
-    {
-      onStep: (name, detail) =>
-        Effect.runPromiseWith(services)(
-          Effect.gen(function* () {
-            if (!leavesPageAsItWas(name)) layout.snapshot(name);
-            if (name === "mark") return;
-            const t = capture.now();
-            // A camera move or an overlay leaves the page as it was.
-            const busy =
-              !target.page ||
-              /^(zoom|zoomOut|caption|say|sound|spotlight|spotlightOff|move)$/.test(name)
-                ? null
-                : yield* loadingNow(target.page);
-            steps.push({ t, name, detail, loading: busy ?? undefined });
-          }),
-        ),
-      onWaited: () => layout.snapshot("wait"),
-      chapter: (spec) => chapter(spec),
-    },
+    hooks,
     async (state) => {
       if (state === "start" || state === "resume") layout.snapshot(state);
       if (state === "start" && target.page) {
@@ -667,11 +637,123 @@ const shootTake = Effect.fnUntraced(function* (
     },
     capture.clock,
   );
-  const chapter = chapters.hook(session, () => capture.now(), log);
-  // Don't write frames until the scenario opts in; if it never does we keep everything.
-  capture.setWriting(true);
+  hooks.chapter = chapters.hook(session, () => capture.now(), log);
+  if (typeof recordTab === "function")
+    hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
 
   const take: Take = { session, steps, loadingAtStart, loading, pageProblems, chapters };
+  return { take, capture };
+});
+
+const shootTake = Effect.fnUntraced(function* (
+  scenario: Scenario,
+  config: ScenarioConfig,
+  opts: RecordOptions,
+  outDir: string,
+  framesDir: string,
+  chapters: ChapterRecorder,
+  log: (s: string) => void,
+): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
+  // Left first, so a second signal finds it until the browser has closed.
+  let lastWord: LastWord = () => "Nothing had been captured yet.";
+  yield* leaveLastWord(() => lastWord());
+  // Added before the layout log, so it runs once the log's last reads are written.
+  yield* Effect.addFinalizer(() => chapters.splitLayout(outDir, log));
+  if (config.app && config.capture.mode === "deterministic")
+    return yield* new CaptureError({
+      message:
+        'capture.mode "deterministic" needs a headless Chromium screenplay launches itself, and an app runs its own. Record the app with the default capture.mode "screencast".',
+    });
+  const target =
+    config.capture.mode === "deterministic"
+      ? yield* deterministicTarget(config, log)
+      : yield* openTarget(config, config.viewport, opts.session, true, log, opts.onAppSpawn);
+
+  // For native apps, stage dimensions come from the real window, and the default look keeps the
+  // native title bar without drawing a browser bar over it.
+  const takeConfig: ScenarioConfig = target.native
+    ? {
+        ...config,
+        viewport: {
+          ...config.viewport,
+          width: Math.round(target.native.window.bounds.width),
+          height: Math.round(target.native.window.bounds.height),
+          deviceScaleFactor: target.native.window.scale,
+        },
+        frame: {
+          ...config.frame,
+          window: config.frame.window === false ? "native" : config.frame.window,
+        },
+      }
+    : config;
+
+  const services = yield* Effect.context();
+  const scope = yield* Effect.scope;
+  const recordTab: RecordTab | undefined =
+    takeConfig.chapters.parallel &&
+    !target.native &&
+    !target.app &&
+    takeConfig.capture.mode !== "deterministic"
+      ? (index, run) =>
+          Effect.runPromiseWith(services)(
+            Effect.scoped(
+              Effect.gen(function* () {
+                // A daemon tab needs the same per-page metrics and init scripts as the original.
+                const tab = target.session
+                  ? yield* acquireSessionTab(
+                      target.session.cdpUrl,
+                      takeConfig.browser,
+                      takeConfig.viewport,
+                    )
+                  : {
+                      ...target,
+                      page: yield* Effect.acquireRelease(
+                        tryBrowser(() => target.context.newPage()),
+                        (page) =>
+                          tryBrowser(() => page.close()).pipe(
+                            Effect.timeoutOption(2000),
+                            Effect.ignore,
+                          ),
+                      ),
+                    };
+                if (target.session) yield* applyClean(tab.page, takeConfig);
+                const dir = join(framesDir, "chapter-" + index);
+                const { capture, take } = yield* startTake(
+                  { ...tab, session: target.session },
+                  takeConfig,
+                  scenario,
+                  dir,
+                  dir,
+                  chapters,
+                  log,
+                  "isolated",
+                );
+                yield* runScenarioCode(() => run(take.session, () => capture.now()));
+                const { events } = ending(take, capture.now());
+                const frames = yield* capture.stop;
+                const { steps, loadingAtStart, pageProblems } = take;
+                return {
+                  dir,
+                  events,
+                  frames,
+                  frameSize: capture.frameSize,
+                  review: { steps, loadingAtStart, pageProblems },
+                };
+              }),
+            ).pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
+          )
+      : undefined;
+  const { capture, take } = yield* startTake(
+    target,
+    takeConfig,
+    scenario,
+    outDir,
+    framesDir,
+    chapters,
+    log,
+    recordTab,
+  );
+  const { session } = take;
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
   lastWord = () => {
     if (take.saved) return "The take had been saved.";
@@ -701,7 +783,7 @@ const shootTake = Effect.fnUntraced(function* (
 
   log("Running scenario");
   yield* runScenarioCode(async () => {
-    await scenario.run(session);
+    await scenario.run(recordTab ? chapters.scenarioSession(session) : session);
     chapters.finished = true;
     if (session.isRecording) await session.stopRecording();
   }).pipe(
@@ -915,50 +997,60 @@ export function recordScenario(scenario: Scenario, opts: RecordOptions): Promise
  * Stretches of the finished video where nothing moves: no repaint, cursor, camera or overlay
  * change. A long one reads as the video having frozen.
  */
-const stillStretches = Effect.fnUntraced(function* (
-  manifest: RecordingManifest,
-  outDir: string,
-): Effect.fn.Return<string[], RenderError> {
-  // No frames, no video, and nothing in it to stand still.
-  if (!manifest.frames.length) return [];
-  const { planRender } = yield* Effect.promise(() => import("../compositor/render.js"));
-  const fps = 10;
-  const cfg = resolveConfig(manifest.config, {
-    output: { fps, motionBlur: { enabled: false } },
-    cards: { intro: false, outro: false },
-  });
-  // A take that cannot be planned will not render either, so it says so now.
-  const plan = yield* Effect.try({
-    try: () => planRender(manifest, cfg),
-    catch: (cause) => new RenderError({ message: messageOf(cause), recording: outDir, cause }),
-  });
-  const key = (f: (typeof plan.instructions)[number]) =>
-    JSON.stringify([
-      f.file,
-      Math.round(f.cam.px),
-      Math.round(f.cam.py),
-      f.cam.scale.toFixed(3),
-      f.cursor && [Math.round(f.cursor.x), Math.round(f.cursor.y), f.cursor.pressed],
-      f.caption?.text,
-      f.hud?.groups,
-      f.spotlight && Math.round(f.spotlight.x),
-    ]);
+export function stillStretches(manifest: RecordingManifest): string[] {
+  if (!manifest.frames.length || manifest.duration < 4000) return [];
+  // Compare changes on the edited timeline so a paused or trimmed wait never raises a warning.
+  const camera = planCamera(manifest, manifest.config);
+  const { ranges, outDuration } = buildTimeline(
+    manifest,
+    manifest.config,
+    cameraBusyWindows(camera),
+  );
+  if (outDuration < 4000) return [];
+  const changes: [number, number][] = [];
+  const change = (t: number, duration = 0) => {
+    const start = sourceToOut(ranges, t);
+    if (start !== null)
+      changes.push([start, duration ? (sourceToOut(ranges, t + duration) ?? outDuration) : start]);
+  };
+  for (const f of manifest.frames) change(f.t);
+  for (const k of camera) change(k.t, k.duration);
+  for (const e of manifest.events) {
+    switch (e.type) {
+      case "mouse":
+      case "mousedown":
+      case "mouseup":
+      case "key":
+      case "scroll":
+      case "spotlight":
+      case "callout":
+      case "calloutOff":
+      case "menuOpen":
+      case "menuClose":
+        change(e.t);
+        break;
+      case "caption":
+        change(e.t);
+        if (e.text) change(e.t + (e.hold ?? readingTime(e.text)));
+        break;
+    }
+  }
+  changes.push([outDuration, outDuration]);
   const out: string[] = [];
-  let start = 0;
-  for (let i = 1; i <= plan.instructions.length; i++) {
-    if (i < plan.instructions.length && key(plan.instructions[i]) === key(plan.instructions[start]))
-      continue;
-    const secs = (i - start) / fps;
+  let last = 0;
+  for (const [start, end] of changes.sort((a, b) => a[0] - b[0])) {
+    const secs = (start - last) / 1000;
     if (secs >= 4) {
-      const at = start / fps;
+      const at = last / 1000;
       out.push(
         `${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, "0")}: ${secs.toFixed(1)}s with nothing moving. Shorten the wait, wrap it in s.trim(), or give the viewer something to look at (a zoom, a caption).`,
       );
+      if (out.length === 4) break;
     }
-    start = i;
+    last = Math.max(last, end);
   }
-  return out.slice(0, 4);
-});
+  return out;
+}
 
 /**
  * One labelled frame per step, from the take itself: what a dry run's contact sheet shows, at no

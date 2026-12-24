@@ -7,7 +7,7 @@
  * Edits are turned into the events a recording logs (zoom, zoomOut, autoZoomOff, autoZoomOn,
  * caption, spotlight, callout, track, calloutOff), so the camera, the cuts that keep camera
  * moves whole, and a fill crop treat an edited zoom exactly as a recorded one. This file makes
- * the zoom edits; the captions, spotlights and callouts are made in overlay-edits.ts.
+ * zoom and timing edits. The captions, spotlights and callouts are made in overlay-edits.ts.
  */
 import type {
   Edit,
@@ -19,7 +19,18 @@ import type {
 } from "../types.js";
 import type { LayoutLog } from "../layout-log.js";
 import { clamp, fitScale } from "../motion.js";
-import { planZooms, type ZoomSpan } from "./plan.js";
+import {
+  buildTimeline,
+  cameraBusyWindows,
+  planZooms,
+  planSizeError,
+  retime,
+  sourceToOut,
+  outToSource,
+  readingTime,
+  type TemporalSpan,
+  type ZoomSpan,
+} from "./plan.js";
 import {
   checkOverlaps,
   EditContext,
@@ -124,8 +135,19 @@ function elementTarget(
   };
 }
 
-/** Everything a render lists and draws once the edits are made. */
+/** Timing commands keep the original clock, like zooms and overlays. */
+export type TemporalEditInfo = Edit & { edit: string; kind: TemporalSpan["kind"] };
+
+export function temporalInfo(cfg: ScenarioConfig): TemporalEditInfo[] {
+  return (cfg.edits ?? []).flatMap((e, i) => {
+    const kind = e.cut ? "cut" : e.freeze ? "freeze" : e.speed !== undefined ? "speed" : undefined;
+    return kind ? [{ ...e, kind, edit: `edits[${i}]` }] : [];
+  });
+}
+
 export interface Edited {
+  temporal?: TemporalEditInfo[];
+  timing?: ReturnType<typeof buildTimeline>;
   manifest: RecordingManifest;
   zooms: ZoomInfo[];
   captions: CaptionInfo[];
@@ -145,7 +167,7 @@ export interface EventChanges {
   add: RecordedEvent[];
 }
 
-const KINDS = ["zoom", "spotlight", "caption", "callout"] as const;
+const KINDS = ["zoom", "spotlight", "caption", "callout", "cut", "freeze", "speed"] as const;
 export type EditKind = (typeof KINDS)[number];
 
 /** Which kind an edit changes. An edit with none and a box adds a zoom, as edits first did. */
@@ -157,6 +179,9 @@ export function kindOf(e: Edit, label: string): EditKind {
 }
 
 const ALLOWED: Record<EditKind, (keyof Edit)[]> = {
+  cut: ["cut", "chapter", "at", "step", "until", "hold"],
+  freeze: ["freeze", "chapter", "at", "step", "hold"],
+  speed: ["speed", "chapter", "at", "step", "until", "hold", "ramp"],
   zoom: ["zoom", "remove", "at", "step", "until", "hold", "box", "scale"],
   spotlight: ["spotlight", "remove", "at", "step", "until", "hold", "box"],
   caption: ["caption", "remove", "at", "step", "until", "hold", "text"],
@@ -181,6 +206,37 @@ export function applyEdits(
   }
 }
 
+function temporalSpans(ctx: EditContext, edits: TemporalEditInfo[]): TemporalSpan[] {
+  const spans = edits.map((e) => {
+    const { kind, edit: label } = e;
+    const start = ctx.start(e, label);
+    if (start === undefined) throw new EditError(`${label} ${kind} needs at or step.`);
+    if (e.hold !== undefined && !(Number.isFinite(e.hold) && e.hold > 0))
+      throw new EditError(`${label} needs a positive hold.`);
+    if (kind === "freeze") {
+      if (e.hold === undefined) throw new EditError(`${label} freeze needs hold.`);
+      return { kind, label, start, end: start, still: e.hold * 1000 };
+    }
+    if (kind === "speed" && (!Number.isFinite(e.speed) || e.speed! <= 0))
+      throw new EditError(`${label} speed must be greater than zero.`);
+    if (e.ramp !== undefined && (!Number.isFinite(e.ramp) || e.ramp < 0))
+      throw new EditError(`${label} ramp must be zero or more.`);
+    const end = ctx.stop(e, start, label);
+    if (end === undefined) throw new EditError(`${label} ${kind} needs until or hold.`);
+    if (!(end > start)) throw new EditError(`${label} must cover some recorded footage.`);
+    return { kind, label, start, end, speed: e.speed, ramp: (e.ramp ?? 0) * 1000 };
+  });
+  checkOverlaps(
+    ctx,
+    spans.filter((s) => s.kind !== "freeze").map((s) => ({ ...s, fixed: true })),
+  );
+  for (const f of spans.filter((s) => s.kind === "freeze")) {
+    const cut = spans.find((s) => s.kind === "cut" && f.start >= s.start && f.start < s.end);
+    if (cut) throw new EditError(`${f.label} freezes a frame removed by ${cut.label}.`);
+  }
+  return spans;
+}
+
 function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLog | null): Edited {
   const ctx = new EditContext(manifest, cfg, layout);
   const edits = (cfg.edits ?? []).map((e, i) => {
@@ -193,6 +249,8 @@ function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLo
       throw new EditError(`${label} is a ${kind} edit, which takes no ${extra.join(" or ")}.`);
     return { e, label, kind };
   });
+  const temporal = temporalInfo(cfg);
+  const spans = temporalSpans(ctx, temporal);
   const notes: string[] = [];
   const zooms = zoomEdits(
     ctx,
@@ -243,7 +301,47 @@ function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLo
         info.removed = true;
     }
   }
-  return { manifest: edited, ...lists };
+  if (!spans.length) return { manifest: edited, ...lists };
+  const cut = (t: number) => spans.some((s) => s.kind === "cut" && t >= s.start && t < s.end);
+  // A clear or replacement inside a cut still ends the preceding caption.
+  // Resolve holds on the original clock before removing any events.
+  const caps = events.filter((e) => e.type === "caption").sort((a, b) => a.t - b.t);
+  const originalTime = (t: number) =>
+    sourceToOut(ctx.ref.ranges, t) ?? (t < ctx.ref.ranges[0].srcStart ? 0 : ctx.ref.body);
+  const intervals = caps.flatMap((e, i) => {
+    if (!e.text) return [];
+    const end = Math.min(
+      originalTime(e.t) + (e.hold ?? readingTime(e.text)),
+      caps[i + 1] ? originalTime(caps[i + 1].t) : ctx.ref.body,
+      ctx.ref.body,
+    );
+    return [{ event: e, srcEnd: outToSource(ctx.ref.ranges, end) }];
+  });
+  // Do not replay discarded cues at the splice, or auto-zoom onto a deleted click.
+  edited.events = events.filter(
+    (e) =>
+      e.type !== "caption" && (!cut(e.t) || !["sound", "say", "key", "mousedown"].includes(e.type)),
+  );
+  const base = buildTimeline(edited, cfg, cameraBusyWindows(planZooms(edited, cfg, layout).keys));
+  const timing = retime(base, spans);
+  if (!timing.ranges.length)
+    throw new EditError("The cuts remove the entire recording. Keep at least one frame.");
+  const sizeError = planSizeError(timing.outDuration, cfg.output.fps);
+  if (sizeError) throw new EditError(sizeError);
+  const editedTime = (t: number) =>
+    sourceToOut(timing.ranges, t) ?? (t < timing.ranges[0].srcStart ? 0 : timing.outDuration);
+  for (const { event, srcEnd } of intervals) {
+    const at = editedTime(event.t);
+    const hold = editedTime(srcEnd) - at;
+    if (hold > 0)
+      edited.events.push({
+        ...event,
+        t: cut(event.t) ? outToSource(timing.ranges, at) : event.t,
+        hold,
+      });
+  }
+  edited.events.sort((a, b) => a.t - b.t);
+  return { manifest: edited, ...lists, temporal, timing };
 }
 
 /** The manifest with `cfg.edits` made, or why an edit can't be made. */
@@ -251,10 +349,12 @@ export function editManifest(
   manifest: RecordingManifest,
   cfg: ScenarioConfig,
   layout: LayoutLog | null = null,
-): { manifest: RecordingManifest } | { error: string } {
+): Pick<Edited, "manifest" | "timing"> | { error: string } {
   if (!cfg.edits?.length) return { manifest };
   const edited = applyEdits(manifest, cfg, layout);
-  return "error" in edited ? edited : { manifest: edited.manifest };
+  return "error" in edited
+    ? edited
+    : { manifest: edited.manifest, ...(edited.timing && { timing: edited.timing }) };
 }
 
 /**

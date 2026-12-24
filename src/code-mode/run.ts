@@ -10,6 +10,8 @@
  * wherever the script is. The script's calls come back here, where they are checked and sent to
  * the daemon.
  */
+import { EventEmitter } from "node:events";
+import { SourceMap } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { format, inspect } from "node:util";
@@ -41,7 +43,15 @@ import {
 } from "../runner/session-store.js";
 import { describeIssue } from "../schema/issue.js";
 import { API, END_GROUP, nearest, requestFor, type Owner, type Request, type Verb } from "./api.js";
-import type { Failure, FromScript, ScriptInit, Site, ToScript } from "./worker.js";
+import type {
+  Failure,
+  FromScript,
+  MainToWorker,
+  ScriptInit,
+  Site,
+  ToScript,
+  WorkerToMain,
+} from "./worker.js";
 
 /** Where the script's commands go: the session daemon. */
 export class Rehearsal extends Context.Service<
@@ -227,7 +237,11 @@ const reported = (text: string): Line => ({ text, kind: "run" });
  */
 export const runCode = Effect.fn("CodeMode.runCode")(function* (
   code: string,
-  options: { readonly timeoutMs?: number; readonly state?: unknown } = {},
+  options: {
+    readonly timeoutMs?: number;
+    readonly state?: unknown;
+    readonly screenshot?: boolean;
+  } = {},
 ) {
   const rehearsal = yield* Rehearsal;
   const platform = yield* Worker.WorkerPlatform;
@@ -271,7 +285,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
       }),
     );
     if (Result.isFailure(compiled)) return unparsable(compiled.failure.cause, code);
-    const unknown = yield* Effect.promise(() => unknownMembers(code));
+    const unknown = unknownMembers(compiled.success.code, compiled.success.map, code);
     if (unknown.length) return refused(unknown);
     const init: ScriptInit = {
       code: compiled.success.code,
@@ -282,10 +296,10 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
       wraps: API.s.filter((v) => v.wraps).map((v) => v.name),
       state: stateBefore,
     };
-    let thread: NodeWorker | undefined;
+    let port: PooledWorkerPort | undefined;
     const worker = yield* platform
       .spawn<FromScript, ToScript>(0)
-      .pipe(Effect.provideService(Worker.Spawner, () => (thread = spawnScript(init))));
+      .pipe(Effect.provideService(Worker.Spawner, () => (port = new PooledWorkerPort(init))));
     const done = yield* Deferred.make<Outcome>();
     /** The thread is up, and the script starts. */
     const up = yield* Deferred.make<void>();
@@ -373,7 +387,12 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
         });
       running.set(m.id, m.site);
       if (verb.wraps) groupsSent.add(m.id);
-      return rehearsal.send(checked.request).pipe(
+      // Intermediate /do steps discard reply.view in runCode; tell the daemon to skip drawing views.
+      const request =
+        checked.request.path === "/do" && checked.request.body.view === undefined
+          ? { ...checked.request, body: { ...checked.request.body, view: false } }
+          : checked.request;
+      return rehearsal.send(request).pipe(
         Effect.map((reply) => {
           if (groupsSent.delete(m.id) && reply.ok) groupsOpen++;
           return replied(verb, m, reply);
@@ -419,6 +438,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
               return Deferred.succeed(pong, m.sleeping);
             case "End":
               over = true;
+              if (m.clean !== false && !m.tainted) port?.markReusable();
               return Deferred.succeed(done, ended(m));
           }
         },
@@ -440,9 +460,9 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
         }),
         Effect.forkScoped,
       );
-    // However the run ends, the script stops where it is. A thread busy in a loop never reads a
-    // request to close, so it is ended outright; nothing in it needs saving.
-    yield* Effect.addFinalizer(() => Effect.promise(async () => void (await thread?.terminate())));
+    // Clean runs return the warm thread to the idle pool (unref'd); timed-out, interrupted,
+    // crashed, or uncaught-exception runs terminate the thread outright so nothing lingers.
+    yield* Effect.addFinalizer(() => Effect.promise(async () => void (await port?.close())));
 
     // A thread that dies as it starts has its outcome already.
     const starting = yield* Effect.raceFirst(
@@ -593,7 +613,8 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
     }
   }
 
-  const view = yield* rehearsal.send({ path: "/look", body: {} }).pipe(
+  const closingLookBody = options.screenshot === undefined ? {} : { view: options.screenshot };
+  const view = yield* rehearsal.send({ path: "/look", body: closingLookBody }).pipe(
     Effect.timeoutOrElse({
       duration: VIEW_TIMEOUT_MS,
       orElse: () =>
@@ -751,75 +772,1201 @@ interface Unknown {
   readonly text: string;
 }
 
-/**
- * Every `s.<name>` and `journal.<name>` the script uses that the API does not have. esbuild does
- * the reading: bundled against a module per object that exports its methods, each name it lacks
- * is a warning, at its line, and a local `s` (a loop variable, say) is the script's own. Nothing
- * else the script imports is looked at.
- */
-async function unknownMembers(code: string): Promise<ReadonlyArray<Unknown>> {
-  const { build } = await import("esbuild");
-  const owners = Object.keys(API) as Owner[];
-  // One line, so line n of the script is line n + 1 here, as in compile.
-  const imports = owners.map((of) => `import * as ${of} from "screenplay:${of}";`).join(" ");
-  const result = await build({
-    stdin: {
-      contents: `${imports} (async () => {\n${code}\n})();`,
-      loader: "ts",
-      sourcefile: FILE,
-    },
-    bundle: true,
-    write: false,
-    format: "esm",
-    target: "node22",
-    logLevel: "silent",
-    plugins: [
-      {
-        name: "screenplay-api",
-        setup(b) {
-          b.onResolve({ filter: /^screenplay:(s|journal)$/ }, (a) => ({
-            path: a.path.slice("screenplay:".length),
-            namespace: "screenplay-api",
-          }));
-          b.onResolve({ filter: /.*/ }, (a) => ({ path: a.path, external: true }));
-          // Exported by alias, since one is named `export`.
-          b.onLoad({ filter: /.*/, namespace: "screenplay-api" }, (a) => {
-            const names = API[a.path as Owner].map((v) => v.name);
-            return {
-              contents: `${names.map((_, i) => `const m${i} = 0;`).join(" ")} export { ${names.map((n, i) => `m${i} as ${n}`).join(", ")} };`,
-              loader: "js",
-            };
-          });
-        },
-      },
-    ],
-  }).catch((e: unknown) => ({
-    warnings:
-      Predicate.hasProperty(e, "warnings") && Array.isArray(e.warnings)
-        ? (e.warnings as EsbuildWarning[])
-        : [],
-  }));
-  const found = new Map<string, Unknown>();
-  for (const w of result.warnings as ReadonlyArray<EsbuildWarning>) {
-    const m =
-      /^Import "(.+)" will always be undefined because there is no matching export in "screenplay-api:(s|journal)"$/.exec(
-        w.text,
-      );
-    if (!m || !w.location) continue;
-    const u: Unknown = {
-      of: m[2] as Owner,
-      name: m[1],
-      line: w.location.line - 1,
-      text: w.location.lineText.trim(),
-    };
-    found.set(`${u.of}.${u.name}:${u.line}`, u);
+const KNOWN_MEMBERS: Readonly<Record<Owner, ReadonlySet<string>>> = {
+  s: new Set(API.s.map((v) => v.name)),
+  journal: new Set(API.journal.map((v) => v.name)),
+};
+
+const REGEX_PREV_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "new",
+  "else",
+  "do",
+  "instanceof",
+  "export",
+  "default",
+  "extends",
+]);
+
+const STMT_HEADER_KEYWORDS = new Set(["if", "while", "for", "with"]);
+const BLOCK_PREV_KEYWORDS = new Set(["else", "do", "try", "finally", "catch", "static"]);
+const EXPR_PREFIX_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "new",
+  "instanceof",
+  "export",
+  "default",
+  "extends",
+  "const",
+  "let",
+  "var",
+]);
+
+type BraceKind = "block" | "object" | "class" | "template";
+
+interface JsToken {
+  readonly kind:
+    | "ident"
+    | "private"
+    | "string"
+    | "template_no_sub"
+    | "template_head"
+    | "template_middle"
+    | "template_tail"
+    | "number"
+    | "regex"
+    | "punct";
+  readonly value: string;
+  /** Decoded string content for `"string"` and `"template_no_sub"` tokens. */
+  readonly strValue?: string;
+  /** True on `)` closing `if (...)`, `while (...)`, `for (...)`, `for await (...)`, or `with (...)`. */
+  readonly closesStmtHeader?: boolean;
+  /** Structural kind on `{`, `${`, and `}` tokens. */
+  readonly braceKind?: BraceKind;
+  readonly line: number;
+  readonly col: number;
+}
+
+const isIdentStart = (ch: string) =>
+  (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_" || ch === "$";
+const isIdentPart = (ch: string) => isIdentStart(ch) || (ch >= "0" && ch <= "9");
+
+/** Decode JS string / template escape sequences into the runtime property key string. */
+function decodeJsString(raw: string, isTemplate = false): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\" && i + 1 < raw.length) {
+      i++;
+      const esc = raw[i];
+      if (esc === "\r") {
+        if (raw[i + 1] === "\n") i++;
+        continue;
+      }
+      if (esc === "\n" || esc === "\u2028" || esc === "\u2029") continue;
+      switch (esc) {
+        case "n":
+          out += "\n";
+          break;
+        case "r":
+          out += "\r";
+          break;
+        case "t":
+          out += "\t";
+          break;
+        case "b":
+          out += "\b";
+          break;
+        case "f":
+          out += "\f";
+          break;
+        case "v":
+          out += "\v";
+          break;
+        case "0":
+          out += "\0";
+          break;
+        case "x": {
+          const hex = raw.slice(i + 1, i + 3);
+          if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+            out += String.fromCharCode(Number.parseInt(hex, 16));
+            i += 2;
+          } else out += "x";
+          break;
+        }
+        case "u": {
+          if (raw[i + 1] === "{") {
+            const close = raw.indexOf("}", i + 2);
+            const hex = close > i + 2 ? raw.slice(i + 2, close) : "";
+            if (/^[0-9a-fA-F]+$/.test(hex)) {
+              const cp = Number.parseInt(hex, 16);
+              if (cp <= 0x10ffff) {
+                out += String.fromCodePoint(cp);
+                i = close;
+                break;
+              }
+            }
+          } else {
+            const hex = raw.slice(i + 1, i + 5);
+            if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+              out += String.fromCharCode(Number.parseInt(hex, 16));
+              i += 4;
+              break;
+            }
+          }
+          out += "u";
+          break;
+        }
+        default:
+          out += esc;
+      }
+    } else if (isTemplate && ch === "\r") {
+      if (raw[i + 1] === "\n") i++;
+      out += "\n";
+    } else {
+      out += ch;
+    }
   }
+  return out;
+}
+
+/**
+ * Lightweight JS tokenizer for already-transformed ES2022 code. Tracks statement-header parens
+ * (`if`/`while`/`for`/`with`), brace kinds (`block`/`object`/`class`/`template`), comments,
+ * decoded string/template literals, `${...}` expressions, private identifiers, and regex literals.
+ */
+function tokenizeJs(src: string): JsToken[] {
+  const tokens: JsToken[] = [];
+  const len = src.length;
+  let i = 0;
+  let line = 1;
+  let col = 1;
+  const braceStack: BraceKind[] = [];
+  const parenStack: boolean[] = [];
+  let bracketDepth = 0;
+  const ternaryStack: number[] = [0];
+  let lastColonWasTernary = false;
+  const classHeaderDepths: Array<{ brace: number; paren: number; bracket: number }> = [];
+
+  const advance = () => {
+    const ch = src[i++];
+    if (ch === "\n") {
+      line++;
+      col = 1;
+    } else {
+      col++;
+    }
+    return ch;
+  };
+
+  const peekNextNonWs = (from: number): string => {
+    let j = from;
+    while (j < len) {
+      const c = src[j];
+      if (c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v") {
+        j++;
+        continue;
+      }
+      return c;
+    }
+    return "";
+  };
+
+  const scanTemplatePart = (isHead: boolean, startLine: number, startCol: number) => {
+    const contentStart = i;
+    while (i < len) {
+      const ch = advance();
+      if (ch === "\\") {
+        if (i < len) advance();
+      } else if (ch === "`") {
+        const raw = src.slice(contentStart, i - 1);
+        if (isHead) {
+          tokens.push({
+            kind: "template_no_sub",
+            value: `\`${raw}\``,
+            strValue: decodeJsString(raw, true),
+            line: startLine,
+            col: startCol,
+          });
+        } else {
+          tokens.push({ kind: "template_tail", value: "`", line: startLine, col: startCol });
+        }
+        return;
+      } else if (ch === "$" && src[i] === "{") {
+        const exprLine = line;
+        const exprCol = col - 1;
+        advance();
+        tokens.push({
+          kind: isHead ? "template_head" : "template_middle",
+          value: isHead ? "`" : "}",
+          line: startLine,
+          col: startCol,
+        });
+        braceStack.push("template");
+        ternaryStack.push(0);
+        tokens.push({
+          kind: "punct",
+          value: "${",
+          braceKind: "template",
+          line: exprLine,
+          col: exprCol,
+        });
+        return;
+      }
+    }
+  };
+
+  const classifyOpenBrace = (startLine: number): BraceKind => {
+    const topClass = classHeaderDepths.at(-1);
+    if (
+      topClass &&
+      topClass.brace === braceStack.length &&
+      topClass.paren === parenStack.length &&
+      topClass.bracket === bracketDepth
+    ) {
+      classHeaderDepths.pop();
+      return "class";
+    }
+    const prev = tokens.at(-1);
+    const prevPrev = tokens.at(-2);
+    const enclosing: BraceKind = braceStack.at(-1) ?? "block";
+    if (!prev) return "block";
+    if (prev.kind === "punct") {
+      if (prev.value === ")" || prev.value === "=>" || prev.value === ";" || prev.value === "}") {
+        return "block";
+      }
+      if (prev.value === "{") return enclosing === "block" ? "block" : "object";
+      if (prev.value === ":")
+        return enclosing === "object" || lastColonWasTernary ? "object" : "block";
+      return "object";
+    }
+    if (prev.kind === "ident") {
+      const isProp = prevPrev?.value === "." || prevPrev?.value === "?.";
+      if (!isProp && BLOCK_PREV_KEYWORDS.has(prev.value)) return "block";
+      if (
+        !isProp &&
+        (prev.value === "return" || prev.value === "throw" || prev.value === "yield")
+      ) {
+        return startLine > prev.line ? "block" : "object";
+      }
+      if (!isProp && EXPR_PREFIX_KEYWORDS.has(prev.value)) return "object";
+      if (enclosing === "block" && startLine > prev.line) return "block";
+      return "object";
+    }
+    if (enclosing === "block" && startLine > prev.line) return "block";
+    return "object";
+  };
+
+  const canStartRegex = (startLine: number): boolean => {
+    const prev = tokens.at(-1);
+    const prevPrev = tokens.at(-2);
+    if (!prev) return true;
+    if (prev.kind === "ident") {
+      if (prevPrev?.value === "." || prevPrev?.value === "?.") return false;
+      return REGEX_PREV_KEYWORDS.has(prev.value);
+    }
+    if (prev.kind === "punct") {
+      if (prev.value === ")") return prev.closesStmtHeader === true;
+      if (prev.value === "]") return false;
+      if (prev.value === "++" || prev.value === "--") return startLine > prev.line;
+      if (prev.value === "}") {
+        if (prev.braceKind === "block" || prev.braceKind === "class") return true;
+        return startLine > prev.line;
+      }
+      return true;
+    }
+    return false;
+  };
+
+  while (i < len) {
+    const ch = src[i];
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f" || ch === "\v") {
+      advance();
+      continue;
+    }
+    const startLine = line;
+    const startCol = col;
+    // Comments
+    if (ch === "/" && src[i + 1] === "/") {
+      while (i < len && src[i] !== "\n") advance();
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      advance();
+      advance();
+      while (i < len && !(src[i] === "*" && src[i + 1] === "/")) advance();
+      if (i < len) {
+        advance();
+        advance();
+      }
+      continue;
+    }
+    // Strings
+    if (ch === '"' || ch === "'") {
+      const quote = advance();
+      const contentStart = i;
+      while (i < len) {
+        const c = advance();
+        if (c === "\\") {
+          if (i < len) advance();
+        } else if (c === quote) break;
+      }
+      const raw = src.slice(contentStart, i - 1);
+      tokens.push({
+        kind: "string",
+        value: quote,
+        strValue: decodeJsString(raw, false),
+        line: startLine,
+        col: startCol,
+      });
+      continue;
+    }
+    // Template literal start
+    if (ch === "`") {
+      advance();
+      scanTemplatePart(true, startLine, startCol);
+      continue;
+    }
+    // Regex literal vs division
+    if (ch === "/" && canStartRegex(startLine)) {
+      advance();
+      let inClass = false;
+      while (i < len) {
+        const c = advance();
+        if (c === "\\") {
+          if (i < len) advance();
+        } else if (c === "[") {
+          inClass = true;
+        } else if (c === "]") {
+          inClass = false;
+        } else if (c === "/" && !inClass) {
+          while (i < len && isIdentPart(src[i])) advance();
+          break;
+        } else if (c === "\n") {
+          break;
+        }
+      }
+      tokens.push({ kind: "regex", value: "/", line: startLine, col: startCol });
+      continue;
+    }
+    // Numbers
+    if ((ch >= "0" && ch <= "9") || (ch === "." && src[i + 1] >= "0" && src[i + 1] <= "9")) {
+      while (i < len && (isIdentPart(src[i]) || src[i] === ".")) advance();
+      tokens.push({ kind: "number", value: "0", line: startLine, col: startCol });
+      continue;
+    }
+    // Private identifiers (#field / #method)
+    if (ch === "#" && isIdentStart(src[i + 1] ?? "")) {
+      const start = i;
+      advance();
+      while (i < len && isIdentPart(src[i])) advance();
+      tokens.push({
+        kind: "private",
+        value: src.slice(start, i),
+        line: startLine,
+        col: startCol,
+      });
+      continue;
+    }
+    // Identifiers & keywords
+    if (isIdentStart(ch)) {
+      const start = i;
+      while (i < len && isIdentPart(src[i])) advance();
+      const value = src.slice(start, i);
+      const prev = tokens.at(-1);
+      const isProp = prev?.value === "." || prev?.value === "?.";
+      if (value === "class" && !isProp) {
+        const nextCh = peekNextNonWs(i);
+        if (
+          nextCh !== ":" &&
+          nextCh !== "(" &&
+          nextCh !== "=" &&
+          nextCh !== ";" &&
+          nextCh !== "," &&
+          nextCh !== "}"
+        ) {
+          classHeaderDepths.push({
+            brace: braceStack.length,
+            paren: parenStack.length,
+            bracket: bracketDepth,
+          });
+        }
+      }
+      tokens.push({ kind: "ident", value, line: startLine, col: startCol });
+      continue;
+    }
+    // Parens
+    if (ch === "(") {
+      advance();
+      const prev = tokens.at(-1);
+      const prevPrev = tokens.at(-2);
+      const enclosing: BraceKind = braceStack.at(-1) ?? "block";
+      const isProp = prevPrev?.value === "." || prevPrev?.value === "?.";
+      const isStmtHeader =
+        enclosing === "block" &&
+        prev?.kind === "ident" &&
+        ((STMT_HEADER_KEYWORDS.has(prev.value) && !isProp) ||
+          (prev.value === "await" &&
+            prevPrev?.kind === "ident" &&
+            prevPrev.value === "for" &&
+            tokens.at(-3)?.value !== "." &&
+            tokens.at(-3)?.value !== "?."));
+      parenStack.push(isStmtHeader);
+      ternaryStack.push(0);
+      tokens.push({ kind: "punct", value: "(", line: startLine, col: startCol });
+      continue;
+    }
+    if (ch === ")") {
+      advance();
+      const closesStmtHeader = parenStack.pop() ?? false;
+      if (ternaryStack.length > 1) ternaryStack.pop();
+      tokens.push({
+        kind: "punct",
+        value: ")",
+        closesStmtHeader,
+        line: startLine,
+        col: startCol,
+      });
+      continue;
+    }
+    // Brackets
+    if (ch === "[") {
+      advance();
+      bracketDepth++;
+      ternaryStack.push(0);
+      tokens.push({ kind: "punct", value: "[", line: startLine, col: startCol });
+      continue;
+    }
+    if (ch === "]") {
+      advance();
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      if (ternaryStack.length > 1) ternaryStack.pop();
+      tokens.push({ kind: "punct", value: "]", line: startLine, col: startCol });
+      continue;
+    }
+    // Braces (including template `${...}` closing)
+    if (ch === "{") {
+      advance();
+      const kind = classifyOpenBrace(startLine);
+      braceStack.push(kind);
+      ternaryStack.push(0);
+      tokens.push({ kind: "punct", value: "{", braceKind: kind, line: startLine, col: startCol });
+      continue;
+    }
+    if (ch === "}") {
+      advance();
+      const closedKind: BraceKind = braceStack.pop() ?? "block";
+      if (ternaryStack.length > 1) ternaryStack.pop();
+      tokens.push({
+        kind: "punct",
+        value: "}",
+        braceKind: closedKind,
+        line: startLine,
+        col: startCol,
+      });
+      if (closedKind === "template") scanTemplatePart(false, line, col);
+      continue;
+    }
+    // Multi-char punctuators
+    if (ch === "." && src[i + 1] === "." && src[i + 2] === ".") {
+      advance();
+      advance();
+      advance();
+      tokens.push({ kind: "punct", value: "...", line: startLine, col: startCol });
+      continue;
+    }
+    const two = src.slice(i, i + 2);
+    if (two === "?." && !(src[i + 2] >= "0" && src[i + 2] <= "9")) {
+      advance();
+      advance();
+      tokens.push({ kind: "punct", value: "?.", line: startLine, col: startCol });
+      continue;
+    }
+    if (two === "??" || two === "=>" || two === "++" || two === "--") {
+      advance();
+      advance();
+      tokens.push({ kind: "punct", value: two, line: startLine, col: startCol });
+      continue;
+    }
+    advance();
+    if (ch === "?") {
+      ternaryStack[ternaryStack.length - 1]++;
+    } else if (ch === ":") {
+      if (ternaryStack[ternaryStack.length - 1] > 0) {
+        ternaryStack[ternaryStack.length - 1]--;
+        lastColonWasTernary = true;
+      } else {
+        lastColonWasTernary = false;
+      }
+    }
+    tokens.push({ kind: "punct", value: ch, line: startLine, col: startCol });
+  }
+  return tokens;
+}
+
+const isOwner = (name: string): name is Owner => name === "s" || name === "journal";
+
+/**
+ * Extract bound `s`/`journal` names from a binding pattern (`s`, `{ a: s }`, `[s]`, `...s`),
+ * starting at `start` and stopping at `end` (or when the binding finishes).
+ */
+function collectBindingOwners(
+  tokens: ReadonlyArray<JsToken>,
+  start: number,
+  end: number,
+  out: Set<Owner>,
+): number {
+  let i = start;
+  const parsePattern = (): void => {
+    if (i >= end) return;
+    const t = tokens[i];
+    if (t.kind === "ident") {
+      if (isOwner(t.value)) out.add(t.value);
+      i++;
+      return;
+    }
+    if (t.value === "{") {
+      i++;
+      while (i < end && tokens[i].value !== "}") {
+        if (tokens[i].value === "...") {
+          i++;
+          parsePattern();
+        } else if (tokens[i].value === "[") {
+          // Computed property key: skip `[expr]` then expect `: pattern`
+          let depth = 1;
+          i++;
+          while (i < end && depth > 0) {
+            if (tokens[i].value === "[") depth++;
+            else if (tokens[i].value === "]") depth--;
+            i++;
+          }
+          if (tokens[i]?.value === ":") {
+            i++;
+            parsePattern();
+          }
+        } else {
+          const key = tokens[i];
+          i++;
+          if (tokens[i]?.value === ":") {
+            i++;
+            parsePattern();
+          } else if (key.kind === "ident" && isOwner(key.value)) {
+            out.add(key.value);
+          }
+        }
+        if (tokens[i]?.value === "=") {
+          i++;
+          skipDefaultExpr(end);
+        }
+        if (tokens[i]?.value === ",") i++;
+      }
+      if (tokens[i]?.value === "}") i++;
+      return;
+    }
+    if (t.value === "[") {
+      i++;
+      while (i < end && tokens[i].value !== "]") {
+        if (tokens[i].value === ",") {
+          i++;
+          continue;
+        }
+        if (tokens[i].value === "...") i++;
+        parsePattern();
+        if (tokens[i]?.value === "=") {
+          i++;
+          skipDefaultExpr(end);
+        }
+        if (tokens[i]?.value === ",") i++;
+      }
+      if (tokens[i]?.value === "]") i++;
+    }
+  };
+
+  const skipDefaultExpr = (limit: number) => {
+    let p = 0;
+    let b = 0;
+    let c = 0;
+    while (i < limit) {
+      const v = tokens[i].value;
+      if (
+        p === 0 &&
+        b === 0 &&
+        c === 0 &&
+        (v === "," || v === "}" || v === "]" || v === ")" || v === ";")
+      )
+        break;
+      if (v === "(") p++;
+      else if (v === ")") p = Math.max(0, p - 1);
+      else if (v === "[") b++;
+      else if (v === "]") b = Math.max(0, b - 1);
+      else if (v === "{" || v === "${") c++;
+      else if (v === "}") c = Math.max(0, c - 1);
+      i++;
+    }
+  };
+
+  parsePattern();
+  return i;
+}
+
+/** Find matching closing delimiter index for `(`, `[`, or `{`, or `-1`. */
+function matchClose(tokens: ReadonlyArray<JsToken>, openIdx: number): number {
+  const open = tokens[openIdx]?.value;
+  const close = open === "(" ? ")" : open === "[" ? "]" : open === "{" ? "}" : "";
+  if (!close) return -1;
+  let depth = 1;
+  for (let i = openIdx + 1; i < tokens.length; i++) {
+    const v = tokens[i].value;
+    if (v === open || (open === "{" && v === "${")) depth++;
+    else if (v === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Collect any `s` / `journal` parameter names from a `(...)` parameter list, along with the token
+ * index where each parameter's binding completes (so default initializers of later parameters see
+ * earlier parameters, while earlier defaults still check the outer scope).
+ */
+function collectParamOwners(
+  tokens: ReadonlyArray<JsToken>,
+  openParen: number,
+  closeParen: number,
+): {
+  readonly all: Set<Owner>;
+  readonly perParam: ReadonlyArray<{ readonly at: number; readonly owners: Set<Owner> }>;
+} {
+  const all = new Set<Owner>();
+  const perParam: Array<{ readonly at: number; readonly owners: Set<Owner> }> = [];
+  let i = openParen + 1;
+  while (i < closeParen) {
+    if (tokens[i].value === "...") i++;
+    const paramOwners = new Set<Owner>();
+    const nextIdx = collectBindingOwners(tokens, i, closeParen, paramOwners);
+    if (paramOwners.size) {
+      for (const o of paramOwners) all.add(o);
+      perParam.push({ at: nextIdx, owners: paramOwners });
+    }
+    i = nextIdx;
+    // Skip default value `= expr` up to next `,` at depth 0
+    if (tokens[i]?.value === "=") {
+      i++;
+      let p = 0;
+      let b = 0;
+      let c = 0;
+      while (i < closeParen) {
+        const v = tokens[i].value;
+        if (p === 0 && b === 0 && c === 0 && v === ",") break;
+        if (v === "(") p++;
+        else if (v === ")") p--;
+        else if (v === "[") b++;
+        else if (v === "]") b--;
+        else if (v === "{" || v === "${") c++;
+        else if (v === "}") c--;
+        i++;
+      }
+    }
+    if (tokens[i]?.value === ",") i++;
+    else if (i === nextIdx && i < closeParen) i++;
+  }
+  return { all, perParam };
+}
+
+/**
+ * Every `s.<name>`, `s["<name>"]`, `journal.<name>`, and `journal["<name>"]` the script uses
+ * that the API does not have. Runs synchronously over the already-transformed ES2022 JS from
+ * `compile()` with `SourceMap` line mapping and lexical scope tracking, avoiding a second
+ * `esbuild.build()` pass.
+ */
+export function unknownMembers(
+  compiledCode: string,
+  compiledMap: string,
+  sourceCode: string,
+): ReadonlyArray<Unknown> {
+  const tokens = tokenizeJs(compiledCode);
+  const sourceMap = new SourceMap(JSON.parse(compiledMap));
+  const sourceLines = sourceCode.split("\n");
+  const found = new Map<string, Unknown>();
+
+  interface Scope {
+    readonly shadowed: Set<Owner>;
+    readonly kind: "block" | "stmt" | "expr" | "params" | "for-header";
+    readonly isFunctionScope: boolean;
+    readonly braceDepth: number;
+    readonly parenDepth: number;
+    readonly bracketDepth: number;
+    readonly closeIdx?: number;
+  }
+
+  type PendingActivation =
+    | {
+        readonly kind: "body";
+        readonly owners: Set<Owner>;
+        readonly mode: "block" | "stmt" | "expr";
+        readonly isFunctionScope: boolean;
+      }
+    | { readonly kind: "add-to-top"; readonly owners: Set<Owner> }
+    | { readonly kind: "add-to-fn"; readonly owners: Set<Owner> };
+
+  const scopes: Scope[] = [
+    {
+      shadowed: new Set(),
+      kind: "block",
+      isFunctionScope: true,
+      braceDepth: 0,
+      parenDepth: 0,
+      bracketDepth: 0,
+    },
+  ];
+  const activateAt = new Map<number, PendingActivation[]>();
+  const paramListOpens = new Map<number, number>();
+  const forHeaderOpens = new Map<number, number>();
+  const openBraceKinds: BraceKind[] = [];
+
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  const isShadowed = (owner: Owner) => scopes.some((sc) => sc.shadowed.has(owner));
+
+  const schedule = (idx: number, act: PendingActivation) => {
+    const list = activateAt.get(idx);
+    if (list) list.push(act);
+    else activateAt.set(idx, [act]);
+  };
+
+  const pushScope = (
+    owners: Set<Owner>,
+    kind: Scope["kind"],
+    isFunctionScope: boolean,
+    targetBrace = braceDepth,
+    closeIdx?: number,
+  ) => {
+    scopes.push({
+      shadowed: new Set(owners),
+      kind,
+      isFunctionScope,
+      braceDepth: targetBrace,
+      parenDepth,
+      bracketDepth,
+      closeIdx,
+    });
+  };
+
+  const addOwnersToEnclosingFn = (owners: Set<Owner>) => {
+    for (let k = scopes.length - 1; k >= 0; k--) {
+      if (scopes[k].isFunctionScope) {
+        for (const o of owners) scopes[k].shadowed.add(o);
+        return;
+      }
+    }
+    for (const o of owners) scopes[0].shadowed.add(o);
+  };
+
+  const registerParamList = (
+    openParen: number,
+    closeParen: number,
+    bodyStart: number,
+    bodyMode: "block" | "expr",
+    isFunctionScope: boolean,
+    extraBodyOwners?: Set<Owner>,
+  ) => {
+    if (paramListOpens.has(openParen)) return;
+    paramListOpens.set(openParen, closeParen);
+    const { all, perParam } = collectParamOwners(tokens, openParen, closeParen);
+    for (const entry of perParam) {
+      schedule(entry.at, { kind: "add-to-top", owners: entry.owners });
+    }
+    const bodyOwners = new Set<Owner>(all);
+    if (extraBodyOwners) for (const o of extraBodyOwners) bodyOwners.add(o);
+    if (bodyOwners.size || isFunctionScope) {
+      schedule(bodyStart, {
+        kind: "body",
+        owners: bodyOwners,
+        mode: bodyMode,
+        isFunctionScope,
+      });
+    }
+  };
+
+  const isStatementPosition = (idx: number): boolean => {
+    const prev = idx > 0 ? tokens[idx - 1] : undefined;
+    if (!prev) return true;
+    if (prev.kind === "punct") {
+      return (
+        prev.value === ";" ||
+        prev.value === "}" ||
+        (prev.value === "{" && prev.braceKind === "block") ||
+        (prev.value === ")" && prev.closesStmtHeader === true) ||
+        prev.value === ":"
+      );
+    }
+    if (prev.kind === "ident") {
+      if (prev.value === "export" || prev.value === "default" || prev.value === "else") return true;
+      if (prev.value === "async") return isStatementPosition(idx - 1);
+    }
+    return false;
+  };
+
+  const reportUnknown = (owner: Owner, member: string, locToken: JsToken) => {
+    if (KNOWN_MEMBERS[owner].has(member)) return;
+    const origin = sourceMap.findOrigin(locToken.line, locToken.col);
+    const line = ("lineNumber" in origin ? origin.lineNumber : locToken.line) - 1;
+    if (line >= 1 && line <= sourceLines.length) {
+      const u: Unknown = {
+        of: owner,
+        name: member,
+        line,
+        text: sourceLines[line - 1].trim(),
+      };
+      found.set(`${u.of}.${u.name}:${u.line}`, u);
+    }
+  };
+
+  const popStmtScopesAtCurrentDepth = () => {
+    while (scopes.length > 1) {
+      const top = scopes.at(-1)!;
+      if (
+        top.kind === "stmt" &&
+        braceDepth === top.braceDepth &&
+        parenDepth === top.parenDepth &&
+        bracketDepth === top.bracketDepth
+      ) {
+        scopes.pop();
+        continue;
+      }
+      break;
+    }
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : undefined;
+    const next = i + 1 < tokens.length ? tokens[i + 1] : undefined;
+
+    // Close expression-arrow scopes on delimiter at matching depth before activating new scopes.
+    while (scopes.length > 1) {
+      const top = scopes.at(-1)!;
+      if (
+        top.kind === "expr" &&
+        braceDepth === top.braceDepth &&
+        parenDepth === top.parenDepth &&
+        bracketDepth === top.bracketDepth &&
+        (tok.value === "," ||
+          tok.value === ";" ||
+          tok.value === ")" ||
+          tok.value === "]" ||
+          tok.value === "}")
+      ) {
+        scopes.pop();
+        continue;
+      }
+      break;
+    }
+
+    // Apply any bindings scheduled to activate at this token.
+    let braceOwners: Set<Owner> | undefined;
+    let braceIsFn = false;
+    const acts = activateAt.get(i);
+    if (acts) {
+      activateAt.delete(i);
+      for (const act of acts) {
+        if (act.kind === "add-to-top") {
+          for (const o of act.owners) scopes.at(-1)!.shadowed.add(o);
+        } else if (act.kind === "add-to-fn") {
+          addOwnersToEnclosingFn(act.owners);
+        } else if (tok.value === "{") {
+          braceOwners ??= new Set();
+          for (const o of act.owners) braceOwners.add(o);
+          if (act.isFunctionScope) braceIsFn = true;
+        } else {
+          pushScope(act.owners, act.mode === "block" ? "stmt" : act.mode, act.isFunctionScope);
+        }
+      }
+    }
+
+    // Track delimiters & block scopes.
+    if (tok.value === "{" || tok.value === "${") {
+      braceDepth++;
+      openBraceKinds.push(tok.braceKind ?? "block");
+      pushScope(braceOwners ?? new Set(), "block", braceIsFn, braceDepth);
+      continue;
+    }
+    if (tok.value === "}") {
+      while (scopes.length > 1 && scopes.at(-1)!.braceDepth >= braceDepth) {
+        scopes.pop();
+      }
+      braceDepth = Math.max(0, braceDepth - 1);
+      openBraceKinds.pop();
+      // A single-statement loop body whose statement ended with a block (e.g. `for (const s of xs) if (ok) { ... }`)
+      if (
+        tok.braceKind === "block" &&
+        next?.value !== "else" &&
+        next?.value !== "catch" &&
+        next?.value !== "finally" &&
+        next?.value !== "while"
+      ) {
+        popStmtScopesAtCurrentDepth();
+      }
+      continue;
+    }
+    if (tok.value === "(") {
+      const close = matchClose(tokens, i);
+      const enclosingBrace = openBraceKinds.at(-1) ?? "block";
+      if (close > i) {
+        if (tokens[close + 1]?.value === "=>") {
+          // Parenthesized arrow parameters: `(params) => body`
+          registerParamList(i, close, close + 2, "expr", true);
+        } else if (
+          !paramListOpens.has(i) &&
+          !forHeaderOpens.has(i) &&
+          tokens[close + 1]?.value === "{" &&
+          (enclosingBrace === "object" || enclosingBrace === "class")
+        ) {
+          // Object method shorthand / getter / setter / class method / constructor: `m(params) { ... }`
+          registerParamList(i, close, close + 1, "block", true);
+        }
+      }
+      parenDepth++;
+      const paramClose = paramListOpens.get(i);
+      if (paramClose !== undefined) {
+        pushScope(new Set(), "params", false, braceDepth, paramClose);
+      } else {
+        const forClose = forHeaderOpens.get(i);
+        if (forClose !== undefined) {
+          pushScope(new Set(), "for-header", false, braceDepth, forClose);
+        }
+      }
+      continue;
+    }
+    if (tok.value === ")") {
+      const top = scopes.at(-1);
+      if (top && top.closeIdx === i) {
+        scopes.pop();
+        if (top.kind === "for-header" && top.shadowed.size > 0) {
+          schedule(i + 1, {
+            kind: "body",
+            owners: top.shadowed,
+            mode: "stmt",
+            isFunctionScope: false,
+          });
+        }
+      }
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (tok.value === "[") {
+      bracketDepth++;
+      continue;
+    }
+    if (tok.value === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      continue;
+    }
+    if (tok.value === ";") {
+      popStmtScopesAtCurrentDepth();
+      continue;
+    }
+
+    // Single-identifier arrow parameter: `s => ...` or `async s => ...`
+    if (tok.kind === "ident" && isOwner(tok.value) && next?.value === "=>") {
+      schedule(i + 2, {
+        kind: "body",
+        owners: new Set([tok.value]),
+        mode: "expr",
+        isFunctionScope: true,
+      });
+      continue;
+    }
+
+    // `for [await] ( ... )` header
+    if (
+      tok.kind === "ident" &&
+      tok.value === "for" &&
+      prev?.value !== "." &&
+      prev?.value !== "?."
+    ) {
+      let openIdx = i + 1;
+      if (tokens[openIdx]?.value === "await") openIdx++;
+      if (tokens[openIdx]?.value === "(") {
+        const closeIdx = matchClose(tokens, openIdx);
+        if (closeIdx > openIdx) forHeaderOpens.set(openIdx, closeIdx);
+      }
+      continue;
+    }
+
+    // `function [*] [name](params) { ... }`
+    if (
+      tok.kind === "ident" &&
+      tok.value === "function" &&
+      prev?.value !== "." &&
+      prev?.value !== "?."
+    ) {
+      let cursor = i + 1;
+      if (tokens[cursor]?.value === "*") cursor++;
+      let extraBodyOwners: Set<Owner> | undefined;
+      if (tokens[cursor]?.kind === "ident") {
+        const fnName = tokens[cursor].value;
+        if (isOwner(fnName)) {
+          if (isStatementPosition(i)) scopes.at(-1)!.shadowed.add(fnName);
+          else extraBodyOwners = new Set([fnName]);
+        }
+        cursor++;
+      }
+      if (tokens[cursor]?.value === "(") {
+        const close = matchClose(tokens, cursor);
+        if (close > cursor) {
+          registerParamList(cursor, close, close + 1, "block", true, extraBodyOwners);
+        }
+      }
+      continue;
+    }
+
+    // `class [name] [extends ...] { ... }`
+    if (
+      tok.kind === "ident" &&
+      tok.value === "class" &&
+      prev?.value !== "." &&
+      prev?.value !== "?." &&
+      next?.kind === "ident" &&
+      next.value !== "extends" &&
+      isOwner(next.value)
+    ) {
+      const className = next.value;
+      if (isStatementPosition(i)) {
+        scopes.at(-1)!.shadowed.add(className);
+      } else {
+        // Class expression name is bound only inside its body `{ ... }`.
+        let p = 0;
+        let b = 0;
+        for (let j = i + 2; j < tokens.length; j++) {
+          const v = tokens[j].value;
+          if (v === "(") p++;
+          else if (v === ")") p = Math.max(0, p - 1);
+          else if (v === "[") b++;
+          else if (v === "]") b = Math.max(0, b - 1);
+          else if (v === "{" && p === 0 && b === 0) {
+            schedule(j, {
+              kind: "body",
+              owners: new Set([className]),
+              mode: "block",
+              isFunctionScope: false,
+            });
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    // `catch (param) { ... }`
+    if (
+      tok.kind === "ident" &&
+      tok.value === "catch" &&
+      prev?.value !== "." &&
+      prev?.value !== "?." &&
+      next?.value === "("
+    ) {
+      const close = matchClose(tokens, i + 1);
+      if (close > i + 1) {
+        registerParamList(i + 1, close, close + 1, "block", false);
+      }
+      continue;
+    }
+
+    // `const` / `let` / `var` declarations (including multi-declarators like `const a = s.clik(), s = {}`)
+    if (
+      tok.kind === "ident" &&
+      (tok.value === "const" || tok.value === "let" || tok.value === "var") &&
+      prev?.value !== "." &&
+      prev?.value !== "?."
+    ) {
+      const isVar = tok.value === "var";
+      let cursor = i + 1;
+      while (cursor < tokens.length) {
+        const owners = new Set<Owner>();
+        const bindEnd = collectBindingOwners(tokens, cursor, tokens.length, owners);
+        if (owners.size) {
+          schedule(bindEnd, { kind: isVar ? "add-to-fn" : "add-to-top", owners });
+        }
+        cursor = bindEnd;
+        // Skip initializer `= expr` up to `,`, `;`, `)`, or `}` at depth 0
+        if (tokens[cursor]?.value === "=") {
+          cursor++;
+          let p = 0;
+          let b = 0;
+          let c = 0;
+          while (cursor < tokens.length) {
+            const v = tokens[cursor].value;
+            if (p === 0 && b === 0 && c === 0 && (v === "," || v === ";" || v === "}" || v === ")"))
+              break;
+            if (v === "(") p++;
+            else if (v === ")") p = Math.max(0, p - 1);
+            else if (v === "[") b++;
+            else if (v === "]") b = Math.max(0, b - 1);
+            else if (v === "{" || v === "${") c++;
+            else if (v === "}") c = Math.max(0, c - 1);
+            cursor++;
+          }
+        }
+        if (tokens[cursor]?.value === ",") {
+          cursor++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    // Check member access on unshadowed `s` / `journal`:
+    //   - Dot / optional dot: `s.prop`, `s?.prop`
+    //   - Static computed string / no-sub template: `s["prop"]`, `s['prop']`, ``s[`prop`]``, `s?.["prop"]`
+    if (
+      tok.kind === "ident" &&
+      isOwner(tok.value) &&
+      prev?.value !== "." &&
+      prev?.value !== "?." &&
+      !isShadowed(tok.value)
+    ) {
+      if (next?.value === "." || next?.value === "?.") {
+        const afterDot = tokens[i + 2];
+        if (afterDot?.kind === "ident") {
+          reportUnknown(tok.value, afterDot.value, afterDot);
+        } else if (next.value === "?." && afterDot?.value === "[") {
+          const keyTok = tokens[i + 3];
+          const closeBracket = tokens[i + 4];
+          if (
+            keyTok &&
+            (keyTok.kind === "string" || keyTok.kind === "template_no_sub") &&
+            keyTok.strValue !== undefined &&
+            closeBracket?.value === "]"
+          ) {
+            reportUnknown(tok.value, keyTok.strValue, keyTok);
+          }
+        }
+      } else if (next?.value === "[") {
+        const keyTok = tokens[i + 2];
+        const closeBracket = tokens[i + 3];
+        if (
+          keyTok &&
+          (keyTok.kind === "string" || keyTok.kind === "template_no_sub") &&
+          keyTok.strValue !== undefined &&
+          closeBracket?.value === "]"
+        ) {
+          reportUnknown(tok.value, keyTok.strValue, keyTok);
+        }
+      }
+    }
+  }
+
   return [...found.values()];
 }
 
-interface EsbuildWarning {
-  readonly text: string;
-  readonly location: { readonly line: number; readonly lineText: string } | null;
+/** Compile and run the fast unknown-member check on raw TS/JS code (exported for tests). */
+export async function checkUnknownMembers(code: string): Promise<ReadonlyArray<Unknown>> {
+  const compiled = await compile(code);
+  return unknownMembers(compiled.code, compiled.map, code);
 }
 
 /** A script that uses a name the API does not have, refused before any step runs, with the name it likely meant. */
@@ -838,15 +1985,185 @@ function refused(unknown: ReadonlyArray<Unknown>): Outcome {
 }
 
 /**
- * The thread a script runs in. Built, it is the script next to this file. Run from source
- * through tsx (the tests), the thread registers tsx itself first: a worker does not inherit the
- * loader.
+ * Warm reusable NodeWorker pool. Keeps 1 idle `.unref()`'d thread ready so subsequent `runCode`
+ * calls skip worker boot (and `tsx/esm/api` registration in source mode), while still isolating
+ * every run in a fresh `vm.Context` and terminating threads on timeout/interruption/crash.
  */
-function spawnScript(init: ScriptInit): NodeWorker {
-  if (!fromSource) return new NodeWorker(distFile("code-mode/worker.js"), { workerData: init });
+const MAX_IDLE_WORKERS = 1;
+
+interface IdleWorker {
+  readonly worker: NodeWorker;
+  readonly onExit: () => void;
+  readonly onError: () => void;
+}
+
+const idleWorkers: IdleWorker[] = [];
+let nextRunId = 0;
+let poolSpawned = 0;
+let poolReused = 0;
+
+/** Pool counters for diagnostics and tests. */
+export const workerPoolStats = () => ({
+  idle: idleWorkers.length,
+  spawned: poolSpawned,
+  reused: poolReused,
+});
+
+/** Terminate all idle warm workers (primarily for tests). */
+export async function drainWorkerPool(): Promise<void> {
+  const drained = idleWorkers.splice(0, idleWorkers.length);
+  await Promise.all(
+    drained.map(async (entry) => {
+      entry.worker.off("exit", entry.onExit);
+      entry.worker.off("error", entry.onError);
+      await entry.worker.terminate().catch(() => undefined);
+    }),
+  );
+}
+
+/**
+ * Spawn a fresh reusable worker thread. Built, it is the script next to this file. Run from
+ * source through tsx (the tests), the thread registers tsx once and stays warm across runs.
+ */
+function spawnRawWorker(): NodeWorker {
+  const workerData = { screenplayCodeModeWorker: true };
+  if (!fromSource) return new NodeWorker(distFile("code-mode/worker.js"), { workerData });
   const target = pathToFileURL(join(packageRoot, "src/code-mode/worker.ts")).href;
   const boot = `import("tsx/esm/api").then((m) => { m.register(); return import(${JSON.stringify(target)}); });`;
-  return new NodeWorker(boot, { eval: true, workerData: init });
+  return new NodeWorker(boot, { eval: true, workerData });
+}
+
+function checkoutWorker(): NodeWorker {
+  const entry = idleWorkers.pop();
+  if (entry) {
+    entry.worker.off("exit", entry.onExit);
+    entry.worker.off("error", entry.onError);
+    entry.worker.ref();
+    poolReused++;
+    return entry.worker;
+  }
+  poolSpawned++;
+  return spawnRawWorker();
+}
+
+function returnOrTerminateWorker(worker: NodeWorker, reusable: boolean): Promise<void> {
+  if (reusable && idleWorkers.length < MAX_IDLE_WORKERS) {
+    const entry: IdleWorker = {
+      worker,
+      onExit: () => {
+        const idx = idleWorkers.indexOf(entry);
+        if (idx >= 0) idleWorkers.splice(idx, 1);
+      },
+      onError: () => {
+        const idx = idleWorkers.indexOf(entry);
+        if (idx >= 0) idleWorkers.splice(idx, 1);
+      },
+    };
+    worker.on("exit", entry.onExit);
+    worker.on("error", entry.onError);
+    // Unref idle workers so CLI commands and test runners exit immediately without hanging.
+    worker.unref();
+    idleWorkers.push(entry);
+    return Promise.resolve();
+  }
+  return worker.terminate().then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+/**
+ * Per-run port adapter over a pooled `NodeWorker` that speaks `effect/workers`'s `NodeWorker`
+ * event interface (`postMessage`, `terminate`, `on`). Starts execution when `NodeWorkerPlatform`
+ * attaches its `"message"` listener so `[0]` ready signals can never race ahead of `listen()`.
+ */
+class PooledWorkerPort extends EventEmitter {
+  private readonly runId: number;
+  private readonly init: ScriptInit;
+  private readonly worker: NodeWorker;
+  private started = false;
+  private reusable = false;
+  private crashed = false;
+  private closed: Promise<void> | undefined;
+
+  private readonly handleMessage = (msg: WorkerToMain) => {
+    if (this.closed || msg.runId !== this.runId) return;
+    if (msg._tag === "Ready") this.emit("message", [0]);
+    else this.emit("message", [1, msg.message]);
+  };
+  private readonly handleMessageError = (err: unknown) => {
+    this.crashed = true;
+    this.reusable = false;
+    if (!this.closed) this.emit("messageerror", err);
+  };
+  private readonly handleError = (err: unknown) => {
+    this.crashed = true;
+    this.reusable = false;
+    if (!this.closed) this.emit("error", err);
+  };
+  private readonly handleExit = (code: number) => {
+    this.crashed = true;
+    this.reusable = false;
+    if (!this.closed) this.emit("exit", code);
+  };
+
+  constructor(init: ScriptInit) {
+    super();
+    this.runId = ++nextRunId;
+    this.init = init;
+    this.worker = checkoutWorker();
+    this.worker.on("message", this.handleMessage);
+    this.worker.on("messageerror", this.handleMessageError);
+    this.worker.on("error", this.handleError);
+    this.worker.on("exit", this.handleExit);
+  }
+
+  override on(eventName: string | symbol, listener: (...args: any[]) => void): this {
+    super.on(eventName, listener);
+    if (eventName === "message" && !this.started && !this.closed) {
+      this.started = true;
+      const msg: MainToWorker = { _tag: "Run", runId: this.runId, init: this.init };
+      this.worker.postMessage(msg);
+    }
+    return this;
+  }
+
+  postMessage(msg: unknown): void {
+    if (this.closed) return;
+    if (Array.isArray(msg) && msg[0] === 1) {
+      void this.close();
+      return;
+    }
+    if (Array.isArray(msg) && msg[0] === 0) {
+      const forwarded: MainToWorker = {
+        _tag: "ToScript",
+        runId: this.runId,
+        message: msg[1] as ToScript,
+      };
+      this.worker.postMessage(forwarded);
+    }
+  }
+
+  markReusable(): void {
+    if (!this.crashed && !this.closed) this.reusable = true;
+  }
+
+  close(): Promise<void> {
+    if (this.closed) return this.closed;
+    const reuse = this.reusable && !this.crashed;
+    this.worker.off("message", this.handleMessage);
+    this.worker.off("messageerror", this.handleMessageError);
+    this.worker.off("error", this.handleError);
+    this.worker.off("exit", this.handleExit);
+    this.closed = returnOrTerminateWorker(this.worker, reuse).finally(() => {
+      this.emit("exit", 0);
+    });
+    return this.closed;
+  }
+
+  terminate(): Promise<void> {
+    return this.close();
+  }
 }
 
 /** The name the script runs under, which is how its frames are found in a stack. */

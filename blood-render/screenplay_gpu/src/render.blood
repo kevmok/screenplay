@@ -178,6 +178,75 @@ priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f
 
 // Each sink returns the boundary between drawing (including GPU waits) and encoding.
 // In pipelined video the frame being encoded can be older than the one just submitted.
+priv struct KeyframeSheet {
+    path: str
+    cols: u32 = 4
+    rows: u32 = 3
+    thumb_w: u32 = 320
+    thumb_h: u32 = 180
+    total_drawn: u64 = 1
+    captured: u64 = 0
+    next_target: u64 = 0
+    sheet: Vec<u8> = []
+    thumb: Vec<u8> = []
+    scratch: Vec<u8> = []
+}
+
+priv fn KeyframeSheet.new(path: str, src_w: u32, src_h: u32, total_drawn: u64) -> KeyframeSheet {
+    let max_slots: u64 = 12
+    let cols: u32 = 4
+    let count = std.num.min(total_drawn, max_slots)
+    let rows: u32 = std.num.max(1, ((count + cols.to_u64() - 1) / cols.to_u64()).to_u32())
+    let tw: u32 = 320
+    let th_raw = if src_w > 0 { (src_h.to_f64() * tw.to_f64() / src_w.to_f64()).round().to_u32() } else { 180 }
+    let th: u32 = std.num.max(2, th_raw)
+    let sheet_w = cols.to_u64() * tw.to_u64()
+    let sheet_h = rows.to_u64() * th.to_u64()
+    KeyframeSheet {
+        path: path.clone(), cols, rows, thumb_w: tw, thumb_h: th, total_drawn: std.num.max(1, total_drawn),
+        sheet: Vec.zeroed_u8(sheet_w * sheet_h * 4),
+        thumb: Vec.zeroed_u8(tw.to_u64() * th.to_u64() * 4),
+        scratch: Vec.zeroed_u8(src_w.to_u64() * src_h.to_u64() * 4)
+    }
+}
+
+priv fn KeyframeSheet.wants(ks: KeyframeSheet, drawn_idx: u64) -> bool {
+    let max_slots = ks.cols.to_u64() * ks.rows.to_u64()
+    if ks.captured >= max_slots || ks.captured >= ks.total_drawn { return false }
+    let target = if ks.total_drawn <= max_slots {
+        ks.captured
+    } else {
+        ks.captured * (ks.total_drawn - 1) / std.num.max(1, max_slots - 1)
+    }
+    drawn_idx >= target
+}
+
+priv fn KeyframeSheet.add_rgba(mut ks: KeyframeSheet, rgba: [u8], src_w: u32, src_h: u32)
+    needs { blood_metal.Metal } fails { blood_metal.MetalError } {
+    let tw = ks.thumb_w
+    let th = ks.thumb_h
+    blood_metal.resize_packed(rgba, src_w, src_h, mut ks.scratch, mut ks.thumb, tw, th)?
+    let col = (ks.captured % ks.cols.to_u64()).to_u32()
+    let row = (ks.captured / ks.cols.to_u64()).to_u32()
+    let sheet_stride = ks.cols.to_u64() * tw.to_u64() * 4
+    let thumb_stride = tw.to_u64() * 4
+    for y in 0..th.to_u64() {
+        let dst_off = (row.to_u64() * th.to_u64() + y) * sheet_stride + col.to_u64() * thumb_stride
+        let src_off = y * thumb_stride
+        for x in 0..thumb_stride {
+            ks.sheet[dst_off + x] = ks.thumb[src_off + x]
+        }
+    }
+    ks.captured += 1
+}
+
+priv fn KeyframeSheet.finish(ks: KeyframeSheet) needs { blood_metal.Metal } fails { blood_metal.MetalError } {
+    if ks.captured == 0 || ks.path.is_empty() { return }
+    let sw = ks.cols * ks.thumb_w
+    let sh = ks.rows * ks.thumb_h
+    blood_metal.write_jpeg(ks.sheet, sw, sh, 0.82, ks.path)?
+}
+
 priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState,
     submit: (mut blood_metal.MetalRenderer, blood_metal.Frame, blood_plan.PlannedFrame) -> u64 fails E)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
@@ -188,23 +257,45 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
     let total = plan.total_frames()
     let shown: u64 = 0
     let last: u64 = 0
-    let scratch: Vec<u8> = []
-    let w = plan.setup.width
-    let h = plan.setup.height
-    for pf in plan.frames {
+    let last_fade_from: Option<blood_plan.Instruction> = .None
+    let has_ks = plan.keyframe_sheet is .Some(sp) && !sp.is_empty()
+    let ks = match plan.keyframe_sheet {
+        .Some(sp) => if !sp.is_empty() { KeyframeSheet.new(sp, plan.setup.width.to_u32(), plan.setup.height.to_u32(), plan.frames.len()) } else { KeyframeSheet { path: "" } }
+        .None => KeyframeSheet { path: "" }
+    }
+    let kf_rgba: Vec<u8> = []
+    for drawn_idx in 0..plan.frames.len() {
+        let pf = plan.frames[drawn_idx]
         let start = std.sys.Clock.now()
         let decoded_before = state.decode_ns
         let alpha: f32 = 1.0
         if pf.instruction.fade is .Some(fade) {
-            let under = prepare(mut r, plan, fade.from.frame.view(), mut state, mut layers)?
-            if scratch.is_empty() { scratch = Vec.zeroed_u8(w * h * 4) }
-            r.render_to_rgba(under, mut scratch)?
-            r.upload_sprite_rgba(0, scratch, w.to_u32(), h.to_u32())?
+            let from_view = fade.from.frame.view()
+            let need_render = match last_fade_from {
+                .Some(prev) => !(prev == from_view)
+                .None => true
+            }
+            if need_render {
+                let under = prepare(mut r, plan, from_view, mut state, mut layers)?
+                // Render crossfade underlay directly into private GPU sprite slot 0 (zero CPU round-trip).
+                r.render_to_sprite(under, 0)?
+                last_fade_from = .Some(from_view.to_owned())
+            }
             alpha = fade.alpha.to_f32()
+        } else {
+            last_fade_from = .None
         }
         let picture = prepare(mut r, plan, pf.instruction, mut state, mut layers)?
         picture.fade_alpha = alpha
         let drawn = submit(mut r, picture, pf)?
+        if has_ks && ks.wants(drawn_idx) {
+            let sw = plan.setup.width.to_u32()
+            let sh = plan.setup.height.to_u32()
+            if kf_rgba.is_empty() { kf_rgba = Vec.zeroed_u8(plan.setup.width * plan.setup.height * 4) }
+            // Read directly from the just-rendered Metal target texture (zero re-render).
+            r.read_target_rgba(mut kf_rgba)?
+            ks.add_rgba(kf_rgba, sw, sh)?
+        }
         state.draw_ns += drawn - start - (state.decode_ns - decoded_before)
         state.encode_ns += std.sys.Clock.now() - drawn
         shown += pf.repeat
@@ -213,6 +304,7 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
             last = shown
         }
     }
+    if has_ks { ks.finish()? }
 }
 
 priv fn bitrate(plan: blood_plan.RenderPlan) -> u64 {
@@ -255,11 +347,16 @@ priv fn video(plan: blood_plan.RenderPlan, mut state: RenderState)
         width, height, fps: plan.fps.round().to_u32(), codec: if plan.codec is .Hevc { .Hevc } else { .H264 },
         crf_equiv: plan.crf.round().to_u32(),
         // Even drafts are offline batches. Real-time mode optimizes for the playback cadence.
-        max_bitrate_bps: bitrate(plan), fast_start: !plan.draft,
+        max_bitrate_bps: bitrate(plan), fast_start: plan.fast_start ?? !plan.draft,
         // Metal allows three outstanding submissions. Queue completed surfaces separately
         // so VT can block without stalling the next draw. Keep fewer large surfaces alive.
         queued_frames: if plan.draft { 5 } else { 1 }
     })?
+    if plan.audio_file is .Some(audio_path) && !audio_path.is_empty() {
+        encoder.set_audio(audio_path) catch {
+            e => { encoder.abort(); fail e }
+        }
+    }
     let r = blood_metal.MetalRenderer.new(width, height) catch {
         e => { encoder.abort(); fail e }
     }
@@ -393,7 +490,7 @@ priv fn ffmpeg_args(plan: blood_plan.RenderPlan) -> Vec<str> {
     }
     args.push("-r")
     args.push(blood_encode.ffmpeg_number(plan.fps))
-    if plan.format is .Mp4 {
+    if plan.format is .Mp4 && (plan.fast_start ?? !plan.draft) {
         args.push("-movflags")
         args.push("+faststart")
     }
@@ -415,6 +512,9 @@ priv fn pipe(plan: blood_plan.RenderPlan, at: Size) -> blood_encode.PipeSink
             args.push("--fast-forward")
             args.push("${at.fps / fps.to_f64()}")
         }
+        if plan.max_bytes.is_none() {
+            return blood_encode.PipeSink.gifski_i420(program, w, h, fps, args)?
+        }
         return blood_encode.PipeSink.gifski(program, w, h, fps, args)?
     }
     let program = std.sys.Env.var("FFMPEG_PATH") ?? std.sys.Env.var("SCREENPLAY_FFMPEG_PATH") ?? "ffmpeg"
@@ -429,9 +529,21 @@ priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, 
     std.sys.Process.ignore_sigpipe()
     let sink = pipe(plan, at)?
     try {
-        encode_frames(mut r, plan, mut state, at, mut cache) { pixels, repeat, _ =>
-            for _ in 0..repeat { sink.write_frame(pixels)? }
-        }?
+        if plan.format is .Gif && plan.max_bytes.is_none() {
+            // Render BT.709 I420 directly on GPU and write repeated frames with zero CPU YUV conversion.
+            let n = plan.setup.width * plan.setup.height
+            let yuv: Vec<u8> = Vec.zeroed_u8(n + n / 2)
+            draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
+                renderer.render_to_yuv420p(picture, mut yuv)?
+                let drawn = std.sys.Clock.now()
+                sink.write_frame_repeated(yuv, pf.repeat)?
+                drawn
+            }?
+        } else {
+            encode_frames(mut r, plan, mut state, at, mut cache) { pixels, repeat, _ =>
+                sink.write_frame_repeated(pixels, repeat)?
+            }?
+        }
     } catch {
         e => { sink.abort(); fail e }
     }
@@ -462,8 +574,10 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
         .Gif => "out.gif"
         .Yuv420p | .Rgba => "out.raw"
     })?
+    let audio_muxed: Option<bool> = .None
     if plan.format is .Mp4 && plan.encoder is .Videotoolbox {
         video(plan, mut state)?
+        if plan.audio_file is .Some(af) && !af.is_empty() { audio_muxed = .Some(true) }
     } else {
         let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
         defer r.close()
@@ -485,6 +599,7 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     let bytes = std.sys.Fs.stat(output)?.len
     blood_plan.Stats {
         frames: plan.total_frames(), drawn: plan.frames.len(), decoded: state.decoded, bytes, fit,
+        audio_muxed,
         wall_ms: (std.sys.Clock.now() - started) / 1000000, decode_ms: state.decode_ns / 1000000,
         draw_ms: state.draw_ns / 1000000, encode_ms: state.encode_ns / 1000000
     }

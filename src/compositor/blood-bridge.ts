@@ -58,6 +58,12 @@ export interface RenderPlanV1 {
   maxBytes: number | null;
   /** Encode for speed: the plan's size, frame rate and motion blur are a draft's already. */
   draft: boolean;
+  /** Override MP4 faststart atom placement (false for drafts and scratch files before remux). */
+  fastStart?: boolean;
+  /** Optional pre-mixed 48 kHz WAV/M4A file muxed directly into MP4 by AVAssetWriter. */
+  audioFile?: string;
+  /** Optional path to write a tiled JPEG contact sheet of ~12 keyframes in the same Metal pass. */
+  keyframeSheet?: string;
   background: BackgroundSpec;
   fonts: FontFace[];
   setup: CompositorSetup;
@@ -94,6 +100,8 @@ export const BloodDone = Schema.Struct({
       originalBytes: Schema.Finite,
     }),
   ),
+  /** True when the renderer muxed `audioFile` directly into the MP4 container. */
+  audioMuxed: Schema.optional(Schema.Boolean),
 });
 export type BloodDone = typeof BloodDone.Type;
 
@@ -209,8 +217,7 @@ export function unsupportedByBlood(
   cfg: ScenarioConfig,
   setup?: CompositorSetup,
 ): string | undefined {
-  const { format, fps, lossless, width, height } = cfg.output;
-  if (format === "mp4" && lossless) return "lossless writes through ffmpeg directly";
+  const { fps, width, height } = cfg.output;
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
   if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))
@@ -288,6 +295,12 @@ export interface RenderPlanInput {
   background: BackgroundSpec;
   fonts: FontFace[];
   draft: boolean;
+  /** Override MP4 faststart atom placement (false for drafts and scratch files before remux). */
+  fastStart?: boolean;
+  /** Optional pre-mixed 48 kHz WAV/M4A file muxed directly into MP4 by AVAssetWriter. */
+  audioFile?: string;
+  /** Optional path to write a tiled JPEG contact sheet of ~12 keyframes in the same Metal pass. */
+  keyframeSheet?: string;
   /** Whether sound is muxed in afterwards, which the size limit has to leave room for. */
   withAudio: boolean;
   seconds?: number;
@@ -306,7 +319,44 @@ function planEncoder(cfg: ScenarioConfig, platform?: NodeJS.Platform): RenderPla
 export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
   const { cfg, instructions } = input;
   const { format, codec, fps, crf, lossless, gif, webp } = cfg.output;
-  const { drawn, repeats } = collapseRepeats(instructions, input.framesDir);
+  const { drawn: rawDrawn, repeats: rawRepeats } = collapseRepeats(instructions, input.framesDir);
+  // When chapters.progressBar is GPU-drawn, collapse consecutive frames that differ only by a
+  // sub-half-pixel progress bar movement so static holds stay collapsed.
+  let drawn = rawDrawn;
+  let repeats = rawRepeats;
+  if (input.setup.progressBar && rawDrawn.length > 2) {
+    const trackW = Math.max(0, input.setup.width - 16 * input.setup.uiBase);
+    if (trackW > 0) {
+      const mergedDrawn: FrameInstruction[] = [rawDrawn[0]];
+      const mergedRepeats: number[] = [rawRepeats[0]];
+      const keyWithoutProgress = (f: FrameInstruction) => {
+        const { progress: _p, ...rest } = f;
+        return JSON.stringify(rest);
+      };
+      let prevKey = keyWithoutProgress(rawDrawn[0]);
+      for (let i = 1; i < rawDrawn.length; i++) {
+        const curr = rawDrawn[i];
+        const prev = mergedDrawn[mergedDrawn.length - 1];
+        const currKey = keyWithoutProgress(curr);
+        const exactEnds = curr.progress === 0 || curr.progress === 1;
+        if (
+          !exactEnds &&
+          currKey === prevKey &&
+          prev.progress !== undefined &&
+          curr.progress !== undefined &&
+          Math.abs(curr.progress - prev.progress) * trackW < 0.5
+        ) {
+          mergedRepeats[mergedRepeats.length - 1] += rawRepeats[i];
+          continue;
+        }
+        mergedDrawn.push(curr);
+        mergedRepeats.push(rawRepeats[i]);
+        prevKey = currKey;
+      }
+      drawn = mergedDrawn;
+      repeats = mergedRepeats;
+    }
+  }
   let shown = 0;
   const frames = drawn.map((instruction, i): PlannedFrame => {
     const repeat = repeats[i];
@@ -337,6 +387,9 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
       limit !== undefined && !isImage(format) ? capBps(limit, seconds, input.withAudio) : undefined,
     maxBytes: limit === undefined ? null : Math.max(1, limit - audio),
     draft: input.draft,
+    ...(input.fastStart !== undefined ? { fastStart: input.fastStart } : {}),
+    ...(input.audioFile ? { audioFile: resolve(input.audioFile) } : {}),
+    ...(input.keyframeSheet ? { keyframeSheet: resolve(input.keyframeSheet) } : {}),
     background:
       "css" in background
         ? (() => {

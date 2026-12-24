@@ -231,7 +231,7 @@ export default {
 );
 
 describe.skipIf(!hasChromium || !built)(
-  "over stdio, the default five tools rehearse, clean up the journal, export, dry-run and record",
+  "over stdio, the default nine tools rehearse, clean up the journal, export, dry-run and record",
   () => {
     let dir = "";
     let server: Server;
@@ -289,11 +289,15 @@ return journal.export("demo.ts");`,
       if (dir) stopSession(dir);
     });
 
-    test("tools/list names the five", () => {
+    test("tools/list names the nine default tools", () => {
       assert.deepEqual(tools, [
         "screenplay_run",
         "screenplay_dry_run",
         "screenplay_record",
+        "screenplay_preview_sheet",
+        "screenplay_edits",
+        "screenplay_frame",
+        "screenplay_render",
         "screenplay_start",
         "screenplay_stop",
       ]);
@@ -392,8 +396,8 @@ describe.skipIf(!hasChromium || !built)(
       if (dir) stopSession(dir);
     });
 
-    test("lists ten tools, and every call in the flow succeeds", () => {
-      assert.equal(toolCount, 10);
+    test("lists fourteen tools, and every call in the flow succeeds", () => {
+      assert.equal(toolCount, 14);
       for (const { name, reply } of calls)
         assert.notEqual(reply.isError, true, `${name}: ${reply.text}`);
     });

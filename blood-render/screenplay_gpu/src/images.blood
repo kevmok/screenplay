@@ -26,16 +26,18 @@ priv fn smaller(plan: blood_plan.RenderPlan, at: Size, limit: u64, bytes: u64) -
 
 priv struct Readbacks {
     path: str
+    capture: bool = false
     lengths: Vec<u64> = []
 }
 
-// One lossless readback per distinct picture, independent of how long it is held. Scratch
-// space is on disk so a long animation doesn't retain every frame in unified memory.
+// One lossless readback per distinct picture, independent of how long it is held.
+// Attempt 1 streams directly without speculative LZ4 compression or disk I/O;
+// only if attempt 1 overflows `maxBytes` do we cache compressed readbacks for retries.
 priv fn encode_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState,
     at: Size, mut cache: Readbacks, write: ([u8], u64, u64) -> () fails E)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
     fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
-    if plan.max_bytes.is_none() || !(plan.format is .Gif | .Webp) {
+    if plan.max_bytes.is_none() || !(plan.format is .Gif | .Webp) || (!cache.capture && cache.lengths.is_empty()) {
         readback(mut r, plan, mut state) { pixels, pf => write(pixels, pf.repeat, pf.duration_ns)? }?
         return
     }
@@ -45,11 +47,22 @@ priv fn encode_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderP
     if cache.lengths.is_empty() {
         let fd = std.sys.Fs.open(cache.path, .CreateNew)?
         defer std.sys.Fs.close(move fd)?
+        let out_px = if at.width != w || at.height != h {
+            Vec.zeroed_u8(at.width.to_u64() * at.height.to_u64() * 4)
+        } else { [] }
+        let full_scratch = if !out_px.is_empty() {
+            Vec.zeroed_u8(plan.setup.width * plan.setup.height * 4)
+        } else { [] }
         readback(mut r, plan, mut state) { pixels, pf =>
             let len = blood_metal.pack_rgba(pixels, mut scratch)?
             std.sys.Fs.write_all(fd, scratch[0..len])?
             cache.lengths.push(len)
-            write(pixels, pf.repeat, pf.duration_ns)?
+            if !out_px.is_empty() {
+                blood_metal.resize_packed(scratch[0..len], w, h, mut full_scratch, mut out_px, at.width, at.height)?
+                write(out_px, pf.repeat, pf.duration_ns)?
+            } else {
+                write(pixels, pf.repeat, pf.duration_ns)?
+            }
         }?
         return
     }
@@ -95,12 +108,16 @@ priv fn encode_file(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
         } else {
             external(mut r, plan, mut state, at, mut cache)?
         }
-        if cache.lengths.is_empty() || attempt == 6 { break }
+        if plan.max_bytes.is_none() || attempt == 6 { break }
         let bytes = std.sys.Fs.stat(plan.output_path)?.len
         let .Some(limit) = plan.max_bytes else { break }
         if bytes <= limit { break }
         let .Some(next) = smaller(plan, at, limit, bytes) else { break }
-        if attempt == 1 { original = bytes }
+        if attempt == 1 {
+            original = bytes
+            // Only pay the LZ4 disk-cache cost if attempt 1 actually overflows maxBytes.
+            cache.capture = true
+        }
         at = next
         std.sys.Fs.remove(plan.output_path)?
     }

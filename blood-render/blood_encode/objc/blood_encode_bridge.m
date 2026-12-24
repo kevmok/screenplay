@@ -72,6 +72,12 @@ void be_pool_close(uint64_t pool) { CVPixelBufferPoolRelease((CVPixelBufferPoolR
     dispatch_semaphore_t slots;
     AVAssetWriter *writer;
     AVAssetWriterInput *input;
+    AVAssetReader *audioReader;
+    AVAssetReaderTrackOutput *audioOutput;
+    AVAssetWriterInput *audioInput;
+    double lastAudioSec;
+    BOOL audioDone;
+    BOOL audioStarted;
     uint32_t width, height;
     int64_t endNs;
     uint64_t submitted, written, started;
@@ -85,6 +91,7 @@ void be_pool_close(uint64_t pool) { CVPixelBufferPoolRelease((CVPixelBufferPoolR
         VTCompressionSessionInvalidate(session);
         CFRelease(session);
     }
+    if (audioReader && audioReader.status == AVAssetReaderStatusReading) [audioReader cancelReading];
     if (writer.status == AVAssetWriterStatusWriting) [writer cancelWriting];
 }
 @end
@@ -94,6 +101,48 @@ static uint64_t nowMs(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) 
 static int32_t errorMessage(uint8_t *message, size_t size, NSString *description) {
     snprintf((char *)message, size, "%s", description.UTF8String);
     return -1;
+}
+
+static void pumpAudio(BEEncoder *e, double targetSec, BOOL drain) {
+    if (!e->audioInput || e->audioDone || !e->audioStarted) return;
+    if (e.failure) return;
+    uint64_t deadline = nowMs() + 30000;
+    while (!e->audioDone && (drain || e->lastAudioSec < targetSec + 0.5)) {
+        if (e.failure) return;
+        if (!e->audioInput.readyForMoreMediaData) {
+            if (!drain) return;
+            if (e->writer.status != AVAssetWriterStatusWriting || nowMs() >= deadline) {
+                e.failure = e->writer.error.description ?: @"Timed out waiting for audio AVAssetWriterInput";
+                return;
+            }
+            usleep(100);
+            continue;
+        }
+        CMSampleBufferRef audioSample = [e->audioOutput copyNextSampleBuffer];
+        if (!audioSample) {
+            if (e->audioReader.status == AVAssetReaderStatusFailed) {
+                e.failure = e->audioReader.error.description ?: @"Audio reader failed";
+                return;
+            }
+            [e->audioInput markAsFinished];
+            e->audioDone = YES;
+            return;
+        }
+        double ptsSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(audioSample));
+        if (drain && targetSec > 0.0 && ptsSec >= targetSec) {
+            CFRelease(audioSample);
+            [e->audioInput markAsFinished];
+            e->audioDone = YES;
+            return;
+        }
+        if (![e->audioInput appendSampleBuffer:audioSample]) {
+            CFRelease(audioSample);
+            e.failure = e->writer.error.description ?: @"Cannot append audio sample";
+            return;
+        }
+        CFRelease(audioSample);
+        e->lastAudioSec = ptsSec;
+    }
 }
 
 // VT delivers samples in decode order. With reordering off this is also PTS order.
@@ -122,6 +171,13 @@ static void compressed(void *context, void *ref, OSStatus status,
                 return;
             }
             [e->writer startSessionAtSourceTime:kCMTimeZero];
+            if (e->audioReader && !e->audioStarted) {
+                if (![e->audioReader startReading]) {
+                    e.failure = e->audioReader.error.description ?: @"Cannot start reading audio file";
+                    return;
+                }
+                e->audioStarted = YES;
+            }
         }
         uint64_t deadline = nowMs() + 30000;
         while (!e->input.readyForMoreMediaData) {
@@ -130,6 +186,12 @@ static void compressed(void *context, void *ref, OSStatus status,
                 e.failure = e->writer.error.description ?: @"Timed out waiting for AVAssetWriter";
                 return;
             }
+            // Feed audio while waiting so AVAssetWriter interleaving cannot stall on video-ahead.
+            if (e->audioReader && !e->audioDone) {
+                double vSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample));
+                pumpAudio(e, vSec, NO);
+                if (e.failure) return;
+            }
             usleep(100);
         }
         if (![e->input appendSampleBuffer:sample]) {
@@ -137,6 +199,10 @@ static void compressed(void *context, void *ref, OSStatus status,
             return;
         }
         e->written++;
+        if (e->audioReader && !e->audioDone) {
+            double vSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample));
+            pumpAudio(e, vSec, NO);
+        }
     }
 }
 
@@ -252,12 +318,72 @@ int32_t be_push(uint64_t handle, uint64_t buffer, int64_t pts, int64_t duration,
     }
 }
 
+int32_t be_set_audio(uint64_t handle, const uint8_t *path, size_t length,
+                     uint8_t *error, size_t size) {
+    @autoreleasepool {
+        BEEncoder *e = (__bridge BEEncoder *)(void *)handle;
+        if (e.failure) return errorMessage(error, size, e.failure);
+        if (e->input || e->writer.status != AVAssetWriterStatusUnknown)
+            return errorMessage(error, size, @"Audio track must be attached before encoding starts");
+        NSString *name = [[NSString alloc] initWithBytes:path length:length encoding:NSUTF8StringEncoding];
+        if (!name.length || memchr(path, 0, length))
+            return errorMessage(error, size, @"Invalid audio file path");
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:name] options:nil];
+        __block AVAssetTrack *track = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [asset loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *__unused err) {
+            track = [tracks firstObject];
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+        if (!track)
+            return errorMessage(error, size, [NSString stringWithFormat:@"No audio track in %@", name]);
+        NSError *cause = nil;
+        AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&cause];
+        if (!reader) return errorMessage(error, size, cause.description ?: @"Cannot open audio reader");
+        NSDictionary *readSettings = @{
+            AVFormatIDKey: @(kAudioFormatLinearPCM),
+            AVSampleRateKey: @(48000),
+            AVNumberOfChannelsKey: @(2),
+            AVLinearPCMBitDepthKey: @(16),
+            AVLinearPCMIsFloatKey: @NO,
+            AVLinearPCMIsBigEndianKey: @NO,
+            AVLinearPCMIsNonInterleaved: @NO,
+        };
+        AVAssetReaderTrackOutput *output = [[AVAssetReaderTrackOutput alloc] initWithTrack:track outputSettings:readSettings];
+        output.alwaysCopiesSampleData = NO;
+        if (![reader canAddOutput:output])
+            return errorMessage(error, size, @"Cannot decode audio track to 48 kHz stereo PCM");
+        [reader addOutput:output];
+        NSDictionary *writeSettings = @{
+            AVFormatIDKey: @(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: @(48000),
+            AVNumberOfChannelsKey: @(2),
+            AVEncoderBitRateKey: @(192000),
+        };
+        AVAssetWriterInput *audioInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio
+            outputSettings:writeSettings];
+        audioInput.expectsMediaDataInRealTime = NO;
+        if (![e->writer canAddInput:audioInput])
+            return errorMessage(error, size, @"Cannot add AAC audio track to AVAssetWriter");
+        [e->writer addInput:audioInput];
+        e->audioReader = reader;
+        e->audioOutput = output;
+        e->audioInput = audioInput;
+        e->lastAudioSec = -1.0;
+        e->audioDone = NO;
+        e->audioStarted = NO;
+        return 0;
+    }
+}
+
 void be_abort(uint64_t handle) {
     @autoreleasepool {
         BEEncoder *e = CFBridgingRelease((CFTypeRef)handle);
         e.failure = @"Encoding cancelled";
         if (e->queue) dispatch_sync(e->queue, ^{});
         if (e->session) VTCompressionSessionInvalidate(e->session);
+        if (e->audioReader && e->audioReader.status == AVAssetReaderStatusReading) [e->audioReader cancelReading];
     }
 }
 
@@ -276,12 +402,21 @@ int32_t be_finish(uint64_t handle, uint64_t *frames, uint64_t *bytes, uint64_t *
         if (status || !e->written || e->written != e->submitted)
             return errorMessage(error, size, [NSString stringWithFormat:
                 @"Encoder drain failed (%d), %llu of %llu frames written", status, e->written, e->submitted]);
-        [e->writer endSessionAtSourceTime:CMTimeMake(e->endNs, 1000000000)];
         [e->input markAsFinished];
+        if (e->audioInput && !e->audioDone) {
+            pumpAudio(e, (double)e->endNs / 1000000000.0, YES);
+            if (e.failure) return errorMessage(error, size, e.failure);
+            if (!e->audioDone) {
+                [e->audioInput markAsFinished];
+                e->audioDone = YES;
+            }
+        }
+        [e->writer endSessionAtSourceTime:CMTimeMake(e->endNs, 1000000000)];
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         [e->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC)))
             return errorMessage(error, size, @"Timed out finishing AVAssetWriter");
+        if (e->audioReader && e->audioReader.status == AVAssetReaderStatusReading) [e->audioReader cancelReading];
         if (e->writer.status != AVAssetWriterStatusCompleted)
             return errorMessage(error, size, e->writer.error.description ?: @"Cannot finish writing");
         NSNumber *length = nil;

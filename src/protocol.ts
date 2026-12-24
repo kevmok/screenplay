@@ -162,6 +162,16 @@ export const DoRequest = Schema.Struct({
   toTarget: Schema.optional(TargetRef),
   /** For select: the option, which then takes the place of the second arg. */
   option: Schema.optional(SelectOptionRef),
+  /**
+   * false: skip taking/drawing the numbered view screenshot for this step (used by code-mode
+   * intermediate steps and callers passing screenshot: false).
+   */
+  view: Schema.optional(Schema.Boolean),
+  /**
+   * false: skip the post-step settle & unchanged-click wait (e.g. when the next script step is
+   * waitFor/waitUrl or the caller knows no DOM diff will occur).
+   */
+  settle: Schema.optional(Schema.Boolean),
   budget,
 });
 export type DoRequest = typeof DoRequest.Type;
@@ -305,6 +315,12 @@ export const CaptureStarted = Schema.Struct({
   origin: Schema.Finite,
 });
 export const CaptureRequest = Schema.Struct({ id: Schema.String });
+export const CaptureSetWritingRequest = Schema.Struct({ id: Schema.String, on: Schema.Boolean });
+export const CaptureActivity = Schema.Struct({
+  /** Wall-clock ms (`Date.now()`) when the capture most recently received a frame (0 if none yet). */
+  lastFrameWallMs: Schema.Finite,
+});
+export const HealthReply = Schema.Struct({ ok: Schema.Boolean });
 const Frames = Schema.mutable(Schema.Array(FrameIndexEntry));
 export const CaptureWritten = Schema.Struct({ frames: Frames });
 export const CaptureStopped = Schema.Struct({
@@ -315,6 +331,7 @@ export const CaptureStopped = Schema.Struct({
 // Commands share one page, so they fail only by running out of time; anything else that goes
 // wrong is in the reply's lines. Capture fails when its tab or capture is gone.
 export class SessionRpcs extends RpcGroup.make(
+  Rpc.make("Health", { success: HealthReply }),
   Rpc.make("Shutdown", { success: Schema.Void }),
   Rpc.make("Do", { payload: DoRequest, success: Reply, error: SessionError }),
   Rpc.make("Look", { payload: LookRequest, success: LookReply, error: SessionError }),
@@ -324,6 +341,16 @@ export class SessionRpcs extends RpcGroup.make(
   Rpc.make("CaptureStart", {
     payload: CaptureStartRequest,
     success: CaptureStarted,
+    error: BrowserError,
+  }),
+  Rpc.make("CaptureSetWriting", {
+    payload: CaptureSetWritingRequest,
+    success: Schema.Void,
+    error: BrowserError,
+  }),
+  Rpc.make("CaptureActivity", {
+    payload: CaptureRequest,
+    success: CaptureActivity,
     error: BrowserError,
   }),
   Rpc.make("CaptureWritten", {

@@ -135,6 +135,8 @@ export const loadingNow = (page: Page): Effect.Effect<string | null> =>
 export interface LoadingLog {
   /** The spans so far, with one still on screen ending at `at`, on the take's clock. */
   spans(at: number): Extract<RecordedEvent, { type: "loading" }>[];
+  /** True while a loading indicator (spinner, skeleton, aria-busy, progress) is currently visible. */
+  active(): boolean;
 }
 
 /**
@@ -197,6 +199,7 @@ export const watchLoading = Effect.fnUntraced(function* (
       open
         ? [...done, { type: "loading", t: open.t, end: Math.max(open.t, at), what: open.what }]
         : [...done],
+    active: () => open !== null,
   };
   return log;
 });

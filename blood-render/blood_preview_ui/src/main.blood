@@ -1,6 +1,42 @@
 /// Entrypoints for the Blood GPU look-preview UI (`run_preview`, `run_bench`, and standalone `main`).
 namespace blood_preview_ui
 
+priv fn present_gpu_texture(
+    mut runner: ui.app.Runner<WinId, Msg>,
+    mut pipeline: PreviewPipeline,
+    mut s: AppState
+) -> bool
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock, ui.WindowHost, ui.MacUnsafeHost } {
+    if !s.frame_dirty && s.gpu_image_id != 0u32 { return true }
+    let tex_res: Result<u64, StageError> = try {
+        Result.Ok(render_preview_texture(mut pipeline, s)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    let .Ok(tex_ptr) = tex_res else {
+        if tex_res is .Err(err) {
+            s.set_toast(err.message, true)
+            s.frame_dirty = false
+        }
+        return false
+    }
+    let .Some(slot) = ui.ExternalSlot.new(0u32) else { return false }
+    let bound = false
+    let _ = runner.with_window(.Main) { mut sh =>
+        bound = sh.bind_external(slot, .MetalTexture, tex_ptr, true)
+    }
+    if bound {
+        s.gpu_image_id = ui.ImageId.external(slot).raw
+        s.last_backdrop_ms = pipeline.last_backdrop_ms
+        s.last_gpu_ms = pipeline.last_gpu_ms
+        s.last_decode_ms = pipeline.last_decode_ms
+        s.frame_dirty = false
+        runner.invalidate(.Main)
+        return true
+    }
+    false
+}
+
 priv fn upload_frame_to_gpu(host: u64, mut s: AppState) needs { ui.WindowHost } {
     if host == 0u64 || s.upload_rgba.is_empty() { return }
     let prev = s.gpu_image_id.to_u64()
@@ -53,7 +89,7 @@ priv fn handle_save_look(mut s: AppState) needs { std.sys.Fs } {
         return
     }
     let payload = s.save_payload()
-    let wrote_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty
+    let wrote_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty || payload.temporal_edits_dirty
     let wrote_caps = payload.caption_position_dirty
     let active_trim = s.has_active_trim()
     let res: Result<(), LoadError> = try {
@@ -333,7 +369,7 @@ pub fn run_bench(args: [str]) -> u8
 
 /// Launches the native Metal GPU preview UI (or runs `--smoke` / `--bench` if passed in `args`).
 pub fn run_preview(args: [str]) -> u8
-    needs { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost } {
+    needs { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost, ui.MacUnsafeHost } {
     let (smoke, bench, _, take_dir) = parse_args(args)
     if bench {
         return run_bench(args)
@@ -343,7 +379,7 @@ pub fn run_preview(args: [str]) -> u8
         return run_headless_smoke(mut state)
     }
     let pipe_res: Result<PreviewPipeline, StageError> = try {
-        Result.Ok(PreviewPipeline.new(state.tex_w, state.tex_h)?)
+        Result.Ok(PreviewPipeline.new_for_preview(state.tex_w, state.tex_h)?)
     } catch {
         e => Result.Err(e)
     }
@@ -359,7 +395,7 @@ pub fn run_preview(args: [str]) -> u8
 
     let runner = ui.app.Runner.open<WinId, Msg>()
     defer runner.close()
-    refresh_gpu_frame(mut pipeline, mut state)
+    let use_zero_copy = true
     let ok = true
     while ok {
         if state.pending_save_look {
@@ -370,18 +406,17 @@ pub fn run_preview(args: [str]) -> u8
             handle_export_mp4(mut state)
             runner.invalidate(.Main)
         }
-        if state.frame_dirty {
-            refresh_gpu_frame(mut pipeline, mut state)
+        if state.frame_dirty || state.gpu_image_id == 0u32 {
             let host = runner.window_handle(.Main)
             if host != 0u64 {
-                upload_frame_to_gpu(host, mut state)
-                runner.invalidate(.Main)
-            }
-        } else if state.gpu_image_id == 0u32 {
-            let host = runner.window_handle(.Main)
-            if host != 0u64 {
-                upload_frame_to_gpu(host, mut state)
-                runner.invalidate(.Main)
+                if use_zero_copy {
+                    use_zero_copy = present_gpu_texture(mut runner, mut pipeline, mut state)
+                }
+                if !use_zero_copy {
+                    refresh_gpu_frame(mut pipeline, mut state)
+                    upload_frame_to_gpu(host, mut state)
+                    runner.invalidate(.Main)
+                }
             }
         }
         ok = runner.next(
@@ -395,7 +430,7 @@ pub fn run_preview(args: [str]) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost } {
+    provide { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost, ui.MacUnsafeHost } {
         let args = std.os.args()
         run_preview(args.view_of())
     }

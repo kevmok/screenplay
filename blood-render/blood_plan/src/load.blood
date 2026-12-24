@@ -139,6 +139,14 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
     if plan.max_bytes is .Some(0) {
         invalid("maxBytes", "is 0")?
     }
+    if plan.audio_file is .Some(audio) {
+        if audio.is_empty() {
+            invalid("audioFile", "is empty")?
+        }
+        if !(plan.format is .Mp4) {
+            invalid("audioFile", "is only supported for mp4 output")?
+        }
+    }
     if plan.frames.is_empty() {
         invalid("frames", "is empty")?
     }
@@ -166,6 +174,10 @@ priv fn check_instruction(f: Instruction, at: str, has_pip: bool) fails { PlanEr
     if f.pip_file is .Some(file) {
         if !has_pip { invalid("$at.pipFile", "needs setup.pip")? }
         if file.is_empty() { invalid("$at.pipFile", "is empty")? }
+    }
+    if f.pip_video is .Some(video) {
+        if !has_pip { invalid("$at.pipVideo", "needs setup.pip")? }
+        if video.is_empty() { invalid("$at.pipVideo", "is empty")? }
     }
     if !(f.cam.scale > 0.0) {
         invalid("$at.cam.scale", "is ${f.cam.scale}, and must be above 0")?

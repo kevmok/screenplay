@@ -9,7 +9,7 @@ priv fn rest_args(args: Vec<str>) -> Vec<str> {
 }
 
 priv fn dispatch(args: Vec<str>) -> u8
-    needs { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost }
+    needs { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost, ui.MacUnsafeHost }
     fails { std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out("screenplay-gpu 0.6.1\n")?
@@ -23,16 +23,38 @@ priv fn dispatch(args: Vec<str>) -> u8
         let sub = rest_args(args)
         return blood_preview_ui.run_bench(sub.view_of())
     }
-    if args.len() != 2 || args[0] != "render" {
-        std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
+    if args.is_empty() || args[0] != "render" {
+        std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
+        return 2
+    }
+    let plan_path: Option<str> = .None
+    let keyframes_out: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--keyframes-out" && i + 1 < args.len() {
+            keyframes_out = .Some(args[i + 1].clone())
+            i += 2
+        } else if plan_path is .None && !args[i].starts_with("--") {
+            plan_path = .Some(args[i].clone())
+            i += 1
+        } else {
+            std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
+            return 2
+        }
+    }
+    let .Some(pp) = plan_path else {
+        std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
         return 2
     }
     let started = std.sys.Clock.now()
-    let plan = blood_plan.load(args[1]) catch {
+    let plan = blood_plan.load(pp) catch {
         e => {
             std.sys.Stdio.write_out(e.format_event())?
             return 1
         }
+    }
+    if keyframes_out is .Some(ko) {
+        plan.keyframe_sheet = .Some(ko)
     }
     let event = try {
         let stats = render(move plan, started)?
@@ -54,7 +76,7 @@ priv fn dispatch(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost } {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost, ui.MacUnsafeHost } {
         dispatch(std.os.args()) catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Stdio.eprintln("Could not write renderer event: $kind")

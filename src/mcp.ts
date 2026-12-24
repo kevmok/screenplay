@@ -16,11 +16,13 @@
  * so a signal, or the client closing stdin, interrupts a take in progress, and the take's
  * finalizer saves what was captured.
  */
-import { readFileSync, existsSync } from "node:fs";
-import { resolve, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
+import { resolve, join, dirname } from "node:path";
 import { Writable } from "node:stream";
 import { NodeSink, NodeStdio } from "@effect/platform-node";
 import {
+  Cause,
   Context,
   Effect,
   Layer,
@@ -44,12 +46,12 @@ import {
   stopDaemon,
   type CommandReply,
 } from "./runner/session-store.js";
-import type { UserScenarioConfig } from "./types.js";
-import { viewports } from "./config.js";
-import { PresetName } from "./schema/config.js";
+import type { Edit, UserScenarioConfig } from "./types.js";
+import { deepMerge, resolveConfig, viewports, withLogoFrom, withThemeFontFrom } from "./config.js";
+import { OutputSpec, PresetName, decodeUserConfig } from "./schema/config.js";
 import { presetNames, presets } from "./presets.js";
 import type { Ffmpeg } from "./ffmpeg.js";
-import { UsageError, failureText } from "./errors.js";
+import { ConfigError, RenderError, UsageError, failureText, messageOf } from "./errors.js";
 import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { exportRequest } from "./package-import.js";
@@ -86,17 +88,22 @@ interface ToolResult {
   isError?: boolean;
 }
 
-/** Which tools the server lists: code mode's five, or with them the classic per-step tools. */
+/** Which tools the server lists: code mode's nine (rehearsal + studio), or with them the classic per-step tools. */
 export type ToolSet = "code" | "all";
 
-export const INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser; the rehearsal becomes the scenario; the scenario is recorded on its own clock, so your latency never shows in the video.
+export const INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser, capture a fast first cut on its own clock (so your latency never shows), and then slow down and edit the take in post without re-recording.
 
-LOOP
-1. screenplay_run with no code shows the page: every element on screen numbered and grouped by region (header, nav, sidebar, main, dialog), with what the markup says it does (→ link destination, "opens menu", [on]/[selected]/[= value], [icon trash-2]), plus a screenshot with the same numbers drawn on it. The browser starts on the first call. For a logged-in app call screenplay_start {scenario:"<file with explore.setup>"} first; it logs in once.
+FAST FIRST CUT → SLOW DOWN & EDIT LOOP
+1. screenplay_run with no code shows the page: every element on screen numbered and grouped by region (header, nav, sidebar, main, dialog), with what the markup says it does (→ link destination, "opens menu", [on]/[selected]/[= value], [icon trash-2]), plus a screenshot with the same numbers drawn on it. The browser starts on the first call. For a logged-in app call screenplay_start {scenario:"<file with explore.setup>"} first; it logs in once. Pass screenshot:false on screenplay_run whenever you only need the text diff or returned elements.
 2. Act with a script: screenplay_run {code:'await s.goto("https://acme.dev"); await s.click("12");'}. Each await s.<verb> is one journaled step. The reply lists what each step changed (+ new elements, numbered; - removed; ~ state changes; alerts, dialogs, page errors !), what the script printed and returned, and ends with the page again. Look, then write the next script; send as many steps as you are sure of. When the target depends on what the page shows (the row whose status is Failed), let the script pick it with s.find or s.findAll and pass the element to the step. It is journaled by role and name, never by number.
-3. await s.mark("start") where the video begins (and s.mark("setup") before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours.
-4. journal.entries() shows where each step lands; journal.drop, keep and setup override it. journal.export("demo.ts") replays the kept steps to prove them, then writes the scenario. Numbers are never written: each becomes a role+name address.
-5. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat. A scenario with s.chapter() records each chapter as a take of its own: a failed chapter keeps the others, and the error gives the screenplay_record {file, chapter} call that records it again.
+3. await s.mark("start") where the video begins (and s.mark("setup") before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours. Use journal.entries() / journal.drop / keep / setup to tidy up.
+4. Capture fast in 1 pass: capture.pacing defaults to "fast" (synthetic cursor moves, fast typing, quiet-detect waits; independent s.chapters([...]) run in parallel). Call screenplay_record {fromSession:true, file:"demo.ts", draft:true} (or omit file, or journal.export("demo.ts", {verify:false}) + screenplay_record) to export without a redundant full verify replay and record immediately on the warm session browser. Use render:false to capture raw frames + steps.jpg only when you want to edit immediately before encoding video.
+5. Slow down and polish in post — NEVER re-record for framing, overlays, pacing cuts, or format changes:
+   - screenplay_preview_sheet {dir, config?} draws a 9-tile visual QA sheet in ~60-150ms with zero video encoding (test looks and edits unsaved!).
+   - screenplay_edits {dir, add/replace/removeIndices/clear} lists or saves render-time edits to zooms, captions, spotlights, callouts, AND timing edits (cut, freeze, speed) to the take, validating and returning an instant preview sheet.
+   - screenplay_frame {dir, at} inspects an exact timestamp with a CSS pixel grid, overlay boxes, and every named element on screen.
+   - screenplay_render {dir, preset/outputs/out/config/draft} renders the final MP4/WebM/GIF/WebP outputs and keyframe sheet once the look and edits are settled.
+   screenplay_dry_run is only worth it when a take is expensive to repeat. A scenario with s.chapter() records each chapter as a take of its own: a failed chapter keeps the others, and the error gives the screenplay_record {file, chapter} call that records it again.
 
 TARGETS: a number from the last view ("12"), plain words ("new project"), role:name ("button:Create"), text=..., css=..., "x,y", or an element from s.find. A control literally named with digits: "button:2".
 Zooms are camera moves only: s.zoom(7), s.zoomOut(). Overlays are drawn in post too: s.spotlight(7) dims everything else until s.spotlightOff(); s.callout(7, "Your balance") points at an element with a label until s.calloutOff(); s.caption("Deploys in seconds") puts text over the video.
@@ -105,15 +112,20 @@ REDACT any real customer data on screen: s.redact("css=.customer-name") or s.red
 state keeps plain data between runs, until screenplay_stop. Nothing hangs: every call gives up with an error instead.`;
 
 /** The instructions for a host that drives the classic per-step tools. */
-export const CLASSIC_INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser; the rehearsal becomes the scenario; the scenario is recorded on its own clock, so your latency never shows in the video.
+export const CLASSIC_INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser, capture a fast first cut on its own clock (so your latency never shows), and then slow down and edit the take in post without re-recording.
 
-LOOP
-1. screenplay_do {verb:"goto", target:"<url>"} starts Chrome on the first call. For a logged-in app call screenplay_start {scenario:"<file with explore.setup>"} first; it logs in once.
+FAST FIRST CUT → SLOW DOWN & EDIT LOOP
+1. screenplay_do {verb:"goto", target:"<url>"} starts Chrome on the first call. For a logged-in app call screenplay_start {scenario:"<file with explore.setup>"} first; it logs in once. Pass screenshot:false on screenplay_do, screenplay_look, or screenplay_run whenever you only need the text diff/elements.
 2. Every screenplay_do and screenplay_look reply shows the page: every element on screen numbered and grouped by region (header, nav, sidebar, main, dialog), with what the markup says it does (→ link destination, "opens menu", [on]/[selected]/[= value], [icon trash-2]), plus a screenshot with the same numbers drawn on it. Look once, then act by number: screenplay_do {verb:"click", target:"12"}.
 3. After a step the reply shows what changed: + new elements (numbered), - removed, ~ state changes, alerts, dialogs, page errors (!). A new page or dialog shows the whole numbered view again.
 4. screenplay_mark {name:"start"} where the video begins (and optionally {name:"setup"} before it for unrecorded preparation). Steps that return to an earlier state are left out automatically as detours; screenplay_journal shows and overrides that.
-5. screenplay_export {file:"demo.ts"} replays the kept steps to prove them, then writes the scenario. Numbers are never written: each becomes a role+name address.
-6. screenplay_record {file} captures, renders and reviews the take: it returns a sheet with one labelled frame per step, a keyframe sheet of the finished video, and warnings (zooms that could not fit, loading states or page errors on camera, long stretches where nothing moves). Fix what the warnings name and record again; rendering takes seconds. screenplay_dry_run is only worth it when a take is expensive to repeat.
+5. Capture fast in 1 pass: capture.pacing defaults to "fast" (independent s.chapters([...]) run in parallel). Call screenplay_record {fromSession:true, file:"demo.ts", draft:true} (or screenplay_export {file:"demo.ts", verify:false} + screenplay_record) to avoid a redundant full verify replay and record immediately on the warm session browser. Use render:false to capture raw frames + steps.jpg only.
+6. Slow down and polish in post without re-recording:
+   - screenplay_preview_sheet {dir, config?} renders a 9-tile visual QA sheet in ~60-150ms with zero video encoding.
+   - screenplay_edits {dir, add/replace/removeIndices/clear} lists or saves zooms, captions, spotlights, callouts, and timing edits (cut, freeze, speed) and returns an instant preview sheet.
+   - screenplay_frame {dir, at} inspects an exact timestamp with CSS pixel grid, overlay boxes, and named elements.
+   - screenplay_render {dir, preset/outputs/out/config/draft} renders final MP4/WebM/GIF/WebP outputs and keyframe sheet.
+   screenplay_dry_run is only worth it when a take is expensive to repeat.
 
 SEVERAL STEPS AT ONCE: once you know the next steps' targets (from a view you have seen, or plain words you are sure of), send them as one screenplay_run script: await s.type("project name", "acme"); await s.click("create project"); await s.waitFor("Created"). Each s call is the same journaled step as screenplay_do; the reply lists what each changed and ends with the page. Use screenplay_do for a single step, or when you need to see the page before choosing the next target. When the target depends on what the page shows (the row whose status is Failed, each tab in turn), let the script pick it with s.find or s.findAll and pass the element to the step: await s.click(await s.find("button", "Retry", { within: row })). It is journaled by role and name, never by number.
 
@@ -254,10 +266,29 @@ const Nth = Num.check(
   Schema.isInt({ expected: "a whole number" }),
   Schema.isGreaterThanOrEqualTo(1, { expected: "1 or more" }),
 );
+/** Optional UserScenarioConfig override: JSON string or plain object. */
+const ConfigArg = Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]);
+/** Seconds into a take: 4.2, "4.2", or "4.2s". */
+const FrameSeconds = Schema.Union([
+  Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0, { expected: "0 or more seconds" })),
+  Schema.String.check(
+    Schema.isPattern(/^\s*\d+(\.\d+)?\s*s?\s*$/i, {
+      expected: 'seconds, such as 4.2 or "4.2s"',
+    }),
+  ).pipe(
+    Schema.decodeTo(
+      Schema.Finite,
+      SchemaTransformation.transform({
+        decode: (s) => Number(s.replace(/s\s*$/i, "").trim()),
+        encode: (n) => `${n}s`,
+      }),
+    ),
+  ),
+]).annotate({ expected: 'seconds, such as 4.2 or "4.2s"' });
 
 // Each tool's inputSchema, as the client sees it, next to the schema its arguments are decoded
-// with. Unknown keys are ignored, as they always were. Code mode's five come first; the classic
-// per-step tools after them are listed only with `--tools all`.
+// with. Unknown keys are ignored, as they always were. Code mode's nine (rehearsal + studio) come
+// first; the classic per-step tools after them are listed only with `--tools all`.
 export const TOOLS = [
   {
     name: "screenplay_run",
@@ -306,15 +337,24 @@ export const TOOLS = [
   {
     name: "screenplay_record",
     description:
-      "Record a scenario, render the video and review the take. Returns the video path, warnings about what the take showed, a sheet with one labelled frame per step, and a keyframe sheet of the finished video. Takes as long as the scenario plus a few seconds of rendering.",
+      "Record a scenario (or export and record the active session in 1 pass with fromSession:true), optionally render the video or a fast draft, and review the take. Returns the take folder, video path, warnings, step sheet, and keyframe sheet.",
     inputSchema: {
       type: "object",
       properties: {
-        file: { type: "string" },
+        file: {
+          type: "string",
+          description:
+            "Scenario file to record (or target path to write when fromSession:true; defaults to a fresh .screenplay/session-<id>.ts)",
+        },
+        fromSession: {
+          type: "boolean",
+          description:
+            "Export the active session journal with verify:false and immediately record on the warm session browser in 1 pass (no redundant verify replay)",
+        },
         render: {
           type: "boolean",
           description:
-            "Render after capture (default true). false: capture only, render later with `screenplay render`",
+            "Render after capture (default true). false: capture raw take + steps.jpg only, then inspect/edit with screenplay_preview_sheet, screenplay_edits, and screenplay_render",
         },
         presets: {
           type: "array",
@@ -342,19 +382,230 @@ export const TOOLS = [
         draft: {
           type: "boolean",
           description:
-            "Render a quick draft instead of the video, to check a look: <take>/draft.mp4 at half size, at most 30 fps, no motion blur. Takes no presets. Render the take again without draft for the video",
+            "Render a quick ~650ms half-res draft MP4 instead of full 1080p60: <take>/draft.mp4, at most 30 fps, no motion blur. Takes no presets. Render with screenplay_render without draft for the final video",
         },
       },
-      required: ["file"],
     },
     input: Schema.Struct({
-      file: Text,
+      file: opt(Text),
+      fromSession: opt(Schema.Boolean),
       render: opt(Schema.Boolean),
       presets: opt(Schema.Array(PresetName)),
       chapter: opt(Schema.Union([Text, Schema.Array(Text)])),
       from: opt(Text),
       take: opt(Text),
       draft: opt(Schema.Boolean),
+    }),
+  },
+  {
+    name: "screenplay_preview_sheet",
+    description:
+      "Render a labelled multi-frame visual QA JPEG sheet of a take in ~60-150ms with zero video encoding. Accepts optional unsaved config overrides (look, zooms, overlays, cut/freeze/speed edits) to iterate rapidly before running screenplay_render.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: {
+          type: "string",
+          description: "Take folder path containing manifest.json or take.json",
+        },
+        config: {
+          anyOf: [{ type: "string" }, { type: "object" }],
+          description: "Optional unsaved UserScenarioConfig overrides (JSON string or object)",
+        },
+        count: {
+          type: "integer",
+          minimum: 1,
+          maximum: 16,
+          description: "Number of frames to sample across the take (default 9, max 16)",
+        },
+        timestamps: {
+          type: "array",
+          items: { type: "number" },
+          description: "Exact video timestamps in seconds (1 to 16) instead of automatic sampling",
+        },
+        width: {
+          type: "integer",
+          minimum: 1,
+          maximum: 2048,
+          description: "Width of each tile in pixels (default 480, max 2048)",
+        },
+        columns: {
+          type: "integer",
+          minimum: 1,
+          description: "Number of tiles per row",
+        },
+        grid: {
+          type: "boolean",
+          description: "Overlay a rule-of-thirds composition grid on each tile",
+        },
+      },
+      required: ["dir"],
+    },
+    input: Schema.Struct({
+      dir: Text,
+      config: opt(ConfigArg),
+      count: opt(Nth),
+      timestamps: opt(Schema.Array(Num)),
+      width: opt(Nth),
+      columns: opt(Nth),
+      grid: opt(Schema.Boolean),
+    }),
+  },
+  {
+    name: "screenplay_edits",
+    description:
+      "Inspect, add, replace, remove, or clear render-time edits saved on a take (zooms, captions, spotlights, callouts, plus timing edits: cut, freeze, speed). Validates with the config schema and take timeline before saving to manifest.json (or take.json), and returns an instant ~60ms preview sheet when mutating.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: {
+          type: "string",
+          description: "Take folder path containing manifest.json or take.json",
+        },
+        add: {
+          type: "array",
+          items: { type: "object" },
+          description:
+            "Edit objects to append (zoom, caption, spotlight, callout, cut, freeze, speed)",
+        },
+        replace: {
+          type: "array",
+          items: { type: "object" },
+          description: "Edit objects to replace all saved edits on the take",
+        },
+        removeIndices: {
+          type: "array",
+          items: { type: "integer", minimum: 1 },
+          description: "1-based indices into saved renderConfig.edits to remove",
+        },
+        clear: {
+          type: "boolean",
+          description: "Clear all saved edits on the take",
+        },
+        preview: {
+          type: "boolean",
+          description:
+            "Render and return an instant preview sheet JPEG (default true when mutating, false when listing)",
+        },
+      },
+      required: ["dir"],
+    },
+    input: Schema.Struct({
+      dir: Text,
+      add: opt(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
+      replace: opt(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
+      removeIndices: opt(Schema.Array(Nth)),
+      clear: opt(Schema.Boolean),
+      preview: opt(Schema.Boolean),
+    }),
+  },
+  {
+    name: "screenplay_frame",
+    description:
+      "Inspect one exact timestamp of a captured take as the page was captured, with optional CSS pixel grid, camera/spotlight/callout/cursor boxes, and the list of named elements and active overlays at that moment. Useful for aiming zooms, callouts, redaction boxes, and temporal cuts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: {
+          type: "string",
+          description: "Take folder path containing manifest.json or take.json",
+        },
+        at: {
+          anyOf: [{ type: "number" }, { type: "string" }],
+          description: 'Timestamp in seconds into the video, e.g. 4.2 or "4.2s"',
+        },
+        config: {
+          anyOf: [{ type: "string" }, { type: "object" }],
+          description: "Optional unsaved UserScenarioConfig override (JSON string or object)",
+        },
+        grid: {
+          type: "boolean",
+          description: "Draw the 50px CSS pixel coordinate grid on the image (default true)",
+        },
+        boxes: {
+          type: "boolean",
+          description:
+            "Draw camera, spotlight, callout, and cursor overlay boxes on the image (default true)",
+        },
+        chapter: {
+          anyOf: [{ type: "string" }, { type: "number" }],
+          description:
+            "For a chaptered take, the chapter name or 1-based number that `at` counts from",
+        },
+      },
+      required: ["dir", "at"],
+    },
+    input: Schema.Struct({
+      dir: Text,
+      at: FrameSeconds,
+      config: opt(ConfigArg),
+      grid: opt(Schema.Boolean),
+      boxes: opt(Schema.Boolean),
+      chapter: opt(Text),
+    }),
+  },
+  {
+    name: "screenplay_render",
+    description:
+      "Render (or re-render) a captured take into final MP4/WebM/GIF/WebP video(s), subtitles, or a fast draft without re-recording. Returns output file paths, duration, render time, warnings, active zooms/captions/spotlights/callouts/temporal edits, and the keyframe sheet JPEG.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: {
+          type: "string",
+          description: "Take folder path containing manifest.json or take.json",
+        },
+        out: {
+          type: "string",
+          description:
+            "Output file path (.mp4, .webm, .gif, .webp, .vtt, or .srt); extension selects format",
+        },
+        preset: {
+          type: "string",
+          enum: presetNames,
+          description: `Built-in preset: ${presetNames.map((n) => `${n} (${presets[n].description})`).join("; ")}`,
+        },
+        outputs: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              preset: { type: "string", enum: presetNames },
+              file: { type: "string" },
+            },
+          },
+          description: "Write multiple outputs in one render, each with optional preset and file",
+        },
+        draft: {
+          type: "boolean",
+          description:
+            "Render a fast half-res draft MP4 (<=30 fps, no motion blur, does not save look unless saveLook:true)",
+        },
+        config: {
+          anyOf: [{ type: "string" }, { type: "object" }],
+          description: "Optional UserScenarioConfig overrides (JSON string or object)",
+        },
+        contactSheet: {
+          type: "boolean",
+          description: "Generate and return the keyframe contact sheet JPEG (default true)",
+        },
+        saveLook: {
+          type: "boolean",
+          description:
+            "Save config overrides to the take's renderConfig (default true for full renders, false for drafts)",
+        },
+      },
+      required: ["dir"],
+    },
+    input: Schema.Struct({
+      dir: Text,
+      out: opt(Text),
+      preset: opt(PresetName),
+      outputs: opt(Schema.Array(OutputSpec)),
+      draft: opt(Schema.Boolean),
+      config: opt(ConfigArg),
+      contactSheet: opt(Schema.Boolean),
+      saveLook: opt(Schema.Boolean),
     }),
   },
   {
@@ -584,8 +835,59 @@ const stopSession = Effect.gen(function* () {
 
 function image(file: string | undefined): Content[] {
   if (!file || !existsSync(file)) return [];
-  return [{ type: "image", data: readFileSync(file), mimeType: "image/jpeg" }];
+  const mimeType = file.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+  return [{ type: "image", data: readFileSync(file), mimeType }];
 }
+
+const parseConfigArg = Effect.fnUntraced(function* (
+  input: string | Record<string, unknown> | undefined,
+  source: string,
+): Effect.fn.Return<UserScenarioConfig | undefined, ConfigError> {
+  if (input === undefined) return undefined;
+  const parsed =
+    typeof input === "string"
+      ? yield* Effect.try({
+          try: () => JSON.parse(input) as unknown,
+          catch: (e) =>
+            new ConfigError({ message: `${source} is not valid JSON: ${messageOf(e)}.` }),
+        })
+      : input;
+  return yield* decodeUserConfig(parsed, source);
+});
+
+const saveSingleLook = (manifestPath: string, look: UserScenarioConfig) =>
+  Effect.gen(function* () {
+    const { decodeManifest } = yield* Effect.promise(() => import("./schema/manifest.js"));
+    const raw = yield* Effect.try({
+      try: () => JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>,
+      catch: (cause) =>
+        new RenderError({
+          message: `${manifestPath} is not valid JSON: ${messageOf(cause)}`,
+          recording: dirname(manifestPath),
+          cause,
+        }),
+    });
+    delete raw.renderConfig;
+    yield* decodeManifest(raw, manifestPath);
+    const { version, createdAt, config, ...rest } = raw;
+    const next = Object.keys(look).length
+      ? { version, createdAt, config, renderConfig: look, ...rest }
+      : raw;
+    writeFileSync(`${manifestPath}.tmp`, JSON.stringify(next, null, 2));
+    renameSync(`${manifestPath}.tmp`, manifestPath);
+  });
+
+const readSavedLook = (lookFile: string): UserScenarioConfig | undefined => {
+  if (!existsSync(lookFile)) return undefined;
+  try {
+    const json = JSON.parse(readFileSync(lookFile, "utf8")) as {
+      renderConfig?: UserScenarioConfig;
+    };
+    return json.renderConfig;
+  } catch {
+    return undefined;
+  }
+};
 
 /** A daemon reply as tool content: the text, then the numbered screenshot. */
 function reply(r: CommandReply, withShot = true): ToolResult {
@@ -710,7 +1012,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const info = yield* session();
       return reply(
         yield* sessionCommand(info, (daemon) =>
-          daemon.Look({ filter: a.filter, role: a.role, all: a.all }),
+          daemon.Look({ filter: a.filter, role: a.role, all: a.all, view: a.screenshot }),
         ),
         a.screenshot !== false,
       );
@@ -748,6 +1050,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           nth: a.nth,
           gone: a.gone,
           timeout: isWait ? (a.timeout ?? 30000) : undefined,
+          view: a.screenshot,
         }),
       );
       return reply(r, a.screenshot !== false);
@@ -758,12 +1061,14 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const info = yield* session();
       // No code: only the view, as screenplay_look shows it.
       if (!a.code?.trim()) {
-        const r = yield* sessionCommand(info, (daemon) => daemon.Look({}));
+        const r = yield* sessionCommand(info, (daemon) => daemon.Look({ view: a.screenshot }));
         return { ...reply(r, a.screenshot !== false), structuredContent: lookReport(r) };
       }
-      const ran = yield* runCode(a.code, { timeoutMs, state: scriptState }).pipe(
-        Effect.provide(Rehearsal.layer(info)),
-      );
+      const ran = yield* runCode(a.code, {
+        timeoutMs,
+        state: scriptState,
+        screenshot: a.screenshot,
+      }).pipe(Effect.provide(Rehearsal.layer(info)));
       scriptState = ran.state;
       return { ...reply(ran, a.screenshot !== false), structuredContent: ran.report };
     }),
@@ -827,12 +1132,33 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
     Effect.gen(function* () {
       const job = jobLog();
       // Said before the take, not after it.
+      if (!a.file && !a.fromSession)
+        return text(
+          "✗ screenplay_record needs file, or fromSession: true to export and record the active session.",
+        );
       if (a.draft && a.presets?.length)
         return text(
           "✗ A draft is one file, so it takes no presets. Record with presets and without draft.",
         );
       const took = yield* Effect.gen(function* () {
-        const { runner, path, scenario } = yield* scenarioAt(a.file);
+        const scenarioFile = a.file ?? `.screenplay/session-${randomUUID()}.ts`;
+        if (a.fromSession) {
+          const info = yield* session();
+          const exp = yield* sessionCommand(info, (daemon) =>
+            daemon.Export(
+              exportRequest({
+                file: scenarioFile,
+                verify: false,
+              }),
+            ),
+          );
+          if (!exp.ok)
+            return yield* new UsageError({
+              message: exp.lines.filter(Boolean).join("\n") || "Session export failed.",
+            });
+          for (const line of exp.lines) if (line) job.say(line);
+        }
+        const { runner, path, scenario } = yield* scenarioAt(scenarioFile);
         const only =
           a.chapter === undefined ? [] : typeof a.chapter === "string" ? [a.chapter] : a.chapter;
         const chapters = only.length || a.from !== undefined ? { only, from: a.from } : undefined;
@@ -847,12 +1173,12 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           });
         // The command that records chapters again, in this tool's terms.
         const rerecord = (which: { chapters: number[] } | { from: number }) =>
-          `screenplay_record {file: ${JSON.stringify(a.file)}, ${"from" in which ? `from: ${which.from}` : `chapter: [${which.chapters.join(", ")}]`}, take: ${JSON.stringify(outDir)}}`;
+          `screenplay_record {file: ${JSON.stringify(scenarioFile)}, ${"from" in which ? `from: ${which.from}` : `chapter: [${which.chapters.join(", ")}]`}, take: ${JSON.stringify(outDir)}}`;
         const rec = yield* runner.record(scenario, {
           outDir,
           log: job.say,
           chapters,
-          scenarioFile: a.file,
+          scenarioFile,
           rerecord,
         });
         const sheets = rec.chapters?.map((c) => ({
@@ -861,9 +1187,11 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           steps: c.stepSheet,
           frames: c.frames,
         }));
+        const exported = a.fromSession ? { scenarioFile: path } : {};
         if (a.render === false) {
           return sheets
             ? {
+                ...exported,
                 outDir: rec.outDir,
                 take: rec.manifestPath,
                 chapters: sheets,
@@ -871,6 +1199,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
                 ...warn(rec.warnings),
               }
             : {
+                ...exported,
                 outDir: rec.outDir,
                 manifest: rec.manifestPath,
                 steps: rec.stepSheet,
@@ -901,6 +1230,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
               }
             : {};
         const zooms = {
+          ...(res.temporal?.length ? { temporal: res.temporal } : {}),
           ...(res.zooms.length ? { zooms: res.zooms } : {}),
           ...(res.captions.length ? { captions: res.captions } : {}),
           ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
@@ -920,6 +1250,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           : { steps: rec.stepSheet };
         const subtitles = res.subtitles.length ? { subtitles: res.subtitles } : {};
         return {
+          ...exported,
           outDir: rec.outDir,
           video: res.outFile,
           ...shown,
@@ -946,12 +1277,295 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         "sheets" in result
           ? "the step sheet of each chapter recorded (up to 4), each tile numbered chapter.step"
           : "the step sheet (one labelled frame per step)";
-      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: ${which}, then the keyframe sheet of the finished video.`;
+      const hasKeyframes = "keyframes" in result && !!result.keyframes;
+      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: ${which}${hasKeyframes ? ", then the keyframe sheet of the finished video" : ""}.`;
       return {
         content: [
           { type: "text", text: summary },
           ...sheets.flatMap((s) => image(s)),
           ...image("keyframes" in result ? result.keyframes : undefined),
+        ],
+      } satisfies ToolResult;
+    }),
+  screenplay_preview_sheet: (a) =>
+    Effect.gen(function* () {
+      const started = Date.now();
+      const config = yield* parseConfigArg(a.config, "config");
+      const { previewSheet } = yield* Effect.promise(() => import("./compositor/preview-sheet.js"));
+      const res = yield* previewSheet({
+        recordingDir: a.dir,
+        config,
+        count: a.count,
+        timestamps: a.timestamps ? [...a.timestamps] : undefined,
+        width: a.width,
+        columns: a.columns,
+        grid: a.grid,
+      });
+      const summary = {
+        path: res.path,
+        duration: res.duration,
+        elapsedMs: Date.now() - started,
+        frames: res.frames,
+        ...(res.temporal.length ? { temporal: res.temporal } : {}),
+        ...(res.zooms.length ? { zooms: res.zooms } : {}),
+        ...(res.captions.length ? { captions: res.captions } : {}),
+        ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+        ...(res.callouts.length ? { callouts: res.callouts } : {}),
+        ...(res.timeline.length ? { timeline: res.timeline } : {}),
+        ...warn(res.warnings),
+      };
+      return {
+        content: [{ type: "text", text: JSON.stringify(summary, null, 2) }, ...image(res.path)],
+      } satisfies ToolResult;
+    }),
+  screenplay_edits: (a) =>
+    Effect.gen(function* () {
+      const dir = resolve(a.dir);
+      const manifestPath = join(dir, "manifest.json");
+      const [
+        { openChapters, chapterEdits, saveTakeLook, singleTakeEditError },
+        { readManifest, sanitizeLookForSave },
+        { applyEdits, temporalInfo },
+        { readLayoutLog },
+      ] = yield* Effect.promise(() =>
+        Promise.all([
+          import("./compositor/chapters.js"),
+          import("./compositor/render.js"),
+          import("./compositor/edits.js"),
+          import("./layout-log.js"),
+        ]),
+      );
+      const chaptered = yield* openChapters(dir);
+      if (!chaptered && !existsSync(manifestPath))
+        return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
+      const { manifest } = chaptered ?? (yield* readManifest(manifestPath));
+      const saved: UserScenarioConfig = manifest.renderConfig ?? {};
+      const currentEdits: Edit[] = [...(saved.edits ?? [])];
+
+      const isMutating =
+        a.clear === true ||
+        a.replace !== undefined ||
+        a.removeIndices !== undefined ||
+        a.add !== undefined;
+
+      if (a.clear && (a.replace !== undefined || a.removeIndices !== undefined))
+        return text("✗ clear cannot be combined with replace or removeIndices.");
+      if (a.replace !== undefined && (a.add !== undefined || a.removeIndices !== undefined))
+        return text("✗ replace cannot be combined with add or removeIndices.");
+
+      let candidateEdits: unknown[] = [...currentEdits];
+      if (isMutating) {
+        if (a.clear) candidateEdits = [];
+        else if (a.replace !== undefined) candidateEdits = [...a.replace];
+        if (a.removeIndices?.length) {
+          const bad = a.removeIndices.find((idx) => idx < 1 || idx > candidateEdits.length);
+          if (bad !== undefined)
+            return text(
+              `✗ removeIndices contains ${bad}, out of range for ${candidateEdits.length} saved edit${candidateEdits.length === 1 ? "" : "s"} (1-based).`,
+            );
+          const drop = new Set(a.removeIndices.map((idx) => idx - 1));
+          candidateEdits = candidateEdits.filter((_, i) => !drop.has(i));
+        }
+        if (a.add?.length) candidateEdits = [...candidateEdits, ...a.add];
+      }
+
+      const decoded = yield* decodeUserConfig(
+        candidateEdits.length ? { edits: candidateEdits } : {},
+        "edits",
+      );
+      const validatedEdits: Edit[] = decoded.edits ?? [];
+      const nextLook = sanitizeLookForSave(saved);
+      if (validatedEdits.length) nextLook.edits = validatedEdits;
+      else delete nextLook.edits;
+
+      const resolved = withThemeFontFrom(
+        resolveConfig(withLogoFrom(manifest.config, dir), withLogoFrom(nextLook, dir)),
+      );
+      const layout = chaptered ? null : yield* readLayoutLog(dir);
+      const stray = !chaptered && singleTakeEditError(resolved);
+      if (stray) return yield* new RenderError({ message: stray, recording: dir });
+      const edited = chaptered
+        ? chapterEdits(chaptered, resolved)
+        : applyEdits(manifest, resolved, layout);
+      if ("error" in edited)
+        return yield* new RenderError({ message: edited.error, recording: dir });
+
+      if (isMutating) {
+        const lookFile = chaptered?.takePath ?? manifestPath;
+        yield* chaptered
+          ? saveTakeLook(lookFile, nextLook)
+          : saveSingleLook(manifestPath, nextLook);
+      }
+
+      const wantPreview = a.preview ?? isMutating;
+      const warnings = [...(chaptered?.left ?? []), ...edited.notes];
+      const makePreview = Effect.gen(function* () {
+        const { previewSheet } = yield* Effect.promise(
+          () => import("./compositor/preview-sheet.js"),
+        );
+        const res = yield* previewSheet({ recordingDir: dir });
+        return { ...res, images: image(res.path) };
+      });
+      const preview = wantPreview
+        ? yield* makePreview.pipe(
+            Effect.catchCause((cause) => {
+              if (!isMutating || Cause.hasInterrupts(cause)) return Effect.failCause(cause);
+              warnings.push(`Edits saved. Preview failed: ${messageOf(Cause.squash(cause))}`);
+              return Effect.undefined;
+            }),
+          )
+        : undefined;
+      if (preview) warnings.push(...preview.warnings);
+
+      const temporal = temporalInfo(resolved);
+      const summary = {
+        dir,
+        saved: isMutating,
+        edits: validatedEdits.map((e, i) => ({ index: i + 1, ...e })),
+        ...(preview
+          ? {
+              duration: preview.duration,
+              previewSheet: preview.path,
+              frames: preview.frames,
+            }
+          : {}),
+        ...(temporal.length ? { temporal } : {}),
+        ...(edited.zooms.length ? { zooms: edited.zooms } : {}),
+        ...(edited.captions.length ? { captions: edited.captions } : {}),
+        ...(edited.spotlights.length ? { spotlights: edited.spotlights } : {}),
+        ...(edited.callouts.length ? { callouts: edited.callouts } : {}),
+        ...(edited.timeline.length ? { timeline: edited.timeline } : {}),
+        ...warn([...new Set(warnings)]),
+      };
+      return {
+        content: [
+          { type: "text", text: JSON.stringify(summary, null, 2) },
+          ...(preview?.images ?? []),
+        ],
+        isError: false,
+      } satisfies ToolResult;
+    }),
+  screenplay_frame: (a) =>
+    Effect.gen(function* () {
+      const config = yield* parseConfigArg(a.config, "config");
+      const { frameAt } = yield* Effect.promise(() => import("./compositor/frame.js"));
+      const res = yield* frameAt({
+        recordingDir: a.dir,
+        at: a.at,
+        chapter: a.chapter,
+        config,
+        grid: a.grid,
+        boxes: a.boxes,
+      });
+      const summary = {
+        image: res.image,
+        at: res.at,
+        page: res.page,
+        camera: res.camera,
+        ...(res.elements ? { elements: res.elements } : {}),
+        ...(res.callouts.length ? { callouts: res.callouts } : {}),
+        ...(res.zooms.length ? { zooms: res.zooms } : {}),
+        ...(res.captions.length ? { captions: res.captions } : {}),
+        ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+        ...(res.temporal?.length ? { temporal: res.temporal } : {}),
+        ...(res.timeline.length ? { timeline: res.timeline } : {}),
+      };
+      return {
+        content: [{ type: "text", text: JSON.stringify(summary, null, 2) }, ...image(res.image)],
+      } satisfies ToolResult;
+    }),
+  screenplay_render: (a) =>
+    Effect.gen(function* () {
+      const started = Date.now();
+      const job = jobLog();
+      const config = yield* parseConfigArg(a.config, "config");
+      const dir = resolve(a.dir);
+      const manifestPath = join(dir, "manifest.json");
+      const [{ render, sanitizeLookForSave }, { openChapters, saveTakeLook }] =
+        yield* Effect.promise(() =>
+          Promise.all([import("./compositor/render.js"), import("./compositor/chapters.js")]),
+        );
+      const chaptered = yield* openChapters(dir);
+      const lookFile = chaptered?.takePath ?? manifestPath;
+      const priorLook = a.saveLook === false && !a.draft ? readSavedLook(lookFile) : undefined;
+
+      const outputs = [
+        ...(a.outputs ? [...a.outputs] : []),
+        ...(a.preset
+          ? [{ preset: a.preset, ...(a.out && !a.outputs ? { file: a.out } : {}) }]
+          : []),
+      ];
+      const outFile = a.out && !(a.preset && !a.outputs) ? a.out : undefined;
+
+      const rendered = yield* render({
+        recordingDir: dir,
+        outFile,
+        outputs: outputs.length ? outputs : undefined,
+        config,
+        draft: a.draft || undefined,
+        contactSheet: a.contactSheet ?? true,
+        log: job.say,
+        onProgress: job.progress,
+      }).pipe(job.capture, Effect.result);
+
+      if (Result.isFailure(rendered))
+        return text(
+          `✗ render did not finish\n${tail([...job.lines, failureText(rendered.failure)].join("\n"), 40)}`,
+        );
+
+      // Honor explicit saveLook overrides without changing compositor/render.ts defaults.
+      if (a.saveLook === false && !a.draft) {
+        const restore = sanitizeLookForSave(priorLook ?? {});
+        yield* chaptered ? saveTakeLook(lookFile, restore) : saveSingleLook(manifestPath, restore);
+      } else if (a.saveLook === true && a.draft && config) {
+        const merged = deepMerge<UserScenarioConfig>(
+          sanitizeLookForSave(readSavedLook(lookFile) ?? {}),
+          sanitizeLookForSave(config, dir),
+        );
+        if (merged.edits?.length === 0) delete merged.edits;
+        yield* chaptered ? saveTakeLook(lookFile, merged) : saveSingleLook(manifestPath, merged);
+      }
+
+      const res = rendered.success;
+      const renderMs = Date.now() - started;
+      const summary = {
+        dir,
+        video: res.outFile,
+        outputs: res.outputs.map((o) => ({
+          video: o.file,
+          keyframes: o.contactSheet,
+          preset: o.preset,
+          format: o.format,
+          size: `${o.width}x${o.height}`,
+          fps: o.fps,
+          bytes: o.bytes,
+        })),
+        keyframes: res.contactSheet,
+        durationMs: res.durationMs,
+        renderMs,
+        renderer: res.renderer,
+        frames: res.frames,
+        ...(res.subtitles.length ? { subtitles: res.subtitles } : {}),
+        ...(res.temporal?.length ? { temporal: res.temporal } : {}),
+        ...(res.zooms.length ? { zooms: res.zooms } : {}),
+        ...(res.captions.length ? { captions: res.captions } : {}),
+        ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
+        ...(res.callouts.length ? { callouts: res.callouts } : {}),
+        ...(res.timeline.length ? { timeline: res.timeline } : {}),
+        ...(res.chapters ? { chapters: res.chapters, youtube: res.youtube } : {}),
+        ...warn(res.warnings),
+      };
+      const sheets = [
+        ...new Set(
+          [res.contactSheet, ...res.outputs.map((o) => o.contactSheet)].filter(
+            (s): s is string => !!s,
+          ),
+        ),
+      ].slice(0, 4);
+      return {
+        content: [
+          { type: "text", text: JSON.stringify(summary, null, 2) },
+          ...sheets.flatMap((s) => image(s)),
         ],
       } satisfies ToolResult;
     }),

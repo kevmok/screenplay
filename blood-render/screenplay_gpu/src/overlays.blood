@@ -32,8 +32,8 @@ priv fn position(edge: blood_plan.Edge) -> blood_overlays.Position {
 }
 
 priv fn add_sprite(mut r: blood_metal.MetalRenderer, mut picture: blood_metal.Frame,
-    sprite: blood_overlays.CacheResult, stage: u32) needs { blood_metal.Metal } fails { blood_metal.MetalError } {
-    if sprite.width == 0 || sprite.height == 0 { return }
+    sprite: blood_overlays.CacheResult, stage: u32, alpha: f32) needs { blood_metal.Metal } fails { blood_metal.MetalError } {
+    if sprite.width == 0 || sprite.height == 0 || alpha <= 0.001 { return }
     let slot = CACHE_BASE + sprite.slot_id
     if sprite.is_new { r.upload_sprite_rgba(slot, sprite.rgba, sprite.width, sprite.height)? }
     let area = blood_metal.Rect {
@@ -43,7 +43,7 @@ priv fn add_sprite(mut r: blood_metal.MetalRenderer, mut picture: blood_metal.Fr
         area.x += picture.scene.window.x
         area.y += picture.scene.window.y
     }
-    picture.sprites.push(blood_metal.Sprite { stage, slot_id: slot, rect: area })
+    picture.sprites.push(blood_metal.Sprite { stage, slot_id: slot, rect: area, alpha: std.num.clamp(alpha, 0.0, 1.0) })
 }
 
 priv fn full_frame(setup: blood_plan.Setup) -> blood_metal.Rect {
@@ -53,15 +53,17 @@ priv fn full_frame(setup: blood_plan.Setup) -> blood_metal.Rect {
 priv fn title(mut r: blood_metal.MetalRenderer, mut cache: blood_overlays.SpriteCache, setup: blood_plan.Setup,
     card: blood_plan.Card, mut picture: blood_metal.Frame)
     needs { blood_metal.Metal, blood_overlays.CoreTextBridge } fails { blood_metal.MetalError } {
+    if card.alpha <= 0.001 { return }
     let area = full_frame(setup)
+    let a = if card.alpha >= 0.999 { 1.0 } else { card.alpha.to_f32() }
     picture.sprites.push(blood_metal.Sprite {
-        slot_id: CARD_SLOT, rect: area, alpha: if card.alpha >= 0.999 { 1.0 } else { card.alpha.to_f32() }
+        slot_id: CARD_SLOT, rect: area, alpha: a
     })
     let text = cache.get_or_render_title_card(blood_overlays.TitleCardSpec {
         frame_w: area.w, frame_h: area.h, font: setup.font.clone(), title: card.title.clone(),
-        subtitle: card.subtitle.clone(), alpha: card.alpha.to_f32()
+        subtitle: card.subtitle.clone(), alpha: a
     })
-    add_sprite(mut r, mut picture, text, blood_metal.OUTPUT)?
+    add_sprite(mut r, mut picture, text, blood_metal.OUTPUT, a)?
 }
 
 priv fn menu_spec(menu: blood_plan.Menu, font: str) -> blood_overlays.MenuSpec {
@@ -85,6 +87,10 @@ priv fn menu_spec(menu: blood_plan.Menu, font: str) -> blood_overlays.MenuSpec {
     }
 }
 
+priv fn pack_rgba_u32(c: blood_backdrops.Rgba) -> u32 {
+    (c.r.to_u32() << 24) | (c.g.to_u32() << 16) | (c.b.to_u32() << 8) | c.a.to_u32()
+}
+
 priv fn progress_overlay(mut r: blood_metal.MetalRenderer, mut layers: Layers,
     setup: blood_plan.Setup, pb: blood_plan.ProgressBar, progress: f64, label: blood_overlays.LabelLook,
     mut picture: blood_metal.Frame)
@@ -92,21 +98,24 @@ priv fn progress_overlay(mut r: blood_metal.MetalRenderer, mut layers: Layers,
     if pb.segments.is_empty() { return }
     let p = std.num.clamp(progress, 0.0, 1.0)
     let pad_x = 8.0 * setup.ui_base
+    let pad_y = 6.0 * setup.ui_base
+    let gap = 4.0 * setup.ui_base
     let track_w = std.num.max(0.0, setup.width.to_f64() - 2.0 * pad_x)
     if track_w <= 0.0 || pb.height <= 0.0 { return }
-    let active_idx: i64 = 0
-    for i in 0..pb.segments.len() {
-        if p >= pb.segments[i].start { active_idx = i.to_i64() }
-    }
-    let fill_px = (p * track_w).round().to_i64()
-    let seg_key = if pb.labels { active_idx } else { 0 }
-    if fill_px != layers.progress_fill || seg_key != layers.progress_seg {
-        let segs: Vec<blood_overlays.ProgressSegmentSpec> = []
-        for seg in pb.segments {
-            segs.push(blood_overlays.ProgressSegmentSpec {
+
+    // Fall back to full CoreGraphics rasterization when there are more than 64 chapters
+    // so chapters 65+ and active_seg are never silently truncated.
+    if pb.segments.len() > 64 {
+        let segs_cg: Vec<blood_overlays.ProgressSegmentSpec> = []
+        let active_idx: i64 = 0
+        for i in 0..pb.segments.len() {
+            let seg = pb.segments[i]
+            if p >= seg.start { active_idx = i.to_i64() }
+            segs_cg.push(blood_overlays.ProgressSegmentSpec {
                 start: seg.start.to_f32(), end: seg.end.to_f32()
             })
         }
+        let active_label = pb.segments[active_idx.to_u64()].label.clone()
         let sprite = blood_overlays.render_progress_bar(blood_overlays.ProgressBarSpec {
             frame_w: setup.width.to_f32(),
             frame_h: setup.height.to_f32(),
@@ -116,10 +125,10 @@ priv fn progress_overlay(mut r: blood_metal.MetalRenderer, mut layers: Layers,
             progress: p.to_f32(),
             fill_color: ink(pb.color)?,
             track_color: ink(pb.track_color)?,
-            segments: segs,
+            segments: segs_cg,
             show_labels: pb.labels,
             active_seg: active_idx.to_i32(),
-            active_label: pb.segments[active_idx.to_u64()].label.clone(),
+            active_label,
             font: setup.font.clone(),
             label
         })
@@ -128,16 +137,77 @@ priv fn progress_overlay(mut r: blood_metal.MetalRenderer, mut layers: Layers,
             layers.progress_rect = blood_metal.Rect {
                 x: sprite.x, y: sprite.y, w: sprite.width.to_f32(), h: sprite.height.to_f32()
             }
+            layers.progress_seg = active_idx
+            picture.sprites.push(blood_metal.Sprite {
+                stage: blood_metal.OUTPUT, slot_id: PROGRESS_SLOT, rect: layers.progress_rect
+            })
         } else {
             layers.progress_rect = blood_metal.Rect {}
+            layers.progress_seg = -1
         }
-        layers.progress_fill = fill_px
-        layers.progress_seg = seg_key
+        return
     }
-    if layers.progress_rect.w > 0.0 && layers.progress_rect.h > 0.0 {
-        picture.sprites.push(blood_metal.Sprite {
-            stage: blood_metal.OUTPUT, slot_id: PROGRESS_SLOT, rect: layers.progress_rect
+
+    // Draw the segmented bar track and fill directly on the GPU in Metal composite_fs.
+    let segs_gpu: Vec<blood_metal.ProgressSegGPU> = []
+    let seg_count = pb.segments.len()
+    let active_idx: i64 = 0
+    for i in 0..seg_count {
+        let seg = pb.segments[i]
+        if p >= seg.start { active_idx = i.to_i64() }
+        let sx0 = pad_x + seg.start * track_w + (if i > 0 { gap * 0.5 } else { 0.0 })
+        let sx1 = pad_x + seg.end * track_w - (if i + 1 < seg_count { gap * 0.5 } else { 0.0 })
+        segs_gpu.push(blood_metal.ProgressSegGPU {
+            x0: sx0.to_f32(), x1: sx1.to_f32(), start: seg.start.to_f32(), end: seg.end.to_f32()
         })
+    }
+    let bar_y = if pb.position is .Top { pad_y } else { setup.height.to_f64() - pad_y - pb.height }
+    r.set_progress_bar(blood_metal.ProgressGPU {
+        has_progress: 1,
+        seg_count: segs_gpu.len().to_u32(),
+        y: bar_y.to_f32(),
+        h: pb.height.to_f32(),
+        radius: (pb.height * 0.5).to_f32(),
+        progress: p.to_f32(),
+        fill_color: pack_rgba_u32(rgba(pb.color)?),
+        track_color: pack_rgba_u32(rgba(pb.track_color)?)
+    }, segs_gpu)
+
+    // Only rasterize & upload the compact chapter label pill when the active chapter changes.
+    if pb.labels {
+        if active_idx != layers.progress_seg {
+            let active_seg = pb.segments[active_idx.to_u64()]
+            let sprite = blood_overlays.render_progress_label(blood_overlays.ProgressBarSpec {
+                frame_w: setup.width.to_f32(),
+                frame_h: setup.height.to_f32(),
+                ui_base: setup.ui_base.to_f32(),
+                position: position(pb.position),
+                bar_height: pb.height.to_f32(),
+                progress: p.to_f32(),
+                fill_color: ink(pb.color)?,
+                track_color: ink(pb.track_color)?,
+                segments: [],
+                show_labels: true,
+                active_seg: active_idx.to_i32(),
+                active_label: active_seg.label.clone(),
+                font: setup.font.clone(),
+                label
+            }, active_seg.start.to_f32())
+            if sprite.width > 0 && sprite.height > 0 {
+                r.upload_sprite_rgba(PROGRESS_SLOT, sprite.rgba, sprite.width, sprite.height)?
+                layers.progress_rect = blood_metal.Rect {
+                    x: sprite.x, y: sprite.y, w: sprite.width.to_f32(), h: sprite.height.to_f32()
+                }
+            } else {
+                layers.progress_rect = blood_metal.Rect {}
+            }
+            layers.progress_seg = active_idx
+        }
+        if layers.progress_rect.w > 0.0 && layers.progress_rect.h > 0.0 {
+            picture.sprites.push(blood_metal.Sprite {
+                stage: blood_metal.OUTPUT, slot_id: PROGRESS_SLOT, rect: layers.progress_rect
+            })
+        }
     }
 }
 priv fn overlays(mut r: blood_metal.MetalRenderer, mut layers: Layers,
@@ -152,11 +222,12 @@ priv fn overlays(mut r: blood_metal.MetalRenderer, mut layers: Layers,
             url: if bar.url { f.url.clone() } else { .None },
             border_radius: setup.border_radius.to_f32(), font: setup.font.clone()
         })
-        add_sprite(mut r, mut picture, sprite, blood_metal.BAR)?
+        add_sprite(mut r, mut picture, sprite, blood_metal.BAR, 1.0)?
     }
     for menu in f.menus {
+        if menu.alpha <= 0.001 { continue }
         let sprite = layers.cache.get_or_render_menu(menu_spec(menu, setup.font))
-        add_sprite(mut r, mut picture, sprite, blood_metal.MENU)?
+        add_sprite(mut r, mut picture, sprite, blood_metal.MENU, menu.alpha.to_f32())?
     }
     if setup.device.is_some() {
         picture.sprites.push(blood_metal.Sprite { slot_id: DEVICE_SLOT, rect: area, stage: blood_metal.DEVICE })
@@ -164,6 +235,7 @@ priv fn overlays(mut r: blood_metal.MetalRenderer, mut layers: Layers,
     let label = label_look(setup)?
     if setup.callouts is .Some(look) {
         for c in f.callouts {
+            if c.alpha <= 0.001 { continue }
             let sprite = layers.cache.get_or_render_callout(blood_overlays.CalloutSpec {
                 text: c.text.clone(), font: setup.font.clone(), frame_w: area.w, frame_h: area.h,
                 x: c.x.to_f32(), y: c.y.to_f32(), w: c.w.to_f32(), h: c.h.to_f32(),
@@ -172,11 +244,15 @@ priv fn overlays(mut r: blood_metal.MetalRenderer, mut layers: Layers,
                 style: if c.style is .Arrow { .Arrow } else { .Box },
                 side: match c.side { .Top => .Top, .Bottom => .Bottom, .Left => .Left, .Right => .Right }
             })
-            add_sprite(mut r, mut picture, sprite, blood_metal.CALLOUT)?
+            add_sprite(mut r, mut picture, sprite, blood_metal.CALLOUT, c.alpha.to_f32())?
         }
     }
-    if setup.pip is .Some(pip) && f.pip_file is .Some(file) {
-        add_pip(mut r, mut layers.pip, pip, file, mut picture)?
+    if setup.pip is .Some(pip) {
+        if f.pip_video is .Some(video) && f.pip_time_ms is .Some(tms) {
+            add_pip_video(mut r, pip, video, tms, mut picture)?
+        } else if f.pip_file is .Some(file) {
+            add_pip(mut r, mut layers.pip, pip, file, mut picture)?
+        }
     }
     let cap_top: Option<f32> = .None
     if f.caption is .Some(cap) && cap.alpha > 0.001 && !cap.text.is_empty() {
@@ -187,16 +263,16 @@ priv fn overlays(mut r: blood_metal.MetalRenderer, mut layers: Layers,
             offset: look.offset.to_f32(), alpha: cap.alpha.to_f32(), label
         })
         cap_top = sprite.cap_top
-        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT)?
+        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT, cap.alpha.to_f32())?
     }
-    if f.hud is .Some(hud) {
+    if f.hud is .Some(hud) && hud.alpha > 0.001 {
         let look = setup.keys
         let sprite = layers.cache.get_or_render_hud(blood_overlays.HudSpec {
             kind: if hud.kind is .Shortcut { .Shortcut } else { .Text }, groups: hud.groups.clone(),
             font: setup.font.clone(), frame_w: area.w, frame_h: area.h, font_size: look.font_size.to_f32(),
             position: position(look.position), offset: look.offset.to_f32(), cap_top, alpha: hud.alpha.to_f32(), label
         })
-        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT)?
+        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT, hud.alpha.to_f32())?
     }
     if setup.logo is .Some(logo) && logo.opacity > 0.001 && layers.has_logo {
         picture.sprites.push(blood_metal.Sprite {

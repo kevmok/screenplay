@@ -184,6 +184,14 @@ export const Edit = Schema.Struct({
   callout: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
   /** Take it out. */
   remove: Schema.optional(Schema.Literal(true)),
+  /** Cut a span (`[at, until]` or `[at, at + hold]`) out of the video at render time. */
+  cut: Schema.optional(Schema.Literal(true)),
+  /** Freeze on the frame at `at`/`step` for `hold` seconds at render time. */
+  freeze: Schema.optional(Schema.Literal(true)),
+  /** Play a span (`[at, until]` or `[at, at + hold]`) at this speed multiplier (> 1 speeds up, < 1 slows down). */
+  speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Optional ease-in/out ramp duration in seconds for a `speed` edit. */
+  ramp: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
   /** When it starts, in seconds into the video. */
   at: Schema.optional(EditSeconds),
   /** Start at this step of the render's timeline, by its number or its name (a mark's name, or words of the step). */
@@ -474,6 +482,8 @@ export const ChaptersConfig = Schema.Struct({
   duration: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   /** Draw an animated segmented progress bar along the top or bottom edge. Default false. */
   progressBar: Schema.optional(Schema.Union([Schema.Boolean, ProgressBarConfig])),
+  /** Record independent chapters (with their own `setup`) concurrently in separate tabs. Default true. */
+  parallel: Schema.Boolean,
 });
 export interface ChaptersConfig extends Types.DeepMutable<typeof ChaptersConfig.Type> {}
 
@@ -717,6 +727,9 @@ export const BrowserConfig = Schema.Struct({
 });
 export interface BrowserConfig extends Types.DeepMutable<typeof BrowserConfig.Type> {}
 
+export const CapturePacing = Schema.Literals(["fast", "realtime"]);
+export type CapturePacing = typeof CapturePacing.Type;
+
 export const CaptureConfig = Schema.Struct({
   /** Image format for raw captured frames. jpeg is much faster at high resolutions. Default jpeg. */
   format: Schema.Literals(["jpeg", "png"]),
@@ -732,6 +745,13 @@ export const CaptureConfig = Schema.Struct({
   mode: Schema.Literals(["screencast", "deterministic"]),
   /** Frames a second of page time in deterministic mode. Default 60. */
   fps: Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 120 })),
+  /**
+   * How recording paces synthetic steps (cursor moves, typing, pauses, pure camera/overlay events):
+   * `"fast"` (default) advances a virtual timeline clock during quiet/synthetic beats so takes
+   * capture 4-8x faster than real time while keeping identical 60fps pacing in post. `"realtime"`
+   * sleeps in wall time for every beat (use for external live-clock/WebRTC sync).
+   */
+  pacing: CapturePacing,
 });
 export interface CaptureConfig extends Types.DeepMutable<typeof CaptureConfig.Type> {}
 

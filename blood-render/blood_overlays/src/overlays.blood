@@ -194,6 +194,22 @@ pub shareable extern service CoreTextBridge {
         label_radius: f32,
         mut out_meta: BoMeta,
     ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_progress_bar"
+
+    fn render_progress_label(
+        frame_w: f32,
+        frame_h: f32,
+        ui_base: f32,
+        position_top: i32,
+        bar_height: f32,
+        seg_start: f32,
+        active_seg: i32,
+        active_label: [u8],
+        font: [u8],
+        label_surface: Color,
+        label_text: Color,
+        label_radius: f32,
+        mut out_meta: BoMeta,
+    ) -> Option<std.ffi.MutPtr<u8>> = "bo_render_progress_label"
 }
 
 // ---------------------------------------------------------------------------
@@ -717,6 +733,32 @@ pub fn render_progress_bar(spec: ProgressBarSpec) -> SpriteOutput needs { CoreTe
         spec.track_color,
         c_segs,
         if (spec.show_labels) { 1 } else { 0 },
+        spec.active_seg,
+        active_label,
+        font,
+        surface,
+        text_color,
+        radius,
+        mut meta,
+    )
+    finish_sprite(handle, meta)
+}
+
+/// Renders only the active chapter label pill for a GPU-drawn progress bar.
+pub fn render_progress_label(spec: ProgressBarSpec, seg_start: f32) -> SpriteOutput needs { CoreTextBridge } {
+    let active_label = std.bytes.of_str(spec.active_label)
+    let font = std.bytes.of_str(spec.font)
+    let surface = spec.label.surface ?? Color.rgba8(14, 14, 18, 0.82)
+    let text_color = spec.label.text ?? Color.white()
+    let radius = spec.label.radius ?? -1.0
+    let meta = empty_meta()
+    let handle = CoreTextBridge.render_progress_label(
+        spec.frame_w,
+        spec.frame_h,
+        spec.ui_base,
+        position_to_i32(spec.position),
+        spec.bar_height,
+        seg_start,
         spec.active_seg,
         active_label,
         font,

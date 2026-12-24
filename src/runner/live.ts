@@ -861,12 +861,14 @@ export function stepsBlock(
 /**
  * Put a fresh block into an existing scenario file. Everything outside the markers
  * (config, imports, helpers, login) is the author's and is left alone. Refuses when the
- * file has no such block, or when the block was edited by hand since it was written.
+ * file has no such block, or when the block was edited by hand since it was written
+ * (unless `opts.force` is true).
  */
 export function replaceStepsBlock(
   source: string,
   block: string,
   kind: BlockKind = "steps",
+  opts: { force?: boolean } = {},
 ): { source?: string; refused?: string } {
   const lines = source.split("\n");
   // Files exported before a rename carry "// takeone:" or "// avr:" markers. Find any; write the new ones.
@@ -893,7 +895,7 @@ export function replaceStepsBlock(
   const current = lines.slice(b + 1, e).join("\n");
   // Empty markers are a placeholder the author put there: fill them.
   const placeholder = !recorded && !current.trim();
-  if (!placeholder && recorded !== blockHash(current))
+  if (!opts.force && !placeholder && recorded !== blockHash(current))
     return { refused: `the ${kind} block was edited by hand since the last export` };
   const indent = /^\s*/.exec(lines[b])![0];
   const fresh = block.split("\n").map((l) => indent + l.trimStart());
@@ -919,14 +921,24 @@ export function exportScenario(opts: {
   const cfg = opts.importFrom
     ? `{ ...base.config, name: ${JSON.stringify(opts.name)}${app} }`
     : `{ name: ${JSON.stringify(opts.name)}${app}${opts.viewport ? `, viewport: ${JSON.stringify(opts.viewport)}` : ""} }`;
+  // Avoid stacking redundant beats when the steps block already opens with a wait/zoom or ends with a wait.
+  const codeLines = opts.block
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("//"));
+  const firstCode = codeLines[0] ?? "";
+  const lastCode = codeLines.at(-1) ?? "";
+  const leadingWait =
+    firstCode.startsWith("await s.wait(") || firstCode.startsWith("await s.zoom(")
+      ? ""
+      : "    await s.wait(800);\n";
+  const trailingWait = lastCode.startsWith("await s.wait(") ? "" : "    await s.wait(1200);\n";
   const scenario = `defineScenario(${cfg}, async (s) => {
 ${opts.hasSetup ? '    // Log in the same way the session did. Not recorded.\n    await s.run(base.explore!.setup!, "setup");\n' : ""}${opts.app ? "" : `    await s.goto(${JSON.stringify(opts.startUrl)});\n`}    await s.ready();
 ${opts.setupBlock ? `\n    // Not recorded: puts the app in the state the video starts from.\n${opts.setupBlock}\n` : ""}
     await s.startRecording();
-    await s.wait(800);
-${opts.block}
-    await s.wait(1200);
-    await s.stopRecording();
+${leadingWait}${opts.block}
+${trailingWait}    await s.stopRecording();
   })`;
   return `// Written by \`screenplay session export\`. Edit the config freely: a later export only replaces the steps block.
 import { defineScenario${opts.importFrom ? ", withExplore" : ""} } from ${JSON.stringify(opts.pkg)};

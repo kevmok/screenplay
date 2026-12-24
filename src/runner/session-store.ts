@@ -12,6 +12,7 @@ import {
   statSync,
   renameSync,
 } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { Effect, Predicate } from "effect";
@@ -156,11 +157,66 @@ export function clearSession(path?: string) {
   if (existsSync(file)) rmSync(file, { force: true });
 }
 
-/** Is a session running and reachable over its debugging port? */
+/**
+ * Fast loopback HTTP `/health` check against the daemon's control port (<1-2ms).
+ * Uses `agent: false` so no keep-alive socket keeps a short-lived CLI process open.
+ */
+const pingHealth = (controlPort: number, timeoutMs = 800): Effect.Effect<boolean> =>
+  Effect.callback<boolean>((resume) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resume(Effect.succeed(ok));
+    };
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: controlPort,
+        path: "/health",
+        method: "GET",
+        agent: false,
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          finish(false);
+          return;
+        }
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          if (data.length < 4096) data += chunk;
+        });
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(data) as { ok?: unknown };
+            finish(parsed?.ok === true);
+          } catch {
+            finish(false);
+          }
+        });
+        res.on("error", () => finish(false));
+      },
+    );
+    req.setTimeout(timeoutMs, () => {
+      finish(false);
+      req.destroy();
+    });
+    req.on("error", () => finish(false));
+    req.end();
+    return Effect.sync(() => {
+      req.destroy();
+    });
+  });
+
+/** Is a session running and reachable? Uses `/health` on `controlPort` (<2ms), falling back to CDP only for legacy session files without a control port. */
 export const isSessionAlive = Effect.fn("SessionStore.isSessionAlive")(function* (
   info: SessionInfo | null,
 ) {
   if (!info) return false;
+  if (info.controlPort) return yield* pingHealth(info.controlPort);
+  if (!info.cdpUrl) return false;
   return yield* browserCall(async () => {
     const b = await chromium.connectOverCDP(info.cdpUrl, { timeout: 4000 });
     await b.close();
@@ -407,8 +463,10 @@ export const awaitSession = Effect.fn("SessionStore.awaitSession")(function* (
   path?: string,
 ) {
   return yield* Effect.gen(function* () {
+    let pollMs = 75;
     while (true) {
-      yield* Effect.sleep(300);
+      yield* Effect.sleep(pollMs);
+      pollMs = Math.min(150, pollMs + 25);
       const info = yield* readSessionInfo(path);
       if (info && info.pid === pid && info.ready) return info;
       if (running(pid)) continue;

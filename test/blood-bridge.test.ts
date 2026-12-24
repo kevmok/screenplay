@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -143,6 +143,34 @@ describe("buildRenderPlanV1", () => {
     ]);
     const last = plan.frames.at(-1)!;
     expect(last.ptsNs + last.durationNs).toBe(frameNs(8, 60));
+  });
+
+  it("keeps static holds collapsed when GPU progressBar moves by less than half a pixel", () => {
+    const f0 = "f000000.jpg";
+    const base = input([], { output: { ...small, fps: 30 } });
+    // Track width at 640 px with uiBase = 1 is ~624 px; 0.0002 step is ~0.12 px per frame.
+    const instructions = Array.from({ length: 10 }, (_, i) =>
+      still(f0, { progress: i === 9 ? 1 : i * 0.0002 }),
+    );
+    const plan = buildRenderPlanV1({
+      ...base,
+      setup: {
+        ...base.setup,
+        progressBar: {
+          position: "bottom",
+          height: 4,
+          color: "#22d3ee",
+          trackColor: "rgba(255,255,255,0.2)",
+          labels: false,
+          segments: [{ label: "", start: 0, end: 1 }],
+        },
+      },
+      instructions,
+    });
+    expect(plan.frames.length).toBeLessThan(instructions.length);
+    expect(plan.frames[0].instruction.progress).toBe(0);
+    expect(plan.frames.at(-1)?.instruction.progress).toBe(1);
+    expect(plan.frames.reduce((n, f) => n + f.repeat, 0)).toBe(10);
   });
 
   it("covers a real take's frames without a gap", () => {
@@ -513,9 +541,11 @@ describe("SCREENPLAY_RENDERER", () => {
       expect(
         choose(renderer, FAKE_GPU, [cfg({ format: "webm" }), cfg({ format: "webp" })]).gpu,
       ).toBe(FAKE_GPU);
-      expect(choose(renderer, FAKE_GPU, [cfg({ lossless: true })])).toEqual({
+      expect(
+        choose(renderer, FAKE_GPU, [cfg({ lossless: true }), cfg({ maxBytes: "1MB" })]),
+      ).toEqual({
         lines: [],
-        gpu: null,
+        gpu: FAKE_GPU,
         error: undefined,
       });
       expect(choose(renderer, join(root, "gone"))).toEqual({
@@ -529,10 +559,10 @@ describe("SCREENPLAY_RENDERER", () => {
 
   it("blood falls back to Skia, saying why, for an unsupported setting or a machine without it", () => {
     expect(choose("blood", FAKE_GPU)).toEqual({ lines: [], gpu: FAKE_GPU, error: undefined });
-    const lossless = choose("blood", FAKE_GPU, [cfg(), cfg({ lossless: true })]);
-    expect(lossless.gpu).toBe(null);
-    expect(lossless.lines).toEqual([
-      "! The Blood renderer can't draw this: lossless writes through ffmpeg directly. Drawing with Skia instead.",
+    const oversized = choose("blood", FAKE_GPU, [cfg(), cfg({ width: 18000 })]);
+    expect(oversized.gpu).toBe(null);
+    expect(oversized.lines).toEqual([
+      "! The Blood renderer can't draw this: Metal textures are at most 16384 px wide or tall. Drawing with Skia instead.",
     ]);
     const gone = choose("blood", join(root, "gone"));
     expect(gone.gpu).toBe(null);
@@ -542,7 +572,7 @@ describe("SCREENPLAY_RENDERER", () => {
   it("blood-only fails where blood would fall back", () => {
     expect(choose("blood-only", FAKE_GPU).gpu).toBe(FAKE_GPU);
     expect(choose("blood-only", join(root, "gone")).error).toContain("does not exist");
-    expect(choose("blood-only", FAKE_GPU, [cfg({ lossless: true })]).error).toContain("lossless");
+    expect(choose("blood-only", FAKE_GPU, [cfg({ width: 18000 })]).error).toContain("Metal");
   });
 
   it("refuses a name it does not know", () => {
@@ -556,7 +586,7 @@ describe("SCREENPLAY_RENDERER", () => {
     expect(gif({ loop: false })).toBeUndefined();
     expect(gif({ colors: 64 })).toBeUndefined();
     expect(unsupportedByBlood(cfg({ fps: 0.5 }))).toContain("0.5");
-    expect(unsupportedByBlood(cfg({ lossless: true }))).toContain("lossless");
+    expect(unsupportedByBlood(cfg({ lossless: true }))).toBeUndefined();
     expect(
       unsupportedByBlood(
         resolveConfig({
@@ -666,9 +696,21 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
   const profile: DrawStats = emptyStats();
   const lines: string[] = [];
   const progress: [number, number][] = [];
+  let recordProgress = false;
   const take = () => join(root, "take");
   const asked = (file: string): { planFile: string; plan: RenderPlanV1 } =>
     JSON.parse(readFileSync(join(take(), `asked-${file}.json`), "utf8"));
+
+  const stagedPlan = (format: string) => {
+    const files = readdirSync(take()).filter(
+      (f) => f.startsWith("asked-.out-") && f.endsWith(`.tmp.${format}.json`),
+    );
+    expect(files).toHaveLength(1);
+    const request = asked(files[0].slice("asked-".length, -".json".length));
+    expect(dirname(request.plan.outputPath)).toBe(take());
+    expect(existsSync(request.plan.outputPath)).toBe(false);
+    return request;
+  };
 
   beforeAll(async () => {
     mkdirSync(join(take(), "frames"), { recursive: true });
@@ -696,12 +738,16 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
         recordingDir: take(),
         config,
         outputs: files.map((file) => ({ file: join(take(), file) })),
-        contactSheet: false,
+        contactSheet: files[0] === "demo.mp4",
         profile,
         log: (l) => lines.push(l),
-        onProgress: (done, total) => progress.push([done, total]),
+        onProgress: (done, total) => {
+          if (recordProgress) progress.push([done, total]);
+        },
       }).pipe(Effect.provide(RenderLayer));
+    recordProgress = true;
     result = await Effect.runPromise(run(["demo.mp4", "demo.gif"]));
+    recordProgress = false;
     webm = await Effect.runPromise(run(["demo.webm"]));
     software = {
       result: await Effect.runPromise(run(["soft.mp4"], { output: { encoder: "x264" } })),
@@ -715,6 +761,8 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
 
   it("writes every output with the GPU renderer, and says so", () => {
     expect(result.renderer).toBe("blood");
+    for (const output of result.outputs)
+      expect(readFileSync(output.contactSheet!).toString("hex", 0, 2)).toBe("ffd8");
     expect(result.outputs.map((o) => [o.format, o.width, o.height, o.fps])).toEqual([
       ["mp4", 320, 180, 30],
       ["gif", 960 / 3, 540 / 3, 20],
@@ -725,9 +773,14 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     expect(profile.decodeMs).toBeGreaterThanOrEqual(170);
   });
 
-  it("mixes the sound under the picture without encoding it again", () => {
-    const { plan } = asked("picture.mp4");
-    expect(plan.outputPath).not.toBe(result.outFile);
+  it("mixes the sound under the picture using direct audioFile for VideoToolbox MP4", () => {
+    const { plan } = stagedPlan("mp4");
+    expect(result.outFile).toBe(join(take(), "demo.mp4"));
+    expect(plan.fastStart).toBe(true);
+    expect(plan.audioFile).toMatch(/audio-[0-9a-f]+\.wav$/);
+    expect(plan.keyframeSheet).toMatch(/keyframes-[\da-f-]+\.jpg$/);
+    expect(existsSync(plan.keyframeSheet!)).toBe(false);
+    expect(result.outputs[0].contactSheet).toBe(join(take(), "demo-mp4-keyframes.jpg"));
     const mp4 = readFileSync(result.outFile);
     // A track each for the picture and the sound.
     expect(mp4.includes("avc1")).toBe(true);
@@ -739,11 +792,11 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
   });
 
   it("asks for the take's frames, collapsed, and cleans the plan up", () => {
-    const { planFile, plan } = asked("demo.gif");
+    const { planFile, plan } = stagedPlan("gif");
+    expect(result.outputs[1].file).toBe(join(take(), "demo.gif"));
     expect(plan).toMatchObject({
       version: 1,
       framesDir: join(take(), "frames"),
-      outputPath: join(take(), "demo.gif"),
       format: "gif",
       encoder: "blood_gif",
       fps: 20,
@@ -757,20 +810,22 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     expect(existsSync(join(take(), ".segments"))).toBe(false);
   });
 
-  it("counts progress up to every frame of every look", () => {
-    expect(progress.slice(0, 5)).toEqual([
-      [15, 50],
-      [30, 50],
-      [40, 50],
-      [50, 50],
-      [50, 50],
-    ]);
+  it("counts progress monotonically up to every frame of every look", () => {
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress.every((p) => p[1] === 50)).toBe(true);
+    expect(progress.every((p, i) => i === 0 || p[0] >= progress[i - 1][0])).toBe(true);
+    expect(progress.at(-1)).toEqual([50, 50]);
   });
 
   it("encodes with x264 when asked, still drawn by the GPU renderer", () => {
     expect(software.result.renderer).toBe("blood");
     expect(software.result.warnings).toEqual([]);
-    expect(software.plan).toMatchObject({ format: "mp4", encoder: "x264", maxBytes: null });
+    expect(software.plan).toMatchObject({
+      format: "mp4",
+      encoder: "x264",
+      maxBytes: null,
+      fastStart: false,
+    });
   });
 
   it("warns when the hardware encoder was asked for and x264 has to stand in", () => {

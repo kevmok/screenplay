@@ -99,6 +99,7 @@ describe("config", () => {
         quality: 92,
         mode: "screencast",
         fps: 60,
+        pacing: "fast",
       });
       const capture = yield* decodeUserConfig({ capture: { mode: "deterministic", fps: 30 } });
       assert.deepStrictEqual(resolveConfig(capture).capture, {
@@ -106,7 +107,10 @@ describe("config", () => {
         quality: 92,
         mode: "deterministic",
         fps: 30,
+        pacing: "fast",
       });
+      const realtime = yield* decodeUserConfig({ capture: { pacing: "realtime" } });
+      assert.strictEqual(resolveConfig(realtime).capture.pacing, "realtime");
       const error = yield* Effect.flip(decodeUserConfig({ capture: { mode: "frames" } }));
       assert.strictEqual(error.path, "capture.mode");
       assert.include(

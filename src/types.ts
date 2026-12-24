@@ -40,6 +40,7 @@ export type {
   IdleTrimConfig,
   LoadingConfig,
   BrowserConfig,
+  CapturePacing,
   CaptureConfig,
   KeysConfig,
   ExploreConfig,
