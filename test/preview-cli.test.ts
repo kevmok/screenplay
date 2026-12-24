@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Effect } from "effect";
-import { GPU_PACKAGE, resolveGpuBinary, runPreview } from "../src/gpu-binary.js";
+import { describeGpu, GPU_PACKAGE, resolveGpuBinary, runPreview } from "../src/gpu-binary.js";
 
 /*
  * `runPreview` is all that `screenplay preview` does with its parsed arguments. The CLI itself is
@@ -79,6 +79,57 @@ describe("resolveGpuBinary", () => {
         new RegExp(`only for macOS on Apple Silicon, not ${platform}-${arch}`),
       );
     }
+  });
+});
+
+describe("describeGpu", () => {
+  const root = join(dir, "no-build");
+  const linux = { platform: "linux", arch: "x64", root } as const;
+  const at = (path: string, renderer?: string) =>
+    describeGpu({
+      env: { SCREENPLAY_GPU_BINARY: path, SCREENPLAY_RENDERER: renderer },
+    });
+
+  test("a machine without the binary renders with Skia, and the report says why", () => {
+    const report = describeGpu({ ...linux, env: {} });
+    assert.deepEqual(report, {
+      available: false,
+      defaultRenderer: "skia",
+      reason: errorOf(resolveGpuBinary({ ...linux, env: {} })),
+    });
+    assert.match(report.reason!, /not linux-x64/);
+    // blood-only never falls back, so renders there fail for the same reason.
+    const only = describeGpu({ ...linux, env: { SCREENPLAY_RENDERER: "blood-only" } });
+    assert.deepEqual(only, { ...report, defaultRenderer: "blood" });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "gives the version and what renders pick, by SCREENPLAY_RENDERER",
+    () => {
+      const path = file(
+        "gpu/versioned",
+        '#!/bin/sh\n[ "$1" = --version ] && printf "screenplay-gpu 1.2.3  \\nMetal\\n"\n',
+      );
+      const report = { available: true, path, source: "env", version: "screenplay-gpu 1.2.3" };
+      for (const renderer of [undefined, "auto", "blood", "blood-only"])
+        assert.deepEqual(at(path, renderer), { ...report, defaultRenderer: "blood" });
+      assert.deepEqual(at(path, "skia"), { ...report, defaultRenderer: "skia" });
+      assert.match(at(path, "bloood").reason!, /^SCREENPLAY_RENDERER is "bloood"/);
+      // An older build that does not know --version.
+      const old = file("gpu/old", "#!/bin/sh\necho usage >&2\nexit 2\n");
+      assert.deepEqual(at(old), {
+        available: true,
+        path: old,
+        source: "env",
+        defaultRenderer: "blood",
+      });
+    },
+  );
+
+  test("a binary that does not run is reported, not thrown", () => {
+    const report = at(dir);
+    assert.deepEqual([report.available, report.path], [false, dir]);
+    assert.match(report.reason!, /does not run: .*SCREENPLAY_RENDERER=skia/);
   });
 });
 

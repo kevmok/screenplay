@@ -53,6 +53,8 @@ describe("the CLI's arguments", () => {
       noScenario: ["record"],
       timeoutWord: ["do", "wait-for", "Builds", "--timeout", "abc", ...missing],
       nthZero: ["do", "click", "Retry", "--nth", "0", ...missing],
+      doctor: ["doctor", "--chromium", "/nonexistent/chromium"],
+      encoderUnknown: ["render", "test/fixtures", "--encoder", "nvenc"],
       nthFraction: ["do", "click", "Retry", "--nth", "2.5", ...missing],
       portTooHigh: ["session", "start", "--port", "99999"],
       viewportWidthOnly: ["record", "demo.ts", "--viewport", "1920"],
@@ -105,6 +107,22 @@ describe("the CLI's arguments", () => {
     );
     usage(r.noScenario, "Missing required argument: scenario", "screenplay record");
   });
+
+  test("doctor reports the GPU renderer, and a machine without one is no failure", () => {
+    assert.equal(r.doctor.code, 0, r.doctor.stderr);
+    const { gpu } = JSON.parse(r.doctor.stdout);
+    assert.equal(typeof gpu.available, "boolean");
+    assert.match(gpu.defaultRenderer, /^(blood|skia)$/);
+    if (gpu.available) assert.ok(gpu.path && gpu.source);
+    else assert.ok(gpu.reason);
+  });
+
+  test("--encoder refuses a name it does not know, listing the ones it takes", () =>
+    usage(
+      r.encoderUnknown,
+      'Invalid value for flag --encoder: "nvenc". Expected: "auto" | "videotoolbox" | "x264"',
+      "screenplay render",
+    ));
 
   test("a numeric flag refuses a value that is not a number it takes, naming the flag and the value", () => {
     usage(

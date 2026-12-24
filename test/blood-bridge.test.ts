@@ -157,6 +157,15 @@ describe("buildRenderPlanV1", () => {
     expect(encoder({ output: { ...small, lossless: true } })).toBe("mp4 x264");
     expect(encoder({ output: { ...small, maxBytes: "1MB" } })).toBe("mp4 x264");
     expect(encoder({ output: { ...small, format: "gif" } })).toBe("gif blood_gif");
+    // Asked for by name, and where the hardware encoder can't be used.
+    const asked = (encoder: "auto" | "videotoolbox" | "x264") => ({ ...small, encoder });
+    expect(encoder({ output: asked("auto") })).toBe("mp4 videotoolbox");
+    expect(encoder({ output: asked("x264") })).toBe("mp4 x264");
+    expect(encoder({ output: asked("videotoolbox") })).toBe("mp4 videotoolbox");
+    expect(encoder({ output: asked("videotoolbox") }, "linux")).toBe("mp4 x264");
+    expect(encoder({ output: { ...asked("videotoolbox"), lossless: true } })).toBe("mp4 x264");
+    expect(encoder({ output: { ...asked("videotoolbox"), maxBytes: "1MB" } })).toBe("mp4 x264");
+    expect(encoder({ output: { ...asked("x264"), format: "gif" } })).toBe("gif blood_gif");
     expect(encoder({ output: { ...small, format: "gif", gif: { encoder: "gifski" } } })).toBe(
       "gif gifski",
     );
@@ -557,6 +566,8 @@ describe("runBloodRender", () => {
 describe("a render with SCREENPLAY_RENDERER=blood", () => {
   let result: RenderResult;
   let fallback: RenderResult;
+  let software: { result: RenderResult; plan: RenderPlanV1 };
+  let capped: RenderResult;
   const profile: DrawStats = emptyStats();
   const lines: string[] = [];
   const progress: [number, number][] = [];
@@ -585,9 +596,10 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     writeFileSync(join(take(), "ding.wav"), wav(0.2));
     process.env.SCREENPLAY_RENDERER = "blood";
     process.env.SCREENPLAY_GPU_BINARY = FAKE_GPU;
-    const run = (files: string[]) =>
+    const run = (files: string[], config?: UserScenarioConfig) =>
       render({
         recordingDir: take(),
+        config,
         outputs: files.map((file) => ({ file: join(take(), file) })),
         contactSheet: false,
         profile,
@@ -596,6 +608,14 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
       }).pipe(Effect.provide(RenderLayer));
     result = await Effect.runPromise(run(["demo.mp4", "demo.gif"]));
     fallback = await Effect.runPromise(run(["demo.webm"]));
+    software = {
+      result: await Effect.runPromise(run(["soft.mp4"], { output: { encoder: "x264" } })),
+      // Read now: every render with sound asks for a picture.mp4.
+      plan: asked("picture.mp4").plan,
+    };
+    capped = await Effect.runPromise(
+      run(["capped.mp4"], { output: { encoder: "videotoolbox", maxBytes: "5MB" } }),
+    );
   }, 60_000);
 
   it("writes every output with the GPU renderer, and says so", () => {
@@ -649,6 +669,21 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
       [40, 50],
       [50, 50],
       [50, 50],
+    ]);
+  });
+
+  it("encodes with x264 when asked, still drawn by the GPU renderer", () => {
+    expect(software.result.renderer).toBe("blood");
+    expect(software.result.warnings).toEqual([]);
+    expect(software.plan).toMatchObject({ format: "mp4", encoder: "x264", maxBytes: null });
+  });
+
+  it("warns when the hardware encoder was asked for and x264 has to stand in", () => {
+    expect(capped.renderer).toBe("blood");
+    expect(capped.warnings).toEqual([
+      expect.stringMatching(
+        /^output\.encoder is "videotoolbox", but .*, so x264 encodes capped\.mp4\.$/,
+      ),
     ]);
   });
 

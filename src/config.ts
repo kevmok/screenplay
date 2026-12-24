@@ -20,6 +20,7 @@ export const defaultConfig: ScenarioConfig = {
     fps: 60,
     format: "mp4",
     crf: 18,
+    encoder: "auto",
     lossless: false,
     gif: { size: 960, fps: 20, colors: 256, loop: true, encoder: "ffmpeg" },
     webp: { size: 960, fps: 20, quality: 85, lossless: false, loop: true },

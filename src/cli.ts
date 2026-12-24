@@ -50,7 +50,7 @@ import {
   signalExitCode,
   type LastWord,
 } from "./signals.js";
-import type { OutputSpec, UserScenarioConfig, ViewportConfig } from "./types.js";
+import type { OutputConfig, OutputSpec, UserScenarioConfig, ViewportConfig } from "./types.js";
 import type { RenderResult } from "./compositor/render.js";
 import { isPresetName, presetNames, presets } from "./presets.js";
 
@@ -97,6 +97,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   width?: number;
   height?: number;
   fps?: number;
+  encoder?: OutputConfig["encoder"];
   viewport?: Partial<ViewportConfig> & { width: number; height: number };
   dpr?: number;
   chromium?: string;
@@ -111,6 +112,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   if (o.width) c.output.width = o.width;
   if (o.height) c.output.height = o.height;
   if (o.fps) c.output.fps = o.fps;
+  if (o.encoder) c.output.encoder = o.encoder;
   if (o.viewport) Object.assign(c.viewport, o.viewport);
   if (o.dpr) c.viewport.deviceScaleFactor = o.dpr;
   if (o.chromium) c.browser.executablePath = o.chromium;
@@ -242,6 +244,15 @@ const shared = {
   profile: value("profile", "dir", "persistent Chromium user data dir"),
 };
 
+/** `--encoder`, for the commands that write a video. */
+const encoderFlag = Flag.Literals("encoder", ["auto", "videotoolbox", "x264"]).pipe(
+  Flag.withMetavar("name"),
+  Flag.withDescription(
+    "what encodes an MP4: auto (macOS's hardware encoder where screenplay-gpu can use it, x264 elsewhere), videotoolbox, or x264 to always use the slower software encoder",
+  ),
+  Flag.optional,
+);
+
 /** `--preset name` or `--preset name=file`, as often as wanted: one output each. */
 const presetFlag = (what: string) =>
   Flag.String("preset").pipe(
@@ -339,6 +350,7 @@ const record = command(
   {
     scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
     ...shared,
+    encoder: encoderFlag,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
     draft: on(
@@ -1094,6 +1106,7 @@ const render = command(
       Argument.withDescription("directory containing manifest.json"),
     ),
     ...shared,
+    encoder: encoderFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(
@@ -1379,7 +1392,7 @@ const SKIA_MISSING =
 
 const doctor = command(
   "doctor",
-  "Check Chromium, ffmpeg, the renderer, native helper & permissions, and with --app an Electron or native desktop app",
+  "Check Chromium, ffmpeg, the renderer, the GPU renderer, native helper & permissions, and with --app an Electron or native desktop app",
   {
     chromium: value("chromium", "path", "Chromium/Chrome executable to use"),
     app: value(
@@ -1390,13 +1403,15 @@ const doctor = command(
   },
   (o) =>
     Effect.gen(function* () {
-      const [{ chromiumInfo }, { nativeRendererError }, nativeMod] = yield* Effect.promise(() =>
-        Promise.all([
-          import("./browser.js"),
-          import("./compositor/render.js"),
-          import("./native/driver.js"),
-        ]),
-      );
+      const [{ chromiumInfo }, { nativeRendererError }, nativeMod, { describeGpu }] =
+        yield* Effect.promise(() =>
+          Promise.all([
+            import("./browser.js"),
+            import("./compositor/render.js"),
+            import("./native/driver.js"),
+            import("./gpu-binary.js"),
+          ]),
+        );
       const cfg = resolveConfig({ browser: { executablePath: o.chromium } });
       const chromium = yield* Effect.try({
         try: () => chromiumInfo(cfg.browser),
@@ -1438,6 +1453,7 @@ const doctor = command(
             chromium,
             ffmpeg: ffmpeg ?? "missing",
             renderer,
+            gpu: describeGpu(),
             deterministicCapture,
             node: oldNode ? { error: oldNode } : process.version,
             platform: process.platform,

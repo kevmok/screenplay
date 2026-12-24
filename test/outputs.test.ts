@@ -74,6 +74,13 @@ describe("outputs", () => {
     assert.strictEqual(drawingKey(gif), drawingKey(webp));
   });
 
+  it("draws once for outputs that differ only in what encodes them", () => {
+    const key = (output: object) => drawingKey(resolveConfig(decodeUserConfigSync({ output })));
+    assert.strictEqual(key({ encoder: "x264" }), key({ encoder: "videotoolbox", crf: 24 }));
+    assert.notStrictEqual(key({ encoder: "x264" }), key({ encoder: "x264", fps: 30 }));
+    assert.throws(() => decodeUserConfigSync({ output: { encoder: "nvenc" } }), /output.encoder/);
+  });
+
   it("draws a GIF at its own size and rate, with the frame shrunk to match", () => {
     const cfg = gifDrawing(
       resolveConfig({ output: { format: "gif" }, frame: { padding: 96, borderRadius: 16 } }),

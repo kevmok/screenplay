@@ -13,7 +13,7 @@ import { Effect, Fiber, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { messageOf, RenderError } from "../errors.js";
 import { findFfmpeg } from "../ffmpeg.js";
-import { resolveGpuBinary } from "../gpu-binary.js";
+import { askedRenderer, resolveGpuBinary } from "../gpu-binary.js";
 import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
@@ -159,12 +159,9 @@ export const bloodRenderer = Effect.fnUntraced(function* (
   log: (m: string) => void,
   setup?: CompositorSetup,
 ): Effect.fn.Return<string | null, RenderError> {
-  const asked = process.env.SCREENPLAY_RENDERER?.trim() || "auto";
+  const asked = askedRenderer();
+  if (typeof asked === "object") return yield* new RenderError({ message: asked.error });
   if (asked === "skia") return null;
-  if (asked !== "auto" && asked !== "blood" && asked !== "blood-only")
-    return yield* new RenderError({
-      message: `SCREENPLAY_RENDERER is "${asked}". Use "auto" (the default), "skia", "blood", or "blood-only" to fail rather than fall back to Skia.`,
-    });
   const unsupported = outputs
     .map((cfg) => unsupportedByBlood(cfg, setup))
     .find((why) => why !== undefined);
@@ -192,6 +189,17 @@ export function frameNs(frame: number, fps: number): number {
   const [whole, fraction = ""] = String(fps).split(".");
   const scale = 10n ** BigInt(fraction.length);
   return Number((BigInt(frame) * NS_PER_S * scale) / BigInt(whole + fraction));
+}
+
+/** Why macOS's hardware encoder can't write this MP4, or undefined when it can. */
+export function noVideotoolbox(
+  cfg: ScenarioConfig,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform !== "darwin") return "only macOS has it";
+  if (cfg.output.lossless) return "it has no lossless mode";
+  if (sizeLimit(cfg) !== undefined) return "it can't hold a file to output.maxBytes";
+  return undefined;
 }
 
 /** Sound muxed under a video, at the 192 kbit/s `mixAudio` encodes it with. */
@@ -236,8 +244,7 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
       ? gif.encoder === "gifski"
         ? "gifski"
         : "blood_gif"
-      : // The hardware encoder has no lossless mode, does not enforce strict VBV caps, and is macOS-only.
-        lossless || limit !== undefined || (input.platform ?? process.platform) !== "darwin"
+      : cfg.output.encoder === "x264" || noVideotoolbox(cfg, input.platform)
         ? "x264"
         : "videotoolbox",
     fps,

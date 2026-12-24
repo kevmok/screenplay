@@ -61,13 +61,14 @@ export const formatBytes = (bytes: number): string =>
 
 /**
  * The settings that change what the frames look like. Outputs that agree on them are drawn once
- * and handed to each encoder; the rest (format, quality, GIF palette, WebP settings, size limit,
+ * and handed to each encoder; the rest (format, encoder, quality, GIF palette, WebP settings, size limit,
  * subtitles) only change how the same frames are encoded, or are not frames at all.
  */
 export const drawingKey = (cfg: ScenarioConfig): string => {
   const {
     format: _f,
     crf: _c,
+    encoder: _e,
     lossless: _l,
     gif: _g,
     webp: _p,

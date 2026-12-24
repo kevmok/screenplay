@@ -109,7 +109,13 @@ import {
   type NativeWorkerData,
 } from "./native-worker.js";
 import { paintBackground } from "./background.js";
-import { bloodRenderer, buildRenderPlanV1, drawStatsOf, runBloodRender } from "./blood-bridge.js";
+import {
+  bloodRenderer,
+  buildRenderPlanV1,
+  drawStatsOf,
+  noVideotoolbox,
+  runBloodRender,
+} from "./blood-bridge.js";
 import { planRedactions, typingHidden } from "./redact.js";
 import {
   calloutPlacer,
@@ -1102,6 +1108,18 @@ export const render = Effect.fn("render.render")(function* (
       plan.setup,
     ),
   );
+  // Asked for by name, the hardware encoder is not swapped for x264 without a word.
+  for (const [g, { group }] of plans.entries())
+    for (const { cfg, file } of group) {
+      if (cfg.output.format !== "mp4" || cfg.output.encoder !== "videotoolbox") continue;
+      const why =
+        noVideotoolbox(cfg) ??
+        (gpus[g] ? undefined : "only screenplay-gpu writes with it, and Skia draws this video");
+      if (why)
+        warnings.push(
+          `output.encoder is "videotoolbox", but ${why}, so x264 encodes ${basename(file)}.`,
+        );
+    }
   // As many workers as the busiest look can use.
   const poolSize = Math.max(
     0,

@@ -1,5 +1,6 @@
 /**
- * Locates the `screenplay-gpu` binary and runs its preview for `screenplay preview`.
+ * Locates the `screenplay-gpu` binary, reports on it for `screenplay doctor`, and runs its preview
+ * for `screenplay preview`.
  *
  * Resolution order:
  * 1. `SCREENPLAY_GPU_BINARY` environment variable (explicit override for tests or custom builds).
@@ -7,7 +8,7 @@
  *    `screenplay-native`. A release whose GPU build failed ships the package without it.
  * 3. A local Blood build inside this repository (`blood-render/target/screenplay-gpu`).
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants } from "node:os";
@@ -30,16 +31,17 @@ export class GpuBinaryError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+/** Where to look for the binary. Every default is this machine's own. */
+export interface GpuLookup {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  env?: NodeJS.ProcessEnv;
+  resolveModule?: (id: string) => string;
+  root?: string;
+}
+
 /** Find the `screenplay-gpu` executable on disk, or explain why it is missing. */
-export function resolveGpuBinary(
-  opts: {
-    platform?: NodeJS.Platform;
-    arch?: string;
-    env?: NodeJS.ProcessEnv;
-    resolveModule?: (id: string) => string;
-    root?: string;
-  } = {},
-): ResolvedGpuBinary | { error: string } {
+export function resolveGpuBinary(opts: GpuLookup = {}): ResolvedGpuBinary | { error: string } {
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
   const env = opts.env ?? process.env;
@@ -75,6 +77,73 @@ export function resolveGpuBinary(
     error: packaged
       ? `\`screenplay preview\` needs screenplay-gpu, which is not installed. Update screenplay-video without --no-optional (${GPU_PACKAGE} carries it when the release includes it), or ${build}. \`screenplay render\` works without it.`
       : `\`screenplay preview\` needs screenplay-gpu, which is prebuilt only for macOS on Apple Silicon, not ${platform}-${arch}. Use \`screenplay render <take> --draft\` for a quick look here, or ${build}.`,
+  };
+}
+
+/** The renderer SCREENPLAY_RENDERER asks for, `auto` when it is unset, or why its value is none. */
+export function askedRenderer(
+  env: NodeJS.ProcessEnv = process.env,
+): "auto" | "skia" | "blood" | "blood-only" | { error: string } {
+  const asked = env.SCREENPLAY_RENDERER?.trim() || "auto";
+  return asked === "auto" || asked === "skia" || asked === "blood" || asked === "blood-only"
+    ? asked
+    : {
+        error: `SCREENPLAY_RENDERER is "${asked}". Use "auto" (the default), "skia", "blood", or "blood-only" to fail rather than fall back to Skia.`,
+      };
+}
+
+/** What `screenplay doctor` says about the GPU renderer. */
+export interface GpuReport {
+  /** Whether `screenplay-gpu` is on this machine and starts. */
+  available: boolean;
+  path?: string;
+  source?: ResolvedGpuBinary["source"];
+  version?: string;
+  /** What a render picks for an MP4 or GIF that both renderers can draw. */
+  defaultRenderer: "blood" | "skia";
+  /** Why it is not available, or why renders fail as this machine is set up. */
+  reason?: string;
+}
+
+/** How long `screenplay-gpu --version` may take: it only prints a line. */
+const VERSION_TIMEOUT = 5000;
+
+/**
+ * Look for `screenplay-gpu` and start it once. It is never a failure for it to be missing: Skia
+ * renders everywhere.
+ */
+export function describeGpu(opts: GpuLookup = {}): GpuReport {
+  const asked = askedRenderer(opts.env);
+  const found = resolveGpuBinary(opts);
+  const present = "path" in found;
+  // As bloodRenderer chooses: it takes a binary that is there without starting it.
+  const defaultRenderer =
+    asked === "blood-only" || (asked !== "skia" && present) ? "blood" : "skia";
+  const invalid = typeof asked === "object" ? asked.error : undefined;
+  if (!present) return { available: false, defaultRenderer, reason: invalid ?? found.error };
+  const run = spawnSync(found.path, ["--version"], {
+    encoding: "utf8",
+    timeout: VERSION_TIMEOUT,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const died = run.error?.message ?? (run.signal ? `it was stopped by ${run.signal}` : undefined);
+  if (died !== undefined)
+    return {
+      available: false,
+      ...found,
+      defaultRenderer,
+      reason:
+        invalid ??
+        `${found.path} does not run: ${died}. Reinstall or rebuild it, or set SCREENPLAY_RENDERER=skia to render without it.`,
+    };
+  // A build that does not know --version still renders.
+  const version = run.status === 0 ? run.stdout.trim().split("\n")[0].trim() : "";
+  return {
+    available: true,
+    ...found,
+    ...(version ? { version } : {}),
+    defaultRenderer,
+    ...(invalid ? { reason: invalid } : {}),
   };
 }
 

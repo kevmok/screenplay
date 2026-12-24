@@ -188,6 +188,16 @@ describe("manifest", () => {
     assert.strictEqual(decoded.config.output.width, defaultConfig.output.width);
   });
 
+  it("keeps the encoder a look saved, and gives an older take auto", () => {
+    const m = JSON.parse(JSON.stringify(manifest([])));
+    delete m.config.output.encoder;
+    m.renderConfig = { output: { encoder: "x264" } };
+    const decoded = decodeManifestSync(m);
+    assert.strictEqual(decoded.config.output.encoder, "auto");
+    assert.deepStrictEqual(decoded.renderConfig, { output: { encoder: "x264" } });
+    assert.strictEqual(resolveConfig(decoded.config, decoded.renderConfig).output.encoder, "x264");
+  });
+
   it("an easing name the list lacks, recorded before 0.3.0, renders as smooth", () => {
     const m = JSON.parse(
       JSON.stringify(
