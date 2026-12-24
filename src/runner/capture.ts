@@ -82,7 +82,7 @@ const byTime = (frames: FrameIndexEntry[]) =>
  */
 const frameFile = (index: number, t: number, ext: string) =>
   `f${String(index).padStart(6, "0")}-t${t}.${ext}`;
-const FRAME_FILE = /^f(\d+)-t(-?\d+)\.(?:jpg|png)$/;
+const FRAME_FILE = /^f(\d+)-t(-?\d+(?:\.\d+)?)\.(?:jpg|png)$/;
 
 /**
  * How long Chromium has to stop a screencast, and the writer to finish the frames still queued.
@@ -117,8 +117,8 @@ const frameWriter = Effect.fnUntraced(function* (
     // A writer that failed takes no more frames, and the capture's stop fails with why. Queued,
     // they would only fill memory until then.
     if (writer.pollUnsafe()) return;
-    const at = Math.round(t);
-    const entry = { t: at, file: frameFile(index++, at, ext) };
+    // Daemon frames still need the client's offset ledger, including during disk recovery.
+    const entry = { t, file: frameFile(index++, t, ext) };
     Queue.offerUnsafe(pending, { entry, data });
   };
   const write = Effect.fnUntraced(function* ({ entry, data }: PendingFrame) {
@@ -195,7 +195,7 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
   page: Page,
   dir: string,
   cfg: CaptureConfig,
-  opts: { writing?: boolean } = {},
+  opts: { writing?: boolean; deferMapping?: boolean } = {},
 ): Effect.fn.Return<Screencast, BrowserError, Scope.Scope> {
   mkdirSync(dir, { recursive: true });
   const origin = Date.now();
@@ -226,7 +226,7 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
       // left to ack to. Any other failure means frames stopped coming, and stop() says so.
       if (!stopping && !page.isClosed()) lost ??= e;
     });
-    frames.add(ev.data, lastFrameT);
+    frames.add(ev.data, opts.deferMapping ? lastFrameT : Math.round(lastFrameT));
   });
 
   const stop = yield* Effect.cached(
@@ -776,7 +776,7 @@ export class FrameCapture implements Capture {
     if (this.running) return;
     const scope = Scope.makeUnsafe();
     const capture = await Effect.runPromise(
-      screencast(this.page, this.dir, this.cfg, { writing: this.writing }).pipe(
+      screencast(this.page, this.dir, this.cfg, { writing: this.writing, deferMapping: true }).pipe(
         Scope.provide(scope),
         Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
       ),
@@ -859,7 +859,7 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
 
   const timeline = createTimelineClock(origin, cfg.pacing);
   const mapped = (frames: FrameIndexEntry[]) =>
-    frames.map((f) => ({ ...f, t: timeline.mapRelative(f.t) }));
+    frames.map((f) => ({ ...f, t: Math.round(timeline.mapRelative(f.t)) }));
   const services = yield* Effect.context();
   // Serialize pause/resume even when two changes happen in the same turn.
   const changes = yield* Queue.unbounded<boolean, Cause.Done>();

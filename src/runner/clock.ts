@@ -40,6 +40,8 @@ export interface WaitQuietOptions {
   minRealMs?: number;
   /** Optional async probe for out-of-process captures (e.g. session daemon CaptureActivity RPC). */
   probeLastFrame?: () => Promise<number>;
+  /** Measure tracked elements on the frame about to be held. */
+  beforeAdvance?: Effect.Effect<void>;
 }
 
 export interface TimelineClock {
@@ -64,7 +66,7 @@ export interface TimelineClock {
    * Advances virtual time by `Math.max(0, targetDurationMs - actualElapsedMs)` in `"fast"` mode.
    */
   stretch(actualElapsedMs: number, targetDurationMs: number): number;
-  /** Note that a frame was painted/captured at `wallMs` (defaults to `Date.now()`). */
+  /** Note that a frame was painted/captured at `wallMs` (defaults to high-resolution epoch time). */
   noteFrame(wallMs?: number): void;
   /** Most recent wall-clock ms a frame was observed (0 if none yet). */
   lastFrameWallMs(): number;
@@ -84,7 +86,7 @@ export interface TimelineClock {
 export function createTimelineClock(
   origin: number,
   pacing: CapturePacing = "fast",
-  nowWall: () => number = Date.now,
+  nowWall: () => number = () => performance.timeOrigin + performance.now(),
 ): TimelineClock {
   let virtualOffset = 0;
   let lastFrame = 0;
@@ -111,14 +113,17 @@ export function createTimelineClock(
       return nowWall() - origin + virtualOffset;
     }
     virtualOffset += ms;
-    const w = nowWall();
+    // A CDP stamp can be fractionally ahead of the local clock. An observed
+    // frame must keep its original mapping even when both clocks round alike.
+    const wall = nowWall();
+    const w = Math.max(wall, lastFrame + 0.001);
     const prev = ledger[ledger.length - 1]!;
     if (w <= prev.wallMs) {
       ledger[ledger.length - 1] = { wallMs: prev.wallMs, offsetMs: virtualOffset };
     } else {
       ledger.push({ wallMs: w, offsetMs: virtualOffset });
     }
-    return w - origin + virtualOffset;
+    return wall - origin + virtualOffset;
   };
 
   const now = () => nowWall() - origin + virtualOffset;
@@ -143,7 +148,7 @@ export function createTimelineClock(
       }
 
       const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
-      const maxReal = Math.min(totalMs, opts.maxRealMs ?? totalMs);
+      const maxReal = Math.min(totalMs, Math.max(quietMs, opts.maxRealMs ?? totalMs));
       const startWall = nowWall();
 
       const readLastFrame = (): Effect.Effect<number> =>
@@ -162,23 +167,18 @@ export function createTimelineClock(
 
       const settleWindow = quietMs === 0 ? 100 : quietMs;
       const minimum = Math.min(maxReal, opts.minRealMs ?? 0);
-      if (
-        !opts.probeLastFrame &&
-        !minimum &&
-        (!lastFrame || startWall - lastFrame >= settleWindow)
-      ) {
-        advanceVirtual(totalMs);
-        return;
-      }
       while (true) {
         const latest = yield* readLastFrame();
         const cur = nowWall();
         const elapsed = cur - startWall;
         if (elapsed >= maxReal) break;
-        if (elapsed >= minimum && (!latest || cur - latest >= settleWindow)) break;
+        // A quiet page before a click says nothing about the reaction to it.
+        const since = quietMs === 0 ? latest || -Infinity : Math.max(startWall, latest);
+        if (elapsed >= minimum && cur - since >= settleWindow) break;
         yield* Effect.sleep(Math.min(QUIET_POLL_MS, maxReal - elapsed));
       }
 
+      if (opts.beforeAdvance && nowWall() - startWall < totalMs) yield* opts.beforeAdvance;
       const realElapsed = nowWall() - startWall;
       const remaining = totalMs - realElapsed;
       if (remaining > 0) advanceVirtual(remaining);

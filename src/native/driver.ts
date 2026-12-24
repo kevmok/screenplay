@@ -326,12 +326,24 @@ export const nativeCapture = Effect.fnUntraced(function* (
     width: started.width,
     height: started.height,
   };
-  const timeline = createTimelineClock(started.origin, cfg.pacing);
+  // The helper only sends its frame index at stop. Until it streams activity,
+  // silence here cannot distinguish a still window from a live animation.
+  const timeline = createTimelineClock(started.origin, "realtime");
   const pauses: { start: number; end: number }[] = [];
-  const mapped = (frames: FrameIndexEntry[]) =>
-    frames
-      .filter((f) => !pauses.some((p) => f.t >= p.start && f.t < p.end))
-      .map((f) => ({ ...f, t: timeline.mapRelative(Math.max(0, f.t)) }));
+  const mapped = (frames: FrameIndexEntry[]) => {
+    const kept: FrameIndexEntry[] = [];
+    let index = 0;
+    for (const pause of pauses) {
+      while (index < frames.length && frames[index].t < pause.start) kept.push(frames[index++]);
+      const first = index;
+      while (index < frames.length && frames[index].t < pause.end) index++;
+      // A paused window may never repaint after resume.
+      if (index > first && Number.isFinite(pause.end))
+        kept.push({ ...frames[index - 1], t: pause.end });
+    }
+    for (; index < frames.length; index++) kept.push(frames[index]);
+    return kept;
+  };
   let stopped: FrameIndexEntry[] | null = null;
   let dropped = 0;
 
@@ -343,8 +355,10 @@ export const nativeCapture = Effect.fnUntraced(function* (
         dropped = res.dropped;
         // Convert absolute epoch ms timestamps to ms relative to capture origin.
         const entries = mapped(
-          res.frames.map((f) => ({ t: Math.max(0, f.t - started.origin), file: f.file })),
-        ).sort((a, b) => a.t - b.t);
+          res.frames
+            .map((f) => ({ t: Math.max(0, f.t - started.origin), file: f.file }))
+            .sort((a, b) => a.t - b.t),
+        );
         stopped = entries;
         return entries;
       }),

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Clock, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { createTimelineClock } from "../src/runner/clock.js";
 
 describe("TimelineClock", () => {
@@ -42,16 +43,19 @@ describe("TimelineClock", () => {
     assert.strictEqual(clock.toTake(5_100), 100);
   });
 
-  it.live("waitQuiet teleports immediately when page is already quiet in fast mode", () =>
+  it.effect("only compositor beats can skip the reaction window on an already quiet page", () =>
     Effect.gen(function* () {
-      const origin = Date.now() - 500;
-      const clock = createTimelineClock(origin, "fast");
-      clock.noteFrame(origin + 100); // quiet for ~400ms
-      const t0 = Date.now();
-      yield* clock.waitQuiet(1400, { quietMs: 120 });
-      const elapsed = Date.now() - t0;
-      assert.isBelow(elapsed, 100);
+      const wall = yield* Clock.Clock;
+      const clock = createTimelineClock(1000, "fast", () => 1500 + wall.currentTimeMillisUnsafe());
+      clock.noteFrame(1100);
+      yield* clock.waitQuiet(1400, { quietMs: 0 });
       assert.strictEqual(clock.offset(), 1400);
+      const settle = yield* Effect.forkChild(clock.waitQuiet(600, { quietMs: 120 }));
+      yield* TestClock.adjust(119);
+      assert.strictEqual(clock.offset(), 1400);
+      yield* TestClock.adjust(6);
+      yield* Fiber.join(settle);
+      assert.strictEqual(clock.now(), 2500);
     }),
   );
 

@@ -4,7 +4,12 @@ import { EventEmitter } from "node:events";
 import { nativeCapture, type NativeAppHandle } from "../src/native/driver.js";
 import { SessionRpcs } from "../src/protocol.js";
 import { layerHttp, layerServe, serverPort } from "../src/protocol-server.js";
-import { framesOnDisk, screencast, sessionScreencast } from "../src/runner/capture.js";
+import {
+  FrameCapture,
+  framesOnDisk,
+  screencast,
+  sessionScreencast,
+} from "../src/runner/capture.js";
 import { TestClock } from "effect/testing";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +22,7 @@ import { ChapterRecorder, type RecordTab } from "../src/runner/chapters.js";
 import { createTimelineClock } from "../src/runner/clock.js";
 import { Session, type SessionHooks } from "../src/runner/session.js";
 import { stillStretches } from "../src/runner/index.js";
+import { planRedactions } from "../src/compositor/redact.js";
 import { manifest } from "./helpers.js";
 
 const config = resolveConfig({ clean: false, browser: { timeout: 500 } });
@@ -54,7 +60,96 @@ function fixture(
 
 const wallClock = Effect.map(Clock.Clock, (clock) => () => 10000 + clock.currentTimeMillisUnsafe());
 
+function trackedPage(rects: () => (typeof box)[]) {
+  const locator = { evaluateAll: async () => 0 };
+  let installed = false;
+  return {
+    locator: () => locator,
+    getByRole: () => locator,
+    exposeBinding: async () => {
+      installed = true;
+    },
+    addInitScript: async () => {},
+    evaluate: async (_fn: unknown, arg?: unknown) => {
+      if (typeof arg === "string") return null;
+      if (Array.isArray(arg)) return;
+      return installed ? { r1: rects() } : Date.now();
+    },
+  };
+}
+
 describe("fast pacing", () => {
+  it("keeps an observed fractional frame before an advance in the same millisecond", () => {
+    const clock = createTimelineClock(1000, "fast", () => 1100);
+    clock.noteFrame(1100.25);
+    clock.advanceVirtual(1000);
+    assert.strictEqual(clock.toTake(1100.25), 100.25);
+    assert.strictEqual(clock.toTake(1100), 100);
+    assert.strictEqual(clock.toTake(1101), 1101);
+  });
+
+  it.effect("measures a newly visible secret on the frame held through a virtual wait", () =>
+    Effect.gen(function* () {
+      const wall = yield* wallClock;
+      let visible = false;
+      const { session, timeline } = fixture(
+        wall,
+        "fast",
+        trackedPage(() => (visible ? [box] : [])),
+      );
+      yield* session.redactEffect(".customer-email");
+      yield* TestClock.adjust(100);
+      visible = true;
+      timeline.noteFrame(wall() + 0.25);
+      const wait = yield* Effect.forkChild(session.waitEffect(1200));
+      yield* TestClock.adjust(200);
+      yield* Fiber.join(wait);
+      assert.isAbove(timeline.offset(), 900);
+      const plan = planRedactions(manifest(session.events), config);
+      assert.lengthOf(plan.at(100, 1000), 1);
+    }),
+  );
+
+  it.effect("keeps a late first reaction frame inside the click settle", () =>
+    Effect.gen(function* () {
+      const { session, timeline } = fixture(yield* wallClock);
+      const click = yield* Effect.forkChild(
+        session.clickEffect(session.cursorPosition, { hold: 0 }),
+      );
+      yield* TestClock.adjust(100);
+      timeline.noteFrame();
+      yield* TestClock.adjust(50);
+      yield* Fiber.join(click);
+      assert.strictEqual(timeline.offset(), 0);
+      assert.strictEqual(timeline.now(), 150);
+    }),
+  );
+
+  it.effect(
+    "keeps an explicit click hold on the wall clock and waits for delayed activity once",
+    () =>
+      Effect.gen(function* () {
+        const wall = yield* wallClock;
+        const { session, timeline } = fixture(wall);
+        const click = yield* Effect.forkChild(
+          session.clickEffect(session.cursorPosition, { hold: 800, settle: 0 }),
+        );
+        yield* TestClock.adjust(799);
+        assert.isFalse(session.events.some((e) => e.type === "mouseup"));
+        yield* TestClock.adjust(1);
+        yield* Fiber.join(click);
+        assert.strictEqual(timeline.offset(), 0);
+        const wait = yield* Effect.forkChild(session.waitEffect(1200));
+        yield* TestClock.adjust(350);
+        assert.strictEqual(timeline.offset(), 0);
+        yield* TestClock.adjust(50);
+        yield* Fiber.join(wait);
+        assert.isAbove(timeline.offset(), 750);
+        yield* session.waitEffect(500);
+        assert.isAbove(timeline.offset(), 1250);
+      }),
+  );
+
   it.effect("advances compositor steps and quiet waits without sleeping", () =>
     Effect.gen(function* () {
       const wall = yield* wallClock;
@@ -119,9 +214,9 @@ describe("fast pacing", () => {
       const { session, timeline } = fixture(wall);
       timeline.noteFrame();
       const wait = yield* Effect.forkChild(session.waitEffect(1200));
-      yield* TestClock.adjust(100);
+      yield* TestClock.adjust(75);
       timeline.noteFrame();
-      yield* TestClock.adjust(100);
+      yield* TestClock.adjust(75);
       assert.strictEqual(timeline.offset(), 0);
       yield* TestClock.adjust(25);
       yield* Fiber.join(wait);
@@ -257,6 +352,29 @@ describe("target diagnostics", () => {
   );
 });
 
+async function parallelFixture(page = () => ({})) {
+  const recorder = await Effect.runPromise(
+    ChapterRecorder.plan("", undefined, undefined, undefined),
+  );
+  const hooks: SessionHooks = {};
+  const { session, timeline } = fixture(() => 10000, "fast", page(), hooks);
+  const tabs: number[] = [];
+  const tab: RecordTab = async (index, run) => {
+    tabs.push(index);
+    const worker = fixture(() => 10000, "fast", page());
+    await run(worker.session, worker.timeline.now);
+    return {
+      dir: String(index),
+      events: worker.session.events,
+      frames: [],
+      frameSize: null,
+      review: { steps: [], loadingAtStart: [], pageProblems: [] },
+    };
+  };
+  hooks.chapters = recorder.batchHook(session, timeline.now, () => {}, tab);
+  return { recorder, session, timeline, tabs };
+}
+
 describe("chapter execution", () => {
   it("replays setup and body without pacing and restores it for the selected chapter", async () => {
     const dir = mkdtempSync(join(tmpdir(), "chapter-replay-"));
@@ -282,10 +400,10 @@ describe("chapter execution", () => {
       hooks.chapter = recorder.hook(session, timeline.now, () => {});
       await session.chapter("A", { setup: () => session.wait(5000) }, async () => {
         await session.wait(20000);
-        await session.type(null, "fast");
+        await session.type(null, "search\n");
       });
       assert.strictEqual(timeline.now(), 0);
-      assert.deepStrictEqual(keys, ["fast"]);
+      assert.deepStrictEqual(keys, [..."search", "Enter"]);
       await session.chapter("B", () => session.wait(2400));
       assert.strictEqual(timeline.now(), 2400);
       assert.deepStrictEqual(
@@ -298,25 +416,78 @@ describe("chapter execution", () => {
     }
   });
 
-  it("overlaps four setup tabs, routes closures, then continues dependent steps on the final tab", async () => {
-    const recorder = await Effect.runPromise(
-      ChapterRecorder.plan("", undefined, undefined, undefined),
-    );
-    const hooks: SessionHooks = {};
-    const { session, timeline } = fixture(() => 10000, "fast", {}, hooks);
-    const s = recorder.scenarioSession(session);
-    const tab: RecordTab = async (index, run) => {
-      const worker = fixture(() => 10000);
-      await run(worker.session, worker.timeline.now);
-      return {
-        dir: String(index),
-        events: worker.session.events,
-        frames: [],
-        frameSize: null,
-        review: { steps: [], loadingAtStart: [], pageProblems: [] },
-      };
+  it("arms scenario redactions before setup on each tab and keeps locator-only rules serial", async () => {
+    const { recorder, session, tabs } = await parallelFixture(() => trackedPage(() => [box]));
+    await session.redact(".customer-email", { style: "solid", amount: 9 });
+    await session.redact(box);
+    const setup = async (s: Session) => {
+      assert.isTrue(s.redacting);
+      assert.lengthOf(
+        s.events.filter((e) => e.type === "redact"),
+        2,
+      );
+      assert.deepInclude(
+        s.events.find((e) => e.type === "redact"),
+        { id: "r1", style: "solid", amount: 9 },
+      );
+      assert.deepInclude(s.events, { type: "track", t: 0, id: "r1", rects: [box] });
+      assert.deepInclude(s.events, { type: "track", t: 0, id: "r2", rects: [box] });
     };
-    hooks.chapters = recorder.batchHook(session, timeline.now, () => {}, tab);
+    await session.chapters(
+      ["A", "B"].map((name) => ({ name, setup, body: async (s) => s.wait(10) })),
+    );
+    assert.isTrue(
+      recorder.runs.every((r) => !r.failure),
+      recorder.runs[0].failure?.message,
+    );
+    await session.redact({ role: "button", name: "private" });
+    await session.chapters(
+      ["C", "D"].map((name) => ({ name, setup: async () => {}, body: async () => {} })),
+    );
+    assert.deepStrictEqual(tabs, [1]);
+  });
+
+  it("joins parallel cursor glides in declaration order even if the last click finishes first", async () => {
+    const { session } = await parallelFixture();
+    const finished = Promise.withResolvers<void>();
+    const setup = async () => {};
+    const next = { x: 21, y: 43 };
+    await session.chapters([
+      {
+        name: "A",
+        setup,
+        body: async (s) => {
+          await finished.promise;
+          await s.move(point, { duration: 0 });
+        },
+      },
+      { name: "B", setup, body: async (s) => s.wait(500) },
+      {
+        name: "C",
+        setup,
+        body: async (s) => {
+          await s.click(next, { duration: 140, hold: 0, settle: 0 });
+          finished.resolve();
+        },
+      },
+    ]);
+    const moves = session.events.filter((e) => e.type === "mouse");
+    assert.deepInclude(moves[0], point);
+    assert.deepInclude(moves[1], point);
+    assert.deepInclude(moves.at(-1), next);
+    assert.deepInclude(
+      session.events.find((e) => e.type === "mousedown"),
+      next,
+    );
+    assert.deepInclude(
+      session.events.find((e) => e.type === "mouseup"),
+      next,
+    );
+  });
+
+  it("overlaps four setup tabs, routes closures, then continues dependent steps on the final tab", async () => {
+    const { recorder, session, timeline } = await parallelFixture();
+    const s = recorder.scenarioSession(session);
     const started = new Set<Session>();
     const barrier = Promise.withResolvers<void>();
     let dependent: Session | undefined;
@@ -405,6 +576,34 @@ function capturePage() {
 
 describe("capture backends", () => {
   it.live(
+    "retains fractional daemon timestamps across a virtual boundary, including recovery",
+    () =>
+      Effect.gen(function* () {
+        const { page, cdp } = capturePage();
+        const dir = yield* captureDir;
+        const daemon = new FrameCapture(page, dir, config.capture);
+        yield* Effect.promise(() => daemon.start());
+        const origin = daemon.originTime;
+        const clock = createTimelineClock(origin, "fast", () => origin + 1010);
+        clock.advanceVirtual(500);
+        for (const t of [1009.75, 1010.25])
+          cdp.emit("Page.screencastFrame", {
+            data: jpeg.toString("base64"),
+            sessionId: 1,
+            metadata: { timestamp: (origin + t) / 1000 },
+          });
+        const stopped = yield* Effect.promise(() => daemon.stop());
+        const disk = yield* framesOnDisk(dir, "jpeg");
+        for (const entries of [daemon.written(), stopped, disk.frames]) {
+          assert.deepStrictEqual(
+            entries.map((f) => Math.round(clock.mapRelative(f.t))),
+            [1010, 1510],
+          );
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
     "keeps frame index order across concurrent writes, equal timestamps and late CDP frames",
     () =>
       Effect.gen(function* () {
@@ -442,7 +641,8 @@ describe("capture backends", () => {
       const origin = Date.now() - 1000;
       const frames = [
         { file: "f000000-t10.jpg", t: 10 },
-        { file: "f000001-t10000.jpg", t: 10000 },
+        { file: "f000001-t10009.75.jpg", t: 10009.75 },
+        { file: "f000002-t10010.25.jpg", t: 10010.25 },
       ];
       const handlers = SessionRpcs.toLayer(
         Effect.succeed(
@@ -483,11 +683,12 @@ describe("capture backends", () => {
         cast.setWriting(false);
         cast.setWriting(true);
         assert.strictEqual(yield* Effect.promise(cast.probeLastFrame!), origin + 100);
+        cast.timeline!.noteFrame(origin + 10009.75);
         cast.timeline!.advanceVirtual(750);
         const disk = yield* cast.written;
         assert.deepStrictEqual(
           disk.map((f) => f.t),
-          [10, 10750],
+          [10, 10010, 10760],
         );
         assert.deepStrictEqual(yield* cast.stop, disk);
         assert.deepStrictEqual(writing, [false, true]);
@@ -495,7 +696,7 @@ describe("capture backends", () => {
     },
   );
 
-  it.live("filters paused native frames before mapping epoch and recovered timestamps", () =>
+  it.live("uses realtime native pacing and restores the newest paused frame on resume", () =>
     Effect.gen(function* () {
       const dir = yield* captureDir;
       const origin = Date.now() - 100;
@@ -514,20 +715,23 @@ describe("capture backends", () => {
       const cast = yield* nativeCapture(handle, dir, config.capture);
       cast.setWriting(false);
       const paused = Date.now();
-      yield* Effect.sleep(2);
+      yield* Effect.sleep(5);
       cast.timeline!.advanceVirtual(500);
       cast.setWriting(true);
       const resumed = Date.now();
-      for (const t of [origin + 10, paused, resumed]) {
+      for (const t of [origin + 10, paused, paused + 1, resumed + 10]) {
         const file = `f00000${frames.length}-t${t - origin}.jpg`;
         writeFileSync(join(dir, file), jpeg);
         frames.push({ file, t });
       }
       const disk = yield* cast.written;
+      assert.strictEqual(cast.timeline?.pacing, "realtime");
       assert.deepStrictEqual(
-        disk.map((f) => f.t),
-        [10, resumed - origin + 500],
+        disk.map((f) => f.file),
+        [frames[0].file, frames[2].file, frames[3].file],
       );
+      assert.closeTo(disk[1].t, resumed - origin, 1);
+      assert.strictEqual(disk[2].t, resumed + 10 - origin);
       assert.deepStrictEqual(yield* cast.stop, disk);
     }).pipe(Effect.scoped),
   );
