@@ -466,6 +466,20 @@ export const tryPage = <A>(call: () => Promise<A>): Effect.Effect<A, BrowserErro
 
 type Resolved = { locator: Locator; how: string };
 
+/** Only inventory the DOM once a lookup has exhausted its retries. */
+export const targetMiss = Effect.fnUntraced(function* (
+  page: Page,
+  target: RoleTarget | TextTarget,
+  message: string,
+  diagnose = true,
+) {
+  if (!diagnose) return yield* new TargetNotFound({ message });
+  const report = isTextTarget(target)
+    ? yield* nearMissReportEffect(page, "", nameToText(target.text))
+    : yield* nearMissReportEffect(page, target.role, nameToText(target.name));
+  return yield* new TargetNotFound({ message: message + "\n" + report });
+});
+
 /**
  * Resolve a role+name target, reporting ambiguity with sibling positions instead of
  * silently acting on the first match. With `visible`, elements that are not visible
@@ -474,7 +488,7 @@ type Resolved = { locator: Locator; how: string };
 export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(function* (
   page: Page,
   t: RoleTarget,
-  opts: { visible?: boolean } = {},
+  opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
   const scope = t.within
     ? typeof t.within === "string"
@@ -489,10 +503,7 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
     const loc = visibleOnly(scope.getByRole(t.role as any, { name: t.name }), opts.visible);
     const count = yield* tryPage(() => loc.count());
     const how = `getByRole(${t.role}, ${t.name})`;
-    if (count === 0)
-      return yield* new TargetNotFound({
-        message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, t.role, nameStr)}`,
-      });
+    if (count === 0) return yield* targetMiss(page, t, `${noMatch} ${how}.`, opts.diagnose);
     if (t.near) return yield* nearOf(loc, t.near, how, count);
     return {
       locator: t.nth !== undefined ? loc.nth(t.nth - 1) : loc.first(),
@@ -514,9 +525,7 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
     how = `getByRole(${t.role}, /${truncate(nameStr)}/i)`;
   }
   if (count === 0) {
-    return yield* new TargetNotFound({
-      message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, t.role, nameStr)}`,
-    });
+    return yield* targetMiss(page, t, `${noMatch} ${how}.`, opts.diagnose);
   }
   if (t.near) return yield* nearOf(loc, t.near, how, count);
   if (t.nth !== undefined) {
@@ -541,7 +550,7 @@ export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(f
 export function resolveRoleTarget(
   page: Page,
   t: RoleTarget,
-  opts: { visible?: boolean } = {},
+  opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Promise<Resolved> {
   return Effect.runPromise(resolveRoleTargetEffect(page, t, opts));
 }
@@ -575,7 +584,7 @@ const nearOf = Effect.fnUntraced(function* (
 export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(function* (
   page: Page,
   t: TextTarget,
-  opts: { visible?: boolean } = {},
+  opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
   const scope = t.within
     ? typeof t.within === "string"
@@ -597,10 +606,7 @@ export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(f
     count = yield* tryPage(() => loc.count());
     how = `getByText(/${text instanceof RegExp ? text.source : escapeRe(truncate(String(text)))}/i)`;
   }
-  if (count === 0)
-    return yield* new TargetNotFound({
-      message: `${noMatch} ${how}.\n${yield* nearMissReportEffect(page, "", nameToText(t.text))}`,
-    });
+  if (count === 0) return yield* targetMiss(page, t, `${noMatch} ${how}.`, opts.diagnose);
   if (t.near) return yield* nearOf(loc, t.near, how, count);
   if (t.nth !== undefined) {
     if (t.nth > count)
@@ -628,7 +634,7 @@ export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(f
 export function resolveTextTarget(
   page: Page,
   t: TextTarget,
-  opts: { visible?: boolean } = {},
+  opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Promise<Resolved> {
   return Effect.runPromise(resolveTextTargetEffect(page, t, opts));
 }

@@ -33,6 +33,7 @@ import {
   type PageRule,
   type Tracked,
 } from "./track.js";
+import type { TimelineClock, WaitQuietOptions } from "./clock.js";
 import { clockSkew } from "./loading.js";
 
 export { fitScale };
@@ -42,6 +43,7 @@ import { labelBoxOffset, type InventoryPage } from "../inventory.js";
 import {
   DEFAULT_INDEX_PATH,
   targetOf,
+  targetMiss,
   candidateLocators,
   findEntry,
   pagesWithHandle,
@@ -113,6 +115,8 @@ export type Target =
   | TextTarget;
 
 export interface MoveOptions {
+  /** Send each point to the page, including intermediate hover states. */
+  live?: boolean;
   /** Travel duration in ms. Derived from distance when omitted. */
   duration?: number;
   easing?: Easing;
@@ -130,6 +134,8 @@ export interface ClickOptions extends MoveOptions {
 }
 
 export interface TypeOptions {
+  /** Send keys at the full human cadence even in fast capture. */
+  live?: boolean;
   /** Words per minute. */
   wpm?: number;
   /** 0..1 jitter of the per-key delay. */
@@ -196,6 +202,7 @@ export interface SessionHooks {
    * a dry run, the chapter's setup and body run in line.
    */
   chapter?: (chapter: ChapterSpec) => Promise<void>;
+  chapters?: (chapters: readonly ChapterSpec[]) => Promise<void>;
 }
 
 export interface ChapterOptions {
@@ -210,11 +217,13 @@ export interface ChapterOptions {
 /** A chapter as `s.chapter()` was given it. */
 export interface ChapterSpec {
   name: string;
-  setup?: () => Promise<void>;
-  body: () => Promise<void>;
+  setup?: (session: Session) => Promise<void>;
+  body: (session: Session) => Promise<void>;
 }
 
 export interface SessionMode {
+  timeline?: TimelineClock;
+  probeLastFrame?: () => Promise<number>;
   /** A dry run does not capture frames. Its pacing is the same as a recording unless `fast` is set. */
   dry: boolean;
   /**
@@ -382,6 +391,8 @@ export class Session {
   private readonly runtime: ManagedRuntime.ManagedRuntime<never, never>;
   /** The time the page's clock is read against: the wall clock, or a deterministic take's page time. */
   private readonly wallNow: () => number;
+  private readonly timeline?: TimelineClock;
+  private navigationAt = 0;
   /** The app's context menu that is open now, as the viewer sees it drawn. */
   private openMenu: OpenMenu | null = null;
   private rendererMenu: { id: number; signature: string; items: MenuItemInfo[] } | null = null;
@@ -416,13 +427,17 @@ export class Session {
     pace?: Clock.Clock,
   ) {
     this.page = page as Page;
+    this.timeline = pace ? undefined : mode.timeline;
     this.runtime = ManagedRuntime.make(pace ? Layer.succeed(Clock.Clock)(pace) : Layer.empty);
     this.wallNow = pace ? () => pace.currentTimeMillisUnsafe() : Date.now;
     this.cursor = { x: config.viewport.width / 2, y: config.viewport.height / 2 };
     this.rng = mulberry32(1337);
     // The address the title bar shows. History API navigations count: they fire framenavigated too.
     page?.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) this.noteUrl(frame.url());
+      if (frame === page.mainFrame()) {
+        this.navigationAt = this.wallNow();
+        this.noteUrl(frame.url());
+      }
     });
   }
 
@@ -470,7 +485,40 @@ export class Session {
   }
 
   private now() {
-    return this.clock();
+    return this.timeline?.now() ?? this.clock();
+  }
+
+  /** Off-camera replay skips all pacing. Return the previous setting for restoration. */
+  setFast(fast: boolean) {
+    const previous = !!this.mode.fast;
+    this.mode = { ...this.mode, fast };
+    return previous;
+  }
+
+  private get fastTimeline() {
+    return !this.mode.fast && this.timeline?.pacing === "fast" ? this.timeline : undefined;
+  }
+
+  private waitVideo(ms: number, opts: WaitQuietOptions = {}) {
+    if (this.mode.fast) return Effect.void;
+    const timeline = this.fastTimeline;
+    if (!timeline) return pause(ms);
+    // A freshly navigated document may still be awaiting its first screencast frame.
+    const pending =
+      this.navigationAt > timeline.lastFrameWallMs() ? this.navigationAt + 120 - this.wallNow() : 0;
+    return timeline.waitQuiet(ms, {
+      ...opts,
+      minRealMs: Math.max(pending, opts.minRealMs ?? 0),
+      probeLastFrame: this.mode.probeLastFrame,
+    });
+  }
+
+  private settle(ms: number) {
+    return this.waitVideo(ms, { quietMs: 80, minRealMs: 25 });
+  }
+
+  private fromWall(wall: number) {
+    return this.timeline?.toTake(wall) ?? wall - (this.wallNow() - this.now());
   }
 
   /** The hook a dry run or a recording takes its screenshots and checks in. What it throws fails the step as is. */
@@ -573,7 +621,7 @@ export class Session {
    */
   private atAppTime(wall: number | null) {
     const now = this.now();
-    return wall === null ? now : Math.min(now, now - (Date.now() - wall));
+    return wall === null ? now : Math.min(now, this.fromWall(wall));
   }
 
   /**
@@ -899,6 +947,26 @@ export class Session {
   ): Promise<void> {
     const opts = typeof a === "function" ? {} : (a ?? {});
     const body = typeof a === "function" ? a : b;
+    return this.runChapter(this.chapterSpec(name, opts.setup, body));
+  }
+
+  /**
+   * Record a batch in declaration order. Adjacent chapters with setup can run in separate
+   * tabs of the same browser context. Use the session passed to setup and body for that tab.
+   * A chapter without setup continues on the tab of the preceding chapter.
+   */
+  async chapters(specs: readonly ChapterSpec[]) {
+    const batch = specs.map(({ name, setup, body }) => this.chapterSpec(name, setup, body));
+    if (batch.length) this.checkChapter(batch[0].name);
+    if (this.hooks.chapters) return this.hooks.chapters(batch);
+    for (const spec of batch) await this.runChapter(spec);
+  }
+
+  private chapterSpec(
+    name: string,
+    setup: ChapterSpec["setup"],
+    body?: ChapterSpec["body"],
+  ): ChapterSpec {
     if (typeof name !== "string" || !name.trim()) {
       throw new StepError({
         step: "chapter",
@@ -912,21 +980,25 @@ export class Session {
         message: `s.chapter(${JSON.stringify(name)}) needs its steps as a function: s.chapter(${JSON.stringify(name)}, async () => { … }).`,
       });
     }
-    if (opts.setup !== undefined && typeof opts.setup !== "function") {
+    if (setup !== undefined && typeof setup !== "function") {
       throw new StepError({
         step: `chapter ${name}`,
         message: `s.chapter(${JSON.stringify(name)}, { setup }) takes setup as a function: { setup: async () => { … } }.`,
       });
     }
-    const spec: ChapterSpec = { name: name.trim(), setup: opts.setup, body };
+    return { name: name.trim(), setup, body };
+  }
+
+  private async runChapter(spec: ChapterSpec) {
+    this.checkChapter(spec.name);
     if (this.hooks.chapter) return this.hooks.chapter(spec);
     // Not recording, as in a dry run: the chapter in line, marked on the contact sheet.
     this.beginChapter(spec.name);
     try {
       await this.runtime.runPromise(this.step("chapter", spec.name));
-      await spec.setup?.();
+      await spec.setup?.(this);
       await this.startRecording();
-      await spec.body();
+      await spec.body(this);
     } finally {
       await this.endChapter();
     }
@@ -937,7 +1009,7 @@ export class Session {
    * carries into it, and its typing jitter is seeded by its place in the scenario, so it types
    * the same recorded alone as in a full run.
    */
-  beginChapter(name: string, index = this.chaptersBegun + 1) {
+  private checkChapter(name: string) {
     if (this.chapterState === "inside")
       throw new StepError({
         step: `chapter ${name}`,
@@ -949,6 +1021,10 @@ export class Session {
         message: `s.chapter(${JSON.stringify(name)}) began while recording. In a scenario with chapters only a chapter's body is recorded: remove the s.startRecording() before it.`,
       });
     }
+  }
+
+  beginChapter(name: string, index = this.chaptersBegun + 1) {
+    this.checkChapter(name);
     this.chapterState = "inside";
     this.recordingState = "idle";
     this.manualZoomActive = false;
@@ -1124,8 +1200,8 @@ export class Session {
       const deadline = (yield* Clock.currentTimeMillis) + timeout;
       const page = this.page;
       const find = isTextTarget(target)
-        ? resolveTextTargetEffect(page, target, { visible })
-        : resolveRoleTargetEffect(page, target, { visible });
+        ? resolveTextTargetEffect(page, target, { visible, diagnose: false })
+        : resolveRoleTargetEffect(page, target, { visible, diagnose: false });
       let last: Failure | undefined;
       // One look at the page: whether the wait is over, and why it is not.
       const look = Effect.gen(function* () {
@@ -1161,6 +1237,7 @@ export class Session {
         until: (o) => o !== "pending",
       });
       if (outcome === "done") return;
+      if (last?._tag === "TargetNotFound") return yield* targetMiss(page, target, last.message);
       if (last) return yield* last;
       return yield* new StepError({
         step: `waitFor ${describe(target)}`,
@@ -1242,26 +1319,23 @@ export class Session {
           .pipe(
             Effect.mapError((e) => new StepError({ step: "ready", message: e.message, cause: e })),
           );
-        if (opts.settle) yield* pause(opts.settle);
+        if (opts.settle) yield* this.waitVideo(opts.settle);
         yield* this.step("ready", `${inv.nodes.length}`);
         return;
       }
       const deadline = (yield* Clock.currentTimeMillis) + timeout;
       const page = this.page;
       let prev = -1;
-      const settle = Effect.gen(function* () {
+      const settle = Effect.gen({ self: this }, function* () {
         yield* tryPage(() =>
-          page.waitForLoadState("networkidle", { timeout: Math.min(timeout / 3, 5000) }),
-        ).pipe(
-          // Apps that poll never go network-idle, so this wait only gets a share of the budget.
-          // The element count below is what decides readiness.
-          Effect.catchTag("BrowserError", () => Effect.void),
-        );
+          page.waitForLoadState("domcontentloaded", { timeout: Math.max(1, timeout) }),
+        ).pipe(Effect.catchTag("BrowserError", () => Effect.void));
 
         let stable = 0;
         let lastError: BrowserError | undefined;
         while (stable < 2) {
-          if ((yield* Clock.currentTimeMillis) >= deadline) {
+          const remaining = deadline - (yield* Clock.currentTimeMillis);
+          if (remaining <= 0) {
             const why =
               prev < 0
                 ? `the page could not be inspected${lastError ? `: ${lastError.message}` : ""}`
@@ -1273,7 +1347,7 @@ export class Session {
               message: `Page not ready after ${timeout}ms: ${why}`,
             });
           }
-          yield* pause(300);
+          yield* pause(Math.min(100, remaining));
           const counted = yield* Effect.result(tryPage(() => page.evaluate(countInteractive)));
           if (counted._tag === "Failure") {
             // A navigation mid-check destroys the execution context. Start counting again.
@@ -1284,11 +1358,11 @@ export class Session {
           const count = counted.success;
           if (count === prev && count > 0) stable++;
           else {
-            stable = 0;
+            stable = count > 0 ? 1 : 0;
             prev = count;
           }
         }
-        if (opts.settle) yield* pause(opts.settle);
+        if (opts.settle) yield* this.waitVideo(opts.settle);
       });
       yield* this.idle(t, () => `ready (${prev} interactive elements)`, opts.edit, settle);
       yield* this.step("ready", `${prev}`);
@@ -1296,8 +1370,8 @@ export class Session {
   );
 
   /**
-   * Wait until the page is actually usable: network quiet and the interactive element
-   * count stable. Single-page apps render after `load`, so `goto` alone can hand back a
+   * Wait until the DOM has loaded and the interactive element
+   * count is stable. Single-page apps render after `load`, so `goto` alone can hand back a
    * skeleton. Call this after navigation instead of guessing a fixed wait.
    */
   async readyForInteraction(opts: ReadyOptions = {}) {
@@ -1378,7 +1452,7 @@ export class Session {
 
   readonly waitEffect = Effect.fn("Session.wait")({ self: this }, function* (ms: number) {
     if (this.mode.fast) return;
-    yield* pause(ms);
+    yield* this.waitVideo(ms);
     this.hooks.onWaited?.();
   });
 
@@ -1480,18 +1554,12 @@ export class Session {
         );
       }
 
-      if (isRoleTarget(target)) {
-        const { locator } = yield* untilPresent(
-          resolveRoleTargetEffect(this.page, target),
-          this.config.browser.timeout,
-        );
-        return locator;
-      }
-
-      if (isTextTarget(target)) {
-        const { locator } = yield* untilPresent(
-          resolveTextTargetEffect(this.page, target),
-          this.config.browser.timeout,
+      if (isRoleTarget(target) || isTextTarget(target)) {
+        const lookup = isRoleTarget(target)
+          ? resolveRoleTargetEffect(this.page, target, { diagnose: false })
+          : resolveTextTargetEffect(this.page, target, { diagnose: false });
+        const { locator } = yield* untilPresent(lookup, this.config.browser.timeout).pipe(
+          Effect.catchTag("TargetNotFound", (e) => targetMiss(this.page, target, e.message)),
         );
         return locator;
       }
@@ -1565,7 +1633,7 @@ export class Session {
         isRoleTarget(target) ||
         isTextTarget(target)
       ) {
-        const loc = yield* this.toLocator(target);
+        const loc = isLocator(target) ? target : yield* this.toLocator(target);
         yield* waitOnTarget(() => loc.waitFor({ state: "visible" }));
         // A checkbox or radio its label draws is aimed at through the label, where the viewer sees it,
         // as the view shows it. A page that navigated since the wait has no label to report, and the
@@ -1671,6 +1739,27 @@ export class Session {
       const path = curvedPath(from, to);
       const start = this.now();
       const interval = 1000 / 120;
+      const timeline = this.fastTimeline;
+      if (timeline && !this.pressed && !opts.live && Number.isFinite(duration)) {
+        for (let sample = 0; sample * interval < duration; sample++) {
+          const elapsed = sample * interval;
+          const p = path(ease(elapsed / duration));
+          this.log({ type: "mouse", t: start + elapsed, x: p.x, y: p.y });
+        }
+        if (moveReal) {
+          // Let the hover frame land near the end of the glide. On a new document
+          // still awaiting its first paint, keep that opening frame at the start.
+          if (this.navigationAt <= timeline.lastFrameWallMs())
+            timeline.stretch(this.now() - start, duration - 40);
+          yield* tryPage(() => this.page.mouse.move(to.x, to.y));
+          const remaining = duration - (this.now() - start);
+          if (remaining > 0) yield* pause(Math.min(remaining, 40));
+        }
+        timeline.stretch(this.now() - start, duration);
+        this.cursor = to;
+        this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
+        return;
+      }
       let elapsed = 0;
       while (elapsed < duration) {
         const p = path(ease(elapsed / duration));
@@ -1739,7 +1828,7 @@ export class Session {
             button: "left",
           });
           yield* runNativeVerb(native, "press", step, resolved.target);
-          if (!this.mode.fast) yield* pause(opts.hold ?? this.config.motion.clickHold);
+          yield* this.settle(opts.hold ?? this.config.motion.clickHold);
           this.pressed = false;
           this.log({
             type: "mouseup",
@@ -1750,7 +1839,7 @@ export class Session {
           });
           if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
         }
-        if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+        yield* this.settle(opts.settle ?? 150);
         yield* this.step("click", describe(target));
         return;
       }
@@ -1763,7 +1852,7 @@ export class Session {
         yield* tryPage(() => this.page.mouse.down({ button, clickCount: i + 1 }));
         this.pressed = true;
         this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
-        if (!this.mode.fast) yield* pause(opts.hold ?? this.config.motion.clickHold);
+        yield* this.settle(opts.hold ?? this.config.motion.clickHold);
         yield* tryPage(() => this.page.mouse.up({ button, clickCount: i + 1 }));
         this.pressed = false;
         this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
@@ -1771,7 +1860,7 @@ export class Session {
       }
       // An app's native menu opens in the main process, a moment after the page asks for it.
       if (button === "right") yield* this.awaitPopup();
-      if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+      yield* this.settle(opts.settle ?? 150);
       yield* this.step(button === "right" ? "right-click" : "click", describe(target));
     },
     (effect, ...[target]) => asStep(effect, `click ${describe(target)}`),
@@ -1852,7 +1941,7 @@ export class Session {
       y: this.cursor.y,
       button: "left",
     });
-    if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
+    yield* this.settle(this.config.motion.clickHold);
     this.log({
       type: "mouseup",
       t: this.now(),
@@ -1873,7 +1962,7 @@ export class Session {
       y: this.cursor.y,
       button: "left",
     });
-    if (!this.mode.fast) yield* pause(this.config.motion.clickHold);
+    yield* this.settle(this.config.motion.clickHold);
     yield* tryPage(() => this.page.mouse.up());
     this.pressed = false;
     this.log({
@@ -1966,7 +2055,7 @@ export class Session {
         yield* this.moveToPoint({ x: r.x + r.width / 2, y: r.y + r.height / 2 }, opts);
         yield* this.pressHere();
       }
-      if (!this.mode.fast) yield* pause(150);
+      yield* this.settle(150);
       yield* this.step("select", `${what} = ${describeOption(option)}`);
     },
     (effect, ...[target]) => asStep(effect, `select ${describe(target)}`),
@@ -2054,7 +2143,7 @@ export class Session {
         const [opened] = yield* Effect.all([chooser, this.pressHere()], { concurrency: 2 });
         yield* tryPage(() => opened.setFiles(paths));
       }
-      if (!this.mode.fast) yield* pause(150);
+      yield* this.settle(150);
       yield* this.step("upload", `${what} <- ${paths.map((p) => basename(p)).join(", ")}`);
     },
     (effect, ...[target]) => asStep(effect, `upload ${describe(target)}`),
@@ -2092,6 +2181,16 @@ export class Session {
       Effect.catchTag("BrowserError", () => Effect.succeed(null)),
     );
   }
+
+  private readonly keyDelay = Effect.fnUntraced(
+    { self: this },
+    function* (start: number, delay: number, live?: boolean) {
+      const timeline = this.fastTimeline;
+      if (!timeline || live) return yield* pause(delay);
+      yield* pause(Math.min(12, delay));
+      timeline.stretch(this.now() - start, delay);
+    },
+  );
 
   readonly typeEffect = Effect.fn("Session.type")(
     { self: this },
@@ -2146,14 +2245,15 @@ export class Session {
           this.log({ type: "key", t: this.now(), key: "insertText", ...at });
         } else {
           for (const ch of Array.from(text)) {
+            const start = this.now();
             yield* runNativeVerb(native, "type", step, resolved.target, { text: ch });
             this.log({ type: "key", t: this.now(), key: key(ch), ...at });
             let delay = base * (1 + (this.rng() * 2 - 1) * jitter);
             if (ch === " " || ch === "." || ch === ",") delay *= 1.6;
-            yield* pause(delay);
+            yield* this.keyDelay(start, delay, opts.live);
           }
         }
-        if (!this.mode.fast) yield* pause(opts.settle ?? 200);
+        yield* this.settle(opts.settle ?? 200);
         yield* this.step(
           "type",
           hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text,
@@ -2198,22 +2298,25 @@ export class Session {
         for (const ch of chars) {
           if (opts.mistakes && this.rng() < opts.mistakes && /[a-z]/i.test(ch)) {
             const wrong = neighbour(ch, this.rng);
+            const mistake = this.now();
             yield* tryPage(() => keyboard.type(wrong));
             this.log({ type: "key", t: this.now(), key: key(wrong), ...at });
-            yield* pause(base * (1 + this.rng()) + 120);
+            yield* this.keyDelay(mistake, base * (1 + this.rng()) + 120, opts.live);
+            const correction = this.now();
             yield* tryPage(() => keyboard.press("Backspace"));
             this.log({ type: "key", t: this.now(), key: key("Backspace"), ...at });
-            yield* pause(base * 0.8);
+            yield* this.keyDelay(correction, base * 0.8, opts.live);
           }
+          const start = this.now();
           if (ch === "\n") yield* tryPage(() => keyboard.press("Enter"));
           else yield* tryPage(() => keyboard.type(ch));
           this.log({ type: "key", t: this.now(), key: key(ch), ...at });
           let delay = base * (1 + (this.rng() * 2 - 1) * jitter);
           if (ch === " " || ch === "." || ch === ",") delay *= 1.6;
-          yield* pause(delay);
+          yield* this.keyDelay(start, delay, opts.live);
         }
       }
-      if (!this.mode.fast) yield* pause(opts.settle ?? 200);
+      yield* this.settle(opts.settle ?? 200);
       yield* this.step("type", hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text);
     },
     (effect, ...[target]) => asStep(effect, `type ${describe(target)}`),
@@ -2260,7 +2363,7 @@ export class Session {
         source: "press",
         show: hidden ? false : opts.showKeys,
       });
-      if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+      yield* this.settle(opts.settle ?? 150);
       yield* this.step("press", shown);
     },
   );
@@ -2308,7 +2411,7 @@ export class Session {
           opts,
         );
         yield* runNativeVerb(native, "setValue", step, resolved.target, { value });
-        if (!this.mode.fast) yield* pause(150);
+        yield* this.settle(150);
         yield* this.step("setValue", this.typingHidden ? "•••" : String(value).slice(0, 40));
         return;
       }
@@ -2316,7 +2419,7 @@ export class Session {
       const loc = yield* this.toLocator(target);
       yield* this.moveToPointFor(loc, opts);
       yield* tryPage(() => loc.fill(String(value)));
-      if (!this.mode.fast) yield* pause(150);
+      yield* this.settle(150);
       yield* this.step("setValue", this.typingHidden ? "•••" : String(value).slice(0, 40));
     },
     (effect, ...[target]) => asStep(effect, `setValue ${describe(target)}`),
@@ -2367,7 +2470,7 @@ export class Session {
           source: "press",
           show: opts.showKeys,
         });
-        if (!this.mode.fast) yield* pause(opts.settle ?? 150);
+        yield* this.settle(opts.settle ?? 150);
         yield* this.step("selectAll", describe(target));
         return;
       }
@@ -2415,14 +2518,14 @@ export class Session {
           opts,
         );
         yield* runNativeVerb(native, "setRange", step, resolved.target, { value });
-        if (!this.mode.fast) yield* pause(150);
+        yield* this.settle(150);
         yield* this.step("setRange", `${describe(target)} -> ${value}`);
         return;
       }
       const loc = yield* this.toLocator(target);
       yield* this.moveToPointFor(loc, opts);
       yield* tryPage(() => loc.fill(String(value)));
-      if (!this.mode.fast) yield* pause(150);
+      yield* this.settle(150);
       yield* this.step("setRange", `${describe(target)} -> ${value}`);
     },
     (effect, ...[target]) => asStep(effect, `setRange ${describe(target)}`),
@@ -2466,14 +2569,14 @@ export class Session {
           opts,
         );
         yield* runNativeVerb(native, verb, step, resolved.target);
-        if (!this.mode.fast) yield* pause(150);
+        yield* this.settle(150);
         yield* this.step(verb, describe(target));
         return;
       }
       const loc = yield* this.toLocator(target);
       yield* this.moveToPointFor(loc, opts);
       yield* tryPage(() => loc.press(verb === "increment" ? "ArrowUp" : "ArrowDown"));
-      if (!this.mode.fast) yield* pause(150);
+      yield* this.settle(150);
       yield* this.step(verb, describe(target));
     },
     (effect, ...[verb, target]) => asStep(effect, `${verb} ${describe(target)}`),
@@ -2538,7 +2641,7 @@ export class Session {
         const t0 = this.now();
         yield* runNativeVerb(native, "scroll", step, target, { dx, dy });
         this.log({ type: "scroll", t: t0, dx, dy });
-        if (!this.mode.fast) yield* pause(150);
+        yield* this.settle(150);
         yield* this.step("scroll", `${dx},${dy}`);
         return;
       }
@@ -2590,7 +2693,7 @@ export class Session {
         const t0 = this.now();
         yield* runNativeVerb(native, "scroll", step, resolved.target, { toVisible: true });
         this.log({ type: "scroll", t: t0, dx: 0, dy: 0 });
-        if (!this.mode.fast) yield* pause(150);
+        yield* this.settle(150);
         yield* this.step("scrollTo", describe(target));
         return;
       }
@@ -2631,22 +2734,27 @@ export class Session {
     );
   }
 
+  private readonly overlayTarget = Effect.fnUntraced({ self: this }, function* (target: Target) {
+    const loc =
+      !this.mode.native &&
+      (typeof target === "string" ||
+        isLocator(target) ||
+        isRoleTarget(target) ||
+        isTextTarget(target) ||
+        isIdTarget(target))
+        ? yield* this.toLocator(target)
+        : null;
+    return { loc, box: yield* this.rectOf(loc ?? target) };
+  });
+
   readonly zoomEffect = Effect.fn("Session.zoom")(
     { self: this },
     function* (target: Target, opts: ZoomOptions = {}): Effect.fn.Return<void, Failure> {
       const z = this.config.zoom;
       const vp = this.config.viewport;
-      let rect = yield* this.rectOf(target);
-      const isElement =
-        typeof target === "string" ||
-        isLocator(target) ||
-        isRoleTarget(target) ||
-        isTextTarget(target);
-      // A paragraph, row or card is usually as wide as its column while its text is not: frame what is drawn.
-      if (!this.mode.native && isElement && opts.scale === undefined) {
-        const loc = yield* this.toLocator(target);
-        rect = (yield* this.inkOf(loc)) ?? rect;
-      }
+      const { loc, box } = yield* this.overlayTarget(target);
+      // Frame the drawn text when its container is wider.
+      const rect = loc && opts.scale === undefined ? ((yield* this.inkOf(loc)) ?? box) : box;
       const margin = opts.margin ?? z.margin;
       let scale = opts.scale;
       if (scale === undefined) {
@@ -2678,7 +2786,7 @@ export class Session {
         follow: opts.follow ?? false,
         source: "manual",
       });
-      if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
+      if (opts.wait !== false) yield* this.waitVideo(duration, { quietMs: 0 });
       yield* this.step("zoom", `${describe(target)} x${scale.toFixed(2)}`);
     },
     (effect, ...[target]) => asStep(effect, `zoom ${describe(target)}`),
@@ -2701,7 +2809,7 @@ export class Session {
         easing: this.easingOf(opts.easing, this.config.zoom.easing),
         source: "manual",
       });
-      if (opts.wait !== false && !this.mode.fast) yield* pause(duration);
+      if (opts.wait !== false) yield* this.waitVideo(duration, { quietMs: 0 });
       yield* this.step("zoomOut");
     },
   );
@@ -2723,27 +2831,12 @@ export class Session {
   readonly spotlightEffect = Effect.fn("Session.spotlight")(
     { self: this },
     function* (target: Target, opts: { wait?: number } = {}): Effect.fn.Return<void, Failure> {
-      let rect = yield* this.rectOf(target);
-      if (
-        !this.mode.native &&
-        (typeof target === "string" ||
-          isLocator(target) ||
-          isRoleTarget(target) ||
-          isTextTarget(target))
-      ) {
-        rect = (yield* this.inkOf(yield* this.toLocator(target))) ?? rect;
-      }
+      const { loc, box } = yield* this.overlayTarget(target);
+      const rect = loc ? ((yield* this.inkOf(loc)) ?? box) : box;
       this.spotRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-      this.spotTarget =
-        !this.mode.native &&
-        (typeof target === "string" ||
-          isLocator(target) ||
-          isRoleTarget(target) ||
-          isTextTarget(target))
-          ? yield* this.toLocator(target)
-          : null;
+      this.spotTarget = loc;
       this.log({ type: "spotlight", t: this.now(), rect: this.spotRect });
-      if (!this.mode.fast) yield* pause(opts.wait ?? 300);
+      yield* this.waitVideo(opts.wait ?? 300, { quietMs: 0 });
       yield* this.step("spotlight", describe(target));
     },
     (effect, ...[target]) => asStep(effect, `spotlight ${describe(target)}`),
@@ -2845,7 +2938,7 @@ export class Session {
     // put every report months away, and each frame would hide where an element ended up.
     if (!this.loadListener) this.pageSkew = yield* clockSkew(this.page);
     yield* trackRules(this.page, rules, (t, tracked) =>
-      this.logTracked(t - this.pageSkew - (this.wallNow() - this.now()), tracked),
+      this.logTracked(this.fromWall(t - this.pageSkew), tracked),
     ).pipe(
       Effect.catchTag("BrowserError", (e) =>
         Effect.sync(() =>
@@ -3236,7 +3329,8 @@ export class Session {
     ): Effect.fn.Return<void, Failure> {
       const id = `c${++this.followSeq.callout}`;
       const label = describe(target);
-      let rect = yield* this.rectOf(target);
+      const { loc, box: bounds } = yield* this.overlayTarget(target);
+      let rect = bounds;
       const isElement =
         typeof target === "string" ||
         isLocator(target) ||
@@ -3259,8 +3353,7 @@ export class Session {
               : resolved.value.target;
           f.lastRects = [rect];
         }
-      } else if (isElement && !isIdTarget(target)) {
-        const loc = yield* this.toLocator(target);
+      } else if (loc) {
         const ink = yield* this.inkOf(loc);
         const box = yield* tryPage(() => loc.boundingBox()).pipe(
           Effect.catchTag("BrowserError", () => Effect.succeed(null)),
@@ -3295,7 +3388,7 @@ export class Session {
         yield* this.retrack();
         yield* giveElements(this.page, id, f.locator, f.inset);
       }
-      if (!this.mode.fast) yield* pause(opts.wait ?? 300);
+      yield* this.waitVideo(opts.wait ?? 300, { quietMs: 0 });
       yield* this.step("callout", `${label} ${JSON.stringify(text)}`);
     },
     (effect, ...[target]) => asStep(effect, `callout ${describe(target)}`),

@@ -1,10 +1,11 @@
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Cause, Clock, Duration, Effect, Exit, Fiber, Option, Queue, Scope, Stream } from "effect";
 import type { BrowserConfig, CaptureConfig, FrameIndexEntry } from "../types.js";
 import { BrowserError, CaptureError, SessionError, messageOf } from "../errors.js";
+import { createTimelineClock, type TimelineClock } from "./clock.js";
 import { executablePath, tryBrowser } from "../browser.js";
 import { reaching, sessionClient, type SessionInfo } from "./session-store.js";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
@@ -39,7 +40,8 @@ export interface TakeCapture {
    * synthetic waits, cursor glides, typing cadence, and pure compositor steps advance virtual time
    * instead of sleeping in wall time.
    */
-  readonly timeline?: import("./clock.js").TimelineClock;
+  readonly timeline?: TimelineClock;
+  probeLastFrame?(): Promise<number>;
   /** Wall-clock ms (`Date.now()`) when the capture most recently received a frame (0 if none yet). */
   lastFrameWallMs?(): number;
   /** What the take's author should know about the capture, once it has stopped: frames it lost. */
@@ -70,7 +72,9 @@ interface PendingFrame {
   readonly data: string;
 }
 
-const byTime = (frames: FrameIndexEntry[]) => [...frames].sort((a, b) => a.t - b.t);
+const byIndex = new Intl.Collator("en", { numeric: true });
+const byTime = (frames: FrameIndexEntry[]) =>
+  [...frames].sort((a, b) => a.t - b.t || byIndex.compare(a.file, b.file));
 
 /**
  * A frame's file: its place in the order and its time, so the folder alone can be read back as
@@ -89,10 +93,10 @@ const FRAME_FILE = /^f(\d+)-t(-?\d+)\.(?:jpg|png)$/;
 export const STOP_MS = 1_500;
 
 /**
- * Frames on their way to disk, written in the order they arrive. At 2x one is about 400 KB every
+ * Frames on their way to disk, indexed in arrival order. At 2x one is about 400 KB every
  * 16ms, and the thread that receives them also sends the take's input; written synchronously, a
  * frame held it for 0.3ms at the median and up to 40ms on a busy disk. The writes run in the
- * thread pool instead, one at a time, and each frame is named and placed when it arrives, so the
+ * thread pool instead, eight at a time, and each frame is named and placed when it arrives, so the
  * index stays exact.
  */
 const frameWriter = Effect.fnUntraced(function* (
@@ -119,16 +123,24 @@ const frameWriter = Effect.fnUntraced(function* (
   };
   const write = Effect.fnUntraced(function* ({ entry, data }: PendingFrame) {
     const buf = Buffer.from(data, "base64");
-    frameSize ??= yield* Effect.try({
-      try: () => readImageSize(buf, cfg.format),
-      catch: (cause) =>
-        new CaptureError({
-          message: `Frame ${entry.file} is not a ${cfg.format}: ${messageOf(cause)}`,
-          cause,
-        }),
-    });
+    if (!frameSize)
+      yield* Effect.try({
+        try: () => {
+          frameSize ??= readImageSize(buf, cfg.format);
+        },
+        catch: (cause) =>
+          new CaptureError({
+            message: `Frame ${entry.file} is not a ${cfg.format}: ${messageOf(cause)}`,
+            cause,
+          }),
+      });
     yield* Effect.tryPromise({
-      try: () => writeFile(join(dir, entry.file), buf),
+      try: async () => {
+        // Recovery by filename must never pick up any of the concurrent partial writes.
+        const file = join(dir, entry.file);
+        await writeFile(file + ".tmp", buf);
+        await rename(file + ".tmp", file);
+      },
       catch: (cause) =>
         new CaptureError({
           message: `Could not write frame ${entry.file} to ${dir}: ${messageOf(cause)}`,
@@ -137,7 +149,11 @@ const frameWriter = Effect.fnUntraced(function* (
     });
     frames.push(entry);
   });
-  const writer = yield* Stream.fromQueue(pending).pipe(Stream.runForEach(write), Effect.forkScoped);
+  const writer = yield* Stream.fromQueue(pending).pipe(
+    Stream.mapEffect(write, { concurrency: 8 }),
+    Stream.runDrain,
+    Effect.forkScoped,
+  );
 
   return {
     get frameSize() {
@@ -183,6 +199,8 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
 ): Effect.fn.Return<Screencast, BrowserError, Scope.Scope> {
   mkdirSync(dir, { recursive: true });
   const origin = Date.now();
+  const timeline = createTimelineClock(origin, cfg.pacing);
+  let lastFrameT = -Infinity;
   const frames = yield* frameWriter(dir, cfg, opts.writing ?? true);
   let stopping = false;
   /** Why the screencast stopped answering while the take still ran. */
@@ -199,14 +217,16 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
       ),
     );
   cdp.on("Page.screencastFrame", (ev) => {
-    const t = (ev.metadata.timestamp ?? Date.now() / 1000) * 1000 - origin;
+    const wallMs = (ev.metadata.timestamp ?? Date.now() / 1000) * 1000;
+    timeline.noteFrame(wallMs);
+    lastFrameT = Math.max(lastFrameT, timeline.toTake(wallMs));
     // Ack immediately so Chrome keeps producing frames.
     cdp.send("Page.screencastFrameAck", { sessionId: ev.sessionId }).catch((e: unknown) => {
       // A frame still in flight when the capture stops, or when the tab closes, has no session
       // left to ack to. Any other failure means frames stopped coming, and stop() says so.
       if (!stopping && !page.isClosed()) lost ??= e;
     });
-    frames.add(ev.data, t);
+    frames.add(ev.data, lastFrameT);
   });
 
   const stop = yield* Effect.cached(
@@ -253,7 +273,9 @@ export const screencast = Effect.fn("Capture.screencast")(function* (
     get frameSize() {
       return frames.frameSize;
     },
-    now: () => Date.now() - origin,
+    timeline,
+    lastFrameWallMs: timeline.lastFrameWallMs,
+    now: timeline.now,
     setWriting: (on: boolean) => frames.setWriting(on),
     written: frames.written,
     stop: stopOnce,
@@ -440,9 +462,8 @@ export interface DeterministicCapture extends Screencast {
  * Captures a tab made by {@link beginFrameTab}, whose frames Chromium draws only when asked. The
  * page's clock (timers, animations, video, `Date.now()`) runs only between frames, as virtual
  * time, and each frame is drawn after exactly 1/fps of it: every frame the page draws is
- * captured, at an exact time, on a heavy page or a machine without a GPU too. No frame is drawn
- * before its time on the wall clock, so the take runs in real time while Chromium keeps up, and
- * slower while it cannot, without the page or the video telling the difference.
+ * captured, at an exact time, on a heavy page or a machine without a GPU too. Only realtime pacing holds each frame
+ * until its time on the wall clock. Fast pacing draws the next frame as soon as possible.
  *
  * Each frame's image comes back in the begin frame's reply, so it can't be put at the wrong
  * time. The screencast would encode on other threads while the next frame is drawn, and record
@@ -556,6 +577,7 @@ export const deterministic = Effect.fn("Capture.deterministic")(function* (
     // says an image can also fail, such as while a new page's renderer starts.
     else if (frame.hasDamage) missing++;
     clock.advance(at);
+    if (cfg.pacing !== "realtime") return;
     const due = pace.real + at - pace.page;
     const now = Date.now();
     if (now < due) yield* Effect.sleep(due - now);
@@ -692,8 +714,8 @@ const imageEnds = (buf: Buffer, format: "jpeg" | "png") =>
 
 /**
  * The frames in `dir`, read back from their names, for a capture that cannot be asked for its
- * index: a session daemon that stopped answering. Frames are written one at a time in order, so
- * only the newest can have been cut short; it is left out unless its image ends.
+ * index: a session daemon that stopped answering. Writes are atomic. Also check the newest
+ * file in case an older daemon was interrupted during a write.
  */
 export const framesOnDisk = (dir: string, format: "jpeg" | "png") =>
   Effect.try({
@@ -835,11 +857,27 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
   const { id, origin } = yield* call("start", client.CaptureStart({ target, dir, cfg }));
   let frameSize: { width: number; height: number } | null = null;
 
+  const timeline = createTimelineClock(origin, cfg.pacing);
+  const mapped = (frames: FrameIndexEntry[]) =>
+    frames.map((f) => ({ ...f, t: timeline.mapRelative(f.t) }));
+  const services = yield* Effect.context();
+  // Serialize pause/resume even when two changes happen in the same turn.
+  const changes = yield* Queue.unbounded<boolean, Cause.Done>();
+  const writing = yield* Stream.fromQueue(changes).pipe(
+    Stream.runForEach((on) =>
+      call("writing", client.CaptureSetWriting({ id, on }), 500).pipe(Effect.ignore),
+    ),
+    Effect.forkScoped,
+  );
   const stop = yield* Effect.cached(
-    call("stop", client.CaptureStop({ id }), CAPTURE_STOP_MS).pipe(
+    Effect.gen(function* () {
+      Queue.endUnsafe(changes);
+      yield* Fiber.join(writing).pipe(Effect.timeoutOption(500));
+      return yield* call("stop", client.CaptureStop({ id }), CAPTURE_STOP_MS);
+    }).pipe(
       Effect.map((r) => {
         frameSize = r.frameSize;
-        return r.frames;
+        return mapped(r.frames);
       }),
     ),
   );
@@ -861,18 +899,27 @@ export const sessionScreencast = Effect.fn("Capture.sessionScreencast")(function
     get frameSize() {
       return frameSize;
     },
-    now: () => Date.now() - origin,
-    /**
-     * Every frame is written; the take trims to its recording segments when it saves, keeping the
-     * frame on screen as each one starts. Skipping the paused ones only saved disk writes.
-     */
-    setWriting() {},
+    timeline,
+    lastFrameWallMs: timeline.lastFrameWallMs,
+    now: timeline.now,
+    probeLastFrame: () =>
+      Effect.runPromiseWith(services)(
+        call("activity", client.CaptureActivity({ id }), 250).pipe(
+          Effect.map(({ lastFrameWallMs }) => {
+            timeline.noteFrame(lastFrameWallMs);
+            return timeline.lastFrameWallMs();
+          }),
+        ),
+      ),
+    setWriting(on) {
+      if (!stopped) Queue.offerUnsafe(changes, on);
+    },
     // Read from the folder rather than asked of the daemon: a take wants it when the daemon would
     // not stop the capture, and so may not answer at all.
     written: framesOnDisk(dir, cfg.format).pipe(
       Effect.map((disk) => {
         frameSize ??= disk.frameSize;
-        return disk.frames;
+        return mapped(disk.frames);
       }),
     ),
     stop: stopOnce,

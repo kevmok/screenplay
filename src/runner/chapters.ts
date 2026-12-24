@@ -1,10 +1,12 @@
 /**
- * Recording a scenario in chapters. One screencast runs for the whole run, as for a single take;
- * each `s.chapter()` notes when it began and ended, and the save splits the frames and events into
+ * Recording a scenario in chapters. Sequential chapters share one screencast.
+ * Each independent tab in a parallel batch supplies its own screencast and clock.
+ * Each `s.chapter()` notes when it began and ended, and the save splits the frames and events into
  * a folder per chapter, each an ordinary one-take manifest on the chapter's own clock, listed in
  * order by `take.json`. A run can record every chapter, or only some of an existing take's, and
  * keep the rest. See docs/plans/chapters.md.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   copyFileSync,
   existsSync,
@@ -54,7 +56,30 @@ export interface ChapterSelection {
  */
 type Mode = "record" | "replay" | "skip";
 
+export interface ChapterReview {
+  steps: { t: number; name: string; detail?: string; loading?: string }[];
+  loadingAtStart: { t: number; busy: string }[];
+  pageProblems: { t: number; problem: string }[];
+}
+
+/** A complete recording from a separate tab, staged below the take's frames directory. */
+export interface ChapterSource {
+  dir: string;
+  events: RecordedEvent[];
+  frames: FrameIndexEntry[];
+  frameSize: { width: number; height: number } | null;
+  review: ChapterReview;
+}
+
+export type RecordTab = (
+  index: number,
+  run: (session: Session, now: () => number) => Promise<void>,
+) => Promise<ChapterSource>;
+
 interface ChapterRun {
+  cursor?: Point;
+  isolated?: boolean;
+  source?: ChapterSource;
   /** Its place in the scenario, from 1. */
   index: number;
   name: string;
@@ -75,6 +100,7 @@ interface ChapterRun {
 
 /** A chapter recorded by this run, as saved. */
 export interface SavedChapter {
+  review?: ChapterReview;
   index: number;
   name: string;
   /** The chapter's folder, absolute. */
@@ -198,8 +224,15 @@ export class ChapterRecorder {
   private closed = false;
   /** What the save wrote, for the layout log to be split by once its reads are done. */
   private saved: SavedTake | undefined;
-  /** Where the cursor stood when the chapter that ran last ended. */
-  private carried: Point | undefined;
+  private readonly tab = new AsyncLocalStorage<Session>();
+
+  /** Closures over the scenario's session follow their own batch tab, too. */
+  scenarioSession(session: Session) {
+    return new Proxy(session, {
+      get: (target, key) => Reflect.get(this.tab.getStore() ?? target, key),
+      set: (target, key, value) => Reflect.set(this.tab.getStore() ?? target, key, value),
+    });
+  }
 
   private constructor(
     readonly outDir: string,
@@ -297,89 +330,136 @@ export class ChapterRecorder {
     return run.mode !== "skip" && !run.skipped && !run.failure && run.end !== undefined;
   }
 
-  /** The session hook that runs each `s.chapter()`. */
+  /** Reserve indices before opening tabs. Completion order never changes the take. */
+  private register(spec: ChapterSpec): ChapterRun {
+    const index = this.runs.length + 1;
+    if (this.runs.some((r) => r.name === spec.name)) {
+      throw new StepError({
+        step: `chapter ${spec.name}`,
+        message: `Two chapters are named ${JSON.stringify(spec.name)}. Give each its own name: a chapter is re-recorded by its name.`,
+      });
+    }
+    const run: ChapterRun = {
+      index,
+      name: spec.name,
+      setup: !!spec.setup,
+      mode: this.modeOf(spec.name),
+      notes: [],
+    };
+    this.runs.push(run);
+    return run;
+  }
+
   hook(session: Session, now: () => number, log: (s: string) => void) {
     return async (spec: ChapterSpec) => {
-      if (this.closed) return;
-      const index = this.runs.length + 1;
-      if (this.runs.some((r) => r.name === spec.name)) {
-        throw new StepError({
-          step: `chapter ${spec.name}`,
-          message: `Two chapters are named ${JSON.stringify(spec.name)}. Give each its own name: a chapter is re-recorded by its name.`,
-        });
-      }
-      const run: ChapterRun = {
-        index,
-        name: spec.name,
-        setup: !!spec.setup,
-        mode: this.modeOf(spec.name),
-        notes: [],
-      };
-      this.runs.push(run);
-      const title = Label(index, spec.name);
-      if (run.mode === "skip") {
-        this.carried = undefined;
-        log(`${title}: not recorded this time; the take's recording of it is kept`);
-        return;
-      }
-      const before = this.runs[index - 2];
-      if (!spec.setup && before && !ChapterRecorder.ranThrough(before)) {
-        const why = before.failure
-          ? "which failed"
-          : before.skipped
-            ? "which was not recorded"
-            : "which this run did not play";
-        run.skipped = `it has no setup, so it starts where ${label(before.index, before.name)} ends, ${why}`;
-        if (before.mode === "skip" && !before.skipped)
-          run.skipped += `. Record it with --chapter ${before.index} too, or give it a setup`;
-        this.carried = undefined;
-        log(`${title} was not ${run.mode === "replay" ? "played" : "recorded"}: ${run.skipped}.`);
-        return;
-      }
-      // A structural mistake, such as a chapter that begins while recording, fails the run.
-      session.beginChapter(spec.name, index);
-      run.start = now();
-      run.eventsFrom = session.events.length;
-      log(
-        run.mode === "replay"
-          ? `${title}, off camera: the chapter after it starts where it ends`
-          : title,
-      );
-      try {
-        if (spec.setup) {
-          try {
-            await spec.setup();
-          } catch (cause) {
-            throw new StepError({
-              step: `${label(index, spec.name)} setup`,
-              message: `${title} did not reach its start state: its setup failed: ${messageOf(cause)}`,
-              cause,
-            });
-          }
-        }
-        if (run.mode === "record") {
-          // The cursor starts where the chapter before left it, so the cut between them doesn't jump.
-          const at = this.carried ?? this.endOfChapterBefore(index);
-          const here = session.cursorPosition;
-          if (at && Math.hypot(at.x - here.x, at.y - here.y) > 0.5) await session.placeCursor(at);
-          await session.startRecording();
-        }
-        await spec.body();
-      } catch (cause) {
-        // The run goes on: a later chapter with a setup of its own can still be recorded.
-        run.failure =
-          cause instanceof StepError
-            ? cause
-            : new StepError({ step: label(index, spec.name), message: messageOf(cause), cause });
-        if (!this.closed) log(failedLine(index, spec.name, run.failure).split("\n")[0]);
-      } finally {
-        await session.endChapter();
-        run.end = now();
-        run.eventsTo = session.events.length;
-        run.notes = session.drainNotes();
-        this.carried = session.cursorPosition;
+      if (!this.closed) await this.execute(this.register(spec), spec, session, now, log);
+    };
+  }
+
+  batchHook(session: Session, now: () => number, log: (s: string) => void, recordTab: RecordTab) {
+    return async (specs: readonly ChapterSpec[]) => {
+      for (let i = 0; i < specs.length && !this.closed;) {
+        // Keep the last chapter on the original tab. A dependent chapter or arbitrary
+        // scenario code after the batch can continue from exactly where it ended.
+        let end = i + 1;
+        if (specs[i].setup) while (end < specs.length && specs[end].setup && end - i < 4) end++;
+        const group = specs.slice(i, end).map((spec) => ({ spec, run: this.register(spec) }));
+        const done = await Promise.allSettled(
+          group.map(async ({ spec, run }, j) => {
+            if (j === group.length - 1 || run.mode === "skip")
+              return this.execute(run, spec, session, now, log);
+            run.isolated = true;
+            try {
+              run.source = await recordTab(run.index, (tab, clock) =>
+                this.tab.run(tab, () => this.execute(run, spec, tab, clock, log)),
+              );
+            } catch (cause) {
+              run.failure ??= new StepError({
+                step: label(run.index, run.name),
+                message: messageOf(cause),
+                cause,
+              });
+            }
+          }),
+        );
+        for (const result of done) if (result.status === "rejected") throw result.reason;
+        i = end;
       }
     };
+  }
+
+  private async execute(
+    run: ChapterRun,
+    spec: ChapterSpec,
+    session: Session,
+    now: () => number,
+    log: (s: string) => void,
+  ) {
+    if (this.closed) return;
+    const { index } = run;
+    const title = Label(index, spec.name);
+    if (run.mode === "skip") {
+      log(`${title}: not recorded this time; the take's recording of it is kept`);
+      return;
+    }
+    const before = this.runs[index - 2];
+    if (!spec.setup && before && !ChapterRecorder.ranThrough(before)) {
+      const why = before.failure
+        ? "which failed"
+        : before.skipped
+          ? "which was not recorded"
+          : "which this run did not play";
+      run.skipped = `it has no setup, so it starts where ${label(before.index, before.name)} ends, ${why}`;
+      if (before.mode === "skip" && !before.skipped)
+        run.skipped += `. Record it with --chapter ${before.index} too, or give it a setup`;
+      log(`${title} was not ${run.mode === "replay" ? "played" : "recorded"}: ${run.skipped}.`);
+      return;
+    }
+    // A structural mistake, such as a chapter that begins while recording, fails the run.
+    session.beginChapter(spec.name, index);
+    run.start = run.isolated ? 0 : now();
+    run.eventsFrom = session.events.length;
+    log(
+      run.mode === "replay"
+        ? `${title}, off camera: the chapter after it starts where it ends`
+        : title,
+    );
+    const previousFast = run.mode === "replay" ? session.setFast(true) : undefined;
+    try {
+      if (spec.setup) {
+        try {
+          await spec.setup(session);
+        } catch (cause) {
+          throw new StepError({
+            step: `${label(index, spec.name)} setup`,
+            message: `${title} did not reach its start state: its setup failed: ${messageOf(cause)}`,
+            cause,
+          });
+        }
+      }
+      if (run.mode === "record") {
+        // The cursor starts where the chapter before left it, so the cut between them doesn't jump.
+        const at = before?.cursor ?? this.endOfChapterBefore(index);
+        const here = session.cursorPosition;
+        if (at && Math.hypot(at.x - here.x, at.y - here.y) > 0.5) await session.placeCursor(at);
+        await session.startRecording();
+      }
+      await spec.body(session);
+    } catch (cause) {
+      // The run goes on: a later chapter with a setup of its own can still be recorded.
+      run.failure =
+        cause instanceof StepError
+          ? cause
+          : new StepError({ step: label(index, spec.name), message: messageOf(cause), cause });
+      if (!this.closed) log(failedLine(index, spec.name, run.failure).split("\n")[0]);
+    } finally {
+      if (previousFast !== undefined) session.setFast(previousFast);
+      await session.endChapter();
+      run.end = now();
+      run.eventsTo = session.events.length;
+      run.notes = session.drainNotes();
+      run.cursor = session.cursorPosition;
+    }
   }
 
   /** Where the take's recording of the chapter before `index` left the cursor. */
@@ -424,35 +504,41 @@ export class ChapterRecorder {
       (r) =>
         r.mode === "record" &&
         r.start !== undefined &&
-        events
+        (!r.isolated || !!r.source) &&
+        (r.source?.events ?? events)
           .slice(r.eventsFrom, r.eventsTo)
           .some((e) => e.type === "recording" && e.state === "start"),
     );
     const plans = recorded.map((run) => {
       const start = run.start!;
       const end = run.end ?? duration;
-      const own = events
+      const logEvents = run.source?.events ?? events;
+      const own = logEvents
         .slice(run.eventsFrom, run.eventsTo ?? events.length)
         .filter((e) => e.type !== "loading");
       const evs = [
-        ...redactionsOn(events, run.eventsFrom ?? 0),
+        ...redactionsOn(logEvents, run.eventsFrom ?? 0),
         ...own,
-        ...loadingIn(events, start, end),
+        ...loadingIn(logEvents, start, end),
       ].map((e) => shifted(e, start));
       const length = end - start;
       // As for a single take: the frames inside the recording, and the one on screen as each part starts.
       const segments = recordingSegments(evs, length);
-      const mine = frames.map((f) => ({ t: f.t - start, file: f.file }));
+      const mine = (run.source?.frames ?? frames).map((f) => ({ t: f.t - start, file: f.file }));
       const opening = segments.map(([a]) => mine.filter((f) => f.t <= a).pop());
       const kept = mine.filter(
         (f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100),
       );
       const dir = join(chaptersDir, `${String(run.index).padStart(2, "0")}-${slug(run.name)}`);
-      return { run, start, end, evs, length, kept, dir };
+      return { run, start, end, evs, length, kept, dir, fromDir: run.source?.dir ?? framesDir };
     });
     // A frame two chapters show (one held through a setup that never repainted) is copied for the first.
     const users = new Map<string, number>();
-    for (const p of plans) for (const f of p.kept) users.set(f.file, (users.get(f.file) ?? 0) + 1);
+    for (const p of plans)
+      for (const f of p.kept) {
+        const path = join(p.fromDir, f.file);
+        users.set(path, (users.get(path) ?? 0) + 1);
+      }
 
     const saved: SavedChapter[] = [];
     for (const p of plans) {
@@ -461,22 +547,25 @@ export class ChapterRecorder {
       rmSync(p.dir, { recursive: true, force: true });
       mkdirSync(join(p.dir, "frames"), { recursive: true });
       for (const f of p.kept) {
-        const from = join(framesDir, f.file),
+        const from = join(p.fromDir, f.file),
           to = join(p.dir, "frames", f.file);
-        const left = users.get(f.file)! - 1;
-        users.set(f.file, left);
+        const left = users.get(from)! - 1;
+        users.set(from, left);
         if (left > 0) copyFileSync(from, to);
         else renameSync(from, to);
       }
+      const layout = join(p.fromDir, LAYOUT_FILE);
+      if (p.run.source && existsSync(layout)) renameSync(layout, join(p.dir, LAYOUT_FILE));
       const manifest: RecordingManifest = {
         version: 1,
         createdAt: at,
         config,
         viewport: config.viewport,
-        frameSize: frameSize ?? {
-          width: config.viewport.width * config.viewport.deviceScaleFactor,
-          height: config.viewport.height * config.viewport.deviceScaleFactor,
-        },
+        frameSize: p.run.source?.frameSize ??
+          frameSize ?? {
+            width: config.viewport.width * config.viewport.deviceScaleFactor,
+            height: config.viewport.height * config.viewport.deviceScaleFactor,
+          },
         frames: p.kept,
         events: p.evs,
         duration: p.length,
@@ -486,6 +575,7 @@ export class ChapterRecorder {
       const interrupted = p.run.end === undefined;
       const error = p.run.failure?.message ?? (interrupted ? STOPPED : undefined);
       saved.push({
+        review: p.run.source?.review,
         index: p.run.index,
         name: p.run.name,
         dir: p.dir,
@@ -554,7 +644,12 @@ export class ChapterRecorder {
     writeFileSync(`${takePath}.tmp`, JSON.stringify(take, null, 2));
     renameSync(`${takePath}.tmp`, takePath);
     // Counted in the run's own log: a chapter's manifest repeats the redactions still on as it starts.
-    const redactions = events.filter((e) => e.type === "redact").length;
+    const redactions =
+      events.filter((e) => e.type === "redact").length +
+      this.runs.reduce(
+        (n, r) => n + (r.source?.events.filter((e) => e.type === "redact").length ?? 0),
+        0,
+      );
     if (redactions) {
       log(
         `Redacted ${redactions} target${redactions > 1 ? "s" : ""} in every video, GIF and sheet made from this take; its raw frames and layout logs in ${outDir} are not, so share what you render, never the take folder`,
@@ -583,6 +678,7 @@ export class ChapterRecorder {
       const layout = yield* readLayoutLog(outDir);
       if (!layout) return;
       for (const ch of saved.chapters) {
+        if (ch.review) continue; // A separate tab already supplied its own log.
         const header = JSON.stringify({ layout: LAYOUT_VERSION, viewport: layout.viewport });
         const lines = [header];
         let last = new Map<string, string>();
