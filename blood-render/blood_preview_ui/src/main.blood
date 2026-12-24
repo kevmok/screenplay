@@ -1,0 +1,364 @@
+/// Entrypoints for the Blood GPU look-preview UI (`run_preview`, `run_bench`, and standalone `main`).
+namespace blood_preview_ui
+
+priv fn upload_frame_to_gpu(host: u64, mut s: AppState) needs { ui.WindowHost } {
+    if host == 0u64 || s.upload_rgba.is_empty() { return }
+    let prev = s.gpu_image_id.to_u64()
+    let got = ui.WindowHost.image(
+        host,
+        prev,
+        s.upload_rgba.view_of(),
+        s.tex_w.to_u64(),
+        s.tex_h.to_u64()
+    )
+    if got != 0u64 {
+        s.gpu_image_id = got.to_u32()
+    }
+}
+
+priv fn refresh_gpu_frame(mut pipeline: PreviewPipeline, mut s: AppState)
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock } {
+    if !s.frame_dirty { return }
+    let buf = std.mem.take(mut s.upload_rgba)
+    let ok: Result<(), StageError> = try {
+        render_preview_rgba(mut pipeline, s, mut buf)?
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    s.upload_rgba = move buf
+    match ok {
+        .Ok(()) => {
+            s.last_backdrop_ms = pipeline.last_backdrop_ms
+            s.last_gpu_ms = pipeline.last_gpu_ms
+            s.frame_dirty = false
+        }
+        .Err(err) => {
+            s.set_toast(err.message, true)
+            s.frame_dirty = false
+        }
+    }
+}
+
+priv fn handle_save_look(mut s: AppState) needs { std.sys.Fs } {
+    if !s.pending_save_look { return }
+    s.pending_save_look = false
+    if s.take.is_demo {
+        s.set_toast("Demo mode: pass a take dir to save manifest.json", true)
+        return
+    }
+    let look = s.look_settings()
+    let res: Result<(), LoadError> = try {
+        save_look_to_take(s.take.dir, look)?
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    match res {
+        .Ok(()) => {
+            s.take.background = s.active_background_css()
+            s.take.padding = s.padding
+            s.take.border_radius = s.corner_radius
+            s.take.shadow_enabled = s.show_shadow
+            s.set_toast("Saved renderConfig.frame to manifest.json", false)
+        }
+        .Err(LoadError.Io { detail }) => s.set_toast("Save failed: $detail", true)
+        .Err(LoadError.Parse { detail }) => s.set_toast("Save failed: $detail", true)
+        .Err(LoadError.EmptyTake) => s.set_toast("Save failed: empty take", true)
+    }
+}
+
+priv fn handle_export_mp4(mut s: AppState)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox } {
+    if !s.pending_export_mp4 { return }
+    s.pending_export_mp4 = false
+    let target_dir = if s.take.is_demo {
+        std.sys.Env.var("TMPDIR") ?? "/tmp"
+    } else {
+        s.take.dir.clone()
+    }
+    let out_path = std.path.join(target_dir, "preview-export.mp4")
+    let temp = std.r#test.TempDir.new_in(target_dir, "screenplay-preview-exp") catch {
+        std.sys.IoError { .. } => {
+            s.set_toast("Export failed: cannot create temp dir", true)
+            return
+        }
+    }
+    defer temp.close_quiet()
+    let tmp_mp4 = temp.join("export.mp4") catch {
+        std.sys.IoError { .. } => {
+            s.set_toast("Export failed: temp path error", true)
+            return
+        }
+    }
+    let res: Result<ExportStats, StageError> = try {
+        Result.Ok(export_take_mp4(s, tmp_mp4, s.tex_w, s.tex_h, 0, 0u32, 1)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    match res {
+        .Ok(stats) => {
+            let renamed = try {
+                std.sys.Fs.rename(tmp_mp4, out_path)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if renamed {
+                s.set_toast(
+                    "Exported ${stats.frames}f (${format_bytes(stats.bytes)}) in ${stats.wall_ms} ms -> preview-export.mp4",
+                    false
+                )
+            } else {
+                s.set_toast("Export failed: could not move $out_path", true)
+            }
+        }
+        .Err(err) => s.set_toast("Export failed: ${err.message}", true)
+    }
+}
+
+priv fn parse_args(args: [str]) -> (bool, bool, Option<str>) {
+    let smoke = false
+    let bench = false
+    let take_dir: Option<str> = .None
+    for i in 0..args.len() {
+        let a = args[i]
+        if a == "--smoke" {
+            smoke = true
+        } else if a == "--bench" {
+            bench = true
+        } else if take_dir is .None && !a.starts_with("--") {
+            take_dir = .Some(a.clone())
+        }
+    }
+    (smoke, bench, take_dir)
+}
+
+priv fn load_initial_state(take_dir: Option<str>) -> AppState needs { std.sys.Fs } {
+    if take_dir is .Some(dir) {
+        let take = try {
+            load_take(dir)?
+        } catch {
+            LoadError.Io { detail } => {
+                return AppState.from_take(demo_take(), "Fallback to demo: $detail")
+            }
+            LoadError.Parse { detail } => {
+                return AppState.from_take(demo_take(), "Fallback to demo: $detail")
+            }
+            LoadError.EmptyTake => {
+                return AppState.from_take(demo_take(), "Fallback to demo: take had no frames")
+            }
+        }
+        return AppState.from_take(move take, "Loaded from disk (Metal GPU + CoreGraphics + CoreText)")
+    }
+    AppState.from_take(demo_take(), "Built-in demo take (pass a take dir to open a real recording)")
+}
+
+priv fn shell_decl(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
+    let spec = ui.app.WindowSpec {
+        kind: ui.app.WindowKind.Standard {
+            initial_size: ui.app.Size.new(1340.0, 820.0),
+            min: .Some(ui.app.Size.new(980.0, 640.0))
+        },
+        theme: .Dark,
+        motion: .Full
+    }
+    let title = if s.take.is_demo { "Screenplay GPU Preview — Demo" } else { "Screenplay GPU Preview" }
+    sh.window_with(.Main, title, spec)
+    if s.playing {
+        sh.every("play", std.time.Duration { ns: 16_000_000 }, Msg.Tick)
+    }
+}
+
+priv fn run_headless_smoke(mut state: AppState) -> u8
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock, std.sys.Stdio } {
+    let pipe_res: Result<PreviewPipeline, StageError> = try {
+        Result.Ok(PreviewPipeline.new(state.tex_w, state.tex_h)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    let .Ok(pipeline) = pipe_res else {
+        let _ = std.sys.Stdio.eprintln("smoke: failed to initialize Metal pipeline")
+        return 1u8
+    }
+    defer pipeline.close()
+
+    refresh_gpu_frame(mut pipeline, mut state)
+    let scene = ui.Scene.new<Msg>(1340.0, 820.0)
+    let text = ui.OutlineText {}
+    let shell = ui.FakeShell {}
+    for _ in 0..3 {
+        let _ = scene.step_outline_with(state, mut shell, text) { st, mut v => draw_app(st, mut v) }
+    }
+    if state.upload_rgba.is_empty() || state.toast_is_err {
+        let _ = std.sys.Stdio.eprintln("smoke: failed (${state.toast_msg})")
+        1u8
+    } else {
+        0u8
+    }
+}
+
+priv fn format_bench_json(r: BenchReport) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"width\":")
+    b.push_u64(r.width.to_u64())
+    b.push_str(",\"height\":")
+    b.push_u64(r.height.to_u64())
+    b.push_str(",\"take\":")
+    std.json.push_str(mut b, r.take_title)
+    b.push_str(",\"is_demo\":")
+    b.push_str(if r.is_demo { "true" } else { "false" })
+    b.push_str(",\"backdrop_bake_ms\":")
+    b.push_str("${r.backdrop_bake_ms}")
+    b.push_str(",\"scrub_frames\":")
+    b.push_u64(r.scrub_frames)
+    b.push_str(",\"scrub_gpu_p50_ms\":")
+    b.push_str("${r.scrub_p50_ms}")
+    b.push_str(",\"scrub_gpu_p95_ms\":")
+    b.push_str("${r.scrub_p95_ms}")
+    b.push_str(",\"scrub_gpu_p99_ms\":")
+    b.push_str("${r.scrub_p99_ms}")
+    b.push_str(",\"scrub_wall_p50_ms\":")
+    b.push_str("${r.scrub_wall_p50_ms}")
+    b.push_str(",\"scrub_wall_p95_ms\":")
+    b.push_str("${r.scrub_wall_p95_ms}")
+    b.push_str(",\"scrub_wall_p99_ms\":")
+    b.push_str("${r.scrub_wall_p99_ms}")
+    b.push_str(",\"blur_samples\":")
+    b.push_u64(r.blur_samples)
+    b.push_str(",\"blur_gpu_p50_ms\":")
+    b.push_str("${r.blur_gpu_p50_ms}")
+    b.push_str(",\"blur_gpu_p95_ms\":")
+    b.push_str("${r.blur_gpu_p95_ms}")
+    b.push_str(",\"export_frames\":")
+    b.push_u64(r.export_frames)
+    b.push_str(",\"export_bytes\":")
+    b.push_u64(r.export_bytes)
+    b.push_str(",\"export_wall_ms\":")
+    b.push_u64(r.export_wall_ms)
+    b.push_str(",\"export_fps\":")
+    b.push_str("${r.export_fps}")
+    b.push_str("}\n")
+    b.to_str() catch { std.Malformed { .. } => "{}\n" }
+}
+
+/// Runs the headless GPU preview & VideoToolbox export micro-benchmark.
+pub fn run_bench(args: [str]) -> u8
+    needs { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox } {
+    let (_, _, take_dir) = parse_args(args)
+    let state = load_initial_state(take_dir)
+    let temp = std.r#test.TempDir.with_prefix("screenplay-gpu-bench") catch {
+        std.sys.IoError { .. } => {
+            let _ = std.sys.Stdio.eprintln("bench: could not create temp dir")
+            return 1u8
+        }
+    }
+    defer temp.close_quiet()
+    let mp4_path = temp.join("bench.mp4") catch {
+        std.sys.IoError { .. } => {
+            let _ = std.sys.Stdio.eprintln("bench: could not build temp mp4 path")
+            return 1u8
+        }
+    }
+    let res: Result<BenchReport, StageError> = try {
+        Result.Ok(run_benchmark(state, mp4_path)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    let .Ok(r) = res else {
+        let msg = match res { .Err(e) => e.message, .Ok(_) => "unknown" }
+        let _ = std.sys.Stdio.eprintln("bench failed: $msg")
+        return 1u8
+    }
+
+    let wrote = try {
+        std.sys.Stdio.write_out(format_bench_json(r))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        let _ = std.sys.Stdio.eprintln("bench: failed writing JSON output")
+        return 1u8
+    }
+    let summary = "Summary (${r.width}x${r.height}, ${r.take_title}):\n"
+    summary.push("  Backdrop CoreGraphics bake: ${format_ms_2(r.backdrop_bake_ms)}\n")
+    summary.push("  Metal GPU scrub (${r.scrub_frames}f): p50=${format_ms_2(r.scrub_p50_ms)} p95=${format_ms_2(r.scrub_p95_ms)} p99=${format_ms_2(r.scrub_p99_ms)}\n")
+    summary.push("  CPU+GPU wall scrub (${r.scrub_frames}f): p50=${format_ms_2(r.scrub_wall_p50_ms)} p95=${format_ms_2(r.scrub_wall_p95_ms)} p99=${format_ms_2(r.scrub_wall_p99_ms)}\n")
+    summary.push("  Motion blur (${r.blur_samples}x): p50=${format_ms_2(r.blur_gpu_p50_ms)} p95=${format_ms_2(r.blur_gpu_p95_ms)}\n")
+    let fps_x100 = std.f64.round(std.num.max<f64>(0.0, r.export_fps) * 100.0).to_u64()
+    let fps_frac = fps_x100 % 100
+    let fps_pad = if fps_frac < 10 { "0" } else { "" }
+    summary.push("  VideoToolbox H.264 (${r.export_frames}f): ${r.export_wall_ms} ms (${fps_x100 / 100}.${fps_pad}${fps_frac} fps, ${format_bytes(r.export_bytes)})\n")
+    let _ = std.sys.Stdio.eprintln(summary)
+    0u8
+}
+
+/// Launches the native Metal GPU preview UI (or runs `--smoke` / `--bench` if passed in `args`).
+pub fn run_preview(args: [str]) -> u8
+    needs { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost } {
+    let (smoke, bench, take_dir) = parse_args(args)
+    if bench {
+        return run_bench(args)
+    }
+    let state = load_initial_state(take_dir)
+    if smoke {
+        return run_headless_smoke(mut state)
+    }
+    let pipe_res: Result<PreviewPipeline, StageError> = try {
+        Result.Ok(PreviewPipeline.new(state.tex_w, state.tex_h)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    let pipeline = match pipe_res {
+        .Ok(p) => move p
+        .Err(err) => {
+            let _ = std.sys.Stdio.eprintln("preview init failed: ${err.message}")
+            return 1u8
+        }
+    }
+    defer pipeline.close()
+
+    let runner = ui.app.Runner.open<WinId, Msg>()
+    defer runner.close()
+    refresh_gpu_frame(mut pipeline, mut state)
+    let ok = true
+    while ok {
+        if state.pending_save_look {
+            handle_save_look(mut state)
+            runner.invalidate(.Main)
+        }
+        if state.pending_export_mp4 {
+            handle_export_mp4(mut state)
+            runner.invalidate(.Main)
+        }
+        if state.frame_dirty {
+            refresh_gpu_frame(mut pipeline, mut state)
+            let host = runner.window_handle(.Main)
+            if host != 0u64 {
+                upload_frame_to_gpu(host, mut state)
+                runner.invalidate(.Main)
+            }
+        } else if state.gpu_image_id == 0u32 {
+            let host = runner.window_handle(.Main)
+            if host != 0u64 {
+                upload_frame_to_gpu(host, mut state)
+                runner.invalidate(.Main)
+            }
+        }
+        ok = runner.next(
+            mut state,
+            { st, mut sh => shell_decl(st, mut sh) },
+            { _wid, st, mut v => draw_app(st, mut v) },
+            { mut st, move msg, mut cmds => update(mut st, move msg, mut cmds) }
+        )
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost } {
+        let args = std.os.args()
+        run_preview(args.view_of())
+    }
+}

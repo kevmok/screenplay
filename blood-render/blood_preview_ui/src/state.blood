@@ -1,0 +1,315 @@
+/// Pure GPU-free UI state machine for the Blood GPU look-preview and timeline scrubber.
+namespace blood_preview_ui
+
+/// Top-level window identifier for `ui.app.Runner`.
+@derive(Copy, Eq)
+pub enum WinId {
+    Main
+}
+
+/// Messages driving timeline playback, scrubbing, look inspection, Save Look, and Export MP4.
+@derive(Copy, Eq)
+pub enum Msg {
+    TogglePlay
+    Tick
+    StepPrev
+    StepNext
+    JumpStart
+    JumpEnd
+    ScrubRatio { ratio_milli: i64 }
+    JumpMarker { index: u64 }
+    SetBgTheme { theme: BgTheme }
+    SetPadding { pt_x10: i64 }
+    SetRadius { pt_x10: i64 }
+    SetZoomMult { x100: i64 }
+    ToggleChrome
+    ToggleCursor
+    ToggleShadow
+    ToggleAutoZoom
+    ToggleGrid
+    ResetLook
+    SaveLook
+    ExportMp4
+    Quit
+}
+
+/// Complete application state (GPU-free so unit tests run headlessly).
+pub struct AppState {
+    pub take: Take
+    pub playing: bool = false
+    pub t_ms: f64 = 0.0
+    pub current_frame_idx: u64 = 0
+    pub bg_theme: BgTheme = .Midnight
+    pub use_take_bg: bool = false
+    pub padding: f32 = 34.0
+    pub corner_radius: f32 = 12.0
+    pub shadow_blur: f32 = 40.0
+    pub shadow_offset_y: f32 = 16.0
+    pub shadow_color: str = "rgba(0,0,0,0.48)"
+    pub show_chrome: bool = true
+    pub show_cursor: bool = true
+    pub show_shadow: bool = true
+    pub auto_zoom: bool = true
+    pub show_grid: bool = false
+    pub zoom_mult: f32 = 1.0
+    pub last_tick_ns: u64 = 0
+    pub frame_dirty: bool = true
+    pub pending_save_look: bool = false
+    pub pending_export_mp4: bool = false
+    pub gpu_image_id: u32 = 0u32
+    pub tex_w: u32 = 0u32
+    pub tex_h: u32 = 0u32
+    pub upload_rgba: Vec<u8> = []
+    pub last_backdrop_ms: f64 = 0.0
+    pub last_gpu_ms: f64 = 0.0
+    pub status_msg: str = ""
+    pub toast_msg: str = ""
+    pub toast_is_err: bool = false
+}
+
+pub fn AppState.from_take(move take: Take, status: str) -> AppState {
+    let pad = std.num.clamp<f32>(take.padding, 0.0, 80.0)
+    let rad = std.num.clamp<f32>(take.border_radius, 0.0, 32.0)
+    let (tw, th) = preview_dimensions(take.frame_w, take.frame_h, 960u32, 540u32)
+    let sh_on = take.shadow_enabled
+    let sh_blur = take.shadow_blur
+    let sh_y = take.shadow_offset_y
+    let sh_col = take.shadow_color.clone()
+    let use_take_bg = !take.is_demo && !take.background.is_empty()
+    let bg_theme = match_bg_theme(take.background)
+    AppState {
+        take: move take,
+        bg_theme,
+        use_take_bg,
+        padding: pad,
+        corner_radius: rad,
+        shadow_blur: sh_blur,
+        shadow_offset_y: sh_y,
+        shadow_color: sh_col,
+        show_shadow: sh_on,
+        tex_w: tw,
+        tex_h: th,
+        frame_dirty: true,
+        status_msg: status.clone()
+    }
+}
+
+priv fn match_bg_theme(css: str) -> BgTheme {
+    if css == bg_theme_css(.Sunset) { return .Sunset }
+    if css == bg_theme_css(.Ocean) { return .Ocean }
+    if css == bg_theme_css(.Emerald) { return .Emerald }
+    if css == bg_theme_css(.Graphite) { return .Graphite }
+    .Midnight
+}
+
+pub fn AppState.active_background_css(s: AppState) -> str {
+    if s.use_take_bg && !s.take.background.is_empty() {
+        s.take.background.clone()
+    } else {
+        bg_theme_css(s.bg_theme)
+    }
+}
+
+pub fn AppState.look_settings(s: AppState) -> LookSettings {
+    let scale_ref = std.num.clamp<f64>(s.take.frame_w.to_f64() / 960.0, 1.0, 4.0)
+    LookSettings {
+        background: s.active_background_css(),
+        padding: s.padding.to_f64() / 0.45,
+        border_radius: s.corner_radius.to_f64(),
+        shadow_enabled: s.show_shadow,
+        shadow_blur: s.shadow_blur.to_f64() * scale_ref / 2.0,
+        shadow_offset_y: s.shadow_offset_y.to_f64() * scale_ref / 2.0,
+        shadow_color: s.shadow_color.clone()
+    }
+}
+
+pub fn AppState.current_layout(s: AppState) -> CompLayout {
+    composition_layout(
+        s.tex_w,
+        s.tex_h,
+        s.take.viewport_w,
+        s.take.viewport_h,
+        s.padding,
+        s.corner_radius,
+        s.show_chrome
+    )
+}
+
+pub fn AppState.current_camera(s: AppState) -> CameraState {
+    if s.auto_zoom {
+        camera_at(s.take.zoom_keys.view_of(), s.take.viewport_w, s.take.viewport_h, s.t_ms)
+    } else {
+        CameraState { cx: s.take.viewport_w * 0.5, cy: s.take.viewport_h * 0.5, scale: 1.0, follow: false }
+    }
+}
+
+pub fn AppState.progress_ratio(s: AppState) -> f32 {
+    if !(s.take.duration_ms > 0.0) { return 0.0 }
+    std.num.clamp<f32>((s.t_ms / s.take.duration_ms).to_f32(), 0.0, 1.0)
+}
+
+pub fn AppState.sync_frame_index(mut s: AppState) {
+    let idx_opt = frame_index_at(s.take.frames.view_of(), s.t_ms)
+    let next_idx = idx_opt ?? 0
+    if next_idx != s.current_frame_idx {
+        s.current_frame_idx = next_idx
+        s.frame_dirty = true
+    }
+}
+
+pub fn AppState.seek_ms(mut s: AppState, target_ms: f64) {
+    let clamped = std.num.clamp<f64>(target_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+    if clamped != s.t_ms {
+        s.t_ms = clamped
+        s.frame_dirty = true
+    }
+    s.sync_frame_index()
+}
+
+pub fn AppState.scrub_to_ratio(mut s: AppState, ratio: f32) {
+    let r = std.num.clamp<f32>(ratio, 0.0, 1.0).to_f64()
+    s.seek_ms(r * s.take.duration_ms)
+}
+
+pub fn AppState.step_frames(mut s: AppState, delta: i64) {
+    s.playing = false
+    let count = s.take.frames.len()
+    if count == 0 { return }
+    let cur = s.current_frame_idx.to_i64()
+    let next = std.num.clamp<i64>(cur + delta, 0, (count - 1).to_i64()).to_u64()
+    s.current_frame_idx = next
+    s.t_ms = s.take.frames[next].t_ms
+    s.frame_dirty = true
+}
+
+pub fn AppState.advance_playback(mut s: AppState, dt_ms: f64) {
+    if !s.playing || !(dt_ms > 0.0) || !(s.take.duration_ms > 0.0) { return }
+    let next = s.t_ms + std.num.min<f64>(dt_ms, 100.0)
+    if next >= s.take.duration_ms {
+        s.t_ms = next - s.take.duration_ms
+    } else {
+        s.t_ms = next
+    }
+    s.frame_dirty = true
+    s.sync_frame_index()
+}
+
+pub fn AppState.reset_look(mut s: AppState) {
+    s.bg_theme = match_bg_theme(s.take.background)
+    s.use_take_bg = !s.take.is_demo && !s.take.background.is_empty()
+    s.padding = std.num.clamp<f32>(s.take.padding, 0.0, 80.0)
+    s.corner_radius = std.num.clamp<f32>(s.take.border_radius, 0.0, 32.0)
+    s.show_chrome = true
+    s.show_cursor = true
+    s.show_shadow = s.take.shadow_enabled
+    s.shadow_blur = s.take.shadow_blur
+    s.shadow_offset_y = s.take.shadow_offset_y
+    s.shadow_color = s.take.shadow_color.clone()
+    s.auto_zoom = true
+    s.show_grid = false
+    s.zoom_mult = 1.0
+    s.frame_dirty = true
+}
+
+pub fn AppState.set_toast(mut s: AppState, msg: str, is_err: bool) {
+    s.toast_msg = msg.clone()
+    s.toast_is_err = is_err
+}
+
+/// Pure state update handler shared by the desktop runner and headless tests.
+pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .TogglePlay => {
+            s.playing = !s.playing
+            s.last_tick_ns = 0
+        }
+        .Tick => {
+            if s.playing {
+                let dt_ms = if s.take.fps > 0 {
+                    std.num.clamp<f64>(1000.0 / 60.0, 8.0, 50.0)
+                } else {
+                    16.666
+                }
+                s.advance_playback(dt_ms)
+            }
+        }
+        .StepPrev => s.step_frames(-1)
+        .StepNext => s.step_frames(1)
+        .JumpStart => {
+            s.playing = false
+            s.seek_ms(0.0)
+        }
+        .JumpEnd => {
+            s.playing = false
+            s.seek_ms(s.take.duration_ms)
+        }
+        .ScrubRatio { ratio_milli } => {
+            s.playing = false
+            let r = ratio_milli.to_f32() / 1000.0
+            s.scrub_to_ratio(r)
+        }
+        .JumpMarker { index } => {
+            if index < s.take.markers.len() {
+                s.playing = false
+                s.seek_ms(s.take.markers[index].t_ms)
+            }
+        }
+        .SetBgTheme { theme } => {
+            s.bg_theme = theme
+            s.use_take_bg = false
+            s.frame_dirty = true
+        }
+        .SetPadding { pt_x10 } => {
+            let next = std.num.clamp<f32>(pt_x10.to_f32() / 10.0, 0.0, 80.0)
+            if next != s.padding {
+                s.padding = next
+                s.frame_dirty = true
+            }
+        }
+        .SetRadius { pt_x10 } => {
+            let next = std.num.clamp<f32>(pt_x10.to_f32() / 10.0, 0.0, 32.0)
+            if next != s.corner_radius {
+                s.corner_radius = next
+                s.frame_dirty = true
+            }
+        }
+        .SetZoomMult { x100 } => {
+            let next = std.num.clamp<f32>(x100.to_f32() / 100.0, 1.0, 2.5)
+            if next != s.zoom_mult {
+                s.zoom_mult = next
+                s.frame_dirty = true
+            }
+        }
+        .ToggleChrome => {
+            s.show_chrome = !s.show_chrome
+            s.frame_dirty = true
+        }
+        .ToggleCursor => {
+            s.show_cursor = !s.show_cursor
+            s.frame_dirty = true
+        }
+        .ToggleShadow => {
+            s.show_shadow = !s.show_shadow
+            s.frame_dirty = true
+        }
+        .ToggleAutoZoom => {
+            s.auto_zoom = !s.auto_zoom
+            s.frame_dirty = true
+        }
+        .ToggleGrid => {
+            s.show_grid = !s.show_grid
+        }
+        .ResetLook => s.reset_look()
+        .SaveLook => {
+            if s.take.is_demo {
+                s.set_toast("Demo mode: pass a take dir to save manifest.json", true)
+            } else {
+                s.pending_save_look = true
+            }
+        }
+        .ExportMp4 => {
+            s.pending_export_mp4 = true
+        }
+        .Quit => cmds.quit()
+    }
+}

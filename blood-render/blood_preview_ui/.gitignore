@@ -1,0 +1,7 @@
+.blood/
+target/
+blood-preview-ui
+*.o
+*.a
+*.dylib
+*.dSYM/

@@ -1,0 +1,419 @@
+/// Timeline lookup, camera zoom/pan interpolation, cursor sampling, composition layout, formatting, and look themes.
+namespace blood_preview_ui
+
+/// Evaluated camera state at a point in source time.
+@derive(Copy)
+pub struct CameraState {
+    pub cx: f64
+    pub cy: f64
+    pub scale: f64
+    pub follow: bool
+}
+
+/// Curated frame background themes mirroring screenplay's common backdrops.
+@derive(Copy, Eq)
+pub enum BgTheme {
+    Midnight
+    Sunset
+    Ocean
+    Emerald
+    Graphite
+}
+
+/// Background theme colors (from -> to gradient endpoints + orientation).
+@derive(Copy)
+pub struct BgPalette {
+    pub from_r: u8
+    pub from_g: u8
+    pub from_b: u8
+    pub to_r: u8
+    pub to_g: u8
+    pub to_b: u8
+    pub vertical: bool
+}
+
+/// Window and content geometry in composition pixels.
+@derive(Copy)
+pub struct CompLayout {
+    pub comp_w: u32
+    pub comp_h: u32
+    pub win_x: f32
+    pub win_y: f32
+    pub win_w: f32
+    pub win_h: f32
+    pub chrome_h: f32
+    pub content_x: f32
+    pub content_y: f32
+    pub content_w: f32
+    pub content_h: f32
+    pub radius: f32
+}
+
+pub fn bg_theme_name(theme: BgTheme) -> str {
+    match theme {
+        .Midnight => "Midnight"
+        .Sunset => "Sunset"
+        .Ocean => "Ocean"
+        .Emerald => "Emerald"
+        .Graphite => "Graphite"
+    }
+}
+
+pub fn bg_theme_index(theme: BgTheme) -> u64 {
+    match theme {
+        .Midnight => 0
+        .Sunset => 1
+        .Ocean => 2
+        .Emerald => 3
+        .Graphite => 4
+    }
+}
+
+pub fn bg_theme_from_index(ix: u64) -> BgTheme {
+    match ix {
+        1 => .Sunset
+        2 => .Ocean
+        3 => .Emerald
+        4 => .Graphite
+        _ => .Midnight
+    }
+}
+
+/// CSS linear-gradient string rendered via `blood_backdrops.render_backdrop_css` and saved to `manifest.json`.
+pub fn bg_theme_css(theme: BgTheme) -> str {
+    match theme {
+        .Midnight => "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)"
+        .Sunset => "linear-gradient(135deg, #ea580c 0%, #dc2626 48%, #881337 100%)"
+        .Ocean => "linear-gradient(135deg, #0f172a 0%, #0369a1 55%, #0ea5e9 100%)"
+        .Emerald => "linear-gradient(180deg, #064e3b 0%, #047857 52%, #10b981 100%)"
+        .Graphite => "linear-gradient(180deg, #18181b 0%, #27272a 55%, #3f3f46 100%)"
+    }
+}
+
+pub fn bg_palette(theme: BgTheme) -> BgPalette {
+    match theme {
+        .Midnight => BgPalette { from_r: 30, from_g: 27, from_b: 75, to_r: 190, to_g: 24, to_b: 93, vertical: false }
+        .Sunset => BgPalette { from_r: 234, from_g: 88, from_b: 12, to_r: 136, to_g: 19, to_b: 55, vertical: false }
+        .Ocean => BgPalette { from_r: 15, from_g: 23, from_b: 42, to_r: 14, to_g: 165, to_b: 233, vertical: false }
+        .Emerald => BgPalette { from_r: 6, from_g: 78, from_b: 59, to_r: 16, to_g: 185, to_b: 129, vertical: true }
+        .Graphite => BgPalette { from_r: 24, from_g: 24, from_b: 27, to_r: 63, to_g: 63, to_b: 70, vertical: true }
+    }
+}
+
+/// Blends two sRGB colors in linear light using `pkg/color` transfer functions.
+pub fn blend_palette_linear(p: BgPalette, t: f32) -> [u8; 3] {
+    let u = std.num.clamp<f32>(t, 0.0, 1.0)
+    let a = color.Transfer.decode_rgb(.Srgb, color.Rgb.from_srgb_u8(p.from_r, p.from_g, p.from_b))
+    let b = color.Transfer.decode_rgb(.Srgb, color.Rgb.from_srgb_u8(p.to_r, p.to_g, p.to_b))
+    let mixed = color.Rgb.new(
+        a.r + (b.r - a.r) * u,
+        a.g + (b.g - a.g) * u,
+        a.b + (b.b - a.b) * u
+    )
+    color.Transfer.encode_rgb(.Srgb, mixed).to_srgb_u8()
+}
+
+/// Maps our `EaseKind` onto `pkg/motion`'s analytic cubic-bezier easing.
+pub fn eval_easing(kind: EaseKind, u: f64) -> f64 {
+    let t = std.num.clamp<f64>(u, 0.0, 1.0).to_f32()
+    let e = match kind {
+        .Linear => return std.num.clamp<f64>(u, 0.0, 1.0)
+        .Smooth => motion.Ease.Bezier { x1: 0.4, y1: 0.0, x2: 0.2, y2: 1.0 }
+        .Snappy => motion.Ease.Bezier { x1: 0.2, y1: 0.9, x2: 0.3, y2: 1.0 }
+        .EaseOut => motion.Ease.Bezier { x1: 0.0, y1: 0.0, x2: 0.2, y2: 1.0 }
+        .EaseIn => motion.Ease.Bezier { x1: 0.4, y1: 0.0, x2: 1.0, y2: 1.0 }
+        .Spring => motion.Ease.Bezier { x1: 0.34, y1: 1.35, x2: 0.64, y2: 1.0 }
+    }
+    motion.ease_at(e, t).to_f64()
+}
+
+priv fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// Computes even-dimension preview dimensions preserving aspect ratio inside `(max_w, max_h)`.
+pub fn preview_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 {
+        let ew = std.num.max<u32>(16u32, max_w & ~1u32)
+        let eh = std.num.max<u32>(16u32, max_h & ~1u32)
+        return (ew, eh)
+    }
+    let sw = src_w.to_f64()
+    let sh = src_h.to_f64()
+    let k = std.num.min<f64>(1.0, std.num.min<f64>(max_w.to_f64() / sw, max_h.to_f64() / sh))
+    let rw = std.num.max<u32>(16u32, std.f64.round(sw * k).to_u64().to_u32())
+    let rh = std.num.max<u32>(16u32, std.f64.round(sh * k).to_u64().to_u32())
+    // Even dimensions required by BT.709 420v / VideoToolbox hardware encoding.
+    let ew = if rw % 2 != 0 { rw - 1 } else { rw }
+    let eh = if rh % 2 != 0 { rh - 1 } else { rh }
+    (std.num.max<u32>(16u32, ew), std.num.max<u32>(16u32, eh))
+}
+
+/// Computes centered window and content rectangles inside `comp_w x comp_h` for `blood_backdrops` + `blood_metal`.
+pub fn composition_layout(
+    comp_w: u32,
+    comp_h: u32,
+    vp_w: f64,
+    vp_h: f64,
+    padding: f32,
+    corner_radius: f32,
+    show_chrome: bool
+) -> CompLayout {
+    let cw = comp_w.to_f32()
+    let ch = comp_h.to_f32()
+    let scale_ref = std.num.clamp<f32>(cw / 960.0, 0.25, 4.0)
+    let pad = std.num.clamp<f32>(padding * scale_ref, 0.0, std.num.min<f32>(cw, ch) * 0.35)
+    let chrome_h = if show_chrome { 28.0 * scale_ref } else { 0.0 }
+    let aspect = if vp_h > 0.0 && vp_w > 0.0 { (vp_w / vp_h).to_f32() } else { 16.0 / 9.0 }
+
+    let avail_w = std.num.max<f32>(16.0, cw - pad * 2.0)
+    let avail_h = std.num.max<f32>(16.0, ch - pad * 2.0 - chrome_h)
+    let content_w = avail_w
+    let content_h = content_w / aspect
+    if content_h > avail_h {
+        content_h = avail_h
+        content_w = content_h * aspect
+    }
+    let win_w = content_w
+    let win_h = content_h + chrome_h
+    let win_x = (cw - win_w) * 0.5
+    let win_y = (ch - win_h) * 0.5
+    let max_rad = std.num.min<f32>(win_w, win_h) * 0.25
+    let radius = std.num.clamp<f32>(corner_radius * scale_ref, 0.0, max_rad)
+
+    CompLayout {
+        comp_w,
+        comp_h,
+        win_x,
+        win_y,
+        win_w,
+        win_h,
+        chrome_h,
+        content_x: win_x,
+        content_y: win_y + chrome_h,
+        content_w,
+        content_h,
+        radius
+    }
+}
+
+/// Index of the last frame whose timestamp is `<= t_ms`, matching `src/compositor/plan.ts`.
+pub fn frame_index_at(frames: [FrameEntry], t_ms: f64) -> Option<u64> {
+    if frames.len() == 0 { return .None }
+    if t_ms < frames[0].t_ms { return .Some(0) }
+    let lo: u64 = 0
+    let hi: u64 = frames.len() - 1
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2
+        if frames[mid].t_ms <= t_ms {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    .Some(lo)
+}
+
+/// Evaluates camera state at `t_ms` using log-scale zoom interpolation, matching `makeCameraEvaluator`.
+pub fn camera_at(keys: [ZoomKey], vw: f64, vh: f64, t_ms: f64) -> CameraState {
+    let state = CameraState { cx: vw * 0.5, cy: vh * 0.5, scale: 1.0, follow: false }
+    for i in 0..keys.len() {
+        let k = keys[i]
+        if k.t_ms > t_ms { break }
+        let p = if k.duration_ms <= 0.0 {
+            1.0
+        } else {
+            std.num.clamp<f64>((t_ms - k.t_ms) / k.duration_ms, 0.0, 1.0)
+        }
+        let e = eval_easing(k.easing, p)
+        let from_scale = std.num.max<f64>(0.01, state.scale)
+        let to_scale = std.num.max<f64>(0.01, k.target.scale)
+        let next_scale = std.f64.exp(lerp_f64(std.f64.ln(from_scale), std.f64.ln(to_scale), e))
+        state = CameraState {
+            cx: lerp_f64(state.cx, k.target.cx, e),
+            cy: lerp_f64(state.cy, k.target.cy, e),
+            scale: next_scale,
+            follow: k.follow
+        }
+    }
+    state
+}
+
+/// Maps a camera in viewport CSS coordinates to `blood_metal` composition-space `(px, py, scale)`.
+pub fn composition_camera(
+    cam: CameraState,
+    vw: f64,
+    vh: f64,
+    manual_zoom: f64,
+    layout: CompLayout
+) -> (f32, f32, f32) {
+    let s = std.num.clamp<f64>(cam.scale * manual_zoom, 1.0, 4.0)
+    let half_w = layout.comp_w.to_f64() * 0.5
+    let half_h = layout.comp_h.to_f64() * 0.5
+    if s <= 1.0001 {
+        return (half_w.to_f32(), half_h.to_f32(), 1.0)
+    }
+    let nx = if vw > 0.0 { std.num.clamp<f64>(cam.cx / vw, 0.0, 1.0) } else { 0.5 }
+    let ny = if vh > 0.0 { std.num.clamp<f64>(cam.cy / vh, 0.0, 1.0) } else { 0.5 }
+    let target_x = layout.content_x.to_f64() + nx * layout.content_w.to_f64()
+    let target_y = layout.content_y.to_f64() + ny * layout.content_h.to_f64()
+    let vis_half_w = half_w / s
+    let vis_half_h = half_h / s
+    let px = std.num.clamp<f64>(target_x, vis_half_w, layout.comp_w.to_f64() - vis_half_w)
+    let py = std.num.clamp<f64>(target_y, vis_half_h, layout.comp_h.to_f64() - vis_half_h)
+    (px.to_f32(), py.to_f32(), s.to_f32())
+}
+
+/// Projects a composition-space point into output pixels under camera `(px, py, scale)`.
+pub fn comp_to_output(x: f32, y: f32, px: f32, py: f32, scale: f32, comp_w: u32, comp_h: u32) -> (f32, f32) {
+    let ox = (x - px) * scale + comp_w.to_f32() * 0.5
+    let oy = (y - py) * scale + comp_h.to_f32() * 0.5
+    (ox, oy)
+}
+
+/// Cursor position at `t_ms`, holding parked positions when sample gaps exceed 400ms.
+pub fn cursor_at(samples: [CursorSample], t_ms: f64) -> (f64, f64) {
+    let n = samples.len()
+    if n == 0 { return (0.0, 0.0) }
+    if t_ms <= samples[0].t_ms { return (samples[0].x, samples[0].y) }
+    if t_ms >= samples[n - 1].t_ms { return (samples[n - 1].x, samples[n - 1].y) }
+    let lo: u64 = 0
+    let hi: u64 = n - 1
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if samples[mid].t_ms <= t_ms {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let a = samples[lo]
+    let b = samples[hi]
+    let span = b.t_ms - a.t_ms
+    if span > 400.0 {
+        return if t_ms - a.t_ms < span * 0.5 { (a.x, a.y) } else { (b.x, b.y) }
+    }
+    let k = if span == 0.0 { 0.0 } else { (t_ms - a.t_ms) / span }
+    (lerp_f64(a.x, b.x, k), lerp_f64(a.y, b.y, k))
+}
+
+/// Active click ripple `(x, y, progress_0_to_1)` within 420ms of any `mousedown`.
+pub fn active_click_ripple(clicks: [ClickSpan], t_ms: f64) -> Option<(f64, f64, f32)> {
+    let ripple_ms: f64 = 420.0
+    let best: Option<(f64, f64, f32)> = .None
+    for i in 0..clicks.len() {
+        let c = clicks[i]
+        if t_ms >= c.t_ms && t_ms <= c.t_ms + ripple_ms {
+            let p = std.num.clamp<f64>((t_ms - c.t_ms) / ripple_ms, 0.0, 1.0).to_f32()
+            best = .Some((c.x, c.y, p))
+        }
+    }
+    best
+}
+
+/// Active caption text at `t_ms`, if any.
+pub fn active_caption(captions: [CaptionSpan], t_ms: f64) -> Option<str> {
+    let best: Option<str> = .None
+    for i in 0..captions.len() {
+        let c = captions[i]
+        if t_ms >= c.t_ms && t_ms < c.end_ms {
+            best = .Some(c.text.clone())
+        }
+    }
+    best
+}
+
+/// Converts milliseconds to a discrete frame index using `pkg/timeline`'s exact nanosecond timebase.
+pub fn frame_at_ms(t_ms: f64, fps: u32) -> u64 {
+    let clamped_fps: timeline.Fps = timeline.Fps(std.num.clamp<u32>(fps, 1u32, 240u32))
+    let ms_u64 = if t_ms <= 0.0 { 0u64 } else { t_ms.to_u64() }
+    let t_ns = timeline.ms(ms_u64)
+    timeline.ns_to_frame(t_ns, clamped_fps)
+}
+
+/// Converts a discrete frame index back to milliseconds using `pkg/timeline`.
+pub fn ms_at_frame(frame: u64, fps: u32) -> f64 {
+    let clamped_fps: timeline.Fps = timeline.Fps(std.num.clamp<u32>(fps, 1u32, 240u32))
+    let t_ns = timeline.frame_to_ns(frame, clamped_fps)
+    t_ns.to_f64() / 1_000_000.0
+}
+
+priv fn push_two_digits(mut out: str, n: u64) {
+    let d = n % 100
+    if d < 10 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, d)
+}
+
+priv fn push_three_digits(mut out: str, n: u64) {
+    let d = n % 1000
+    if d < 10 {
+        out.push("00")
+    } else if d < 100 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, d)
+}
+
+/// Formats milliseconds as `mm:ss.ms` (e.g. `00:02.450`).
+pub fn format_time_ms(t_ms: f64) -> str {
+    let total_ms = if t_ms <= 0.0 { 0u64 } else { std.f64.round(t_ms).to_u64() }
+    let total_s = total_ms / 1000
+    let mins = total_s / 60
+    let secs = total_s % 60
+    let ms = total_ms % 1000
+    let s: str = ""
+    push_two_digits(mut s, mins)
+    s.push(":")
+    push_two_digits(mut s, secs)
+    s.push(".")
+    push_three_digits(mut s, ms)
+    s
+}
+
+/// Formats a scale factor like `1.65x`.
+pub fn format_scale(scale: f64) -> str {
+    let hundredths = std.f64.round(std.num.max<f64>(0.0, scale) * 100.0).to_u64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    let s: str = ""
+    std.text.push_u64(mut s, whole)
+    s.push(".")
+    push_two_digits(mut s, frac)
+    s.push("x")
+    s
+}
+
+/// Formats a floating-point duration in milliseconds with 2 decimal places (e.g. `1.42 ms`).
+pub fn format_ms_2(ms: f64) -> str {
+    let safe = if ms < 0.0 { 0.0 } else { ms }
+    let hundredths = std.f64.round(safe * 100.0).to_u64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    let s: str = ""
+    std.text.push_u64(mut s, whole)
+    s.push(".")
+    push_two_digits(mut s, frac)
+    s.push(" ms")
+    s
+}
+
+/// Formats a byte count cleanly (`412 KB`, `2.34 MB`, `800 B`).
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes >= 1024 * 1024 {
+        let hundredths = (bytes * 100) / (1024 * 1024)
+        let whole = hundredths / 100
+        let frac = hundredths % 100
+        let s: str = ""
+        std.text.push_u64(mut s, whole)
+        s.push(".")
+        push_two_digits(mut s, frac)
+        s.push(" MB")
+        s
+    } else if bytes >= 1024 {
+        "${(bytes + 512) / 1024} KB"
+    } else {
+        "$bytes B"
+    }
+}

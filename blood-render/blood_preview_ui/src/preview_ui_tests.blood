@@ -1,0 +1,301 @@
+/// Unit tests for manifest parsing, MemFs load & Save Look JSON merge, timeline/camera math, Metal GPU preview render, state transitions, and headless UI draw.
+namespace blood_preview_ui
+
+priv fn sample_manifest_json() -> str {
+    "{\"version\":1,\"createdAt\":\"2026-12-22T00:00:00Z\",\"viewport\":{\"width\":1280,\"height\":720,\"deviceScaleFactor\":2},\"frameSize\":{\"width\":2560,\"height\":1440},\"duration\":4000,\"config\":{\"output\":{\"fps\":30},\"frame\":{\"padding\":80,\"borderRadius\":18,\"background\":\"#0f172a\",\"shadow\":{\"blur\":36,\"offsetY\":12,\"color\":\"rgba(0,0,0,0.4)\"}}},\"renderConfig\":{\"output\":{\"crf\":16},\"frame\":{\"borderRadius\":22,\"customKeep\":true}},\"customTop\":\"keep-me\",\"frames\":[{\"t\":1000,\"file\":\"0002.jpg\"},{\"t\":0,\"file\":\"0000.jpg\"},{\"t\":500,\"file\":\"0001.jpg\"},{\"t\":2000,\"file\":\"0003.jpg\"}],\"events\":[{\"type\":\"mouse\",\"t\":0,\"x\":100,\"y\":100},{\"type\":\"mouse\",\"t\":200,\"x\":300,\"y\":200},{\"type\":\"mouse\",\"t\":1000,\"x\":800,\"y\":400},{\"type\":\"mousedown\",\"t\":1000,\"x\":800,\"y\":400,\"button\":\"left\"},{\"type\":\"mouseup\",\"t\":1120,\"x\":800,\"y\":400,\"button\":\"left\"},{\"type\":\"zoom\",\"t\":500,\"target\":{\"cx\":800,\"cy\":400,\"scale\":2.25},\"duration\":1000,\"easing\":\"linear\",\"source\":\"manual\"},{\"type\":\"zoomOut\",\"t\":2500,\"duration\":500,\"easing\":\"smooth\",\"source\":\"manual\"},{\"type\":\"step\",\"t\":100,\"name\":\"Open dashboard\"},{\"type\":\"caption\",\"t\":200,\"text\":\"Click deploy\",\"hold\":1500},{\"type\":\"futureUnknown\",\"t\":300,\"foo\":\"bar\"}]}"
+}
+
+priv fn manifest_without_render_config() -> str {
+    "{\"version\":1,\"duration\":2000,\"config\":{\"output\":{\"fps\":60}},\"extraField\":42,\"frames\":[{\"t\":0,\"file\":\"0000.jpg\"}],\"events\":[]}"
+}
+
+test "manifest parser handles screenplay v1 schema, sorts frames, and applies renderConfig and shadow" {
+    let json = sample_manifest_json()
+    let take = parse_manifest(std.bytes.of_str(json).view_of(), "/tmp/my-take/")?
+    assert take.title == "my-take"
+    assert !take.is_demo
+    assert take.viewport_w == 1280.0
+    assert take.viewport_h == 720.0
+    assert take.frame_w == 2560u32
+    assert take.frame_h == 1440u32
+    assert take.fps == 30u32
+    assert take.border_radius == 22.0
+    assert take.shadow_enabled
+    assert take.shadow_blur == 36.0
+    assert take.shadow_offset_y == 12.0
+    assert take.shadow_color == "rgba(0,0,0,0.4)"
+    assert take.frames.len() == 4
+    assert take.frames[0].file == "0000.jpg"
+    assert take.frames[1].file == "0001.jpg"
+    assert take.frames[2].file == "0002.jpg"
+    assert take.frames[3].file == "0003.jpg"
+    assert take.zoom_keys.len() == 2
+    assert take.clicks.len() == 1
+    assert take.clicks[0].up_ms == 1120.0
+    assert take.captions.len() == 1
+    assert take.captions[0].text == "Click deploy"
+    assert take.markers.len() == 5
+}
+
+test "manifest parser rejects invalid JSON and empty frame lists" {
+    let bad = try {
+        let _ = parse_manifest(std.bytes.of_str("not json").view_of(), "x")?
+        false
+    } catch {
+        LoadError.Parse { .. } => true
+        LoadError.Io { .. } => false
+        LoadError.EmptyTake => false
+    }
+    assert bad
+
+    let empty = try {
+        let _ = parse_manifest(std.bytes.of_str("{\"version\":1,\"frames\":[],\"events\":[]}").view_of(), "x")?
+        false
+    } catch {
+        LoadError.EmptyTake => true
+        LoadError.Io { .. } => false
+        LoadError.Parse { .. } => false
+    }
+    assert empty
+}
+
+test "load_take reads manifest.json through MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem/take1")?
+        std.sys.write_text("/mem/take1/manifest.json", sample_manifest_json())?
+        let take = load_take("/mem/take1")?
+        assert take.title == "take1"
+        assert take.frames.len() == 4
+        assert take.duration_ms == 4000.0
+    }
+}
+
+test "save_look_to_take adds renderConfig when absent and preserves existing fields via MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem/take_new")?
+        std.sys.write_text("/mem/take_new/manifest.json", manifest_without_render_config())?
+        let look = LookSettings {
+            background: bg_theme_css(.Ocean),
+            padding: 96.0,
+            border_radius: 18.0,
+            shadow_enabled: true,
+            shadow_blur: 42.0,
+            shadow_offset_y: 16.0,
+            shadow_color: "rgba(0,0,0,0.45)"
+        }
+        save_look_to_take("/mem/take_new", look)?
+        let saved = std.sys.Fs.read_text("/mem/take_new/manifest.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(saved))
+        assert (root.u64_or("extraField", 0)?) == 42
+        let rc = root.field("renderConfig")?
+        let fr = rc.field("frame")?
+        assert (fr.str_or("background", "")?) == bg_theme_css(.Ocean)
+        assert (fr.u64_or("padding", 0)?) == 96
+        assert (fr.u64_or("borderRadius", 0)?) == 18
+        let sh = fr.field("shadow")?
+        assert (sh.u64_or("blur", 0)?) == 42
+        assert (sh.u64_or("offsetY", 0)?) == 16
+        assert (sh.str_or("color", "")?) == "rgba(0,0,0,0.45)"
+    }
+}
+
+test "save_look_to_take merges into existing renderConfig while preserving unrelated keys via MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem/take_merge")?
+        std.sys.write_text("/mem/take_merge/manifest.json", sample_manifest_json())?
+        let look = LookSettings {
+            background: bg_theme_css(.Emerald),
+            padding: 64.0,
+            border_radius: 10.0,
+            shadow_enabled: false,
+            shadow_blur: 32.0,
+            shadow_offset_y: 12.0,
+            shadow_color: "rgba(0,0,0,0.4)"
+        }
+        save_look_to_take("/mem/take_merge", look)?
+        let saved = std.sys.Fs.read_text("/mem/take_merge/manifest.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(saved))
+        assert (root.str_or("customTop", "")?) == "keep-me"
+        let rc = root.field("renderConfig")?
+        let out_c = rc.field("output")?
+        assert (out_c.u64_or("crf", 0)?) == 16
+        let fr = rc.field("frame")?
+        assert (fr.bool_or("customKeep", false)?)
+        assert (fr.str_or("background", "")?) == bg_theme_css(.Emerald)
+        assert (fr.u64_or("padding", 0)?) == 64
+        assert (fr.u64_or("borderRadius", 0)?) == 10
+        assert !(fr.bool_or("shadow", true)?)
+        // Re-parse with load_take to verify round-trip schema compatibility.
+        let reloaded = load_take("/mem/take_merge")?
+        assert reloaded.background == bg_theme_css(.Emerald)
+        assert reloaded.border_radius == 10.0
+        assert !reloaded.shadow_enabled
+        assert reloaded.frames.len() == 4
+    }
+}
+
+test "frame_index_at binary search handles empty, boundary, and interior timestamps" {
+    let empty: Vec<FrameEntry> = []
+    assert frame_index_at(empty.view_of(), 0.0) is .None
+
+    let frames: Vec<FrameEntry> = [
+        FrameEntry { t_ms: 100.0, file: "a.jpg" },
+        FrameEntry { t_ms: 500.0, file: "b.jpg" },
+        FrameEntry { t_ms: 1200.0, file: "c.jpg" }
+    ]
+    assert (frame_index_at(frames.view_of(), 0.0) ?? 99) == 0
+    assert (frame_index_at(frames.view_of(), 100.0) ?? 99) == 0
+    assert (frame_index_at(frames.view_of(), 499.9) ?? 99) == 0
+    assert (frame_index_at(frames.view_of(), 500.0) ?? 99) == 1
+    assert (frame_index_at(frames.view_of(), 900.0) ?? 99) == 1
+    assert (frame_index_at(frames.view_of(), 9999.0) ?? 99) == 2
+}
+
+test "camera_at interpolates zoom in log scale and projects composition coordinates" {
+    let keys: Vec<ZoomKey> = [
+        ZoomKey {
+            t_ms: 500.0,
+            duration_ms: 1000.0,
+            easing: .Linear,
+            target: CameraTarget { cx: 800.0, cy: 400.0, scale: 2.25 },
+            follow: false
+        },
+        ZoomKey {
+            t_ms: 2000.0,
+            duration_ms: 500.0,
+            easing: .Linear,
+            target: CameraTarget { cx: 640.0, cy: 360.0, scale: 1.0 },
+            follow: false
+        }
+    ]
+    let c0 = camera_at(keys.view_of(), 1280.0, 720.0, 0.0)
+    assert std.f64.abs(c0.scale - 1.0) < 0.0001
+
+    let mid = camera_at(keys.view_of(), 1280.0, 720.0, 1000.0)
+    assert std.f64.abs(mid.scale - 1.5) < 0.001
+    assert std.f64.abs(mid.cx - 720.0) < 0.001
+
+    let layout = composition_layout(960u32, 540u32, 1280.0, 720.0, 34.0, 12.0, true)
+    assert layout.win_w > 100.0
+    assert layout.content_y > layout.win_y
+    let (px, py, sc) = composition_camera(mid, 1280.0, 720.0, 1.0, layout)
+    assert std.f32.abs(sc - 1.5) < 0.01
+    let (ox, oy) = comp_to_output(px, py, px, py, sc, 960u32, 540u32)
+    assert std.f32.abs(ox - 480.0) < 0.01
+    assert std.f32.abs(oy - 270.0) < 0.01
+}
+
+test "cursor_at lerps short gaps and holds across parked gaps" {
+    let samples: Vec<CursorSample> = [
+        CursorSample { t_ms: 0.0, x: 100.0, y: 100.0 },
+        CursorSample { t_ms: 200.0, x: 300.0, y: 200.0 },
+        CursorSample { t_ms: 1000.0, x: 900.0, y: 500.0 }
+    ]
+    let p1 = cursor_at(samples.view_of(), 100.0)
+    assert std.f64.abs(p1.0 - 200.0) < 0.001
+    assert std.f64.abs(p1.1 - 150.0) < 0.001
+
+    let p_hold_a = cursor_at(samples.view_of(), 400.0)
+    assert std.f64.abs(p_hold_a.0 - 300.0) < 0.001
+    let p_hold_b = cursor_at(samples.view_of(), 800.0)
+    assert std.f64.abs(p_hold_b.0 - 900.0) < 0.001
+}
+
+test "timecode formatting, byte formatting, and pkg/timeline roundtrip" {
+    assert format_time_ms(0.0) == "00:00.000"
+    assert format_time_ms(2450.0) == "00:02.450"
+    assert format_time_ms(65007.0) == "01:05.007"
+    assert format_scale(1.65) == "1.65x"
+    assert format_bytes(800) == "800 B"
+    assert format_bytes(2048) == "2 KB"
+
+    let f = frame_at_ms(1000.0, 60u32)
+    assert f == 60
+    assert std.f64.abs(ms_at_frame(60, 60u32) - 1000.0) < 0.01
+}
+
+test "GPU Metal preview render composites backdrop, source, cursor, chrome, and caption" {
+    provide { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock.Live } {
+        let state = AppState.from_take(demo_take(), "gpu-test")
+        state.tex_w = 320u32
+        state.tex_h = 180u32
+        state.t_ms = 1450.0
+        state.current_frame_idx = 29
+
+        let pipeline = PreviewPipeline.new(320u32, 180u32)?
+        defer pipeline.close()
+
+        let rgba: Vec<u8> = []
+        render_preview_rgba(mut pipeline, state, mut rgba)?
+        assert rgba.len() == 320 * 180 * 4
+        assert rgba[3] == 255u8
+        assert pipeline.bake_count == 1
+        assert pipeline.sprites.len() >= 2
+
+        // Second frame with identical look reuses cached CoreGraphics backdrop.
+        state.t_ms = 1500.0
+        render_preview_rgba(mut pipeline, state, mut rgba)?
+        assert pipeline.bake_count == 1
+        assert pipeline.sprites.hits >= 1
+    }
+}
+
+test "state transitions cover playback, scrubbing, look controls, SaveLook, ExportMp4, and reset" {
+    let state = AppState.from_take(demo_take(), "ok")
+    let cmds = ui.Cmds.new<Msg>()
+
+    update(mut state, .TogglePlay, mut cmds)
+    assert state.playing
+    update(mut state, .Tick, mut cmds)
+    assert state.t_ms > 0.0
+
+    update(mut state, .StepNext, mut cmds)
+    assert !state.playing
+    let idx_after_next = state.current_frame_idx
+    update(mut state, .StepPrev, mut cmds)
+    assert state.current_frame_idx < idx_after_next
+
+    update(mut state, .ScrubRatio { ratio_milli: 500 }, mut cmds)
+    assert std.f64.abs(state.t_ms - 3000.0) < 10.0
+
+    update(mut state, .SetBgTheme { theme: .Ocean }, mut cmds)
+    update(mut state, .SetPadding { pt_x10: 600 }, mut cmds)
+    update(mut state, .SetRadius { pt_x10: 240 }, mut cmds)
+    update(mut state, .SetZoomMult { x100: 150 }, mut cmds)
+    update(mut state, .ToggleGrid, mut cmds)
+    assert state.bg_theme is .Ocean
+    assert state.padding == 60.0
+    assert state.corner_radius == 24.0
+    assert state.zoom_mult == 1.5
+    assert state.show_grid
+
+    // Demo mode disables SaveLook with a toast message.
+    update(mut state, .SaveLook, mut cmds)
+    assert !state.pending_save_look
+    assert state.toast_is_err
+
+    // ExportMp4 flags outer runner loop.
+    update(mut state, .ExportMp4, mut cmds)
+    assert state.pending_export_mp4
+
+    // Real take enables pending_save_look.
+    state.take.is_demo = false
+    update(mut state, .SaveLook, mut cmds)
+    assert state.pending_save_look
+
+    update(mut state, .ResetLook, mut cmds)
+    assert state.bg_theme is .Midnight
+    assert state.zoom_mult == 1.0
+    assert !state.show_grid
+}
+
+test "headless UI draw builds complete tree without errors" {
+    let state = AppState.from_take(demo_take(), "demo")
+    let scene = ui.Scene.new<Msg>(1340.0, 820.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_outline_with(state, mut shell, text) { st, mut v => draw_app(st, mut v) }
+    assert shell.presented > 0
+    assert shell.quads > 10
+    assert shell.runs > 5
+}
