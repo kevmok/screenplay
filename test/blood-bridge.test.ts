@@ -166,6 +166,8 @@ describe("buildRenderPlanV1", () => {
       return `${format} ${encoder}`;
     };
     expect(encoder({ output: small })).toBe("mp4 videotoolbox");
+    expect(encoder({ output: { ...small, format: "webm" } })).toBe("webm vp9");
+    expect(encoder({ output: { ...small, format: "webp" } })).toBe("webp libwebp");
     expect(encoder({ output: small }, "linux")).toBe("mp4 x264");
     expect(encoder({ output: { ...small, lossless: true } })).toBe("mp4 x264");
     expect(encoder({ output: { ...small, maxBytes: "1MB" } })).toBe("mp4 x264");
@@ -182,6 +184,70 @@ describe("buildRenderPlanV1", () => {
     expect(encoder({ output: { ...small, format: "gif", gif: { encoder: "gifski" } } })).toBe(
       "gif gifski",
     );
+  });
+
+  it("passes codec, palette, animation and bitrate settings to the encoder", () => {
+    const plan = (output: UserScenarioConfig["output"], withAudio = false) =>
+      buildRenderPlanV1(input([], { output: { ...small, ...output } }, { withAudio }));
+    expect(plan({})).toMatchObject({
+      codec: "h264",
+      webpQuality: 85,
+      webpLossless: false,
+      webpLoop: true,
+      gifColors: 256,
+      gifLoop: true,
+    });
+    expect(plan({ codec: "hevc" })).toMatchObject({ encoder: "videotoolbox", codec: "hevc" });
+    expect(plan({ codec: "hevc", encoder: "x264" })).toMatchObject({
+      encoder: "x264",
+      codec: "hevc",
+    });
+    expect(
+      plan({ format: "webp", webp: { quality: 72.5, loop: false, lossless: true } }),
+    ).toMatchObject({ webpQuality: 72.5, webpLossless: true, webpLoop: false });
+    expect(plan({ format: "webm", maxBytes: "1MB" }, true).videoBitrate).toBe(
+      Math.floor((8e6 * 0.96 - 1.5 * 192000) / 2.5),
+    );
+    expect(plan({ format: "webm", lossless: true }).lossless).toBe(true);
+    expect(plan({ format: "gif", gif: { colors: 64, loop: false } })).toMatchObject({
+      gifColors: 64,
+      gifLoop: false,
+    });
+  });
+
+  it("converts nested CSS colours on the plan without changing the saved look", () => {
+    const css =
+      "linear-gradient(135deg, oklch(60% 0.15 240) 10%, color-mix(in srgb, color(srgb 1 0 0) 25%, blue))";
+    const take = input(
+      [],
+      {
+        output: small,
+        frame: { background: css, shadow: { color: "lab(20% 0 0 / 50%)" } },
+        theme: {
+          text: "lch(100% 0 90)",
+          surface: "oklab(0 0 0)",
+          accent: "color(display-p3 1 0 0)",
+        },
+        cursor: { color: "hwb(240 0% 0%)" },
+      },
+      { background: { css } },
+    );
+    expect(unsupportedByBlood(take.cfg)).toBeUndefined();
+    const plan = buildRenderPlanV1(take);
+    expect(plan.background).toEqual({
+      css: expect.stringMatching(
+        /^linear-gradient\(135deg, rgba\([^)]+\) 10%, rgba\(64, 0, 191, 1\)\)$/,
+      ),
+    });
+    expect(plan.setup.cursor.color).toBe("rgba(0, 0, 255, 1)");
+    expect(plan.setup.callouts?.color).toBe("rgba(255, 0, 0, 1)");
+    expect(plan.setup.shadow && plan.setup.shadow.color).toMatch(/^rgba\(.+, 0\.50/);
+    expect(plan.setup.label).toMatchObject({
+      text: "rgba(255, 255, 255, 1)",
+      surface: "rgba(0, 0, 0, 1)",
+    });
+    expect(take.setup.cursor.color).toBe("hwb(240 0% 0%)");
+    expect(take.background).toEqual({ css });
   });
 
   it("takes the sound's room off the size limit, and gives none where there is none", () => {
@@ -277,7 +343,13 @@ describe("the plans blood_plan is tested with", () => {
         ],
         {
           viewport: { width: 390, height: 844 },
-          output: { width: 360, height: 640, fps: 23.976, format: "gif" },
+          output: {
+            width: 360,
+            height: 640,
+            fps: 23.976,
+            format: "gif",
+            gif: { loop: false, colors: 64 },
+          },
           frame: { device: "phone", padding: 20 },
           cursor: { style: "touch" },
         },
@@ -438,7 +510,10 @@ describe("SCREENPLAY_RENDERER", () => {
   it("defaults to auto: uses Blood when supported and falls back silently to Skia otherwise", () => {
     for (const renderer of [undefined, "", "auto"]) {
       expect(choose(renderer, FAKE_GPU)).toEqual({ lines: [], gpu: FAKE_GPU, error: undefined });
-      expect(choose(renderer, FAKE_GPU, [cfg({ format: "webm" })])).toEqual({
+      expect(
+        choose(renderer, FAKE_GPU, [cfg({ format: "webm" }), cfg({ format: "webp" })]).gpu,
+      ).toBe(FAKE_GPU);
+      expect(choose(renderer, FAKE_GPU, [cfg({ lossless: true })])).toEqual({
         lines: [],
         gpu: null,
         error: undefined,
@@ -452,12 +527,12 @@ describe("SCREENPLAY_RENDERER", () => {
     expect(choose("skia", FAKE_GPU)).toEqual({ lines: [], gpu: null, error: undefined });
   });
 
-  it("blood falls back to Skia, saying why, for a format or a machine without it", () => {
+  it("blood falls back to Skia, saying why, for an unsupported setting or a machine without it", () => {
     expect(choose("blood", FAKE_GPU)).toEqual({ lines: [], gpu: FAKE_GPU, error: undefined });
-    const webm = choose("blood", FAKE_GPU, [cfg(), cfg({ format: "webm" })]);
-    expect(webm.gpu).toBe(null);
-    expect(webm.lines).toEqual([
-      "! The Blood renderer can't draw this: it writes no webm, only mp4 and gif. Drawing with Skia instead.",
+    const lossless = choose("blood", FAKE_GPU, [cfg(), cfg({ lossless: true })]);
+    expect(lossless.gpu).toBe(null);
+    expect(lossless.lines).toEqual([
+      "! The Blood renderer can't draw this: lossless writes through ffmpeg directly. Drawing with Skia instead.",
     ]);
     const gone = choose("blood", join(root, "gone"));
     expect(gone.gpu).toBe(null);
@@ -467,9 +542,7 @@ describe("SCREENPLAY_RENDERER", () => {
   it("blood-only fails where blood would fall back", () => {
     expect(choose("blood-only", FAKE_GPU).gpu).toBe(FAKE_GPU);
     expect(choose("blood-only", join(root, "gone")).error).toContain("does not exist");
-    expect(choose("blood-only", FAKE_GPU, [cfg({ format: "webp" })]).error).toContain(
-      "it writes no webp",
-    );
+    expect(choose("blood-only", FAKE_GPU, [cfg({ lossless: true })]).error).toContain("lossless");
   });
 
   it("refuses a name it does not know", () => {
@@ -480,15 +553,15 @@ describe("SCREENPLAY_RENDERER", () => {
     const gif = (gif: NonNullable<UserScenarioConfig["output"]>["gif"]) =>
       unsupportedByBlood(cfg({ format: "gif", gif }));
     expect(gif({})).toBe(undefined);
-    expect(gif({ loop: false })).toContain("loop");
-    expect(gif({ colors: 64 })).toContain("64");
+    expect(gif({ loop: false })).toBeUndefined();
+    expect(gif({ colors: 64 })).toBeUndefined();
     expect(unsupportedByBlood(cfg({ fps: 0.5 }))).toContain("0.5");
     expect(unsupportedByBlood(cfg({ lossless: true }))).toContain("lossless");
     expect(
       unsupportedByBlood(
         resolveConfig({
           output: small,
-          frame: { background: "oklch(0.6 0.15 240)" },
+          frame: { background: "oklch(var(--unknown) 0.15 240)" },
         }),
       ),
     ).toContain("CSS colour");
@@ -587,7 +660,7 @@ describe("runBloodRender", () => {
 
 describe("a render with SCREENPLAY_RENDERER=blood", () => {
   let result: RenderResult;
-  let fallback: RenderResult;
+  let webm: RenderResult;
   let software: { result: RenderResult; plan: RenderPlanV1 };
   let capped: RenderResult;
   const profile: DrawStats = emptyStats();
@@ -629,7 +702,7 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
         onProgress: (done, total) => progress.push([done, total]),
       }).pipe(Effect.provide(RenderLayer));
     result = await Effect.runPromise(run(["demo.mp4", "demo.gif"]));
-    fallback = await Effect.runPromise(run(["demo.webm"]));
+    webm = await Effect.runPromise(run(["demo.webm"]));
     software = {
       result: await Effect.runPromise(run(["soft.mp4"], { output: { encoder: "x264" } })),
       // Read now: every render with sound asks for a picture.mp4.
@@ -648,7 +721,7 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     ]);
     for (const o of result.outputs) expect(readFileSync(o.file).length).toBe(o.bytes);
     expect(lines.some((l) => /at 320x180@30 .* with screenplay-gpu/.test(l))).toBe(true);
-    // Both outputs' costs, on top of what Skia drew for the WebM.
+    // Both outputs contribute to the profile.
     expect(profile.decodeMs).toBeGreaterThanOrEqual(170);
   });
 
@@ -709,10 +782,10 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     ]);
   });
 
-  it("draws a WebM with Skia instead", () => {
-    expect(fallback.renderer).toBe("native");
-    expect(fallback.outputs[0].bytes).toBeGreaterThan(0);
-    expect(lines.some((l) => l.includes("it writes no webm"))).toBe(true);
+  it("draws a WebM with Blood and muxes the sound under its VP9 picture", () => {
+    expect(webm.renderer).toBe("blood");
+    expect(webm.outputs[0].bytes).toBeGreaterThan(0);
+    expect(asked("picture.webm").plan).toMatchObject({ format: "webm", encoder: "vp9" });
   });
 });
 

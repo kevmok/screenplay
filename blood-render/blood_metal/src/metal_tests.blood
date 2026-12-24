@@ -159,7 +159,14 @@ test "ImageIO preserves orientation and reuses a decoded PNG after removal" {
             0, 1, 255, 217, 144, 187, 53, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
         ]
         std.sys.Fs.write(path, png)?
-        r.load_source_image(path)?
+        let draft = MetalRenderer.new(64, 64)?
+        defer draft.close()
+        draft.set_decode_max_pixels(1)
+        assert draft.prefetch_source(path)
+        let thumb = draft.load_source_info(path)?
+        assert thumb.decoded && thumb.width == 1 && thumb.height == 1
+        let full_size = r.load_source_info(path)?
+        assert full_size.width == 1 && full_size.height == 2
         std.sys.Fs.remove(path)?
         r.load_source_image(path)?
         let pixels = buffer(64 * 64 * 4)

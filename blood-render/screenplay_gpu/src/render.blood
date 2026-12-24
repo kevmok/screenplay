@@ -115,6 +115,35 @@ priv fn fill_window(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
     }
 }
 
+priv fn peak_zoom(f: blood_plan.Instruction) -> f64 {
+    let zoom = f.cam.scale
+    for sample in f.blur { zoom = std.num.max(zoom, sample.scale) }
+    zoom
+}
+
+priv fn draft_pixels(plan: blood_plan.RenderPlan) -> u32 {
+    let zoom = 1.0
+    for pf in plan.frames {
+        zoom = std.num.max(zoom, peak_zoom(pf.instruction))
+        if pf.instruction.fade is .Some(fade) {
+            zoom = std.num.max(zoom, peak_zoom(fade.from.frame.view()))
+        }
+    }
+    let page = plan.setup.content
+    // At extreme zoom keep drafts at the output resolution. Near-full thumbnails would
+    // force ImageIO to decode the entire JPEG and resize it on the CPU.
+    let side = std.num.max(plan.setup.width, plan.setup.height).to_f64()
+    std.num.clamp((std.num.max(page.w, page.h) * zoom).ceil(), 1.0, side).to_u32()
+}
+
+priv fn start_sources(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
+    needs { blood_metal.Metal } {
+    if plan.draft { r.set_decode_max_pixels(draft_pixels(plan)) }
+    // Batch rendering is forward-only; keep only the active/crossfade sources resident.
+    r.set_source_cache_limit(2, 64 * 1024 * 1024)
+    fill_window(mut r, plan, mut state.next_source)
+}
+
 priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f: blood_plan.Instruction, mut state: RenderState, mut layers: Layers)
     -> blood_metal.Frame needs { blood_metal.Metal, std.sys.Clock, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
     fails { RenderError, blood_metal.MetalError, blood_backdrops.BackdropError } {
@@ -181,6 +210,7 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
 
 priv fn bitrate(plan: blood_plan.RenderPlan) -> u64 {
     let .Some(limit) = plan.max_bytes else { return 0 }
+    if plan.video_bitrate is .Some(rate) { return rate }
     let seconds = plan.total_frames().to_f64() / plan.fps
     // Leave 4% for the container and spread the VBV buffer over length + 1 s, matching outputs.ts.
     let rate = limit.to_f64() * 8.0 * 0.96 / (seconds + 1.0)
@@ -215,8 +245,10 @@ priv fn video(plan: blood_plan.RenderPlan, mut state: RenderState)
     let pool = blood_encode.PixelBufferPool.open(width, height)?
     defer pool.close()
     let encoder = blood_encode.VideoEncoder.open(plan.output_path, blood_encode.VideoEncoderConfig {
-        width, height, fps: plan.fps.round().to_u32(), codec: .H264, crf_equiv: plan.crf.round().to_u32(),
-        max_bitrate_bps: bitrate(plan), fast_start: !plan.draft, realtime: plan.draft,
+        width, height, fps: plan.fps.round().to_u32(), codec: if plan.codec is .Hevc { .Hevc } else { .H264 },
+        crf_equiv: plan.crf.round().to_u32(),
+        // Even drafts are offline batches. Real-time mode optimizes for the playback cadence.
+        max_bitrate_bps: bitrate(plan), fast_start: !plan.draft,
         // Metal allows three outstanding submissions. Queue completed surfaces separately
         // so VT can block without stalling the next draw. Keep fewer large surfaces alive.
         queued_frames: if plan.draft { 5 } else { 1 }
@@ -225,9 +257,7 @@ priv fn video(plan: blood_plan.RenderPlan, mut state: RenderState)
         e => { encoder.abort(); fail e }
     }
     defer r.close()
-    // Batch rendering is forward-only; keep only the active/crossfade sources resident.
-    r.set_source_cache_limit(2, 64 * 1024 * 1024)
-    fill_window(mut r, plan, mut state.next_source)
+    start_sources(mut r, plan, mut state)
     let queue: Vec<Pending> = []
     try {
         draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
@@ -268,7 +298,7 @@ priv fn readback(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, 
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
     fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
     let n = plan.setup.width * plan.setup.height
-    let planar = plan.format is .Yuv420p | .Mp4
+    let planar = plan.format is .Yuv420p | .Mp4 | .Webm
     let pixels: Vec<u8> = Vec.zeroed_u8(if planar { n + n / 2 } else { 4 * n })
     draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
         if planar { renderer.render_to_yuv420p(picture, mut pixels)? }
@@ -283,14 +313,15 @@ priv fn delay_cs(ns: u64) -> u64 {
     std.num.max(2, std.u64.saturating_add(ns, 5000000) / 10000000)
 }
 
-priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
+priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState, at: Size, mut cache: Readbacks)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
     fails { blood_backdrops.BackdropError, blood_metal.MetalError, std.sys.IoError, RenderError, blood_gif.GifError } {
     let encoder = blood_gif.GifEncoder.new(blood_gif.GifConfig {
-        width: plan.setup.width.to_u16(), height: plan.setup.height.to_u16()
+        width: at.width.to_u16(), height: at.height.to_u16(),
+        max_colors: plan.gif_colors.to_u16(), loop_count: if plan.gif_loop { 0 } else { blood_gif.PLAY_ONCE }
     })?
-    readback(mut r, plan, mut state) { pixels, pf =>
-        let left = delay_cs(pf.duration_ns)
+    encode_frames(mut r, plan, mut state, at, mut cache) { pixels, _, duration =>
+        let left = delay_cs(duration)
         while left > 0 {
             let chunk = std.num.min(left, 65535)
             encoder.add_frame_rgba(pixels, chunk.to_u16())?
@@ -302,49 +333,97 @@ priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut s
     state.encode_ns += std.sys.Clock.now() - start
 }
 
-priv fn pipe(plan: blood_plan.RenderPlan) -> blood_encode.PipeSink
+// Keep these flags aligned with videoEncoder and webpEncoder in the TypeScript compositor.
+priv fn ffmpeg_args(plan: blood_plan.RenderPlan) -> Vec<str> {
+    let args: Vec<str> = []
+    if plan.format is .Webp {
+        args = ["-c:v", "libwebp_anim", "-pix_fmt", "bgra", "-lossless", if plan.webp_lossless { "1" } else { "0" }]
+        if !plan.webp_lossless {
+            args.push("-quality")
+            args.push(blood_encode.ffmpeg_number(plan.webp_quality))
+        }
+        args.push("-loop")
+        args.push(if plan.webp_loop { "0" } else { "1" })
+        args.push(plan.output_path.clone())
+        return args
+    }
+    let rate = bitrate(plan)
+    if plan.format is .Webm {
+        args = ["-c:v", "libvpx-vp9", "-b:v", "$rate"]
+    } else {
+        args = ["-c:v", if plan.codec is .Hevc { "libx265" } else { "libx264" }]
+        if plan.codec is .Hevc {
+            args.push("-tag:v")
+            args.push("hvc1")
+        }
+        args.push("-preset")
+        args.push(if plan.draft { "ultrafast" } else { "medium" })
+    }
+    if !plan.lossless {
+        args.push("-crf")
+        args.push(blood_encode.ffmpeg_number(plan.crf))
+    } else if plan.format is .Webm {
+        args.push("-lossless")
+        args.push("1")
+    } else if plan.codec is .Hevc {
+        args.push("-x265-params")
+        args.push("lossless=1")
+    } else {
+        args.push("-qp")
+        args.push("0")
+    }
+    if plan.format is .Webm {
+        for arg in ["-row-mt", "1", "-deadline", "good", "-cpu-used", "2"] { args.push(arg.clone()) }
+    } else {
+        if rate > 0 {
+            for arg in ["-maxrate", "$rate", "-bufsize", "$rate"] { args.push(arg.clone()) }
+        }
+        args.push("-pix_fmt")
+        args.push("yuv420p")
+    }
+    for arg in ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] {
+        args.push(arg.clone())
+    }
+    args.push("-r")
+    args.push(blood_encode.ffmpeg_number(plan.fps))
+    if plan.format is .Mp4 {
+        args.push("-movflags")
+        args.push("+faststart")
+    }
+    args.push(plan.output_path.clone())
+    args
+}
+
+priv fn pipe(plan: blood_plan.RenderPlan, at: Size) -> blood_encode.PipeSink
     needs { std.sys.Env, std.sys.Process } fails { blood_encode.EncodeError, std.sys.IoError } {
-    let w = plan.setup.width.to_u32()
-    let h = plan.setup.height.to_u32()
-    let fps = plan.fps.round().to_u32()
+    let w = at.width
+    let h = at.height
+    let fps = at.fps.round().to_u32()
     if plan.format is .Gif {
         let program = std.sys.Env.var("GIFSKI_PATH") ?? "gifski"
-        let args: Vec<str> = ["--width", "$w", "--height", "$h", "--quality", "100", "--output", plan.output_path.clone()]
+        let args: Vec<str> = ["--width", "$w", "--height", "$h", "--quality", "100",
+            "--repeat", if plan.gif_loop { "0" } else { "-1" }, "--output", plan.output_path.clone()]
         if plan.draft { args.push("--fast") }
-        if plan.fps != fps.to_f64() {
+        if at.fps != fps.to_f64() {
             args.push("--fast-forward")
-            args.push("${plan.fps / fps.to_f64()}")
+            args.push("${at.fps / fps.to_f64()}")
         }
         return blood_encode.PipeSink.gifski(program, w, h, fps, args)?
     }
     let program = std.sys.Env.var("FFMPEG_PATH") ?? std.sys.Env.var("SCREENPLAY_FFMPEG_PATH") ?? "ffmpeg"
-    let args: Vec<str> = ["-c:v", "libx264", "-preset", if plan.draft { "ultrafast" } else { "medium" },
-        "-crf", if plan.lossless { "0" } else { "${plan.crf}" }, "-pix_fmt", "yuv420p",
-        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-        "-movflags", "+faststart"]
-    if plan.fps != fps.to_f64() {
-        // PipeSink's raw input rate is integral. Restore the plan clock without dropping frames.
-        args.push("-vf")
-        args.push("settb=AVTB,setpts=N/(${plan.fps}*TB)")
-        args.push("-r")
-        args.push("${plan.fps}")
-    }
-    if plan.max_bytes.is_some() {
-        let rate = bitrate(plan)
-        for arg in ["-maxrate", "$rate", "-bufsize", "$rate"] { args.push(arg.clone()) }
-    }
-    args.push(plan.output_path.clone())
-    blood_encode.PipeSink.ffmpeg(program, .I420, w, h, fps, args)?
+    let args = ffmpeg_args(plan)
+    let raw = if plan.format is .Webp { blood_encode.RawFormat.Rgba } else { blood_encode.RawFormat.I420 }
+    blood_encode.PipeSink.ffmpeg(program, raw, w, h, at.fps, args)?
 }
 
-priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
-    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env }
+priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState, at: Size, mut cache: Readbacks)
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs }
     fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     std.sys.Process.ignore_sigpipe()
-    let sink = pipe(plan)?
+    let sink = pipe(plan, at)?
     try {
-        readback(mut r, plan, mut state) { pixels, pf =>
-            for _ in 0..pf.repeat { sink.write_frame(pixels)? }
+        encode_frames(mut r, plan, mut state, at, mut cache) { pixels, repeat, _ =>
+            for _ in 0..repeat { sink.write_frame(pixels)? }
         }?
     } catch {
         e => { sink.abort(); fail e }
@@ -364,28 +443,28 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
         fail RenderError { message: "MP4 CRF must be between 0 and 51" }
     }
     let state = RenderState {}
+    let fit: Option<blood_plan.ImageFit> = .None
     // AVAssetWriter requires a fresh path. Publish only a fully finalized file, even on rerenders.
     let output = plan.output_path.clone()
     let temp = std.r#test.TempDir.new_in(std.path.parent(output) ?? ".", "screenplay-gpu")?
     defer temp.close_quiet()
-    plan.output_path = temp.join(match plan.format { .Mp4 => "out.mp4", .Gif => "out.gif", _ => "out.raw" })?
+    plan.output_path = temp.join(match plan.format {
+        .Mp4 => "out.mp4"
+        .Webm => "out.webm"
+        .Webp => "out.webp"
+        .Gif => "out.gif"
+        .Yuv420p | .Rgba => "out.raw"
+    })?
     if plan.format is .Mp4 && plan.encoder is .Videotoolbox {
         video(plan, mut state)?
     } else {
         let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
         defer r.close()
-        r.set_source_cache_limit(2, 64 * 1024 * 1024)
-        fill_window(mut r, plan, mut state.next_source)
+        start_sources(mut r, plan, mut state)
         match plan.format {
-            .Gif if plan.encoder is .BloodGif => {
-                gif(mut r, plan, mut state) catch {
-                    blood_gif.GifError.InvalidDimensions { .. } => fail RenderError { message: "Invalid GIF dimensions" }
-                    blood_gif.GifError.InvalidMaxColors { .. } => fail RenderError { message: "Invalid GIF palette size" }
-                    blood_gif.GifError.InvalidBufferLength { .. } => fail RenderError { message: "Invalid GIF frame length" }
-                    _ => ?
-                }
+            .Mp4 | .Webm | .Webp | .Gif => {
+                fit = encode_file(mut r, plan, mut state, temp.join("readbacks")?)?
             }
-            .Mp4 | .Gif => external(mut r, plan, mut state)?
             .Rgba | .Yuv420p => {
                 let fd = std.sys.Fs.open(plan.output_path, .CreateNew)?
                 defer std.sys.Fs.close(move fd)?
@@ -398,7 +477,7 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     std.sys.Fs.rename(plan.output_path, output)?
     let bytes = std.sys.Fs.stat(output)?.len
     blood_plan.Stats {
-        frames: plan.total_frames(), drawn: plan.frames.len(), decoded: state.decoded, bytes,
+        frames: plan.total_frames(), drawn: plan.frames.len(), decoded: state.decoded, bytes, fit,
         wall_ms: (std.sys.Clock.now() - started) / 1000000, decode_ms: state.decode_ns / 1000000,
         draw_ms: state.draw_ns / 1000000, encode_ms: state.encode_ns / 1000000
     }

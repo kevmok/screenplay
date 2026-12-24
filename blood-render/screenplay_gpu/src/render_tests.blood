@@ -26,6 +26,9 @@ priv const PLAN: str = r##"{
 
 test "rate cap and GIF delays use the held duration" {
     let plan = blood_plan.parse(PLAN)?
+    // The fixture predates the codec and image settings.
+    assert plan.codec is .H264 && plan.gif_loop && plan.gif_colors == 256
+    assert plan.webp_quality == 85.0 && !plan.webp_lossless && plan.webp_loop
     assert bitrate(plan) == 50000
     plan.max_bytes = .Some(30000)
     assert bitrate(plan) == 177230
@@ -34,6 +37,46 @@ test "rate cap and GIF delays use the held duration" {
     assert delay_cs(24999999) == 2
     assert delay_cs(25000000) == 3
     assert delay_cs(700000000000) == 70000
+}
+
+test "ffmpeg sinks keep fractional rates, per-format quality, loop counts and hardware-compatible HEVC tags" {
+    let plan = blood_plan.parse(PLAN)?
+    plan.fps = 23.976
+    plan.format = .Webm
+    plan.video_bitrate = .Some(120000)
+    let vp9 = ffmpeg_args(plan)
+    assert vp9 == ["-c:v", "libvpx-vp9", "-b:v", "120000", "-crf", "18", "-row-mt", "1", "-deadline", "good",
+        "-cpu-used", "2", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-color_range", "tv", "-r", "23.976", "/out.rgba"]
+    plan.lossless = true
+    assert ffmpeg_args(plan).contains("-lossless") && !ffmpeg_args(plan).contains("-crf")
+    plan.format = .Webp
+    plan.webp_quality = 76.5
+    plan.webp_loop = false
+    assert ffmpeg_args(plan) == ["-c:v", "libwebp_anim", "-pix_fmt", "bgra", "-lossless", "0",
+        "-quality", "76.5", "-loop", "1", "/out.rgba"]
+    plan.webp_lossless = true
+    assert !ffmpeg_args(plan).contains("-quality")
+    plan.format = .Mp4
+    plan.codec = .Hevc
+    let hevc = ffmpeg_args(plan)
+    assert hevc.contains("libx265") && hevc.contains("hvc1") && hevc.contains("lossless=1")
+}
+
+test "draft decode covers the largest camera on either side of a fade up to the output long side" {
+    let plan = blood_plan.parse(PLAN)?
+    assert draft_pixels(plan) == 48
+    plan.frames[0].instruction.cam.scale = 1.1
+    assert draft_pixels(plan) == 53
+    plan.frames[0].instruction.cam.scale = 8.0
+    assert draft_pixels(plan) == 64
+    plan.frames[0].instruction.cam.scale = 1.0
+    let under = plan.frames[0].instruction.clone()
+    under.cam.scale = 1.25
+    plan.frames[1].instruction.fade = .Some(blood_plan.Fade {
+        from: blood_plan.Underlay { frame: Box.new(move under) }, alpha: 0.5
+    })
+    assert draft_pixels(plan) == 60
 }
 
 test "source-space redactions, spotlight padding, cursor trails and shutter samples" {
@@ -50,6 +93,10 @@ test "source-space redactions, spotlight padding, cursor trails and shutter samp
     assert patch.rect.x == 4.0 && patch.rect.y == 9.0
     assert patch.rect.w == 30.0 && patch.rect.h == 30.0
     assert patch.style == blood_metal.PIXELATE && patch.amount == 6.0
+    let thumb = frame(plan.setup, f, "red.gif", blood_metal.SourceInfo { width: 24, height: 48, decoded: true })?
+    let small = thumb.redactions[0]
+    assert small.rect.x == 1.0 && small.rect.y == 3.0
+    assert small.rect.w == 7.5 && small.rect.h == 10.0 && small.amount == 1.5
     assert single.scene.spotlight.x == 5.0 && single.scene.spotlight.h == 28.0
     assert single.cameras[0].cursor.style == blood_metal.DOT
     assert single.trail.len() == 1 && single.trail[0].x == 12.0
@@ -88,7 +135,14 @@ test "render repeats, cached crossfade source and a finished animated GIF" {
         assert data[2 * stride + center] == 191 && data[2 * stride + center + 2] == 64
         plan.format = .Gif
         plan.encoder = .BloodGif
+        plan.setup.width = 640
+        plan.setup.height = 360
+        plan.max_bytes = .Some(1)
         let encoded = render(move plan, std.sys.Clock.now())?
+        let .Some(fit) = encoded.fit else { fail std.NotFound {} }
+        assert fit.width == 320 && fit.height == 180 && fit.fps < 10.0
+        assert encoded.decoded == 2 && encoded.drawn == 2 && encoded.frames == 3
+        assert fit.original_bytes > encoded.bytes
         let bytes = std.sys.Fs.read(path)?
         assert encoded.bytes == bytes.len() && bytes[bytes.len() - 1] == 0x3b
         assert std.text.from_utf8_slice(bytes[0..6])? == "GIF89a"

@@ -9,16 +9,23 @@ pub const PLAN_VERSION: u64 = 1
 /// What the renderer writes to `output_path`: a finished file, or raw frames one after another.
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "lowercase")
-pub enum Format { Mp4, Gif, Yuv420p, Rgba }
+pub enum Format { Mp4, Webm, Webp, Gif, Yuv420p, Rgba }
 
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "snake_case")
 pub enum Encoder {
     Videotoolbox
     @std.Json(rename: "x264") X264
+    Ffmpeg
+    @std.Json(rename: "vp9") Vp9
+    Libwebp
     BloodGif
     Gifski
 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Codec { H264, Hevc }
 
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(deny_unknown_fields: true)
@@ -416,6 +423,14 @@ pub struct RenderPlan {
     pub output_path: str
     pub format: Format
     pub encoder: Encoder
+    pub codec: Codec = .H264
+    pub webp_quality: f64 = 85.0
+    pub webp_lossless: bool = false
+    pub webp_loop: bool = true
+    pub gif_loop: bool = true
+    pub gif_colors: u32 = 256
+    /// Exact video rate cap from the compositor, accounting for audio and container overhead.
+    @std.Json(omit_empty: true) pub video_bitrate: Option<u64>
     pub fps: f64
     pub crf: f64
     pub lossless: bool

@@ -1,0 +1,109 @@
+namespace screenplay_gpu
+
+@derive(Copy)
+priv struct Size {
+    width: u32
+    height: u32
+    fps: f64
+}
+
+// Like nextImageAttempt in outputs.ts: split the cut between area and frame rate.
+// Use the original aspect ratio so successive even-pixel rounding doesn't distort it.
+priv fn smaller(plan: blood_plan.RenderPlan, at: Size, limit: u64, bytes: u64) -> Option<Size> {
+    let side = std.num.max(at.width, at.height)
+    let delay = (100.0 / at.fps).round()
+    if side <= 320 && delay >= 12.0 { return .None }
+    let cut = (0.92 * limit.to_f64() / bytes.to_f64()).sqrt()
+    let slower = std.num.min(12.0, std.num.max(delay + 1.0, (delay / cut).ceil()))
+    let long = std.num.min(side.to_f64(), std.num.max(320.0, (side.to_f64() * cut.sqrt()).floor()))
+    let scale = long / std.num.max(plan.setup.width, plan.setup.height).to_f64()
+    .Some(Size {
+        width: 2 * std.num.max(1, (plan.setup.width.to_f64() * scale / 2.0).floor().to_u32()),
+        height: 2 * std.num.max(1, (plan.setup.height.to_f64() * scale / 2.0).floor().to_u32()),
+        fps: std.num.min(at.fps, 100.0 / slower)
+    })
+}
+
+priv struct Readbacks {
+    path: str
+    lengths: Vec<u64> = []
+}
+
+// One lossless readback per distinct picture, independent of how long it is held. Scratch
+// space is on disk so a long animation doesn't retain every frame in unified memory.
+priv fn encode_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState,
+    at: Size, mut cache: Readbacks, write: ([u8], u64, u64) -> () fails E)
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+    fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
+    if plan.max_bytes.is_none() || !(plan.format is .Gif | .Webp) {
+        readback(mut r, plan, mut state) { pixels, pf => write(pixels, pf.repeat, pf.duration_ns)? }?
+        return
+    }
+    let w = plan.setup.width.to_u32()
+    let h = plan.setup.height.to_u32()
+    let scratch = Vec.zeroed_u8(plan.setup.width * plan.setup.height * 4)
+    if cache.lengths.is_empty() {
+        let fd = std.sys.Fs.open(cache.path, .CreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        readback(mut r, plan, mut state) { pixels, pf =>
+            let len = blood_metal.pack_rgba(pixels, mut scratch)?
+            std.sys.Fs.write_all(fd, scratch[0..len])?
+            cache.lengths.push(len)
+            write(pixels, pf.repeat, pf.duration_ns)?
+        }?
+        return
+    }
+    let start = std.sys.Clock.now()
+    let fd = std.sys.Fs.open(cache.path, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let pixels = Vec.zeroed_u8(at.width.to_u64() * at.height.to_u64() * 4)
+    let offset: u64 = 0
+    let shown: u64 = 0
+    // Round cumulative boundaries, not each hold, so skipped pictures don't shorten the clip.
+    for i in 0..plan.frames.len() {
+        let pf = plan.frames[i]
+        let end = (pf.pts_ns + pf.duration_ns).to_f64() * at.fps / 1000000000.0
+        let next = std.num.max(1, end.round().to_u64())
+        let len = cache.lengths[i]
+        if next > shown {
+            let packed = std.sys.Fs.read_exact_at(fd, offset, len)?
+            blood_metal.resize_packed(packed, w, h, mut scratch, mut pixels, at.width, at.height)?
+            let count = next - shown
+            write(pixels, count, (count.to_f64() * 1000000000.0 / at.fps).round().to_u64())?
+            shown = next
+        }
+        offset += len
+    }
+    state.encode_ns += std.sys.Clock.now() - start
+}
+
+priv fn encode_file(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState, move path: str)
+    -> Option<blood_plan.ImageFit>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
+    fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
+    let cache = Readbacks { path: move path }
+    let at = Size { width: plan.setup.width.to_u32(), height: plan.setup.height.to_u32(), fps: plan.fps }
+    let original: u64 = 0
+    for attempt in 1..=6 {
+        if plan.format is .Gif && plan.encoder is .BloodGif {
+            gif(mut r, plan, mut state, at, mut cache) catch {
+                blood_gif.GifError.InvalidDimensions { .. } => fail RenderError { message: "Invalid GIF dimensions" }
+                blood_gif.GifError.InvalidMaxColors { .. } => fail RenderError { message: "Invalid GIF palette size" }
+                blood_gif.GifError.InvalidBufferLength { .. } => fail RenderError { message: "Invalid GIF frame length" }
+                _ => ?
+            }
+        } else {
+            external(mut r, plan, mut state, at, mut cache)?
+        }
+        if cache.lengths.is_empty() || attempt == 6 { break }
+        let bytes = std.sys.Fs.stat(plan.output_path)?.len
+        let .Some(limit) = plan.max_bytes else { break }
+        if bytes <= limit { break }
+        let .Some(next) = smaller(plan, at, limit, bytes) else { break }
+        if attempt == 1 { original = bytes }
+        at = next
+        std.sys.Fs.remove(plan.output_path)?
+    }
+    if original == 0 { return .None }
+    .Some(blood_plan.ImageFit { width: at.width, height: at.height, fps: at.fps, original_bytes: original })
+}

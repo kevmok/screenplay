@@ -99,6 +99,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   fps?: number;
   autoZoom?: boolean;
   encoder?: OutputConfig["encoder"];
+  codec?: OutputConfig["codec"];
   viewport?: Partial<ViewportConfig> & { width: number; height: number };
   dpr?: number;
   chromium?: string;
@@ -115,6 +116,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   if (o.fps) c.output.fps = o.fps;
   if (o.encoder) c.output.encoder = o.encoder;
   if (o.autoZoom) c.zoom = { ...c.zoom, auto: true };
+  if (o.codec) c.output.codec = o.codec;
   if (o.viewport) Object.assign(c.viewport, o.viewport);
   if (o.dpr) c.viewport.deviceScaleFactor = o.dpr;
   if (o.chromium) c.browser.executablePath = o.chromium;
@@ -248,11 +250,17 @@ const shared = {
 
 const autoZoomFlag = on("auto-zoom", "zoom automatically onto clicks and typing targets");
 
+const codecFlag = Flag.Literals("codec", ["h264", "hevc"]).pipe(
+  Flag.withMetavar("h264|hevc"),
+  Flag.withDescription("MP4 video codec, h264 (default) or hevc (H.265)"),
+  Flag.optional,
+);
+
 /** `--encoder`, for the commands that write a video. */
 const encoderFlag = Flag.Literals("encoder", ["auto", "videotoolbox", "x264"]).pipe(
   Flag.withMetavar("name"),
   Flag.withDescription(
-    "what encodes an MP4: auto (macOS's hardware encoder where screenplay-gpu can use it, x264 elsewhere), videotoolbox, or x264 to always use the slower software encoder",
+    "MP4 encoder, auto (hardware when available), videotoolbox, or x264 for software encoding (libx265 for HEVC)",
   ),
   Flag.optional,
 );
@@ -356,6 +364,7 @@ const record = command(
     ...shared,
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
+    codec: codecFlag,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
     draft: on(
@@ -1113,6 +1122,7 @@ const render = command(
     ...shared,
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
+    codec: codecFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(

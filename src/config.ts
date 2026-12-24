@@ -19,6 +19,7 @@ export const defaultConfig: ScenarioConfig = {
     height: 1080,
     fps: 60,
     format: "mp4",
+    codec: "h264",
     crf: 18,
     encoder: "auto",
     lossless: false,

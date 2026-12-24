@@ -1,3 +1,5 @@
+#import <Accelerate/Accelerate.h>
+#import <compression.h>
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
@@ -282,6 +284,7 @@ static size_t textureBytes(Texture t) {
     NSMutableArray<id<MTLBuffer>> *freeBuffers;
     NSUInteger freeBufferLength;
     dispatch_queue_t decodeQueue;
+    uint decodeMaxPixels;
     dispatch_semaphore_t workers;
     NSUInteger workerCount;
     NSMutableDictionary<NSString *, BMDecode *> *prefetched;
@@ -473,6 +476,12 @@ void bm_destroy(void *ptr) {
     }
 }
 
+void bm_set_decode_max_pixels(void *ptr, uint maxDim) {
+    BMRenderer *r = (__bridge BMRenderer *)ptr;
+    // Source keys identify a single resolution for the lifetime of a batch.
+    if (r && !r->sources.count && !r->prefetched.count) r->decodeMaxPixels = maxDim;
+}
+
 void bm_set_source_cache(void *ptr, uint maxEntries, uint64_t maxBytes) {
     @autoreleasepool {
         BMRenderer *r = (__bridge BMRenderer *)ptr;
@@ -523,6 +532,29 @@ int bm_upload(void *ptr, const void *bytes, size_t len, uint kind, uint slot,
     }
 }
 
+// Capped animations replay lossless RGBA readbacks. Store uncompressible frames verbatim.
+size_t bm_pack_rgba(const uint8_t *src, size_t n, uint8_t *dst, size_t capacity) {
+    if (capacity < n || !n) return 0;
+    size_t len = compression_encode_buffer(dst, n - 1, src, n, NULL, COMPRESSION_LZ4);
+    if (len) return len;
+    memcpy(dst, src, n);
+    return n;
+}
+
+int bm_resize_packed(const uint8_t *src, size_t n, uint w, uint h, uint8_t *scratch, size_t size,
+                     uint8_t *out, size_t count, uint width, uint height) {
+    if (!dimensions(w,h) || !dimensions(width,height) || size != w*h*4 || count != width*height*4)
+        return Invalid;
+    if (n == size) memcpy(scratch, src, size);
+    else if (compression_decode_buffer(scratch, size, src, n, NULL, COMPRESSION_LZ4) != size)
+        return Invalid;
+    vImage_Buffer input = {scratch, h, w, w*4}, output = {out, height, width, width*4};
+    if (w == width && h == height) memcpy(out, scratch, size);
+    else if (vImageScale_ARGB8888(&input, &output, NULL, kvImageHighQualityResampling) != kvImageNoError)
+        return ResourceFailed;
+    return OK;
+}
+
 static CGContextRef bitmap(size_t w, size_t h, void *pixels, size_t stride) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(pixels,w,h,8,stride,space,
@@ -549,7 +581,17 @@ static int decodeImage(BMRenderer *r, NSString *path, Texture __strong *result) 
     NSURL *url = [NSURL fileURLWithPath:path];
     CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
     if (!src) return Missing;
-    CGImageRef img = CGImageSourceCreateImageAtIndex(src,0,NULL);
+    CGImageRef img;
+    if (r->decodeMaxPixels) {
+        NSDictionary *options = @{
+            (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(r->decodeMaxPixels)
+        };
+        img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)options);
+    } else {
+        img = CGImageSourceCreateImageAtIndex(src,0,NULL);
+    }
     CFRelease(src);
     if (!img) return Missing;
     size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
@@ -583,7 +625,7 @@ int bm_prefetch(void *ptr, const void *bytes, size_t len) {
         BMRenderer *r = (__bridge BMRenderer *)ptr;
         NSString *path = stringKey(bytes,len);
         if (!path || r->sources[path] || r->prefetched[path]) return 1;
-        if (!r->sourceBytesEstimate) {
+        if (!r->sourceBytesEstimate && !r->decodeMaxPixels) {
             size_t probed = probeSourceBytes(path);
             if (probed) r->sourceBytesEstimate = probed;
         }

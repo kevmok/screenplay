@@ -23,7 +23,7 @@ test "an exported plan reads into what it says" {
     assert plan.frames_dir == "/take/frames"
     assert plan.output_path == "/out/demo.mp4"
     assert plan.format is .Mp4
-    assert plan.encoder is .Videotoolbox
+    assert plan.encoder is .Videotoolbox && plan.codec is .H264
     assert plan.fps == 10.0
     assert plan.max_bytes.is_none()
     assert plan.background == Background.Image { path: "/take/backdrop.png", fit: .Contain }
@@ -36,6 +36,20 @@ test "an exported plan reads into what it says" {
     let .Some(label) = setup.label else { fail std.NotFound {} }
     assert label.surface == .Some("#ffffff")
     assert setup.shadow is .On(_)
+}
+
+test "animated and video formats accept their encoders and clamp GIF palettes" {
+    for (format, encoder) in [("webm", "vp9"), ("webp", "libwebp"), ("webp", "ffmpeg"), ("webm", "ffmpeg")] {
+        let text = changed(changed(EVERYTHING, r#""mp4""#, "\"$format\""), "videotoolbox", encoder)
+        let plan = parse(text)?
+        assert plan.webp_quality == 85.0 && !plan.webp_lossless && plan.webp_loop
+        assert parse(plan.to_json_text())? == plan
+    }
+    assert code_of(changed(EVERYTHING, "videotoolbox", "vp9")) == "plan_invalid"
+    assert code_of(changed(EVERYTHING, "webpQuality\":85", "webpQuality\":101")) == "plan_invalid"
+    assert parse(changed(PHONE, "gifColors\":64", "gifColors\":1"))?.gif_colors == 2
+    assert parse(changed(PHONE, "gifColors\":64", "gifColors\":999"))?.gif_colors == 256
+    assert parse(changed(EVERYTHING, "h264", "hevc"))?.codec is .Hevc
 }
 
 test "every exported plan is the same plan after a round trip" {
@@ -112,6 +126,7 @@ test "a crossfade carries the whole frame it comes from" {
 test "a phone's geometry, touch cursor and GIF settings arrive" {
     let plan = parse(PHONE)?
     assert plan.format is .Gif && plan.encoder is .BloodGif
+    assert !plan.gif_loop && plan.gif_colors == 64
     assert plan.max_bytes == .Some(10_000_000)
     assert plan.background == Background.Css("#0e1118")
     assert plan.setup.cursor.style is .Touch

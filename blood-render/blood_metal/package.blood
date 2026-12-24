@@ -5,7 +5,8 @@ Package {
         macos: Link {
             c_sources: ["objc/blood_metal_bridge.m", "objc/test_targets.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["Metal", "QuartzCore", "CoreGraphics", "CoreText", "ImageIO", "CoreVideo", "IOSurface", "Foundation"]
+            libs: ["compression"]
+            frameworks: ["Accelerate", "Metal", "QuartzCore", "CoreGraphics", "CoreText", "ImageIO", "CoreVideo", "IOSurface", "Foundation"]
         }
     }
 }

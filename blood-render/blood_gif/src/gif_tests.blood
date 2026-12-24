@@ -511,6 +511,18 @@ test "flat UI colors survive quantization with 0 error (<=255 colors, including 
     assert_canvas_matches_rgba(canvases[0], frame, w, h, 0)
 }
 
+test "play once omits the Netscape loop extension for both palette modes" {
+    for mode in [PaletteMode.PerFrame, PaletteMode.GlobalFirst] {
+        let enc = GifEncoder.new(GifConfig {
+            width: 8, height: 8, palette_mode: mode, loop_count: PLAY_ONCE, max_colors: 64
+        })?
+        enc.add_frame_rgba(make_solid_frame(8, 8, 255, 0, 0), 10)?
+        enc.add_frame_rgba(make_solid_frame(8, 8, 0, 0, 255), 10)?
+        let gif = decode_gif(enc.finish())
+        assert !gif.has_netscape && gif.frames.len() == 2
+    }
+}
+
 test "two-color palette uses min_code_size 2 per GIF89a spec" {
     let w: u64 = 8
     let h: u64 = 8

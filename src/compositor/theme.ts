@@ -64,6 +64,24 @@ const MIN_CONTRAST = 4.5;
 
 type Rgba = [number, number, number, number];
 
+/** Read the unpremultiplied sRGB colour the compositor actually paints. */
+export function canvasColor(
+  ctx: import("@napi-rs/canvas").SKRSContext2D,
+  value: string,
+): Rgba | undefined {
+  // The canvas ignores a colour it can't read, so one that leaves both of two others in place is no colour.
+  const kept = ["#010203", "#040506"].every((probe) => {
+    ctx.fillStyle = probe;
+    ctx.fillStyle = value;
+    return ctx.fillStyle === probe;
+  });
+  if (kept) return undefined;
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+  return [r, g, b, a / 255];
+}
+
 /** WCAG's contrast of two opaque colours, 1 to 21. */
 export function contrast(a: Rgba, b: Rgba): number {
   const lum = ([r, g, bl]: Rgba) => {
@@ -122,23 +140,15 @@ export const checkTheme = Effect.fnUntraced(function* (
   const fail = (message: string) => new RenderError({ message, recording });
   const warnings: string[] = [];
   const ctx = canvas.createCanvas(1, 1).getContext("2d");
-  // The canvas ignores a colour it can't read, so one that leaves both of two others in place is no colour.
   const parse = (key: "accent" | "surface" | "text", value: string) => {
-    const kept = ["#010203", "#040506"].every((probe) => {
-      ctx.fillStyle = probe;
-      ctx.fillStyle = value;
-      return ctx.fillStyle === probe;
-    });
-    if (kept)
+    const color = canvasColor(ctx, value);
+    if (!color)
       return Effect.fail(
         fail(
           `theme.${key} is "${value}", which is not a CSS colour such as "#1f6feb" or "rgb(31 111 235)".`,
         ),
       );
-    ctx.clearRect(0, 0, 1, 1);
-    ctx.fillRect(0, 0, 1, 1);
-    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
-    return Effect.succeed<Rgba>([r, g, b, a / 255]);
+    return Effect.succeed(color);
   };
   if (theme.accent) yield* parse("accent", theme.accent);
   const surface = theme.surface ? yield* parse("surface", theme.surface) : null;

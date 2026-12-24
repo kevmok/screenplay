@@ -63,9 +63,7 @@ import {
   encodeWebp,
   formatBytes,
   formatOfFile,
-  imageDrawing,
   isImage,
-  nextImageAttempt,
   sizeLimit,
   videoEncoder,
   type OutputFormat,
@@ -187,7 +185,7 @@ export interface RenderOptions {
   resetLook?: boolean;
   /**
    * A quick look at the video instead of the video: half its size, at most 30 fps, no motion blur,
-   * and x264's fastest preset. One MP4, `<recordingDir>/draft.mp4` unless `outFile` or the one
+   * and the fastest encoding preset. One MP4, `<recordingDir>/draft.mp4` unless `outFile` or the one
    * output names it, so it never writes over the take's video; one output with a preset drafts
    * that preset's look. A draft never saves the look, `config` included.
    */
@@ -1124,7 +1122,7 @@ export const render = Effect.fn("render.render")(function* (
         (gpus[g] ? undefined : "only screenplay-gpu writes with it, and Skia draws this video");
       if (why)
         warnings.push(
-          `output.encoder is "videotoolbox", but ${why}, so x264 encodes ${basename(file)}.`,
+          `output.encoder is "videotoolbox", but ${why}, so ${cfg.output.codec === "hevc" ? "x265" : "x264"} encodes ${basename(file)}.`,
         );
     }
   // As many workers as the busiest look can use.
@@ -1160,7 +1158,6 @@ export const render = Effect.fn("render.render")(function* (
               t,
               gpu,
               plan,
-              planOf,
               { framesDir, background },
               join(segDir, `out-${i}`),
               dir,
@@ -1437,7 +1434,6 @@ const bloodTarget = Effect.fnUntraced(function* (
   t: Target,
   gpu: string,
   plan: RenderPlan,
-  planOf: (cfg: ScenarioConfig) => RenderPlan,
   look: Pick<NativeLook, "framesDir" | "background">,
   segDir: string,
   dir: string,
@@ -1450,95 +1446,59 @@ const bloodTarget = Effect.fnUntraced(function* (
   Ffmpeg | ChildProcessSpawner.ChildProcessSpawner
 > {
   const { cfg, file } = t;
-  const { width, height, format } = cfg.output;
+  const { format } = cfg.output;
   mkdirSync(segDir, { recursive: true });
   mkdirSync(dirname(file), { recursive: true });
-  const isGif = format === "gif";
+  const image = isImage(format);
   const hasSfx = !!(
     plan.sfx?.length &&
     (resolveClickSfx(cfg.audio.clicks) || resolveKeySfx(cfg.audio.keys))
   );
   const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music || hasSfx;
-  const withAudio = hasAudio && !isImage(format);
+  const withAudio = hasAudio && !image;
   const picture = withAudio ? join(segDir, `picture.${format}`) : file;
   const theme = cfg.theme.font;
   const limit = sizeLimit(cfg);
-  let curCfg = cfg;
-  let curPlan = plan;
-  for (let attempt = 1; ; attempt++) {
-    const curW = curCfg.output.width;
-    const curH = curCfg.output.height;
-    const curFps = curCfg.output.fps;
-    const v1 = yield* Effect.try({
-      try: () =>
-        buildRenderPlanV1({
-          ...look,
-          cfg: curCfg,
-          setup: curPlan.setup,
-          instructions: curPlan.instructions,
-          outputPath: picture,
-          fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
-          draft: t.draft,
-          withAudio,
-        }),
-      catch: (cause) =>
-        new RenderError({
-          message: `Could not read the take's frames: ${messageOf(cause)}`,
-          cause,
-        }),
-    });
-    const drawn = yield* runBloodRender(gpu, v1, segDir, attempt === 1 ? onFrame : undefined);
-    if (profile) addStats(profile, drawStatsOf(drawn));
-    if (withAudio) yield* mixAudio(picture, file, curPlan, curCfg, dir, log, segDir);
-    else if (attempt === 1 && hasAudio && !t.voiced)
-      log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
-    const bytes = statSync(file).size;
-    const roundedFps = isGif ? Math.round(curFps * 100) / 100 : curFps;
-    if (!isGif || limit === undefined || bytes <= limit) {
-      return {
-        output: {
-          file,
-          preset: t.spec.preset,
-          format,
-          width: curW,
-          height: curH,
-          fps: roundedFps,
-          bytes,
-        },
-        warning: overLimit(file, bytes, curCfg),
-      };
-    }
-    const next = nextImageAttempt(
-      width,
-      height,
-      { width: curW, height: curH },
-      curFps,
-      limit,
-      bytes,
-      attempt,
-    );
-    if (!next) {
-      return {
-        output: {
-          file,
-          preset: t.spec.preset,
-          format,
-          width: curW,
-          height: curH,
-          fps: roundedFps,
-          bytes,
-        },
-        warning: `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit, at ${curW}x${curH} and ${roundedFps} fps, the smallest tried. Trim the take, or render an MP4.`,
-      };
-    }
+  const v1 = yield* Effect.try({
+    try: () =>
+      buildRenderPlanV1({
+        ...look,
+        cfg,
+        setup: plan.setup,
+        instructions: plan.instructions,
+        outputPath: picture,
+        fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
+        draft: t.draft,
+        seconds: plan.outDuration / 1000,
+        withAudio,
+      }),
+    catch: (cause) =>
+      new RenderError({
+        message: `Could not read the take's frames: ${messageOf(cause)}`,
+        cause,
+      }),
+  });
+  const drawn = yield* runBloodRender(gpu, v1, segDir, onFrame);
+  if (profile) addStats(profile, drawStatsOf(drawn));
+  if (withAudio) yield* mixAudio(picture, file, plan, cfg, dir, log, segDir);
+  else if (hasAudio && !t.voiced)
     log(
-      `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit: trying ${next.width}x${next.height} at ${next.fps.toFixed(1)} fps`,
+      `A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`,
     );
-    // Keep at most 2 decimal places so blood_plan's exact decimal Timebase stays within u64 range.
-    const nextFps = Math.round(next.fps * 100) / 100;
-    curCfg = imageDrawing(cfg, { size: Math.max(next.width, next.height), fps: nextFps });
-    curPlan = planOf(curCfg);
-  }
+  const bytes = statSync(file).size;
+  const { width, height, fps } = drawn.fit ?? cfg.output;
+  const rate = image ? Math.round(fps * 100) / 100 : fps;
+  if (drawn.fit && limit !== undefined)
+    log(
+      `${file} was ${formatBytes(drawn.fit.originalBytes)}, over its ${formatBytes(limit)} limit. Encoded again at ${width}x${height} and ${rate} fps.`,
+    );
+  return {
+    output: { file, preset: t.spec.preset, format, width, height, fps: rate, bytes },
+    warning:
+      image && limit !== undefined && bytes > limit
+        ? `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit, at ${width}x${height} and ${rate} fps, the smallest tried. Trim the take, or render an MP4.`
+        : overLimit(file, bytes, cfg),
+  };
 });
 
 /**

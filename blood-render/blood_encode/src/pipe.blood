@@ -12,9 +12,9 @@ pub linear struct PipeSink {
     priv y4m: Vec<u8>
 }
 
-priv fn frame_bytes(format: RawFormat, width: u32, height: u32, fps: u32) -> u64 fails { EncodeError } {
+priv fn frame_bytes(format: RawFormat, width: u32, height: u32, fps: f64) -> u64 fails { EncodeError } {
     let n = width.to_u64() * height.to_u64()
-    if n == 0 || n > std.u64.MAX / 4 || fps == 0 {
+    if n == 0 || n > std.u64.MAX / 4 || !(fps > 0.0) {
         fail EncodeError { message: "Invalid frame size or rate" }
     }
     if format is .Rgba { return n * 4 }
@@ -33,13 +33,20 @@ priv fn spawn(program: str, move args: Vec<str>) -> std.sys.IoChild needs { std.
     std.sys.spawn_io(cmd, options)?
 }
 
+/// Match the compositor's decimal arguments for both integer and fractional settings.
+pub fn ffmpeg_number(value: f64) -> str {
+    let text = "$value"
+    if text.ends_with(".0") { return text[..text.len() - 2].clone() }
+    text
+}
+
 /// Append codec, muxer and output arguments after the rawvideo input. No shell parsing.
-pub fn PipeSink.ffmpeg(program: str, format: RawFormat, width: u32, height: u32, fps: u32,
+pub fn PipeSink.ffmpeg(program: str, format: RawFormat, width: u32, height: u32, fps: f64,
     output_args: Vec<str>) -> PipeSink needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
     let frame_size = frame_bytes(format, width, height, fps)?
     let pixel_format = match format { .I420 => "yuv420p", .Rgba => "rgba" }
     let args: Vec<str> = ["-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", pixel_format,
-                "-video_size", "${width}x$height", "-framerate", "$fps"]
+                "-video_size", "${width}x$height", "-framerate", ffmpeg_number(fps)]
     if format is .I420 {
         for option in ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] {
             args.push(option.clone())
@@ -55,7 +62,7 @@ pub fn PipeSink.ffmpeg(program: str, format: RawFormat, width: u32, height: u32,
 /// Alpha is discarded. Composite translucent pixels before calling write_frame.
 pub fn PipeSink.gifski(program: str, width: u32, height: u32, fps: u32,
     output_args: Vec<str>) -> PipeSink needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
-    let size = frame_bytes(.I420, width, height, fps)?
+    let size = frame_bytes(.I420, width, height, fps.to_f64())?
     let args: Vec<str> = ["--quiet", "--fps", "$fps", "--y4m-color-override", "bt709"]
     for arg in output_args { args.push(arg.clone()) }
     args.push("-")

@@ -2,8 +2,13 @@
 /// `done` or one `error`. Each `format_*` ends its line, so write what it returns as it is.
 namespace blood_plan
 
-/// What a finished render did and what it cost. Times are whole ms.
+/// The actual size and rate after fitting a capped GIF or WebP.
 @derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ImageFit { pub width: u32, pub height: u32, pub fps: f64, pub original_bytes: u64 }
+
+/// What a finished render did and what it cost. Times are whole ms.
+@derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct Stats {
     /// Output frames written, repeats counted: the plan's `total_frames`.
@@ -18,6 +23,7 @@ pub struct Stats {
     pub encode_ms: u64
     /// The size of the file written.
     pub bytes: u64
+    @std.Json(omit_empty: true) pub fit: Option<ImageFit> = .None
 }
 
 @derive(std.Json)
@@ -34,7 +40,7 @@ priv fn line(event: Event) -> str { "${std.json.encode(event)}\n" }
 pub fn format_progress(frame: u64, total: u64) -> str { line(Event.Progress { frame, total }) }
 
 /// `{"event":"done",...}`: the file is finished and closed.
-pub fn format_done(stats: Stats) -> str { line(Event.Done(stats)) }
+pub fn format_done(stats: Stats) -> str { line(Event.Done(stats.clone())) }
 
 /// `{"event":"error","code":"...","message":"..."}`: the render stopped, and why.
 pub fn format_error(code: str, message: str) -> str {

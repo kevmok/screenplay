@@ -31,12 +31,16 @@ pub enum PaletteMode {
     GlobalFirst
 }
 
+/// Omit the Netscape extension entirely so players stop after the first pass.
+pub const PLAY_ONCE: u16 = 65535
+
 /// Configuration for `GifEncoder`.
 @derive(Copy, Eq, Show)
 pub struct GifConfig {
     pub width: u16
     pub height: u16
     pub max_colors: u16 = 256
+    /// Zero repeats forever. PLAY_ONCE omits the loop extension.
     pub loop_count: u16 = 0
     pub dither: DitherMode = .None
     pub palette_mode: PaletteMode = .PerFrame
@@ -115,6 +119,7 @@ priv fn write_color_table(mut out: std.bytes.Bytes, rgb: [u8], count: u64, table
 }
 
 priv fn write_netscape_loop(mut out: std.bytes.Bytes, loop_count: u16) {
+    if loop_count == PLAY_ONCE { return }
     out.push_bytes(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01")
     out.push_u16_le(loop_count)
     out.push_byte(0)

@@ -218,19 +218,21 @@ export const OutputConfig = Schema.Struct({
    * `.webm`, `.gif` or `.webp` picks the format itself.
    */
   format: Schema.Literals(["mp4", "webm", "gif", "webp"]),
+  /** MP4 video codec. Default H.264. HEVC uses H.265 with the hvc1 sample entry. */
+  codec: Schema.Literals(["h264", "hevc"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
   crf: Schema.Finite,
   /**
-   * What encodes an MP4. `x264` is ffmpeg's software encoder: slower, with `crf` on x264's own
-   * scale. `videotoolbox` is macOS's hardware encoder, which takes `crf` as the nearest quality of
+   * What encodes an MP4. `x264` selects software encoding with libx264 for H.264 or libx265
+   * for HEVC. `videotoolbox` is macOS's hardware encoder, which takes `crf` as the nearest quality of
    * its own. Only `screenplay-gpu` writes with it: where it can't be used (Skia draws the video, the
-   * machine is not a Mac, or `lossless` or `maxBytes` is set) x264 encodes instead and the render
-   * warns. `auto` is `videotoolbox` where it can be used and x264 elsewhere, without a warning.
+   * machine is not a Mac, or `lossless` or `maxBytes` is set) software encodes instead and the render
+   * warns. `auto` uses `videotoolbox` where available and software encoding elsewhere.
    * Other formats ignore it. Default "auto".
    */
   encoder: Schema.Literals(["auto", "videotoolbox", "x264"]),
   /**
-   * Encode without loss: x264 at `-qp 0`, or lossless VP9, so the video holds exactly the frames
+   * Encode without loss: x264 at `-qp 0`, lossless x265 or lossless VP9, so the video holds exactly the frames
    * the compositor drew (BT.709 4:2:0, as always). `crf` is ignored. Files are many times larger,
    * and many players, Safari and QuickTime among them, cannot open the H.264 profile this needs
    * (High 4:4:4 Predictive): it is a master for an editor, not for sharing. Default false.

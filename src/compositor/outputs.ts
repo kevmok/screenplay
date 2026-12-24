@@ -69,6 +69,7 @@ export const drawingKey = (cfg: ScenarioConfig): string => {
     format: _f,
     crf: _c,
     encoder: _e,
+    codec: _codec,
     lossless: _l,
     gif: _g,
     webp: _p,
@@ -83,6 +84,9 @@ export const drawingKey = (cfg: ScenarioConfig): string => {
 
 /** Audio under a capped video, which its budget has to leave room for. */
 const AUDIO_BPS = 192_000;
+
+const mp4Codec = (cfg: ScenarioConfig) =>
+  cfg.output.codec === "hevc" ? ["-c:v", "libx265", "-tag:v", "hvc1"] : ["-c:v", "libx264"];
 
 /**
  * ffmpeg's encoder flags for an mp4 or webm. The frames are already BT.709 YUV, so it only
@@ -99,7 +103,9 @@ export const videoEncoder = (
   const quality = cfg.output.lossless
     ? webm
       ? ["-lossless", "1"]
-      : ["-qp", "0"]
+      : cfg.output.codec === "hevc"
+        ? ["-x265-params", "lossless=1"]
+        : ["-qp", "0"]
     : ["-crf", String(cfg.output.crf)];
   const limit = sizeLimit(cfg);
   const cap = limit === undefined ? undefined : capBps(limit, seconds, withAudio);
@@ -118,8 +124,7 @@ export const videoEncoder = (
       "2",
     ];
   return [
-    "-c:v",
-    "libx264",
+    ...mp4Codec(cfg),
     "-preset",
     "medium",
     ...quality,
@@ -224,10 +229,9 @@ export const draftDrawing = (cfg: ScenarioConfig): ScenarioConfig => {
   };
 };
 
-/** A draft's encoder: x264's fastest preset, which a draft's small frames never wait on. */
+/** Use the fastest software preset for a draft. */
 export const draftEncoder = (cfg: ScenarioConfig): string[] => [
-  "-c:v",
-  "libx264",
+  ...mp4Codec(cfg),
   "-preset",
   "ultrafast",
   "-crf",

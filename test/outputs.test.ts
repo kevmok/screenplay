@@ -1,6 +1,8 @@
 import { assert, describe, it } from "vitest";
 import {
   capBps,
+  draftEncoder,
+  videoEncoder,
   drawingKey,
   drawingOf,
   formatBytes,
@@ -77,8 +79,21 @@ describe("outputs", () => {
   it("draws once for outputs that differ only in what encodes them", () => {
     const key = (output: object) => drawingKey(resolveConfig(decodeUserConfigSync({ output })));
     assert.strictEqual(key({ encoder: "x264" }), key({ encoder: "videotoolbox", crf: 24 }));
+    assert.strictEqual(key({ codec: "hevc" }), key({ codec: "h264" }));
+    assert.throws(() => decodeUserConfigSync({ output: { codec: "av1" } }), /output.codec/);
     assert.notStrictEqual(key({ encoder: "x264" }), key({ encoder: "x264", fps: 30 }));
     assert.throws(() => decodeUserConfigSync({ output: { encoder: "nvenc" } }), /output.encoder/);
+  });
+
+  it("uses the hvc1 tag and x265 in software HEVC renders including drafts", () => {
+    const cfg = resolveConfig({ output: { codec: "hevc" } });
+    for (const args of [videoEncoder(cfg, 1, false), draftEncoder(cfg)]) {
+      assert.deepStrictEqual(args.slice(0, 4), ["-c:v", "libx265", "-tag:v", "hvc1"]);
+    }
+    cfg.output.lossless = true;
+    assert.include(videoEncoder(cfg, 1, false), "lossless=1");
+    cfg.output.format = "webm";
+    assert.include(videoEncoder(cfg, 1, false), "libvpx-vp9");
   });
 
   it("draws a GIF at its own size and rate, with the frame shrunk to match", () => {

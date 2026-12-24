@@ -61,6 +61,7 @@ pub fn parse(text: str) -> RenderPlan fails { PlanError } {
         .Ok(read) => read
         .Err(bad) => fail PlanError.Malformed(bad.format())
     }
+    plan.gif_colors = std.num.clamp(plan.gif_colors, 2, 256)
     plan.validate()?
     plan
 }
@@ -94,6 +95,9 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
     if !plan.encoder.writes(plan.format) {
         invalid("encoder", "${plan.encoder} does not write ${plan.format}")?
     }
+    if !(plan.webp_quality >= 0.0 && plan.webp_quality <= 100.0) {
+        invalid("webpQuality", "must be between 0 and 100")?
+    }
     if plan.lossless && plan.encoder is .Videotoolbox {
         invalid("encoder", "Videotoolbox has no lossless mode")?
     }
@@ -115,7 +119,9 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
 /// Raw frames have no encoder, so any name is taken for them.
 pub fn Encoder.writes(encoder: Encoder, format: Format) -> bool {
     match format {
-        .Mp4 => encoder is .Videotoolbox | .X264
+        .Mp4 => encoder is .Videotoolbox | .X264 | .Ffmpeg
+        .Webm => encoder is .Vp9 | .Ffmpeg
+        .Webp => encoder is .Libwebp | .Ffmpeg
         .Gif => encoder is .BloodGif | .Gifski
         .Yuv420p | .Rgba => true
     }

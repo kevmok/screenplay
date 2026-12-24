@@ -123,12 +123,15 @@ pub extern service Metal {
     fn create(w: u32, h: u32) -> u64 = "bm_create"
     fn last_gpu_ns(handle: u64) -> u64 = "bm_last_gpu_ns"
     fn destroy(handle: u64) = "bm_destroy"
+    fn set_decode_max_pixels(handle: u64, max_dim: u32) = "bm_set_decode_max_pixels"
     fn set_source_cache(handle: u64, max_entries: u32, max_bytes: u64) = "bm_set_source_cache"
     fn prefetch_limit(handle: u64) -> u32 = "bm_prefetch_limit"
     fn prefetch(handle: u64, path: [u8]) -> i32 = "bm_prefetch"
     fn wait_submission(handle: u64) -> i32 = "bm_wait_submission"
     fn load(handle: u64, path: [u8]) -> i32 = "bm_load"
     fn load_info(handle: u64, path: [u8], mut width: u32, mut height: u32, mut decoded: u32) -> i32 = "bm_load_info"
+    fn pack_rgba(src: [u8], mut packed: [u8]) -> u64 = "bm_pack_rgba"
+    fn resize_packed(src: [u8], w: u32, h: u32, mut scratch: [u8], mut out: [u8], width: u32, height: u32) -> i32 = "bm_resize_packed"
     fn source_rgba(handle: u64, key: [u8], mut pixels: [u8]) -> i32 = "bm_source_rgba"
     fn upload(handle: u64, key: [u8], kind: u32, slot: u32, rgba: [u8], w: u32, h: u32) -> i32 = "bm_upload"
     fn backdrop(handle: u64, config: [Backdrop]) -> i32 = "bm_backdrop"
@@ -160,6 +163,11 @@ pub fn MetalRenderer.prefetch_source(mut r: MetalRenderer, path: str) -> bool ne
     Metal.prefetch(r.handle, path) != 0
 }
 
+/// Limit ImageIO's longest decoded side. Set before the first prefetch or load. Zero keeps full resolution.
+pub fn MetalRenderer.set_decode_max_pixels(mut r: MetalRenderer, max_dim: u32) needs { Metal } {
+    Metal.set_decode_max_pixels(r.handle, max_dim)
+}
+
 /// Cap decoded source textures retained in the LRU cache by entry count and byte budget.
 /// Pass 0 to keep the current value for either limit. At least two entries are always kept.
 pub fn MetalRenderer.set_source_cache_limit(mut r: MetalRenderer, max_entries: u32, max_bytes: u64) needs { Metal } {
@@ -189,6 +197,19 @@ pub fn MetalRenderer.load_source_info(mut r: MetalRenderer, path: str) -> Source
     let decoded: u32 = 0
     checked(Metal.load_info(r.handle, path, mut width, mut height, mut decoded))?
     SourceInfo { width, height, decoded: decoded != 0 }
+}
+
+/// Losslessly pack a readback for a size-limited animation. The buffer must fit the original.
+pub fn pack_rgba(src: [u8], mut packed: [u8]) -> u64 needs { Metal } fails { MetalError } {
+    let n = Metal.pack_rgba(src, mut packed)
+    if n == 0 { fail MetalError { code: 1 } }
+    n
+}
+
+/// Resize a packed readback from the original for each retry to avoid cumulative blur.
+pub fn resize_packed(src: [u8], w: u32, h: u32, mut scratch: [u8], mut out: [u8], width: u32, height: u32)
+    needs { Metal } fails { MetalError } {
+    checked(Metal.resize_packed(src, w, h, mut scratch, mut out, width, height))?
 }
 
 /// Read the cached ImageIO pixels for page tinting without decoding the file again.

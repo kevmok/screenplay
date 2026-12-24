@@ -8,6 +8,7 @@
  * present. blood-render/blood_plan reads the same contract; its README has the rules both sides keep.
  */
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { Effect, Fiber, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -18,8 +19,9 @@ import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
-import { sizeLimit } from "./outputs.js";
+import { capBps, isImage, sizeLimit } from "./outputs.js";
 import { collapseRepeats } from "./repeats.js";
+import { canvasColor } from "./theme.js";
 
 export { resolveGpuBinary };
 
@@ -39,8 +41,15 @@ export interface RenderPlanV1 {
   framesDir: string;
   outputPath: string;
   /** `yuv420p` and `rgba` are raw frames one after another, for tests that compare pixels. */
-  format: "mp4" | "gif" | "yuv420p" | "rgba";
-  encoder: "videotoolbox" | "x264" | "blood_gif" | "gifski";
+  format: ScenarioConfig["output"]["format"] | "yuv420p" | "rgba";
+  encoder: "videotoolbox" | "x264" | "blood_gif" | "gifski" | "ffmpeg" | "vp9" | "libwebp";
+  codec: ScenarioConfig["output"]["codec"];
+  webpQuality: number;
+  webpLossless: boolean;
+  webpLoop: boolean;
+  gifLoop: boolean;
+  gifColors: number;
+  videoBitrate?: number;
   fps: number;
   crf: number;
   lossless: boolean;
@@ -75,6 +84,15 @@ export const BloodDone = Schema.Struct({
   drawMs: Schema.Finite,
   encodeMs: Schema.Finite,
   bytes: Schema.Finite,
+  /** Actual dimensions and rate if the renderer fitted a capped animation in-process. */
+  fit: Schema.optional(
+    Schema.Struct({
+      width: Schema.Finite,
+      height: Schema.Finite,
+      fps: Schema.Finite,
+      originalBytes: Schema.Finite,
+    }),
+  ),
 });
 export type BloodDone = typeof BloodDone.Type;
 
@@ -110,10 +128,54 @@ export const drawStatsOf = (done: BloodDone): DrawStats => ({
   drawn: done.drawn,
 });
 
-/** CSS Color 4 functions blood_backdrops does not parse natively. */
-const UNSUPPORTED_CSS_COLOR = /\b(?:oklch|oklab|lab|lch|hwb|color|color-mix|light-dark)\s*\(/i;
+const require = createRequire(import.meta.url);
+let probe: import("@napi-rs/canvas").SKRSContext2D | undefined;
 
-function hasUnsupportedCssColor(cfg: ScenarioConfig): boolean {
+/** Convert whole CSS colour functions, keeping gradient directions, stops and layers intact.
+ * A color-mix can itself contain colour functions, so find the matching closing parenthesis. */
+function normalizeColors(css: string): string | undefined {
+  const token = /\b(?:oklch|oklab|lab|lch|hwb|color|color-mix|light-dark)\s*\(/gi;
+  let start = 0;
+  let result = "";
+  for (let match; (match = token.exec(css));) {
+    let depth = 1;
+    let end = token.lastIndex;
+    while (depth && end < css.length) {
+      const c = css[end++];
+      if (c === "(") depth++;
+      if (c === ")") depth--;
+    }
+    if (depth) return undefined;
+    if (!probe) {
+      const canvas: typeof import("@napi-rs/canvas") = require("@napi-rs/canvas");
+      probe = canvas.createCanvas(1, 1).getContext("2d");
+    }
+    const color = canvasColor(probe, css.slice(match.index, end));
+    if (!color) return undefined;
+    result += css.slice(start, match.index) + `rgba(${color.join(", ")})`;
+    start = token.lastIndex = end;
+  }
+  return result + css.slice(start);
+}
+
+function normalizeSetup(setup: CompositorSetup): CompositorSetup {
+  const color = (css: string) => normalizeColors(css) ?? css;
+  const shadow = (s: CompositorSetup["shadow"]) => s && { ...s, color: color(s.color) };
+  return {
+    ...setup,
+    shadow: shadow(setup.shadow),
+    device: setup.device && { ...setup.device, shadow: shadow(setup.device.shadow) },
+    cursor: { ...setup.cursor, color: color(setup.cursor.color) },
+    callouts: setup.callouts && { ...setup.callouts, color: color(setup.callouts.color) },
+    label: setup.label && {
+      ...setup.label,
+      surface: setup.label.surface && color(setup.label.surface),
+      text: setup.label.text && color(setup.label.text),
+    },
+  };
+}
+
+function cannotNormalizeColors(cfg: ScenarioConfig): boolean {
   const candidates: Array<string | undefined> = [
     typeof cfg.frame.background === "string" ? cfg.frame.background : undefined,
     typeof cfg.frame.shadow === "object" ? cfg.frame.shadow.color : undefined,
@@ -123,7 +185,7 @@ function hasUnsupportedCssColor(cfg: ScenarioConfig): boolean {
     cfg.theme.accent,
     typeof cfg.callouts === "object" ? cfg.callouts.color : undefined,
   ];
-  return candidates.some((s) => s !== undefined && UNSUPPORTED_CSS_COLOR.test(s));
+  return candidates.some((s) => s !== undefined && normalizeColors(s) === undefined);
 }
 
 /** Why Blood can't write this output as Skia would, or undefined when it can. */
@@ -131,18 +193,13 @@ export function unsupportedByBlood(
   cfg: ScenarioConfig,
   setup?: CompositorSetup,
 ): string | undefined {
-  const { format, fps, gif, lossless, width, height } = cfg.output;
-  if (format !== "mp4" && format !== "gif") return `it writes no ${format}, only mp4 and gif`;
-  if (lossless) return "lossless writes through ffmpeg directly";
+  const { format, fps, lossless, width, height } = cfg.output;
+  if (format === "mp4" && lossless) return "lossless writes through ffmpeg directly";
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
   if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
-  // The plan has no key for these, so the file would silently not have them.
-  if (format === "gif" && !gif.loop) return "its GIFs always loop, and output.gif.loop is false";
-  if (format === "gif" && gif.encoder === "ffmpeg" && gif.colors !== 256)
-    return `its GIFs have 256 colours, and output.gif.colors is ${gif.colors}`;
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))
     return "the padding leaves no room for the page";
-  if (hasUnsupportedCssColor(cfg)) return "it does not parse that CSS colour function yet";
+  if (cannotNormalizeColors(cfg)) return "it does not parse that CSS colour function yet";
   return undefined;
 }
 
@@ -217,14 +274,22 @@ export interface RenderPlanInput {
   draft: boolean;
   /** Whether sound is muxed in afterwards, which the size limit has to leave room for. */
   withAudio: boolean;
+  seconds?: number;
   platform?: NodeJS.Platform;
+}
+
+function planEncoder(cfg: ScenarioConfig, platform?: NodeJS.Platform): RenderPlanV1["encoder"] {
+  const { format, encoder, gif } = cfg.output;
+  if (format === "webm") return "vp9";
+  if (format === "webp") return "libwebp";
+  if (format === "gif") return gif.encoder === "gifski" ? "gifski" : "blood_gif";
+  return encoder === "x264" || noVideotoolbox(cfg, platform) ? "x264" : "videotoolbox";
 }
 
 /** The plan for one output. Reads the take's frames to find neighbours that are the same picture. */
 export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
   const { cfg, instructions } = input;
-  const { fps, crf, lossless, gif } = cfg.output;
-  const isGif = cfg.output.format === "gif";
+  const { format, codec, fps, crf, lossless, gif, webp } = cfg.output;
   const { drawn, repeats } = collapseRepeats(instructions, input.framesDir);
   let shown = 0;
   const frames = drawn.map((instruction, i): PlannedFrame => {
@@ -234,27 +299,32 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
     return { repeat, ptsNs, durationNs: frameNs(shown, fps) - ptsNs, instruction };
   });
   const limit = sizeLimit(cfg);
-  const audio = input.withAudio ? Math.ceil((instructions.length / fps) * AUDIO_BYTES_PER_S) : 0;
+  const seconds = input.seconds ?? instructions.length / fps;
+  const audio = input.withAudio ? Math.ceil(seconds * AUDIO_BYTES_PER_S) : 0;
+  const background = input.background;
   return {
     version: 1,
     framesDir: resolve(input.framesDir),
     outputPath: resolve(input.outputPath),
-    format: isGif ? "gif" : "mp4",
-    encoder: isGif
-      ? gif.encoder === "gifski"
-        ? "gifski"
-        : "blood_gif"
-      : cfg.output.encoder === "x264" || noVideotoolbox(cfg, input.platform)
-        ? "x264"
-        : "videotoolbox",
+    format,
+    codec,
+    webpQuality: webp.quality,
+    webpLossless: webp.lossless,
+    webpLoop: webp.loop,
+    gifLoop: gif.loop,
+    gifColors: gif.colors,
+    encoder: planEncoder(cfg, input.platform),
     fps,
     crf,
-    lossless: !isGif && lossless,
+    lossless: !isImage(format) && lossless,
+    videoBitrate:
+      limit !== undefined && !isImage(format) ? capBps(limit, seconds, input.withAudio) : undefined,
     maxBytes: limit === undefined ? null : Math.max(1, limit - audio),
     draft: input.draft,
-    background: input.background,
+    background:
+      "css" in background ? { css: normalizeColors(background.css) ?? background.css } : background,
     fonts: input.fonts,
-    setup: input.setup,
+    setup: normalizeSetup(input.setup),
     frames,
   };
 }
@@ -292,7 +362,10 @@ export const runBloodRender = Effect.fn("blood.render")(function* (
         () => Effect.sync(() => rmSync(planFile, { force: true })),
       );
       const ffmpeg =
-        plan.encoder === "x264"
+        plan.encoder === "x264" ||
+        plan.encoder === "ffmpeg" ||
+        plan.format === "webm" ||
+        plan.format === "webp"
           ? yield* findFfmpeg.pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
       const handle = yield* spawner

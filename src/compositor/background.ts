@@ -168,7 +168,10 @@ function paint(ctx: any, css: string, W: number, H: number): boolean {
       if (!ok) return false;
       continue;
     }
-    if (/\(/.test(layer) && !/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/.test(layer))
+    if (
+      /\(/.test(layer) &&
+      !/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\(/i.test(layer)
+    )
       return false;
     ctx.fillStyle = "#000";
     ctx.fillStyle = layer;
