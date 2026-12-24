@@ -5,18 +5,22 @@
  * - Complex Chromium-rendered CSS backgrounds (`bg-<sha256>.png`)
  * - Silent per-chapter MP4 segments for cut-transition chaptered takes (`seg-<sha256>.mp4`)
  * - Silent ~2 s GOP-chunk MP4 segments for single-take MP4 renders >= 6 s (`seg-<sha256>.mp4`)
+ * - Keyframe sheets keyed by the full drawing hash (`sheet-<sha256>.jpg`)
  * - Complete rendered MP4 files keyed by full-take + audio hash (`full-<sha256>.mp4`)
  *
  * Disabled when `SCREENPLAY_RENDER_CACHE=0` or during drafts (`draft: true`).
  * Writes are atomic (`.part` + `rename`) and pruned LRU to stay under `maxBytes` (default 256 MiB).
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  closeSync,
   constants,
   copyFileSync,
   existsSync,
-  linkSync,
   mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -31,7 +35,7 @@ import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { BackgroundSpec } from "./native-worker.js";
 
-export const RENDERER_CACHE_VERSION = "v1";
+export const RENDERER_CACHE_VERSION = "v2";
 export const DEFAULT_MAX_CACHE_BYTES = 256 * 1024 * 1024;
 export const CHUNK_CACHE_MIN_SECONDS = 6;
 export const CHUNK_SECONDS = 2;
@@ -54,17 +58,39 @@ function sha256Hex(parts: ReadonlyArray<string>): string {
   return hash.digest("hex");
 }
 
-/** Deterministic stat fingerprint for a file path (`size:mtimeMs`, or `missing`). */
-export function fingerprintPath(filePath: string): string {
-  const st = statSync(filePath, { throwIfNoEntry: false });
-  if (!st) return `${filePath}:missing`;
-  return `${filePath}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+/** Hash large PiP and audio files in bounded memory. */
+function fileDigest(path: string): string {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return "missing";
+  const hash = createHash("sha256");
+  const chunk = 1024 * 1024;
+  if (stat.size <= chunk) return hash.update(readFileSync(path)).digest("hex");
+  const buffer = Buffer.allocUnsafe(chunk);
+  const fd = openSync(path, "r");
+  try {
+    let n: number;
+    while ((n = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, n));
+    return hash.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
 }
 
-/** Deterministic stat fingerprint for all frame files referenced by `instructions`. */
+/** A render owns its memo. A later render must re-read files even if their metadata is unchanged. */
+export function fingerprintPath(filePath: string, memo = new Map<string, string>()): string {
+  const path = resolve(filePath);
+  let digest = memo.get(path);
+  if (digest === undefined) {
+    digest = fileDigest(path);
+    memo.set(path, digest);
+  }
+  return `${path}:${digest}`;
+}
+
 export function fingerprintFrames(
   framesDir: string,
   instructions: ReadonlyArray<FrameInstruction>,
+  memo = new Map<string, string>(),
 ): string {
   const seen = new Set<string>();
   const record = (file: string | undefined, abs = false) => {
@@ -84,7 +110,7 @@ export function fingerprintFrames(
     }
   }
   const sorted = [...seen].sort();
-  return sha256Hex(sorted.map(fingerprintPath));
+  return sha256Hex(sorted.map((path) => fingerprintPath(path, memo)));
 }
 
 export function backgroundCachePath(
@@ -97,21 +123,29 @@ export function backgroundCachePath(
   return join(renderCacheDir(takeDir), `bg-${key}.png`);
 }
 
-export function backgroundKey(background: BackgroundSpec): string {
+export function backgroundKey(
+  background: BackgroundSpec,
+  memo = new Map<string, string>(),
+): string {
   if ("css" in background) return `css:${background.css}`;
-  return `img:${background.fit}:${fingerprintPath(background.image)}`;
+  const raster = /[/\\]\.render-cache[/\\]bg-([0-9a-f]{64})\.png$/.exec(background.image);
+  return raster
+    ? `raster:${raster[1]}`
+    : `img:${background.fit}:${fingerprintPath(background.image, memo)}`;
 }
 
 export function outputCodecKey(
   cfg: ScenarioConfig,
   renderer: "blood" | "native",
   gpuBinary?: string | null,
+  memo = new Map<string, string>(),
 ): string {
   const { width, height, fps, format, codec, crf, encoder, lossless, motionBlur } = cfg.output;
   return JSON.stringify({
     v: RENDERER_CACHE_VERSION,
     renderer,
-    gpu: renderer === "blood" && gpuBinary ? fingerprintPath(gpuBinary) : null,
+    gpu: renderer === "blood" && gpuBinary ? fingerprintPath(gpuBinary, memo) : null,
+    font: cfg.theme.font ? fingerprintPath(cfg.theme.font, memo) : null,
     width,
     height,
     fps,
@@ -124,8 +158,10 @@ export function outputCodecKey(
   });
 }
 
-function logoKey(setup: CompositorSetup): string | null {
-  return setup.logo ? `${JSON.stringify(setup.logo)}:${fingerprintPath(setup.logo.path)}` : null;
+function logoKey(setup: CompositorSetup, memo: Map<string, string>): string | null {
+  return setup.logo
+    ? `${JSON.stringify(setup.logo)}:${fingerprintPath(setup.logo.path, memo)}`
+    : null;
 }
 
 export function segmentCacheKey(input: {
@@ -134,15 +170,19 @@ export function segmentCacheKey(input: {
   framesDir: string;
   background: BackgroundSpec;
   codecKey: string;
+  memo?: Map<string, string>;
+  pipVideo?: string;
 }): string {
+  const memo = input.memo ?? new Map<string, string>();
   return sha256Hex([
     RENDERER_CACHE_VERSION,
     "seg",
     input.codecKey,
-    backgroundKey(input.background),
-    JSON.stringify({ ...input.setup, logo: logoKey(input.setup) }),
+    backgroundKey(input.background, memo),
+    input.pipVideo ? fingerprintPath(input.pipVideo, memo) : "",
+    JSON.stringify({ ...input.setup, logo: logoKey(input.setup, memo) }),
     JSON.stringify(input.instructions),
-    fingerprintFrames(input.framesDir, input.instructions),
+    fingerprintFrames(input.framesDir, input.instructions, memo),
   ]);
 }
 
@@ -181,7 +221,7 @@ function cloneOrCopy(src: string, dest: string): void {
 /** Atomically write bytes/text to `dest` via a `.part` sibling and `rename`. */
 export function writeAtomicFile(dest: string, data: Buffer | string): void {
   mkdirSync(dirname(dest), { recursive: true });
-  const tmp = `${dest}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.part`;
+  const tmp = `${dest}.${randomUUID()}.part`;
   try {
     writeFileSync(tmp, data);
     renameSync(tmp, dest);
@@ -191,37 +231,26 @@ export function writeAtomicFile(dest: string, data: Buffer | string): void {
   }
 }
 
-/** Atomically populate a cache entry from `srcPath` (hardlink preferred, CoW copy fallback). */
+/** Publish a private copy so neither side can mutate the other's inode. */
 export function storeCacheFile(dest: string, srcPath: string): void {
-  if (!existsSync(srcPath)) return;
   mkdirSync(dirname(dest), { recursive: true });
-  const tmp = `${dest}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.part`;
+  const tmp = `${dest}.${randomUUID()}.part`;
   try {
-    try {
-      linkSync(srcPath, tmp);
-    } catch {
-      cloneOrCopy(srcPath, tmp);
-    }
+    cloneOrCopy(srcPath, tmp);
     renameSync(tmp, dest);
     touchCacheFile(dest);
-  } catch (err) {
+  } finally {
     rmSync(tmp, { force: true });
-    throw err;
   }
 }
 
-/** Restore a cached entry to `destPath` using CoW copy so later edits never mutate the cache. */
 export function restoreCacheFile(cachePath: string, destPath: string): boolean {
   if (!existsSync(cachePath)) return false;
-  mkdirSync(dirname(destPath), { recursive: true });
-  const tmp = `${destPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.part`;
   try {
-    cloneOrCopy(cachePath, tmp);
-    renameSync(tmp, destPath);
+    storeCacheFile(destPath, cachePath);
     touchCacheFile(cachePath);
     return true;
   } catch {
-    rmSync(tmp, { force: true });
     return false;
   }
 }

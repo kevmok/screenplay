@@ -7,9 +7,9 @@ import {
   listZooms,
   targetOf,
 } from "../src/compositor/edits.js";
-import { captionCues } from "../src/compositor/subtitles.js";
+import { captionCues, formatSubtitles } from "../src/compositor/subtitles.js";
 import { planRender } from "../src/compositor/render.js";
-import { planCamera, outToSource, sourceToOut } from "../src/compositor/plan.js";
+import { crossesCut, planCamera, outToSource, sourceToOut } from "../src/compositor/plan.js";
 import { resolveConfig } from "../src/config.js";
 import type { Edit, UserScenarioConfig } from "../src/types.js";
 import { manifest } from "./helpers.js";
@@ -336,6 +336,42 @@ describe("an edit that can't be made", () => {
 });
 
 describe("post-capture timing", () => {
+  test("a clear inside a cut ends the picture and both subtitle formats at the splice", () => {
+    const cfg = resolveConfig({ output: { fps: 60 }, edits: [{ cut: true, at: 1, until: 2 }] });
+    const m = manifest([
+      { type: "caption", t: 1500, text: null },
+      { type: "caption", t: 100, text: "Before", hold: 3500 },
+    ]);
+    const { instructions } = planRender(m, cfg);
+    assert.equal(instructions[59].caption?.text, "Before");
+    assert.ok(instructions.slice(60).every((f) => !f.caption));
+    const cues = captionCues(instructions, 60);
+    assert.equal(cues[0].end, 1000);
+    assert.match(formatSubtitles(cues, "vtt"), /--> 00:00:01\.000/);
+    assert.match(formatSubtitles(cues, "srt"), /--> 00:00:01,000/);
+  });
+
+  test("detects an exact post-cut boundary without flagging continuous rate changes", () => {
+    const ranges = [
+      { srcStart: 0, srcEnd: 1000, rate: 1, outStart: 0 },
+      { srcStart: 2000, srcEnd: 4000, rate: 2, outStart: 1000 },
+    ];
+    assert.equal(crossesCut(ranges, 59000 / 60, 2000), true);
+    assert.equal(crossesCut(ranges, 2000, 2050), false);
+    ranges[1].srcStart = 1000;
+    assert.equal(crossesCut(ranges, 59000 / 60, 1000), false);
+  });
+
+  test("rejects overflow and impractical plans before frame allocation", () => {
+    assert.match(errorOf([{ speed: 1e-308, at: 1, hold: 1 }]), /600000 frames/);
+    assert.match(errorOf([{ freeze: true, at: 1, hold: 1e306 }]), /600000 frames/);
+    assert.match(errorOf([{ freeze: true, at: 1, hold: 1000000 }]), /600000 frames/);
+    assert.throws(
+      () => planRender({ ...manifest([]), events: [], duration: 1e15 }, resolveConfig({})),
+      /600000 frames/,
+    );
+  });
+
   test("resolves steps on the original clock, then cuts, speeds and holds a frame", () => {
     const cfg = resolveConfig({
       output: { fps: 10 },

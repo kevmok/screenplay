@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Effect } from "effect";
 import { resolveConfig, withLogoFrom, withThemeFontFrom } from "../config.js";
@@ -9,19 +10,20 @@ import type { ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { paintBackground, paintImage } from "./background.js";
 import { nativeCanvas } from "./canvas.js";
 import { cachedSpeech } from "./voiceover.js";
-import {
-  chapterEdits,
-  editedChapters,
-  openChapters,
-  planChapters,
-  singleTakeEditError,
-} from "./chapters.js";
+import { chapterEdits, editedChapters, openChapters, singleTakeEditError } from "./chapters.js";
 import { drawFrame, type DrawEnv, type FrameInstruction } from "./draw.js";
 import { applyEdits, temporalInfo } from "./edits.js";
 import { overlayFontFiles, themeFace } from "./fonts.js";
 import type { BackgroundSpec } from "./native-worker.js";
 import { drawingOf, imageDrawing } from "./outputs.js";
-import { planRender, readManifest, setupLogo, type RenderPlan } from "./render.js";
+import {
+  nativeBackground,
+  planTake,
+  sanitizeLookForSave,
+  readManifest,
+  setupLogo,
+  type RenderPlan,
+} from "./render.js";
 
 export interface PreviewOptions {
   recordingDir: string;
@@ -153,7 +155,13 @@ export const drawPreviewTiles = Effect.fnUntraced(function* (
             ctx.stroke();
           }
         }
-        return { canvas, label };
+        // Retain only thumbnail pixels when picks come from a full-size video plan.
+        if (w <= width) return { canvas, label };
+        const tile = m.createCanvas(width, Math.max(1, Math.round((width * h) / w)));
+        const small = tile.getContext("2d");
+        small.imageSmoothingQuality = "high";
+        small.drawImage(canvas, 0, 0, tile.width, tile.height);
+        return { canvas: tile, label };
       });
     },
     catch: (cause) =>
@@ -176,7 +184,7 @@ export const previewSheet = Effect.fn("previewSheet")(function* (opts: PreviewOp
   const chaptered = yield* openChapters(dir);
   const { manifest } = chaptered ?? (yield* readManifest(join(dir, "manifest.json")));
   if (!manifest.frames.length) return yield* fail("Recording has no frames.");
-  const saved = manifest.renderConfig;
+  const saved = manifest.renderConfig && sanitizeLookForSave(manifest.renderConfig);
   const resolved = drawingOf(
     withThemeFontFrom(
       resolveConfig(
@@ -195,9 +203,7 @@ export const previewSheet = Effect.fn("previewSheet")(function* (opts: PreviewOp
   const clips = cfg.voiceover
     ? cachedSpeech(chaptered ? editedChapters(chaptered, cfg) : [edited.manifest], cfg, dir)
     : null;
-  const plan = chaptered
-    ? planChapters(chaptered, cfg, (m, c, u, ch) => planRender(m, c, ch.layout, clips, u))
-    : planRender(manifest, cfg, layout, clips);
+  const plan = yield* planTake(manifest, cfg, layout, clips, chaptered);
   yield* setupLogo(plan, cfg, dir);
   const duration = plan.outDuration / 1000;
   const { fps } = cfg.output;
@@ -220,19 +226,24 @@ export const previewSheet = Effect.fn("previewSheet")(function* (opts: PreviewOp
     return { index, t, label: `${t.toFixed(1)}s  ${name}` };
   });
   const path = resolve(opts.outFile ?? join(dir, "preview-sheet.jpg"));
-  const bg = cfg.frame.background;
-  yield* drawPreviewTiles(
-    plan,
-    cfg,
-    chaptered ? dir : join(dir, "frames"),
-    typeof bg === "string" ? { css: bg } : bg,
-    picks,
-    path,
-    width,
-    columns,
-    opts.grid,
-    resolved.output.width / resolved.output.height,
-  );
+  const scratch = mkdtempSync(join(tmpdir(), "screenplay-preview-"));
+  try {
+    const bg = yield* nativeBackground(cfg, scratch, dir);
+    yield* drawPreviewTiles(
+      plan,
+      cfg,
+      chaptered ? dir : join(dir, "frames"),
+      bg,
+      picks,
+      path,
+      width,
+      columns,
+      opts.grid,
+      resolved.output.width / resolved.output.height,
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
   const { zooms, captions, spotlights, callouts, timeline, notes } = edited;
   const warnings = [...(chaptered?.left ?? []), ...notes];
   if (cfg.frame.pip) warnings.push("The preview omits the picture-in-picture video.");

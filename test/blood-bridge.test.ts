@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -701,6 +701,17 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
   const asked = (file: string): { planFile: string; plan: RenderPlanV1 } =>
     JSON.parse(readFileSync(join(take(), `asked-${file}.json`), "utf8"));
 
+  const stagedPlan = (format: string) => {
+    const files = readdirSync(take()).filter(
+      (f) => f.startsWith("asked-.out-") && f.endsWith(`.tmp.${format}.json`),
+    );
+    expect(files).toHaveLength(1);
+    const request = asked(files[0].slice("asked-".length, -".json".length));
+    expect(dirname(request.plan.outputPath)).toBe(take());
+    expect(existsSync(request.plan.outputPath)).toBe(false);
+    return request;
+  };
+
   beforeAll(async () => {
     mkdirSync(join(take(), "frames"), { recursive: true });
     const m = manifest(
@@ -763,11 +774,13 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
   });
 
   it("mixes the sound under the picture using direct audioFile for VideoToolbox MP4", () => {
-    const { plan } = asked("demo.mp4");
-    expect(plan.outputPath).toBe(result.outFile);
+    const { plan } = stagedPlan("mp4");
+    expect(result.outFile).toBe(join(take(), "demo.mp4"));
     expect(plan.fastStart).toBe(true);
     expect(plan.audioFile).toMatch(/audio-[0-9a-f]+\.wav$/);
-    expect(plan.keyframeSheet).toBe(result.outputs[0].contactSheet);
+    expect(plan.keyframeSheet).toMatch(/keyframes-[\da-f-]+\.jpg$/);
+    expect(existsSync(plan.keyframeSheet!)).toBe(false);
+    expect(result.outputs[0].contactSheet).toBe(join(take(), "demo-mp4-keyframes.jpg"));
     const mp4 = readFileSync(result.outFile);
     // A track each for the picture and the sound.
     expect(mp4.includes("avc1")).toBe(true);
@@ -779,11 +792,11 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
   });
 
   it("asks for the take's frames, collapsed, and cleans the plan up", () => {
-    const { planFile, plan } = asked("demo.gif");
+    const { planFile, plan } = stagedPlan("gif");
+    expect(result.outputs[1].file).toBe(join(take(), "demo.gif"));
     expect(plan).toMatchObject({
       version: 1,
       framesDir: join(take(), "frames"),
-      outputPath: join(take(), "demo.gif"),
       format: "gif",
       encoder: "blood_gif",
       fps: 20,

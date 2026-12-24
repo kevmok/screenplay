@@ -16,11 +16,13 @@
  * so a signal, or the client closing stdin, interrupts a take in progress, and the take's
  * finalizer saves what was captured.
  */
-import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
 import { Writable } from "node:stream";
 import { NodeSink, NodeStdio } from "@effect/platform-node";
 import {
+  Cause,
   Context,
   Effect,
   Layer,
@@ -44,7 +46,7 @@ import {
   stopDaemon,
   type CommandReply,
 } from "./runner/session-store.js";
-import type { Edit, PageBox, RecordedEvent, UserScenarioConfig } from "./types.js";
+import type { Edit, UserScenarioConfig } from "./types.js";
 import { deepMerge, resolveConfig, viewports, withLogoFrom, withThemeFontFrom } from "./config.js";
 import { OutputSpec, PresetName, decodeUserConfig } from "./schema/config.js";
 import { presetNames, presets } from "./presets.js";
@@ -342,7 +344,7 @@ export const TOOLS = [
         file: {
           type: "string",
           description:
-            "Scenario file to record (or target path to write when fromSession:true; defaults to .screenplay/session-scenario.ts)",
+            "Scenario file to record (or target path to write when fromSession:true; defaults to a fresh .screenplay/session-<id>.ts)",
         },
         fromSession: {
           type: "boolean",
@@ -875,33 +877,6 @@ const saveSingleLook = (manifestPath: string, look: UserScenarioConfig) =>
     renameSync(`${manifestPath}.tmp`, manifestPath);
   });
 
-const LOOK_KEYS = [
-  "output",
-  "frame",
-  "cursor",
-  "zoom",
-  "idleTrim",
-  "loading",
-  "keys",
-  "captions",
-  "cards",
-  "audio",
-  "edits",
-  "redact",
-  "callouts",
-  "theme",
-  "chapters",
-  "voiceover",
-] as const;
-
-function pickLookKeys(config: UserScenarioConfig): UserScenarioConfig {
-  const picked: Record<string, unknown> = {};
-  for (const key of LOOK_KEYS) {
-    if (config[key] !== undefined) picked[key] = config[key];
-  }
-  return withLogoFrom(withThemeFontFrom(picked as UserScenarioConfig));
-}
-
 const readSavedLook = (lookFile: string): UserScenarioConfig | undefined => {
   if (!existsSync(lookFile)) return undefined;
   try {
@@ -913,256 +888,6 @@ const readSavedLook = (lookFile: string): UserScenarioConfig | undefined => {
     return undefined;
   }
 };
-
-function spotlightBoxAt(events: RecordedEvent[], tSrc: number): PageBox | null {
-  let rect: PageBox | null = null;
-  for (const e of [...events].sort((a, b) => a.t - b.t)) {
-    if (e.t > tSrc) break;
-    if (e.type === "spotlight") rect = e.rect;
-  }
-  return rect;
-}
-
-const inspectFrameWithOptions = Effect.fnUntraced(function* (opts: {
-  recordingDir: string;
-  at: number;
-  chapter?: string | number;
-  config?: UserScenarioConfig;
-  grid: boolean;
-  boxes: boolean;
-}) {
-  const [
-    { openChapters, chapterSource },
-    { readManifest, playback },
-    { readLayoutLog, snapshotAt, describeElement },
-    { applyEdits, boxOf },
-    { calloutsAt, planCallouts },
-    { EditContext },
-    { outToSource, cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator },
-    { cachedSpeech },
-    { planRedactions },
-    { clip, drawPatch, makePatch },
-    { nativeCanvas },
-  ] = yield* Effect.promise(() =>
-    Promise.all([
-      import("./compositor/chapters.js"),
-      import("./compositor/render.js"),
-      import("./layout-log.js"),
-      import("./compositor/edits.js"),
-      import("./compositor/callouts.js"),
-      import("./compositor/edit-context.js"),
-      import("./compositor/plan.js"),
-      import("./compositor/voiceover.js"),
-      import("./compositor/redact.js"),
-      import("./compositor/redact-pixels.js"),
-      import("./compositor/canvas.js"),
-    ]),
-  );
-  const dir = resolve(opts.recordingDir);
-  const rawChaptered = yield* openChapters(dir);
-  const chaptered =
-    rawChaptered && opts.config
-      ? {
-          ...rawChaptered,
-          take: {
-            ...rawChaptered.take,
-            renderConfig: deepMerge<UserScenarioConfig>(
-              rawChaptered.take.renderConfig ?? {},
-              opts.config,
-            ),
-          },
-        }
-      : rawChaptered;
-  const source = chaptered ? yield* chapterSource(chaptered, opts.chapter) : undefined;
-  if (!chaptered && opts.chapter !== undefined)
-    return yield* new RenderError({
-      message: `${dir} was not recorded in chapters, so it takes no chapter.`,
-      recording: dir,
-    });
-  const manifestPath = join(dir, "manifest.json");
-  if (!source && !existsSync(manifestPath))
-    return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
-  const { manifest } = source ?? (yield* readManifest(manifestPath));
-  const cfg =
-    source?.cfg ??
-    resolveConfig(
-      withLogoFrom(manifest.config, dir),
-      manifest.renderConfig && withLogoFrom(manifest.renderConfig, dir),
-      opts.config && withLogoFrom(opts.config),
-    );
-  const layout = source ? source.layout : yield* readLayoutLog(dir);
-  const result = applyEdits(manifest, cfg, layout);
-  if ("error" in result)
-    return yield* new RenderError({
-      message: `The look's edits can't be made: ${result.error}`,
-      recording: dir,
-    });
-  const edited = result;
-  const { ranges, cameraKeys, bodyDuration, introMs, outDuration } = playback(
-    edited,
-    cfg,
-    layout,
-    cachedSpeech([edited.manifest], cfg, dir),
-  );
-  const length = outDuration / 1000;
-  if (opts.at > Math.ceil(length * 100) / 100)
-    return yield* new RenderError({
-      message: `at ${opts.at} is past the end of the video at ${Number(length.toFixed(2))} s.`,
-      recording: dir,
-    });
-  const { width: vw, height: vh } = manifest.viewport;
-  const tSrc = outToSource(ranges, Math.min(bodyDuration, Math.max(0, opts.at * 1000 - introMs)));
-  const originalAt = new EditContext(manifest, cfg, layout).videoTime(tSrc);
-  const { zooms, captions, spotlights, timeline } = edited;
-  const cam = makeCameraEvaluator(cameraKeys, vw, vh)(tSrc);
-  const zoomedIn = cam.scale > 1.01;
-  const out = cfg.zoom.duration / 1000;
-  const current = zooms
-    .filter((z) => !z.removed && originalAt >= z.at && originalAt < z.until + out)
-    .sort((a, b) => b.at - a.at)[0];
-  const which = current
-    ? {
-        ...(current.zoom ? { zoom: current.zoom } : {}),
-        ...(current.edit ? { edit: current.edit } : {}),
-      }
-    : {};
-  const camera = zoomedIn
-    ? { ...which, box: boxOf(cam, vw, vh), scale: Math.round(cam.scale * 100) / 100 }
-    : null;
-
-  const { createCanvas, Image } = yield* nativeCanvas;
-  const frame = manifest.frames[frameIndexAt(manifest.frames, tSrc)];
-  const callouts = calloutsAt(planCallouts(edited.manifest.events, cfg), frame.t, tSrc).map(
-    ({ span, rect }) => {
-      const box = {
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-      };
-      return {
-        ...(edited.calloutsById?.get(span.id) ?? {
-          at: opts.at,
-          until: opts.at,
-          text: span.text,
-          style: span.style,
-        }),
-        box,
-      };
-    },
-  );
-  const img = new Image();
-  img.src = readFileSync(join(source?.dir ?? dir, "frames", frame.file));
-  const canvas = createCanvas(vw, vh);
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(img, 0, 0, vw, vh);
-  const k = img.width / vw;
-  for (const r of planRedactions(manifest, cfg, layout).at(frame.t, tSrc)) {
-    const src = clip(
-      { x: r.x * k, y: r.y * k, w: r.width * k, h: r.height * k },
-      img.width,
-      img.height,
-    );
-    const patch = src && makePatch(img, src, r.style, r.amount * k, (w, h) => createCanvas(w, h));
-    if (src && patch)
-      drawPatch(ctx, patch, { x: src.x / k, y: src.y / k, w: src.w / k, h: src.h / k }, 4);
-  }
-
-  ctx.font = "bold 12px sans-serif";
-  const label = (text: string, x: number, y: number) => {
-    const w = ctx.measureText(text).width + 8;
-    const lx = Math.min(Math.max(0, x - w / 2), vw - w),
-      ly = Math.min(Math.max(0, y - 9), vh - 18);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
-    ctx.fillRect(lx, ly, w, 18);
-    ctx.fillStyle = "#fff";
-    ctx.fillText(text, lx + 4, ly + 13);
-  };
-  if (opts.grid) {
-    const GRID = 50;
-    const line = (x0: number, y0: number, x1: number, y1: number, alpha: number) => {
-      ctx.strokeStyle = `rgba(236, 0, 140, ${alpha})`;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x0 + 0.5, y0 + 0.5);
-      ctx.lineTo(x1 + 0.5, y1 + 0.5);
-      ctx.stroke();
-    };
-    for (let x = GRID; x < vw; x += GRID) line(x, 0, x, vh, x % (2 * GRID) ? 0.18 : 0.5);
-    for (let y = GRID; y < vh; y += GRID) line(0, y, vw, y, y % (2 * GRID) ? 0.18 : 0.5);
-    for (let x = 2 * GRID; x < vw; x += 2 * GRID)
-      for (const y of [9, vh - 9]) label(String(x), x, y);
-    for (let y = 2 * GRID; y < vh; y += 2 * GRID) for (const x of [0, vw]) label(String(y), x, y);
-  }
-  if (opts.boxes) {
-    if (camera) {
-      const b = camera.box;
-      ctx.strokeStyle = "#00e5ff";
-      ctx.lineWidth = 3;
-      ctx.setLineDash([10, 6]);
-      ctx.strokeRect(b.x + 1.5, b.y + 1.5, b.width - 3, b.height - 3);
-      ctx.setLineDash([]);
-      const name = camera.zoom ? `zoom ${camera.zoom}, ` : camera.edit ? `${camera.edit}, ` : "";
-      label(`${name}x${camera.scale}: what the video shows`, b.x + b.width / 2, b.y + 22);
-    }
-    const spot = spotlightBoxAt(edited.manifest.events, tSrc);
-    if (spot) {
-      ctx.strokeStyle = "#ffd400";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.strokeRect(spot.x + 1, spot.y + 1, spot.width - 2, spot.height - 2);
-      ctx.setLineDash([]);
-    }
-    for (const c of callouts) {
-      const b = c.box!;
-      ctx.strokeStyle = "#ffb020";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.strokeRect(b.x + 1, b.y + 1, b.width - 2, b.height - 2);
-      ctx.setLineDash([]);
-      label(
-        c.callout ? `callout ${c.callout}` : (c.edit ?? "callout"),
-        b.x + b.width / 2,
-        b.y + b.height + 11,
-      );
-    }
-    const { samples } = extractCursor(edited.manifest.events);
-    if (samples.length) {
-      const p = cursorAt(samples, tSrc);
-      ctx.strokeStyle = "#ffd400";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-
-  const outFile = resolve(
-    join(dir, `frame-${source ? `ch${source.chapter}-` : ""}${opts.at}s.png`),
-  );
-  mkdirSync(dirname(outFile), { recursive: true });
-  writeFileSync(outFile, canvas.toBuffer("image/png"));
-  const snapshot = layout && snapshotAt(layout, tSrc);
-  const elements = snapshot?.elements.map((e) => {
-    const { x, y, width, height } = e.ink ?? e.box;
-    const several =
-      snapshot.elements.filter((o) => o.role === e.role && o.name === e.name).length > 1;
-    return `${describeElement({ ...e, nth: several ? e.nth : undefined })} ${x},${y} ${width}x${height}`;
-  });
-  return {
-    image: outFile,
-    at: opts.at,
-    page: { width: vw, height: vh },
-    camera,
-    ...(elements ? { elements } : {}),
-    zooms,
-    captions,
-    spotlights,
-    callouts,
-    timeline,
-    ...(edited.temporal && { temporal: edited.temporal }),
-  };
-});
 
 /** A daemon reply as tool content: the text, then the numbered screenshot. */
 function reply(r: CommandReply, withShot = true): ToolResult {
@@ -1416,7 +1141,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           "✗ A draft is one file, so it takes no presets. Record with presets and without draft.",
         );
       const took = yield* Effect.gen(function* () {
-        const scenarioFile = a.file ?? ".screenplay/session-scenario.ts";
+        const scenarioFile = a.file ?? `.screenplay/session-${randomUUID()}.ts`;
         if (a.fromSession) {
           const info = yield* session();
           const exp = yield* sessionCommand(info, (daemon) =>
@@ -1424,7 +1149,6 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
               exportRequest({
                 file: scenarioFile,
                 verify: false,
-                force: a.file ? undefined : true,
               }),
             ),
           );
@@ -1600,7 +1324,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const manifestPath = join(dir, "manifest.json");
       const [
         { openChapters, chapterEdits, saveTakeLook, singleTakeEditError },
-        { readManifest },
+        { readManifest, sanitizeLookForSave },
         { applyEdits, temporalInfo },
         { readLayoutLog },
       ] = yield* Effect.promise(() =>
@@ -1650,7 +1374,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         "edits",
       );
       const validatedEdits: Edit[] = decoded.edits ?? [];
-      const nextLook: UserScenarioConfig = { ...saved };
+      const nextLook = sanitizeLookForSave(saved);
       if (validatedEdits.length) nextLook.edits = validatedEdits;
       else delete nextLook.edits;
 
@@ -1674,23 +1398,26 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       }
 
       const wantPreview = a.preview ?? isMutating;
-      let preview:
-        | {
-            path: string;
-            duration: number;
-            frames: { t: number; label: string }[];
-            warnings: string[];
-          }
-        | undefined;
-      if (wantPreview) {
+      const warnings = [...(chaptered?.left ?? []), ...edited.notes];
+      const makePreview = Effect.gen(function* () {
         const { previewSheet } = yield* Effect.promise(
           () => import("./compositor/preview-sheet.js"),
         );
-        preview = yield* previewSheet({ recordingDir: dir });
-      }
+        const res = yield* previewSheet({ recordingDir: dir });
+        return { ...res, images: image(res.path) };
+      });
+      const preview = wantPreview
+        ? yield* makePreview.pipe(
+            Effect.catchCause((cause) => {
+              if (!isMutating || Cause.hasInterrupts(cause)) return Effect.failCause(cause);
+              warnings.push(`Edits saved. Preview failed: ${messageOf(Cause.squash(cause))}`);
+              return Effect.undefined;
+            }),
+          )
+        : undefined;
+      if (preview) warnings.push(...preview.warnings);
 
       const temporal = temporalInfo(resolved);
-      const warnings = [...(chaptered?.left ?? []), ...edited.notes, ...(preview?.warnings ?? [])];
       const summary = {
         dir,
         saved: isMutating,
@@ -1713,29 +1440,23 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       return {
         content: [
           { type: "text", text: JSON.stringify(summary, null, 2) },
-          ...image(preview?.path),
+          ...(preview?.images ?? []),
         ],
+        isError: false,
       } satisfies ToolResult;
     }),
   screenplay_frame: (a) =>
     Effect.gen(function* () {
       const config = yield* parseConfigArg(a.config, "config");
-      const wantGrid = a.grid !== false;
-      const wantBoxes = a.boxes !== false;
-      const res =
-        config === undefined && wantGrid && wantBoxes
-          ? yield* Effect.flatMap(
-              Effect.promise(() => import("./compositor/frame.js")),
-              ({ frameAt }) => frameAt({ recordingDir: a.dir, at: a.at, chapter: a.chapter }),
-            )
-          : yield* inspectFrameWithOptions({
-              recordingDir: a.dir,
-              at: a.at,
-              chapter: a.chapter,
-              config,
-              grid: wantGrid,
-              boxes: wantBoxes,
-            });
+      const { frameAt } = yield* Effect.promise(() => import("./compositor/frame.js"));
+      const res = yield* frameAt({
+        recordingDir: a.dir,
+        at: a.at,
+        chapter: a.chapter,
+        config,
+        grid: a.grid,
+        boxes: a.boxes,
+      });
       const summary = {
         image: res.image,
         at: res.at,
@@ -1760,9 +1481,10 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const config = yield* parseConfigArg(a.config, "config");
       const dir = resolve(a.dir);
       const manifestPath = join(dir, "manifest.json");
-      const [{ render }, { openChapters, saveTakeLook }] = yield* Effect.promise(() =>
-        Promise.all([import("./compositor/render.js"), import("./compositor/chapters.js")]),
-      );
+      const [{ render, sanitizeLookForSave }, { openChapters, saveTakeLook }] =
+        yield* Effect.promise(() =>
+          Promise.all([import("./compositor/render.js"), import("./compositor/chapters.js")]),
+        );
       const chaptered = yield* openChapters(dir);
       const lookFile = chaptered?.takePath ?? manifestPath;
       const priorLook = a.saveLook === false && !a.draft ? readSavedLook(lookFile) : undefined;
@@ -1793,12 +1515,12 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
 
       // Honor explicit saveLook overrides without changing compositor/render.ts defaults.
       if (a.saveLook === false && !a.draft) {
-        const restore = priorLook ?? {};
+        const restore = sanitizeLookForSave(priorLook ?? {});
         yield* chaptered ? saveTakeLook(lookFile, restore) : saveSingleLook(manifestPath, restore);
       } else if (a.saveLook === true && a.draft && config) {
         const merged = deepMerge<UserScenarioConfig>(
-          readSavedLook(lookFile) ?? {},
-          pickLookKeys(config),
+          sanitizeLookForSave(readSavedLook(lookFile) ?? {}),
+          sanitizeLookForSave(config, dir),
         );
         if (merged.edits?.length === 0) delete merged.edits;
         yield* chaptered ? saveTakeLook(lookFile, merged) : saveSingleLook(manifestPath, merged);

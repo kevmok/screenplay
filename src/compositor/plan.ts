@@ -14,6 +14,24 @@ import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
 
+export const MAX_PLAN_FRAMES = 600_000;
+
+export function planSizeError(
+  durationMs: number,
+  fps: number,
+  reservedFrames = 0,
+): string | undefined {
+  const count = reservedFrames + Math.max(1, Math.ceil((durationMs / 1000) * fps));
+  if (
+    !Number.isFinite(durationMs) ||
+    durationMs < 0 ||
+    fps <= 0 ||
+    !Number.isSafeInteger(count) ||
+    count > MAX_PLAN_FRAMES
+  )
+    return `Invalid render duration or frame count. Limit the video to ${MAX_PLAN_FRAMES} frames at ${fps} fps.`;
+}
+
 /**
  * Recording segments as [start, end] in ms. Implicit whole-run segment if the scenario never
  * opted in. Here rather than in the runner, so rendering does not load the runner.
@@ -557,11 +575,10 @@ export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
  */
 export function crossesCut(ranges: KeptRange[], srcA: number, srcB: number): boolean {
   if (srcB <= srcA) return false;
-  // Ranges overlapping the span, in output order.
-  const covering = ranges.filter((r) => r.srcEnd > srcA && r.srcStart < srcB);
-  for (let i = 1; i < covering.length; i++) {
-    // A gap in source time between consecutive kept ranges is a real cut.
-    if (covering[i].srcStart > covering[i - 1].srcEnd + 0.5) return true;
+  for (let i = 1; i < ranges.length; i++) {
+    const start = ranges[i].srcStart;
+    if (start > srcB) break;
+    if (start > srcA && start > ranges[i - 1].srcEnd + 0.5) return true;
   }
   return false;
 }
