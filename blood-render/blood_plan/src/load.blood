@@ -167,6 +167,10 @@ priv fn check_instruction(f: Instruction, at: str, has_pip: bool) fails { PlanEr
         if !has_pip { invalid("$at.pipFile", "needs setup.pip")? }
         if file.is_empty() { invalid("$at.pipFile", "is empty")? }
     }
+    if f.pip_video is .Some(video) {
+        if !has_pip { invalid("$at.pipVideo", "needs setup.pip")? }
+        if video.is_empty() { invalid("$at.pipVideo", "is empty")? }
+    }
     if !(f.cam.scale > 0.0) {
         invalid("$at.cam.scale", "is ${f.cam.scale}, and must be above 0")?
     }

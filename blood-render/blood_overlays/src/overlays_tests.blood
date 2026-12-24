@@ -637,3 +637,39 @@ test "SpriteCache hits, misses, slot reuse, and LRU eviction" {
     assert cache.len() == 0
     }
 }
+
+fn fade_caption_spec(a: f32) -> CaptionSpec {
+    CaptionSpec {
+        text: "Fading caption",
+        font: DEFAULT_FONT,
+        frame_w: 640.0,
+        frame_h: 360.0,
+        font_size: 20.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.8,
+        alpha: a,
+        label: LabelLook.default(),
+    }
+}
+
+test "SpriteCache reuses cached bitmap across alpha fade values" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+    let cache = SpriteCache.new(4)
+    let first = cache.get_or_render_caption(fade_caption_spec(0.2))
+    assert first.is_new
+    assert first.width > 0
+    let mid = cache.get_or_render_caption(fade_caption_spec(0.65))
+    assert !mid.is_new
+    assert mid.slot_id == first.slot_id
+    let full = cache.get_or_render_caption(fade_caption_spec(1.0))
+    assert !full.is_new
+    assert full.slot_id == first.slot_id
+    assert cache.hits == 2
+    assert cache.misses == 1
+    let hidden = cache.get_or_render_caption(fade_caption_spec(0.0))
+    assert hidden.width == 0
+    assert !hidden.is_new
+    }
+}

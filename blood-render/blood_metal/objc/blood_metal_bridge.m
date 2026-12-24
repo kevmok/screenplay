@@ -1,5 +1,7 @@
 #import <Accelerate/Accelerate.h>
+#import <AVFoundation/AVFoundation.h>
 #import <compression.h>
+#import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
@@ -20,9 +22,24 @@
     typedef struct { Scene scene; uint fadeSlot; float fadeAlpha; uint width, height, hasSource; \
                      uint samples, patches, rings, ghosts, quads; uint ends[4]; \
                      Camera cameras[16]; Patch patch[16]; Ripple ripple[32]; \
-                     Cursor trail[32]; Sprite sprite[16]; } Uniforms;
+                     Cursor trail[32]; Sprite sprite[16]; } Uniforms; \
+    typedef struct { float x0, x1, start, end; } ProgressSeg; \
+    typedef struct { uint hasProgress, segCount; float progY, progH, progRadius, progress; \
+                     uint fillColor, trackColor; ProgressSeg segs[64]; \
+                     uint hasPip, pipSlot, pipShape, pipShadow; \
+                     float pipSize, pipPad, pipBorder; uint pipBorderColor; } ExtraUniforms;
 
 BM_RECORDS
+typedef struct {
+    uint hasProgress, segCount;
+    float progY, progH, progRadius, progress;
+    uint fillColor, trackColor;
+} ProgressConfig;
+typedef struct {
+    uint slot, shape, shadow, borderColor;
+    float size, pad, border;
+} PipConfig;
+
 typedef struct {
     uint color, endColor;
     float x0, y0, x1, y1;
@@ -144,11 +161,82 @@ STRINGIFY(
         return over(base, tex.sample(linearClamp, uv(p, sprite.rect)) * saturate(sprite.alpha));
     }
 
+    float pip_dist(float2 d, float flat, float radius) {
+        float2 q = abs(d) - flat;
+        return length(max(q, 0.f)) + min(max(q.x, q.y), 0.f) - radius;
+    }
+
+    // GPU picture-in-picture rounded/circle mask + border ring + shadow + center-crop cover fit.
+    float4 stamp_pip(float4 base, float2 p, Sprite sprite, texture2d<float> tex, constant ExtraUniforms& ex) {
+        if (!inside(p, sprite.rect)) return base;
+        float size = ex.pipSize;
+        float halfSize = size * 0.5f;
+        float radius = ex.pipShape == 0 ? halfSize : size * 0.24f;
+        float flat = halfSize - radius;
+        float2 center = origin(sprite.rect) + ex.pipPad + halfSize;
+        float2 delta = p - center;
+        float d = pip_dist(delta, flat, radius);
+        float clip = saturate(0.5f - d);
+        float stroke = ex.pipBorder * 0.5f;
+        float4 bCol = color(ex.pipBorderColor);
+        float ringCov = stroke > 0.f ? (saturate(0.5f - (d - stroke)) - saturate(0.5f - (d + stroke))) : 0.f;
+        float ring = ringCov * bCol.a;
+        float under = 0.f;
+        if (ex.pipShadow != 0) {
+            float offset = pip_dist(float2(delta.x, delta.y - size * 0.035f), flat, radius);
+            float falloff = 1.f / (1.f + exp(offset * 1.7f / max(1e-4f, size * 0.05f)));
+            under = clip + (1.f - clip) * 0.28f * falloff;
+        }
+        float videoAlpha = clip * (1.f - ring);
+        float finalAlpha = ring + videoAlpha + (1.f - ring) * (1.f - clip) * under;
+        if (finalAlpha <= 0.0005f) return base;
+        float2 uvImg = (p - (origin(sprite.rect) + ex.pipPad)) / max(1.f, size);
+        float tw = float(tex.get_width()), th = float(tex.get_height());
+        float minDim = min(tw, th);
+        float2 cropUv = (uvImg - 0.5f) * (minDim / max(float2(1.f), float2(tw, th))) + 0.5f;
+        float3 vidRgb = (all(uvImg >= 0.f) && all(uvImg <= 1.f)) ? tex.sample(linearClamp, cropUv).rgb : float3(0.f);
+        float3 outRgb = bCol.rgb * ringCov + vidRgb * videoAlpha;
+        return over(base, float4(outRgb, finalAlpha) * saturate(sprite.alpha));
+    }
+
+    float round_rect_cov(float2 p, float x, float y, float w, float h, float r) {
+        if (w <= 0.f || h <= 0.f) return 0.f;
+        float2 hs = float2(w, h) * 0.5f;
+        float rad = clamp(r, 0.f, min(hs.x, hs.y));
+        float2 d = abs(p - float2(x, y) - hs) - (hs - rad);
+        float dist = length(max(d, 0.f)) + min(max(d.x, d.y), 0.f) - rad;
+        return saturate(0.5f - dist);
+    }
+
+    float4 draw_progress_bar(float4 base, float2 p, constant ExtraUniforms& ex) {
+        if (!ex.hasProgress || p.y < ex.progY - 2.f || p.y > ex.progY + ex.progH + 2.f) return base;
+        float4 trackCol = color(ex.trackColor);
+        float4 fillCol = color(ex.fillColor);
+        for (uint i = 0; i < ex.segCount; ++i) {
+            ProgressSeg seg = ex.segs[i];
+            float sw = seg.x1 - seg.x0;
+            if (sw <= 0.f || p.x < seg.x0 - 2.f || p.x > seg.x1 + 2.f) continue;
+            float sr = min(ex.progRadius, min(sw * 0.5f, ex.progH * 0.5f));
+            float tcov = round_rect_cov(p, seg.x0, ex.progY, sw, ex.progH, sr);
+            if (tcov <= 0.f) continue;
+            base = over(base, trackCol * tcov);
+            float span = seg.end - seg.start;
+            float segP = span <= 0.f ? (ex.progress >= seg.end ? 1.f : 0.f) : saturate((ex.progress - seg.start) / span);
+            if (segP > 0.001f) {
+                float fw = sw * segP;
+                float fcov = round_rect_cov(p, seg.x0, ex.progY, fw, ex.progH, min(sr, fw * 0.5f));
+                base = over(base, fillCol * (tcov * fcov));
+            }
+        }
+        return base;
+    }
+
     vertex float4 fullscreen(uint i [[vertex_id]]) {
         return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1);
     }
 
     fragment float4 composite_fs(float4 pos [[position]], constant Uniforms& u [[buffer(0)]],
+        constant ExtraUniforms& ex [[buffer(1)]],
         texture2d<float> bg [[texture(0)]], texture2d<float> src [[texture(1)]],
         texture2d<float> fade [[texture(2)]], array<texture2d<float>,16> patches [[texture(3)]],
         array<texture2d<float>,16> sprites [[texture(19)]]) {
@@ -228,8 +316,13 @@ STRINGIFY(
         for (uint j = u.ends[2]; j < u.ends[3]; ++j)
             result = stamp(result, p, u.sprite[j], sprites[j]);
         if (u.samples == 1) result = cursor(result, p, u.cameras[0].cursor);
-        for (uint j = u.ends[3]; j < u.quads; ++j)
-            result = stamp(result, p, u.sprite[j], sprites[j]);
+        for (uint j = u.ends[3]; j < u.quads; ++j) {
+            if (ex.hasPip && u.sprite[j].slot == ex.pipSlot)
+                result = stamp_pip(result, p, u.sprite[j], sprites[j], ex);
+            else
+                result = stamp(result, p, u.sprite[j], sprites[j]);
+        }
+        if (ex.hasProgress) result = draw_progress_bar(result, p, ex);
         if (u.fadeAlpha < 1) result = mix(fade.sample(linearClamp,p/dims),result,saturate(u.fadeAlpha));
         return result;
     }
@@ -270,7 +363,7 @@ STRINGIFY(
 );
 
 enum { OK, InitFailed, Invalid, Missing, ResourceFailed, GPUFailed };
-enum { RGBA, I420, NV12, External, AsyncNV12 };
+enum { RGBA, I420, NV12, External, AsyncNV12, SpriteSlot };
 enum {
     MaxPrefetch = 16,
     MaxSourceEntries = 24,
@@ -308,6 +401,7 @@ static size_t textureBytes(Texture t) {
     Compute reduce, blur, i420, nv12;
     Texture target, background, patch[16], temp[16];
     Uniforms uniforms;
+    ExtraUniforms extra;
     id<MTLBuffer> readback;
     NSMutableArray<id<MTLCommandBuffer>> *submissions;
     NSMutableArray<NSMutableArray<id<MTLBuffer>> *> *retiredPerSubmission;
@@ -327,6 +421,13 @@ static size_t textureBytes(Texture t) {
     size_t sourceBytes;
     size_t sourceBytesEstimate;
     NSMutableDictionary<NSNumber *, id<MTLTexture>> *sprites;
+    NSString *pipVideoPath;
+    AVAsset *pipAsset;
+    AVAssetReader *pipReader;
+    AVAssetReaderTrackOutput *pipOutput;
+    double pipLastMs;
+    CMSampleBufferRef pipCurrentSample;
+    CVMetalTextureRef pipCurrentTex;
 }
 @end
 
@@ -408,6 +509,9 @@ static BOOL dimensions(size_t w, size_t h) {
     return self;
 }
 - (void)dealloc {
+    if (pipCurrentTex) CFRelease(pipCurrentTex);
+    if (pipCurrentSample) CFRelease(pipCurrentSample);
+    if (pipReader) [pipReader cancelReading];
     if (cache) CFRelease(cache);
 }
 - (id<MTLBuffer>)acquireBuffer:(NSUInteger)length {
@@ -724,6 +828,213 @@ int bm_source_rgba(void *ptr, const void *bytes, size_t len, void *pixels, size_
     }
 }
 
+int bm_source_region_rgba(void *ptr, const void *bytes, size_t len,
+                          uint x, uint y, uint w, uint h, void *pixels, size_t count) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        NSString *key = stringKey(bytes,len);
+        Texture t = key ? [r source:key] : nil;
+        if (!t || !w || !h || (size_t)x + w > t.width || (size_t)y + h > t.height) return Invalid;
+        size_t need = (size_t)w * (size_t)h * 4;
+        if (count != need) return Invalid;
+        [t getBytes:pixels bytesPerRow:(size_t)w*4 fromRegion:MTLRegionMake2D(x,y,w,h) mipmapLevel:0];
+        return OK;
+    }
+}
+
+void bm_set_progress(void *ptr, const ProgressConfig *cfg, size_t cfgCount,
+                     const ProgressSeg *segs, size_t segCount) {
+    BMRenderer *r = (__bridge BMRenderer *)ptr;
+    if (!r) return;
+    if (!cfg || cfgCount != 1 || !cfg->hasProgress || segCount == 0) {
+        r->extra.hasProgress = 0;
+        r->extra.segCount = 0;
+        return;
+    }
+    uint n = (uint)MIN(segCount, (size_t)64);
+    r->extra.hasProgress = 1;
+    r->extra.segCount = n;
+    r->extra.progY = cfg->progY;
+    r->extra.progH = cfg->progH;
+    r->extra.progRadius = cfg->progRadius;
+    r->extra.progress = cfg->progress;
+    r->extra.fillColor = cfg->fillColor;
+    r->extra.trackColor = cfg->trackColor;
+    memcpy(r->extra.segs, segs, n * sizeof(ProgressSeg));
+}
+
+void bm_set_pip(void *ptr, const PipConfig *cfg, size_t cfgCount) {
+    BMRenderer *r = (__bridge BMRenderer *)ptr;
+    if (!r) return;
+    if (!cfg || cfgCount != 1) {
+        r->extra.hasPip = 0;
+        return;
+    }
+    r->extra.hasPip = 1;
+    r->extra.pipSlot = cfg->slot;
+    r->extra.pipShape = cfg->shape;
+    r->extra.pipShadow = cfg->shadow;
+    r->extra.pipSize = cfg->size;
+    r->extra.pipPad = cfg->pad;
+    r->extra.pipBorder = cfg->border;
+    r->extra.pipBorderColor = cfg->borderColor;
+}
+
+uint64_t bm_create_present_texture(void *ptr, uint w, uint h) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        if (!r || !dimensions(w, h)) return 0;
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:w height:h mipmapped:NO];
+        d.storageMode = MTLStorageModePrivate;
+        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> tex = [r->device newTextureWithDescriptor:d];
+        if (!tex) return 0;
+        return (uint64_t)(__bridge_retained void *)tex;
+    }
+}
+
+void bm_release_present_texture(uint64_t texPtr) {
+    if (!texPtr) return;
+    @autoreleasepool {
+        id<MTLTexture> __unused tex = (__bridge_transfer id<MTLTexture>)(void *)texPtr;
+    }
+}
+
+static BOOL openPipReader(BMRenderer *r, NSString *path, double startMs) {
+    if (r->pipReader) {
+        [r->pipReader cancelReading];
+        r->pipReader = nil;
+        r->pipOutput = nil;
+    }
+    if (![r->pipVideoPath isEqualToString:path] || !r->pipAsset) {
+        NSURL *url = [NSURL fileURLWithPath:path];
+        r->pipAsset = [AVURLAsset URLAssetWithURL:url options:nil];
+        r->pipVideoPath = [path copy];
+    }
+    __block AVAssetTrack *track = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [r->pipAsset loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *__unused loadErr) {
+        track = [tracks firstObject];
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    if (!track) return NO;
+    NSError *err = nil;
+    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:r->pipAsset error:&err];
+    if (!reader) return NO;
+    if (startMs > 0.0) {
+        reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(startMs / 1000.0, 60000), kCMTimePositiveInfinity);
+    }
+    NSDictionary *settings = @{
+        (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+        (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
+        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    };
+    AVAssetReaderTrackOutput *output = [[AVAssetReaderTrackOutput alloc] initWithTrack:track outputSettings:settings];
+    output.alwaysCopiesSampleData = NO;
+    if (![reader canAddOutput:output]) return NO;
+    [reader addOutput:output];
+    if (![reader startReading]) return NO;
+    r->pipReader = reader;
+    r->pipOutput = output;
+    r->pipLastMs = -1.0;
+    return YES;
+}
+
+int bm_load_pip_video_frame(void *ptr, uint slot, const void *bytes, size_t len, double timeMs) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        NSString *path = stringKey(bytes, len);
+        if (!r || !path || !isfinite(timeMs) || timeMs < 0.0) return Invalid;
+        BOOL needOpen = !r->pipReader || ![r->pipVideoPath isEqualToString:path] ||
+                        (r->pipLastMs >= 0.0 && timeMs + 1.0 < r->pipLastMs);
+        if (needOpen && !openPipReader(r, path, timeMs)) return Missing;
+        CMSampleBufferRef chosen = r->pipCurrentSample;
+        if (chosen) CFRetain(chosen);
+        double chosenMs = r->pipLastMs;
+        while (chosenMs < 0.0 || chosenMs + 8.0 < timeMs) {
+            CMSampleBufferRef next = [r->pipOutput copyNextSampleBuffer];
+            if (!next) break;
+            double nextMs = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(next)) * 1000.0;
+            if (chosen) CFRelease(chosen);
+            chosen = next;
+            chosenMs = nextMs;
+        }
+        if (!chosen) return Missing;
+        if (r->pipCurrentSample != chosen) {
+            if (r->pipCurrentTex) { CFRelease(r->pipCurrentTex); r->pipCurrentTex = NULL; }
+            if (r->pipCurrentSample) CFRelease(r->pipCurrentSample);
+            r->pipCurrentSample = chosen;
+            CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(chosen);
+            if (!pb) return ResourceFailed;
+            size_t pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb);
+            CVMetalTextureRef cvTex = NULL;
+            CVReturn st = CVMetalTextureCacheCreateTextureFromImage(
+                NULL, r->cache, pb, NULL, MTLPixelFormatBGRA8Unorm, pw, ph, 0, &cvTex);
+            if (st != kCVReturnSuccess || !cvTex) return ResourceFailed;
+            r->pipCurrentTex = cvTex;
+            r->sprites[@(slot)] = CVMetalTextureGetTexture(cvTex);
+        } else {
+            CFRelease(chosen);
+        }
+        r->pipLastMs = chosenMs;
+        return OK;
+    }
+}
+
+int bm_read_target_rgba(void *ptr, void *pixels, size_t count) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        if (!r || !r->target) return Invalid;
+        NSUInteger w = r->target.width, h = r->target.height;
+        size_t need = (size_t)w * (size_t)h * 4;
+        if (count != need) return Invalid;
+        if (!r->readback || r->readback.length < need) {
+            r->readback = [r->device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            if (!r->readback) return ResourceFailed;
+        }
+        id<MTLCommandBuffer> cmd = [r->queue commandBuffer];
+        if (!cmd) return ResourceFailed;
+        id<MTLBlitCommandEncoder> e = [cmd blitCommandEncoder];
+        if (!e) return ResourceFailed;
+        [e copyFromTexture:r->target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(w,h,1) toBuffer:r->readback destinationOffset:0
+            destinationBytesPerRow:w*4 destinationBytesPerImage:need];
+        [e endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return GPUFailed;
+        memcpy(pixels, r->readback.contents, need);
+        return OK;
+    }
+}
+
+int bm_write_jpeg(const void *rgba, size_t count, uint w, uint h, float quality,
+                  const void *pathBytes, size_t pathLen) {
+    @autoreleasepool {
+        NSString *path = stringKey(pathBytes, pathLen);
+        if (!rgba || !path || !dimensions(w, h) || count != (size_t)w * (size_t)h * 4) return Invalid;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, rgba, count, NULL);
+        CGImageRef img = CGImageCreate(w, h, 8, 32, (size_t)w * 4, cs,
+            kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big, prov, NULL, false, kCGRenderingIntentDefault);
+        CGDataProviderRelease(prov);
+        CGColorSpaceRelease(cs);
+        if (!img) return ResourceFailed;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
+            CFSTR("public.jpeg"), 1, NULL);
+        if (!dst) { CGImageRelease(img); return ResourceFailed; }
+        NSDictionary *props = @{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(fmaxf(0.1f, fminf(1.0f, quality))) };
+        CGImageDestinationAddImage(dst, img, (__bridge CFDictionaryRef)props);
+        BOOL ok = CGImageDestinationFinalize(dst);
+        CFRelease(dst);
+        CGImageRelease(img);
+        return ok ? OK : ResourceFailed;
+    }
+}
+
 int bm_load(void *ptr, const void *bytes, size_t len) {
     uint width, height, decoded;
     return bm_load_info(ptr, bytes, len, &width, &height, &decoded);
@@ -851,7 +1162,9 @@ static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Textu
     // The queue orders GPU accesses to target and patch textures. CPU uniforms
     // must instead be copied into each command before the next frame changes them.
     _Static_assert(sizeof(Uniforms) < 4096, "Metal inline uniform limit");
+    _Static_assert(sizeof(ExtraUniforms) < 4096, "Metal inline extra uniform limit");
     [e setFragmentBytes:u length:sizeof(*u) atIndex:0];
+    [e setFragmentBytes:&r->extra length:sizeof(r->extra) atIndex:1];
     [e setFragmentTexture:r->background atIndex:0];
     [e setFragmentTexture:src ?: r->background atIndex:1];
     [e setFragmentTexture:fade atIndex:2];
@@ -976,7 +1289,7 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
         uint w = (uint)dest.width, h = (uint)dest.height;
         size_t length = mode == RGBA ? w*h*4 : mode == I420 ? w*h*3/2 : 0;
         if (sceneCount != 1 || samples > 16 || patches > 16 || ringCount > 32 || ghosts > 32 ||
-            quads > 16 || mode > External || capacity < length || (patches && !len) ||
+            quads > 16 || mode > SpriteSlot || capacity < length || (patches && !len) ||
             ((mode == I420 || mode == NV12) && ((w|h)&1))) return Invalid;
         if (mode == External) {
             dest = (__bridge Texture)external;
@@ -985,6 +1298,17 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
                 (dest.usage && !(dest.usage & MTLTextureUsageRenderTarget)) ||
                 (dest.pixelFormat != MTLPixelFormatRGBA8Unorm && dest.pixelFormat != MTLPixelFormatBGRA8Unorm))
                 return Invalid;
+        } else if (mode == SpriteSlot) {
+            uint slot = (uint)(uintptr_t)external;
+            Texture slotTex = r->sprites[@(slot)];
+            if (!slotTex || slotTex.width != w || slotTex.height != h ||
+                !(slotTex.usage & MTLTextureUsageRenderTarget) ||
+                slotTex.pixelFormat != MTLPixelFormatRGBA8Unorm) {
+                slotTex = texture(r, w, h, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+                if (!slotTex) return ResourceFailed;
+                r->sprites[@(slot)] = slotTex;
+            }
+            dest = slotTex;
         }
         Texture src = nil;
         if (len) {
@@ -1030,6 +1354,9 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
             if (status) return status;
         }
         int status = composite(r,cmd,src,dest,tilted && !scene->fixedPage);
+        r->extra.hasProgress = 0;
+        r->extra.segCount = 0;
+        r->extra.hasPip = 0;
         if (status) return status;
         CVMetalTextureRef planes[2] = {NULL,NULL};
         if (mode == NV12 && !wrapPlanes(r,external,planes)) status = Invalid;

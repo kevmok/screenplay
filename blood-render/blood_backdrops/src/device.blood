@@ -530,3 +530,30 @@ pub fn page_tint(page: [u8], page_width: u32, page_height: u32, layout: DeviceLa
     }
     PageTint { top, light_below: luminance(commonest(below)) > 0.5 }
 }
+
+/// Computes `PageTint` from only the top edge strip and optional home-indicator strip (avoids copying a full 4K frame).
+pub fn page_tint_strips(top_strip: [u8], top_w: u32, top_h: u32, home_strip: [u8], home_w: u32, home_h: u32)
+    -> PageTint fails { BackdropError } {
+    let w = top_w.to_u64()
+    let rows = top_h.to_u64()
+    check_pixels(top_strip, w, rows)?
+    let samples: Vec<u8> = []
+    for i in 0..32 {
+        let from = i * w / 32
+        let to = std.num.max((i + 1) * w / 32, from + 1)
+        for j in 0..4 {
+            let sum: u64 = 0
+            for y in 0..rows {
+                for x in from..to { sum += top_strip[(y * w + x) * 4 + j].to_u64() }
+            }
+            let n = rows * (to - from)
+            samples.push(((sum + n / 2) / n).to_u8())
+        }
+    }
+    let top = commonest(samples)
+    if home_w == 0 || home_h == 0 || home_strip.is_empty() {
+        return PageTint { top }
+    }
+    check_pixels(home_strip, home_w.to_u64(), home_h.to_u64())?
+    PageTint { top, light_below: luminance(commonest(home_strip)) > 0.5 }
+}

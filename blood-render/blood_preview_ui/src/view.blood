@@ -448,6 +448,19 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
                     c.line(ui.canvas.Pt.new(x0, zoom_lane_h - 2.5), ui.canvas.Pt.new(x1, zoom_lane_h - 2.5), est)
                     c.line(ui.canvas.Pt.new(x0, 2.0), ui.canvas.Pt.new(x0, zoom_lane_h - 2.0), est)
                 }
+                let tm_view = s.temporal_edits.view_of()
+                for ti in 0..tm_view.len() {
+                    let te = tm_view[ti]
+                    if te.deleted { continue }
+                    let tx0 = std.num.clamp<f32>(((intro_ms + te.start_ms) / dur).to_f32() * scrubber_w, 2.0, scrubber_w - 6.0)
+                    let tx1 = std.num.clamp<f32>(((intro_ms + te.end_ms) / dur).to_f32() * scrubber_w, tx0 + 6.0, scrubber_w - 2.0)
+                    let tcol = match te.kind {
+                        .Cut => ui.Color.from_rgb(0xEF4444u32, 0.48)
+                        .Freeze => ui.Color.from_rgb(0x00E5FFu32, 0.38)
+                        .Speed => ui.Color.from_rgb(0x10B981u32, 0.42)
+                    }
+                    fill_quad(mut c, tx0, zoom_lane_h - 5.5, tx1, zoom_lane_h - 1.5, tcol)
+                }
                 let ph_x = std.num.clamp<f32>(ratio * scrubber_w, 0.0, scrubber_w)
                 c.line(ui.canvas.Pt.new(ph_x, 0.0), ui.canvas.Pt.new(ph_x, zoom_lane_h), ui.canvas.StrokeStyle { width: 1.5, ink: c_amber() })
             }
@@ -708,7 +721,70 @@ priv fn draw_tab_camera_trim(s: AppState, mut v: ui.View<Msg>, sec_style: ui.Sty
         ui.kit.slider(mut v, "trim_out_sl", "Trim Out", (trim_out / 1000.0).to_f32(), ui.kit.SliderSpec { min: 0.0, max: (total_ms / 1000.0).to_f32(), step: 0.05, width: 282.0 }, .Dark) { val =>
             Msg.SetTrimOutMs { ms: std.f32.round(val * 1000.0).to_i64() }
         }
-        v.text("trim_note", "Applies to playback & Export MP4 (schema has no trim edit).", note_style)
+        v.text("trim_note", "Applies to playback & Export MP4 (use Cut to persist).", note_style)
+    }
+
+    ui.kit.divider_h(mut v, "div_temp", .Dark)
+
+    // Temporal edits (cut, freeze, speed) persisted to renderConfig.edits per Phase 0 schema.
+    v.col("sec_temporal", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_temporal", "TEMPORAL EDITS", sec_style)
+        v.row("tm_actions", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+            let st_cut = small_btn_style(mut v, true, c_red())
+            let st_frz = small_btn_style(mut v, true, c_cyan())
+            let st_spd = small_btn_style(mut v, true, c_amber())
+            v.button_styled("btn_add_cut", "+ Cut", st_cut, Msg.AddCut)
+            v.button_styled("btn_add_freeze", "+ Freeze", st_frz, Msg.AddFreeze)
+            v.button_styled("btn_add_speed", "+ Speed", st_spd, Msg.AddSpeed)
+            if s.selected_temporal.is_some() {
+                let st_del = danger_btn_style(mut v)
+                v.button_styled("btn_del_temp", "Del", st_del, Msg.DeleteSelectedTemporal)
+            }
+        }
+        let live_tm: Vec<u64> = []
+        for ti in 0..s.temporal_edits.len() {
+            if !s.temporal_edits[ti].deleted { live_tm.push(ti) }
+        }
+        if !live_tm.is_empty() {
+            let show_tm = std.num.min<u64>(live_tm.len(), 4)
+            v.row("tm_pills", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                for pi in 0..show_tm {
+                    let ti = live_tm[pi]
+                    let te = s.temporal_edits[ti]
+                    let tag = match te.kind { .Cut => "Cut", .Freeze => "Frz", .Speed => "Spd" }
+                    let col = match te.kind { .Cut => c_red(), .Freeze => c_cyan(), .Speed => c_amber() }
+                    let st = small_btn_style(mut v, s.selected_temporal == .Some(ti), col)
+                    v.button_styled("tp_${ti}", "$tag ${pi + 1}", st, Msg.SelectTemporal { index: ti })
+                }
+            }
+        }
+        if s.selected_temporal is .Some(tidx) && tidx < s.temporal_edits.len() && !s.temporal_edits[tidx].deleted {
+            let te = s.temporal_edits[tidx]
+            match te.kind {
+                .Cut => {
+                    v.text("tm_info", "Cut ${format_time_ms(te.start_ms)}–${format_time_ms(te.end_ms)}", val_style)
+                }
+                .Freeze => {
+                    let hold_s = std.num.max<f64>(0.1, (te.end_ms - te.start_ms) / 1000.0)
+                    v.row("tf_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                        v.text("tf_lbl", "Freeze Hold", lbl_style)
+                        v.text("tf_val", "${format_ms_2(hold_s * 1000.0)}", val_style)
+                    }
+                    ui.kit.slider(mut v, "tf_sl", "Freeze Hold", hold_s.to_f32(), ui.kit.SliderSpec { min: 0.2, max: 10.0, step: 0.1, width: 282.0 }, .Dark) { val =>
+                        Msg.SetTemporalHold { ms: std.f32.round(val * 1000.0).to_i64() }
+                    }
+                }
+                .Speed => {
+                    v.row("tsp_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                        v.text("tsp_lbl", "Speed", lbl_style)
+                        v.text("tsp_val", format_scale(te.speed), val_style)
+                    }
+                    ui.kit.slider(mut v, "tsp_sl", "Speed", te.speed.to_f32(), ui.kit.SliderSpec { min: 0.25, max: 8.0, step: 0.25, width: 282.0 }, .Dark) { val =>
+                        Msg.SetTemporalSpeed { x100: std.f32.round(val * 100.0).to_i64() }
+                    }
+                }
+            }
+        }
     }
 
     ui.kit.divider_h(mut v, "div_zt", .Dark)

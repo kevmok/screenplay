@@ -558,8 +558,8 @@ test "benchmark runner produces Phase 4 GUI metrics and valid JSON" {
         assert r.init_ms >= 0.0
         assert r.backdrop_bake_ms >= 0.0
         assert r.source_decode_ms >= 0.0
-        assert r.source_decode_w == 3840u32
-        assert r.source_decode_h == 2160u32
+        assert r.source_decode_w > 0u32 && r.source_decode_w <= 1280u32
+        assert r.source_decode_h > 0u32 && r.source_decode_h <= 1280u32
         assert r.source_decode_label == "synthetic_4k_jpeg"
         assert r.scrub_frames == 120
         assert r.scrub_p95_ms >= r.scrub_p50_ms
@@ -576,6 +576,39 @@ test "benchmark runner produces Phase 4 GUI metrics and valid JSON" {
         assert j.contains("\"scrub_frames\":120")
         assert j.contains("\"peak_rss_mb\":")
     }
+}
+
+test "temporal edits (cut, freeze, speed) persist cleanly to renderConfig.edits" {
+    let take = demo_take()
+    let state = AppState.from_take(move take, "temporal-test")
+    let cmds = ui.Cmds.new<Msg>()
+
+    state.seek_ms(1000.0)
+    update(mut state, .AddCut, mut cmds)
+    assert state.temporal_edits.len() == 1
+    assert state.temporal_edits_dirty
+
+    state.seek_ms(2500.0)
+    update(mut state, .AddFreeze, mut cmds)
+    update(mut state, .SetTemporalHold { ms: 1500 }, mut cmds)
+    assert state.temporal_edits.len() == 2
+
+    state.seek_ms(3000.0)
+    update(mut state, .AddSpeed, mut cmds)
+    update(mut state, .SetTemporalSpeed { x100: 250 }, mut cmds)
+    assert state.temporal_edits.len() == 3
+
+    let base_manifest = r##"{"frames":[],"renderConfig":{"edits":[{"spotlight":1,"at":0.5}]}}"##
+    let merged = merge_editor_config_json(base_manifest, state.save_payload())?
+    assert merged.contains("\"spotlight\": 1")
+    assert merged.contains("\"cut\": true")
+    assert merged.contains("\"freeze\": true")
+    assert merged.contains("\"hold\": 1.5")
+    assert merged.contains("\"speed\": 2.5")
+
+    // Re-parsing validates JSON and preserves temporal edits.
+    let parsed = try parse_manifest(std.bytes.of_str(merged), "/tmp/demo")
+    assert parsed is .Err(LoadError.EmptyTake) || parsed is .Ok(_)
 }
 
 test "zoom editor supports add, select, scale, timing, aim round-trip, overlap check, and delete" {

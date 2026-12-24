@@ -87,18 +87,51 @@ priv fn pip_pixels(layer: PipLayer, file: str, size: u32)
     out
 }
 
+priv fn pip_gpu_config(p: blood_plan.Pip) -> (blood_metal.PipGPU, f32) fails { RenderError } {
+    let size = p.size.to_f64()
+    let stroke = p.border / 2.0
+    let pad = std.num.max(stroke, if p.shadow { size * 0.20 } else { 0.0 }).ceil().to_f32()
+    let border_u32: u32 = if stroke > 0.0 { cursor_color(p.border_color)? } else { 0 }
+    let cfg = blood_metal.PipGPU {
+        slot: PIP_SLOT,
+        shape: if p.shape is .Circle { 0 } else { 1 },
+        shadow: if p.shadow { 1 } else { 0 },
+        border_color: border_u32,
+        size: p.size.to_f32(),
+        pad,
+        border: p.border.to_f32()
+    }
+    (cfg, pad)
+}
+
 priv fn add_pip(mut r: blood_metal.MetalRenderer, mut layer: PipLayer, p: blood_plan.Pip, file: str,
     mut picture: blood_metal.Frame) needs { blood_metal.Metal, blood_backdrops.CoreGraphics }
     fails { blood_metal.MetalError, blood_backdrops.BackdropError, RenderError } {
-    if layer.side == 0 { layer = pip_layer(p)? }
-    let side = layer.side.to_u32()
+    let (cfg, pad) = pip_gpu_config(p)?
+    let side = p.size.to_f32() + 2.0 * pad
     if layer.last_path != file {
-        r.upload_sprite_rgba(PIP_SLOT, pip_pixels(layer, file, p.size)?, side, side)?
+        // Upload raw cover-fitted source image; rounded/circle mask, border, and shadow run in Metal composite_fs.
+        let box = blood_backdrops.Rect { x: 0.0, y: 0.0, w: p.size.to_f64(), h: p.size.to_f64() }
+        let src = blood_backdrops.render_backdrop_image(file, .Cover, p.size, p.size, .None, box, 0.0)?
+        r.upload_sprite_rgba(PIP_SLOT, src, p.size, p.size)?
         layer.last_path = file.clone()
     }
+    r.set_pip(cfg)
     let area = blood_metal.Rect {
-        x: p.x.to_f32() - layer.pad.to_f32(), y: p.y.to_f32() - layer.pad.to_f32(),
-        w: side.to_f32(), h: side.to_f32()
+        x: p.x.to_f32() - pad, y: p.y.to_f32() - pad, w: side, h: side
+    }
+    picture.sprites.push(blood_metal.Sprite { stage: blood_metal.OUTPUT, slot_id: PIP_SLOT, rect: area, alpha: 1.0 })
+}
+
+priv fn add_pip_video(mut r: blood_metal.MetalRenderer, p: blood_plan.Pip, video_path: str, time_ms: f64,
+    mut picture: blood_metal.Frame) needs { blood_metal.Metal }
+    fails { blood_metal.MetalError, RenderError } {
+    let (cfg, pad) = pip_gpu_config(p)?
+    let side = p.size.to_f32() + 2.0 * pad
+    r.load_pip_video_frame(PIP_SLOT, video_path, time_ms)?
+    r.set_pip(cfg)
+    let area = blood_metal.Rect {
+        x: p.x.to_f32() - pad, y: p.y.to_f32() - pad, w: side, h: side
     }
     picture.sprites.push(blood_metal.Sprite { stage: blood_metal.OUTPUT, slot_id: PIP_SLOT, rect: area, alpha: 1.0 })
 }

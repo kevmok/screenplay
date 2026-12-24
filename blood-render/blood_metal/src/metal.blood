@@ -122,6 +122,37 @@ pub struct MetalError {
     pub code: i32
 }
 
+@repr(C) @derive(Copy)
+pub struct ProgressSegGPU {
+    pub x0: f32
+    pub x1: f32
+    pub start: f32
+    pub end: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct ProgressGPU {
+    pub has_progress: u32 = 1
+    pub seg_count: u32 = 0
+    pub y: f32 = 0.0
+    pub h: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub progress: f32 = 0.0
+    pub fill_color: u32 = 0xffffffff
+    pub track_color: u32 = 0xffffff40
+}
+
+@repr(C) @derive(Copy)
+pub struct PipGPU {
+    pub slot: u32
+    pub shape: u32
+    pub shadow: u32
+    pub border_color: u32
+    pub size: f32
+    pub pad: f32
+    pub border: f32
+}
+
 pub extern service Metal {
     fn create(w: u32, h: u32) -> u64 = "bm_create"
     fn last_gpu_ns(handle: u64) -> u64 = "bm_last_gpu_ns"
@@ -136,6 +167,14 @@ pub extern service Metal {
     fn pack_rgba(src: [u8], mut packed: [u8]) -> u64 = "bm_pack_rgba"
     fn resize_packed(src: [u8], w: u32, h: u32, mut scratch: [u8], mut out: [u8], width: u32, height: u32) -> i32 = "bm_resize_packed"
     fn source_rgba(handle: u64, key: [u8], mut pixels: [u8]) -> i32 = "bm_source_rgba"
+    fn source_region_rgba(handle: u64, key: [u8], x: u32, y: u32, w: u32, h: u32, mut pixels: [u8]) -> i32 = "bm_source_region_rgba"
+    fn set_progress(handle: u64, cfg: [ProgressGPU], segs: [ProgressSegGPU]) = "bm_set_progress"
+    fn set_pip(handle: u64, cfg: [PipGPU]) = "bm_set_pip"
+    fn create_present_texture(handle: u64, w: u32, h: u32) -> u64 = "bm_create_present_texture"
+    fn release_present_texture(tex: u64) = "bm_release_present_texture"
+    fn load_pip_video_frame(handle: u64, slot: u32, path: [u8], time_ms: f64) -> i32 = "bm_load_pip_video_frame"
+    fn read_target_rgba(handle: u64, mut pixels: [u8]) -> i32 = "bm_read_target_rgba"
+    fn write_jpeg(rgba: [u8], w: u32, h: u32, quality: f32, path: [u8]) -> i32 = "bm_write_jpeg"
     fn upload(handle: u64, key: [u8], kind: u32, slot: u32, rgba: [u8], w: u32, h: u32) -> i32 = "bm_upload"
     fn backdrop(handle: u64, config: [Backdrop]) -> i32 = "bm_backdrop"
     fn render(
@@ -220,6 +259,50 @@ pub fn MetalRenderer.read_source_rgba(r: MetalRenderer, key: str, mut pixels: [u
     checked(Metal.source_rgba(r.handle, key, mut pixels))?
 }
 
+/// Read only a sub-rectangle of a cached source texture (e.g. status bar strip) without copying the whole frame.
+pub fn MetalRenderer.read_source_region_rgba(
+    r: MetalRenderer, key: str, x: u32, y: u32, w: u32, h: u32, mut pixels: [u8]
+) needs { Metal } fails { MetalError } {
+    checked(Metal.source_region_rgba(r.handle, key, x, y, w, h, mut pixels))?
+}
+
+/// Enable GPU-rendered segmented chapter progress bar for the next render call only.
+pub fn MetalRenderer.set_progress_bar(mut r: MetalRenderer, cfg: ProgressGPU, segs: [ProgressSegGPU]) needs { Metal } {
+    Metal.set_progress(r.handle, [cfg], segs)
+}
+
+/// Enable GPU-masked PiP rendering for the given sprite slot on the next render call only.
+pub fn MetalRenderer.set_pip(mut r: MetalRenderer, cfg: PipGPU) needs { Metal } {
+    Metal.set_pip(r.handle, [cfg])
+}
+
+/// Create a retained BGRA8Unorm private MTLTexture on the renderer's device for zero-copy UI presentation.
+pub fn MetalRenderer.create_present_texture(r: MetalRenderer, w: u32, h: u32) -> u64 needs { Metal } fails { MetalError } {
+    let ptr = Metal.create_present_texture(r.handle, w, h)
+    if ptr == 0 { fail MetalError { code: 4 } }
+    ptr
+}
+
+pub fn release_present_texture(tex_ptr: u64) needs { Metal } {
+    Metal.release_present_texture(tex_ptr)
+}
+
+/// Hardware-decode a video frame via AVAssetReader/VideoToolbox directly into a sprite slot.
+pub fn MetalRenderer.load_pip_video_frame(mut r: MetalRenderer, slot_id: u32, path: str, time_ms: f64)
+    needs { Metal } fails { MetalError } {
+    checked(Metal.load_pip_video_frame(r.handle, slot_id, path, time_ms))?
+}
+
+/// Blit the most recently rendered target texture to CPU RGBA8 (ordered after queued submissions).
+pub fn MetalRenderer.read_target_rgba(r: MetalRenderer, mut pixels: [u8]) needs { Metal } fails { MetalError } {
+    checked(Metal.read_target_rgba(r.handle, mut pixels))?
+}
+
+/// Write an RGBA8 buffer to a JPEG file using ImageIO.
+pub fn write_jpeg(rgba: [u8], w: u32, h: u32, quality: f32, path: str) needs { Metal } fails { MetalError } {
+    checked(Metal.write_jpeg(rgba, w, h, quality, path))?
+}
+
 pub fn MetalRenderer.upload_source_rgba(mut r: MetalRenderer, key: str, rgba: [u8], w: u32, h: u32) needs { Metal } fails { MetalError } {
     checked(Metal.upload(r.handle, key, 0, 0, rgba, w, h))?
 }
@@ -266,6 +349,12 @@ pub fn MetalRenderer.submit_to_cvpixelbuffer(mut r: MetalRenderer, frame: Frame,
 /// Consume the oldest queued draw, including on a GPU failure.
 pub fn MetalRenderer.wait_submission(mut r: MetalRenderer) needs { Metal } fails { MetalError } {
     checked(Metal.wait_submission(r.handle))?
+}
+
+/// Render directly into a private GPU sprite texture slot with zero CPU round-trip (e.g. chapter crossfade underlay).
+pub fn MetalRenderer.render_to_sprite(mut r: MetalRenderer, frame: Frame, slot_id: u32) needs { Metal } fails { MetalError } {
+    let empty: Vec<u8> = []
+    draw(mut r, frame, 5, slot_id.to_u64(), mut empty)?
 }
 
 /// Borrow a renderable RGBA8Unorm or BGRA8Unorm texture on the renderer's device.
