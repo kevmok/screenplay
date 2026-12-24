@@ -107,9 +107,17 @@ Read [docs/desktop-apps.md](docs/desktop-apps.md) for Electron and native deskto
 
 ### Studio styling and real clips
 
+![Ten built-in background presets and brand theme styles rendered on Metal](docs/media/presets.png)
+
+<sub>All 10 built-in background presets (`midnight` through `paper`) and brand theme tokens, rendered on Metal.</sub>
+
+![Camera, 3D tilt, live redactions, smart callouts, chapter bar, corner logo, PiP video, and device frames rendered on Metal](docs/media/features-grid.png)
+
+<sub>3D perspective tilt, live redactions with smart callouts, segmented chapter bar with logo and PiP video, and phone or tablet device frames.</sub>
+
 ![Aurora preset, 3D perspective tilt, dark macOS window, corner logo watermark, and circular PiP overlay rendered on Metal](docs/media/showcase.gif)
 
-<sub>The hero take restyled with the `aurora` preset, 3D perspective tilt, a dark macOS window, a corner logo, and circular picture-in-picture video.</sub>
+<sub>Live motion: the hero take restyled with the `aurora` preset, 3D tilt, dark macOS chrome, corner logo, and circular picture-in-picture video.</sub>
 
 | Spotlights, captions, and cards ([`spotlight.ts`](examples/spotlight.ts))                       | Time-lapse and trimmed waits ([`long-wait.ts`](examples/long-wait.ts))                   |
 | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |

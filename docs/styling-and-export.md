@@ -6,6 +6,10 @@ For every look key and default value, see [`skills/screenplay-look/references/lo
 
 ## Frame, backgrounds, and 3D tilt
 
+![Ten built-in background presets and brand theme styles rendered on Metal](media/presets.png)
+
+![Camera, 3D tilt, live redactions, smart callouts, chapter bar, corner logo, PiP video, and device frames rendered on Metal](media/features-grid.png)
+
 ![Aurora preset, 3D perspective tilt, dark macOS window, corner logo watermark, and circular PiP overlay rendered on Metal](media/showcase.gif)
 
 ```ts
