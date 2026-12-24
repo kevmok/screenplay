@@ -25,6 +25,20 @@ Is what should change read while recording?
     and the zooms, captions and spotlights of this take → render. Never record again for these.
 ```
 
+## Preview sheet (instant visual QA)
+
+Before encoding even a draft MP4, inspect look and edit changes in **~60–150ms** with zero video encoding and zero FFmpeg:
+
+```bash
+npx screenplay preview-sheet <take> --config '{"frame":{"background":"aurora"},"edits":[{"cut":true,"at":2,"until":3}]}' --grid
+```
+
+Over MCP, call `screenplay_preview_sheet { dir, config?, count?, timestamps?, width?, columns?, grid? }`.
+
+- **Never saves the look** (`manifest.json` / `take.json` stay untouched), so you can compare backgrounds, padding, device frames, crops, overlays, and `cut`/`freeze`/`speed` edits freely.
+- Samples up to 16 key moments (default 9) preferring settled zooms, readable captions, and newly visible annotations, or accepts exact `--at` / `timestamps` seconds.
+- Use `preview-sheet` first for visual layout and framing checks, `--draft` when you need to check motion and audio pacing, and full `render` (`screenplay_render`) when the look is settled.
+
 ## Draft, then render
 
 `--draft` writes `<take>/draft.mp4` and `draft-keyframes.jpg` at half the video's size, at most 30 fps, without motion blur. On Metal, drafts decode large sources at the resolution the shot needs.
@@ -170,13 +184,17 @@ To tune the planner, omit `--auto-zoom` and use `-c '{"zoom":{"auto":{"onClicks"
 
 ## Fix a zoom, caption, spotlight or callout
 
-When the user says a zoom, caption, spotlight or callout of a recorded take is wrong, fix it with an edit in the look's `edits`. Never record again for it: the frames hold the whole page, and `layout.jsonl` says where every named element was after each step. Always these three steps:
+When a zoom, caption, spotlight, callout, or pacing segment (`cut`, `freeze`, `speed`) of a recorded take needs changing, fix it in the look's `edits`. Never record again for it: the frames hold the whole page, and `layout.jsonl` says where every named element was after each step. Over MCP, use `screenplay_frame`, `screenplay_edits` (which validates, saves to `manifest.json`/`take.json`, and returns an instant preview sheet), `screenplay_preview_sheet`, and `screenplay_render`. Always these three steps:
 
-1. **Look.** `npx screenplay frame <take> --at <seconds>` at the moment the user means. It writes `<take>/frame-<at>s.png` (the page as captured, a grid in CSS pixels, the camera's view dashed in cyan, the spotlight in yellow, each callout's element in orange) and prints the numbered `zooms`, `captions`, `spotlights` and `callouts`, the `timeline` of steps, and the `elements` on screen, as an edit names them: `group "Live deployment" 295,223 566x70`. Its `callouts` are the ones on screen then, each with its element's box at that moment. Every render prints the same lists, all its callouts among them, without `elements`.
+1. **Look.** `npx screenplay frame <take> --at <seconds>` (or `screenplay_frame { dir, at }`) at the moment the user means. It writes `<take>/frame-<at>s.png` (the page as captured, a grid in CSS pixels, the camera's view dashed in cyan, the spotlight in yellow, each callout's element in orange) and prints the numbered `zooms`, `captions`, `spotlights`, `callouts` and `temporal` edits, the `timeline` of steps, and the `elements` on screen, as an edit names them: `group "Live deployment" 295,223 566x70`. Its `callouts` are the ones on screen then, each with its element's box at that moment. Every render prints the same lists, all its callouts among them, without `elements`.
 2. **Edit.** One entry in the look's `edits` list for each change:
 
 ```
 What is wrong?
+├── Timing / pacing (temporal edits)
+│   ├── dead time or a glitch to cut  → { "cut": true, "at": 2, "until": 4 } (or "step" / "hold")
+│   ├── viewer needs longer to read   → { "freeze": true, "at": 3.5, "hold": 2 }
+│   └── span too slow or too fast     → { "speed": 4, "at": 5, "until": 15, "ramp": 0.3 }
 ├── A zoom
 │   ├── shouldn't be there         → { "zoom": 2, "remove": true }
 │   ├── frames the wrong thing     → { "zoom": 2, "box": { "role": "group", "name": "Live deployment" } }
@@ -204,7 +222,7 @@ What is wrong?
     └── missing                    → { "callout": { "role": "button", "name": "Redeploy" }, "text": "Ship it again", "step": 4, "hold": 2 }
 ```
 
-3. **Render again**, as a draft first, then check: `screenplay frame --at` in the middle of each zoom's hold (`at` + 0.7 s or later) and of each spotlight, and the keyframe sheet for captions and callouts' labels.
+3. **Check and render.** Over MCP, `screenplay_edits { dir, add: [...] }` validates, saves, and returns an instant ~60ms preview sheet; then call `screenplay_render { dir }` when settled. Over CLI, check with `npx screenplay preview-sheet <take> --config …`, then render a draft or final file:
 
 ```bash
 npx screenplay render <take> --draft --config '{"edits":[{"zoom":2,"remove":true},{"zoom":{"role":"group","name":"Live deployment"},"at":8,"until":10.5}]}'
