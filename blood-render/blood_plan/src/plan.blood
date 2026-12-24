@@ -212,6 +212,39 @@ pub struct LabelLook {
     @std.Json(omit_empty: true) pub radius: Option<f64>
 }
 
+/// A corner logo or watermark, already sized and placed in output px.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Logo {
+    pub path: str
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub opacity: f64
+}
+
+/// One normalized segment (`0..1`) of a chapter progress bar.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ProgressSegment {
+    pub label: str
+    pub start: f64
+    pub end: f64
+}
+
+/// Segmented progress bar along the top or bottom edge; `height` is in output px.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct ProgressBar {
+    pub position: Edge
+    pub height: f64
+    pub color: str
+    pub track_color: str
+    pub labels: bool
+    pub segments: Vec<ProgressSegment>
+}
+
 /// Everything about the look that is the same for every frame: `CompositorSetup`.
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
@@ -231,6 +264,8 @@ pub struct Setup {
     @std.Json(omit_empty: true) pub callouts: Option<CalloutsLook>
     pub font: str
     @std.Json(omit_empty: true) pub label: Option<LabelLook>
+    @std.Json(omit_empty: true) pub logo: Option<Logo>
+    @std.Json(omit_empty: true) pub progress_bar: Option<ProgressBar>
 }
 
 /// The camera: the composition point at the centre of the view, and its magnification.
@@ -402,6 +437,7 @@ pub struct Instruction {
     @std.Json(omit_empty: true) pub card: Option<Card>
     @std.Json(omit_empty: true) pub blur: Vec<BlurSample>
     @std.Json(omit_empty: true) pub fade: Option<Fade>
+    @std.Json(omit_empty: true) pub progress: Option<f64>
 }
 
 /// A picture drawn once and shown for `repeat` output frames.

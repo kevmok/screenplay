@@ -47,6 +47,11 @@ typedef struct BoMenuRow {
     float h;
 } BoMenuRow;
 
+typedef struct BoProgressSegment {
+    float start;
+    float end;
+} BoProgressSegment;
+
 typedef struct BoSprite {
     uint8_t *rgba;
     uint32_t byte_len;
@@ -1551,6 +1556,139 @@ void *bo_render_title_card(
 
         CFRelease(subFont);
         CFRelease(titleFont);
+        return bo_canvas_finish_cropped(&canvas, 0.0f, out_meta);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Segmented chapter progress bar (src/compositor/draw.ts: drawProgressBar)
+//    Compact strip sprite with rounded track pills and optional active label pill.
+// ---------------------------------------------------------------------------
+
+void *bo_render_progress_bar(
+    float frame_w,
+    float frame_h,
+    float ui_base,
+    int32_t position_top,
+    float bar_height,
+    float progress,
+    const BoColor *fill_color,
+    const BoColor *track_color,
+    const BoProgressSegment *segments,
+    size_t segment_count,
+    int32_t show_labels,
+    int32_t active_seg,
+    const uint8_t *active_label_ptr, size_t active_label_len,
+    const uint8_t *font_ptr, size_t font_len,
+    const BoColor *label_surface,
+    const BoColor *label_text,
+    float label_radius,
+    BoMeta *out_meta
+) {
+    @autoreleasepool {
+        if (segment_count == 0 || segments == NULL || bar_height <= 0.0f || ui_base <= 0.0f) {
+            return bo_empty_meta(out_meta, 0.0f);
+        }
+        CGFloat W = (CGFloat)frame_w;
+        CGFloat H = (CGFloat)frame_h;
+        CGFloat padX = 8.0 * (CGFloat)ui_base;
+        CGFloat padY = 6.0 * (CGFloat)ui_base;
+        CGFloat gap = 4.0 * (CGFloat)ui_base;
+        CGFloat barH = (CGFloat)bar_height;
+        CGFloat trackX = padX;
+        CGFloat trackW = fmax(0.0, W - 2.0 * padX);
+        if (trackW <= 0.0) {
+            return bo_empty_meta(out_meta, 0.0f);
+        }
+        CGFloat y = position_top != 0 ? padY : H - padY - barH;
+        CGFloat r = barH * 0.5;
+        CGFloat p = bo_clamp((CGFloat)progress, 0.0, 1.0);
+
+        NSString *activeLabel = (show_labels != 0 && active_seg >= 0 && (size_t)active_seg < segment_count)
+            ? bo_string_from_bytes(active_label_ptr, active_label_len)
+            : @"";
+        BOOL hasLabel = activeLabel.length > 0;
+
+        CTFontRef font = NULL;
+        CGFloat fs = 0.0, lw = 0.0, lh = 0.0, lx = 0.0, ly = 0.0;
+        if (hasLabel) {
+            NSString *fontSpec = bo_string_from_bytes(font_ptr, font_len);
+            fs = fmax(10.0, round(16.0 * (H / 1080.0)));
+            CGFloat lpX = fs * 0.65;
+            CGFloat lpY = fs * 0.32;
+            font = bo_create_font(fontSpec, 600, fs);
+            lw = bo_measure_text(activeLabel, font) + 2.0 * lpX;
+            lh = fs * 1.2 + 2.0 * lpY;
+            CGFloat activeSx0 = trackX + (CGFloat)segments[active_seg].start * trackW + (active_seg > 0 ? gap * 0.5 : 0.0);
+            lx = bo_clamp(activeSx0, trackX, fmax(trackX, trackX + trackW - lw));
+            CGFloat labelGap = fmax(4.0, 6.0 * (CGFloat)ui_base);
+            ly = position_top != 0 ? y + barH + labelGap : y - lh - labelGap;
+        }
+
+        CGFloat minY = hasLabel ? fmin(y, ly) : y;
+        CGFloat maxY = hasLabel ? fmax(y + barH, ly + lh) : (y + barH);
+        int32_t ox = 0;
+        int32_t oy = (int32_t)floor(minY - 2.0);
+        int32_t cw = (int32_t)ceil(W);
+        int32_t ch = (int32_t)ceil(maxY + 2.0) - oy;
+
+        BoCanvas canvas;
+        if (!bo_canvas_init(&canvas, ox, oy, cw, ch)) {
+            if (font != NULL) CFRelease(font);
+            return bo_empty_meta(out_meta, 0.0f);
+        }
+
+        CGContextRef ctx = canvas.ctx;
+        CGColorRef trackCol = bo_cg_color(canvas.cs, *track_color);
+        CGColorRef fillCol = bo_cg_color(canvas.cs, *fill_color);
+
+        for (size_t i = 0; i < segment_count; i++) {
+            CGFloat sStart = (CGFloat)segments[i].start;
+            CGFloat sEnd = (CGFloat)segments[i].end;
+            CGFloat sx0 = trackX + sStart * trackW + (i > 0 ? gap * 0.5 : 0.0);
+            CGFloat sx1 = trackX + sEnd * trackW - (i < segment_count - 1 ? gap * 0.5 : 0.0);
+            CGFloat sw = sx1 - sx0;
+            if (sw <= 0.0) continue;
+            CGFloat sr = fmin(r, fmin(sw * 0.5, barH * 0.5));
+
+            CGContextSaveGState(ctx);
+            bo_add_round_rect_uniform(ctx, sx0, y, sw, barH, sr);
+            CGContextSetFillColorWithColor(ctx, trackCol);
+            CGContextFillPath(ctx);
+
+            CGFloat span = sEnd - sStart;
+            CGFloat segP = span <= 0.0
+                ? (p >= sEnd ? 1.0 : 0.0)
+                : bo_clamp((p - sStart) / span, 0.0, 1.0);
+            if (segP > 0.001) {
+                CGFloat fw = sw * segP;
+                bo_add_round_rect_uniform(ctx, sx0, y, sw, barH, sr);
+                CGContextClip(ctx);
+                bo_add_round_rect_uniform(ctx, sx0, y, fw, barH, fmin(sr, fw * 0.5));
+                CGContextSetFillColorWithColor(ctx, fillCol);
+                CGContextFillPath(ctx);
+            }
+            CGContextRestoreGState(ctx);
+        }
+
+        CGColorRelease(fillCol);
+        CGColorRelease(trackCol);
+
+        if (hasLabel && font != NULL) {
+            CGFloat pillR = label_radius >= 0.0f ? (CGFloat)label_radius : lh * 0.5;
+            pillR = fmin(lh * 0.5, pillR);
+            bo_add_round_rect_uniform(ctx, lx, ly, lw, lh, pillR);
+            CGColorRef surfCol = bo_cg_color(canvas.cs, *label_surface);
+            CGContextSetFillColorWithColor(ctx, surfCol);
+            CGContextFillPath(ctx);
+            CGColorRelease(surfCol);
+
+            CGColorRef txtCol = bo_cg_color(canvas.cs, *label_text);
+            bo_draw_text(ctx, activeLabel, font, txtCol, lx + lw * 0.5, ly + lh * 0.5 + fs * 0.05, 1);
+            CGColorRelease(txtCol);
+            CFRelease(font);
+        }
+
         return bo_canvas_finish_cropped(&canvas, 0.0f, out_meta);
     }
 }

@@ -287,3 +287,46 @@ test "events are the lines the exporter's bridge reads" {
     assert format_error("gpu_lost", "It said \"no\"\nand left") == "{\"event\":\"error\",\"code\":\"gpu_lost\",\"message\":\"It said \\\"no\\\"\\nand left\"}\n"
     assert PlanError.Version(2).format_event().starts_with("{\"event\":\"error\",\"code\":\"plan_version\",")
 }
+
+test "logo, progressBar, and progress round-trip and validate" {
+    let plan = parse(EVERYTHING)?
+    assert plan.setup.logo.is_none()
+    assert plan.setup.progress_bar.is_none()
+    assert plan.frames[0].instruction.progress.is_none()
+
+    plan.setup.logo = .Some(Logo { path: "/tmp/logo.png", x: 10.0, y: 12.0, w: 64.0, h: 32.0, opacity: 0.85 })
+    plan.setup.progress_bar = .Some(ProgressBar {
+        position: .Bottom
+        height: 4.0
+        color: "#22d3ee"
+        track_color: "rgba(255,255,255,0.22)"
+        labels: true
+        segments: [
+            ProgressSegment { label: "Intro", start: 0.0, end: 0.5 }
+            ProgressSegment { label: "Demo", start: 0.5, end: 1.0 }
+        ]
+    })
+    plan.frames[0].instruction.progress = .Some(0.25)
+    let encoded = plan.to_json_text()
+    let decoded = parse(encoded)?
+    assert decoded == plan
+
+    let bad_logo = plan.clone()
+    bad_logo.setup.logo = .Some(Logo { path: "/tmp/logo.png", x: 0.0, y: 0.0, w: 10.0, h: 10.0, opacity: 1.5 })
+    assert (try bad_logo.validate()).err() is .Some(.Invalid { field: "setup.logo.opacity", .. })
+
+    let bad_prog = plan.clone()
+    bad_prog.frames[0].instruction.progress = .Some(1.2)
+    assert (try bad_prog.validate()).err() is .Some(.Invalid { field: "frames[0].instruction.progress", .. })
+
+    let bad_segs = plan.clone()
+    bad_segs.setup.progress_bar = .Some(ProgressBar {
+        position: .Top
+        height: 4.0
+        color: "#fff"
+        track_color: "rgba(255,255,255,0.2)"
+        labels: false
+        segments: []
+    })
+    assert (try bad_segs.validate()).err() is .Some(.Invalid { field: "setup.progressBar.segments", .. })
+}

@@ -5,6 +5,8 @@
  * rasterises it in Chromium instead, so an exotic background still works, only slower.
  */
 
+import { resolveBackgroundPreset } from "./presets.js";
+
 type Stop = { color: string; pos?: number };
 
 /** Split on commas that are not inside parentheses. */
@@ -150,7 +152,7 @@ function radial(ctx: any, args: string[], W: number, H: number): boolean {
 /** Paint `css` over the whole canvas. Returns false when it is not something this can draw. */
 export function paintBackground(ctx: any, css: string, W: number, H: number): boolean {
   try {
-    return paint(ctx, css, W, H);
+    return paint(ctx, resolveBackgroundPreset(css), W, H);
   } catch {
     // A stop the canvas cannot parse ("#000 10px", a bare "30%" hint) throws in addColorStop.
     return false;

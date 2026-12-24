@@ -92,6 +92,30 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
     if !(setup.ui_base > 0.0) {
         invalid("setup.uiBase", "is ${setup.ui_base}, and must be above 0")?
     }
+    if setup.logo is .Some(logo) {
+        if logo.path.is_empty() {
+            invalid("setup.logo.path", "is empty")?
+        }
+        if !(logo.w > 0.0 && logo.h > 0.0) {
+            invalid("setup.logo", "must have positive width and height")?
+        }
+        if !(logo.opacity >= 0.0 && logo.opacity <= 1.0) {
+            invalid("setup.logo.opacity", "must be between 0 and 1")?
+        }
+    }
+    if setup.progress_bar is .Some(pb) {
+        if !(pb.height > 0.0) {
+            invalid("setup.progressBar.height", "must be above 0")?
+        }
+        if pb.segments.is_empty() {
+            invalid("setup.progressBar.segments", "is empty")?
+        }
+        for seg in pb.segments {
+            if !(seg.start >= 0.0 && seg.end <= 1.0 && seg.end >= seg.start) {
+                invalid("setup.progressBar.segments", "must have 0 <= start <= end <= 1")?
+            }
+        }
+    }
     if !plan.encoder.writes(plan.format) {
         invalid("encoder", "${plan.encoder} does not write ${plan.format}")?
     }
@@ -138,6 +162,9 @@ priv fn check_instruction(f: Instruction, at: str) fails { PlanError } {
         if !(sample.scale > 0.0) {
             invalid("$at.blur", "has a scale of ${sample.scale}, and each must be above 0")?
         }
+    }
+    if f.progress is .Some(p) && !(p >= 0.0 && p <= 1.0) {
+        invalid("$at.progress", "must be between 0 and 1")?
     }
     if f.fade is .Some(fade) {
         let under = fade.from.frame.view()

@@ -307,10 +307,32 @@ export const DeviceConfig = Schema.Struct({
 });
 export interface DeviceConfig extends Types.DeepMutable<typeof DeviceConfig.Type> {}
 
+export const LogoPosition = Schema.Literals([
+  "top-left",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+]);
+export type LogoPosition = typeof LogoPosition.Type;
+
+export const LogoConfig = Schema.Struct({
+  /** Image file (PNG, JPEG, WebP) drawn in a corner of the frame. */
+  path: Schema.String,
+  /** Corner anchor. Default "bottom-right". */
+  position: Schema.optional(LogoPosition),
+  /** Logo height in composition px (scaled by `uiBase`). Default 36. */
+  height: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Opacity from 0 to 1. Default 0.85. */
+  opacity: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+  /** Distance from the chosen corner in composition px (scaled by `uiBase`). Default 28. */
+  margin: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export interface LogoConfig extends Types.DeepMutable<typeof LogoConfig.Type> {}
+
 export const FrameConfig = Schema.Struct({
   /** Padding around the browser content, in output pixels. Default 96. */
   padding: Schema.Finite,
-  /** CSS color, gradient, or `{ image: "path" }`. Default a soft gradient. */
+  /** CSS color, gradient, preset name (`midnight`, `aurora`, ...), or `{ image: "path" }`. Default a soft gradient. */
   background: Schema.Union([
     Schema.String,
     Schema.Struct({
@@ -318,6 +340,8 @@ export const FrameConfig = Schema.Struct({
       fit: Schema.optional(Schema.Literals(["cover", "contain"])),
     }),
   ]),
+  /** Corner logo or watermark image path or config. */
+  logo: Schema.optional(Schema.Union([Schema.String, LogoConfig])),
   /** Corner radius of the browser content, in output pixels. Default 16. */
   borderRadius: Schema.Finite,
   /** Drop shadow behind the content. `false` disables. */
@@ -383,6 +407,20 @@ export const CardsConfig = Schema.Struct({
 });
 export interface CardsConfig extends Types.DeepMutable<typeof CardsConfig.Type> {}
 
+export const ProgressBarConfig = Schema.Struct({
+  /** Vertical edge anchor. Default "bottom". */
+  position: Schema.optional(Schema.Literals(["top", "bottom"])),
+  /** Bar thickness in composition px (scaled by `uiBase`). Default 4. */
+  height: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Filled bar color. Default the theme's `accent`, or "#ffffff". */
+  color: Schema.optional(Schema.String),
+  /** Unfilled track color. Default "rgba(255,255,255,0.22)". */
+  trackColor: Schema.optional(Schema.String),
+  /** Show a compact label pill for the active chapter segment. Default false. */
+  labels: Schema.optional(Schema.Boolean),
+});
+export interface ProgressBarConfig extends Types.DeepMutable<typeof ProgressBarConfig.Type> {}
+
 export const ChaptersConfig = Schema.Struct({
   /**
    * How one chapter gives way to the next in a take recorded in chapters: `"cut"`, `"card"` (a
@@ -391,6 +429,8 @@ export const ChaptersConfig = Schema.Struct({
   transition: Schema.Literals(["cut", "card", "fade"]),
   /** How long a card or a fade lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
   duration: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Draw an animated segmented progress bar along the top or bottom edge. Default false. */
+  progressBar: Schema.optional(Schema.Union([Schema.Boolean, ProgressBarConfig])),
 });
 export interface ChaptersConfig extends Types.DeepMutable<typeof ChaptersConfig.Type> {}
 

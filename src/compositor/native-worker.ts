@@ -150,12 +150,19 @@ function start(
     paintImage(bctx, im, init.background.fit, W, H);
   }
 
+  let logo: Image | undefined;
+  if (init.setup.logo) {
+    logo = new Image();
+    logo.src = readFileSync(init.setup.logo.path);
+  }
+
   const env: DrawEnv = {
     ctx,
     canvas,
     setup: init.setup,
     img: null,
     bg,
+    ...(logo ? { logo } : {}),
     makeCanvas: (w, h) => createCanvas(w, h),
     makePath: (d) => new Path2D(d),
     cache: {},

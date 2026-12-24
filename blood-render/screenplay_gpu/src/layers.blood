@@ -1,9 +1,12 @@
 namespace screenplay_gpu
 
-// Slot zero holds the crossfade. Keep full-frame textures out of the sprite LRU.
+// Slot zero holds the crossfade. Slot 5 is reserved for picture-in-picture.
+// Keep full-frame textures and persistent overlays out of the sprite LRU.
 priv const DEVICE_SLOT: u32 = 1
 priv const CARD_SLOT: u32 = 2
-priv const CACHE_BASE: u32 = 3
+priv const LOGO_SLOT: u32 = 3
+priv const PROGRESS_SLOT: u32 = 4
+priv const CACHE_BASE: u32 = 6
 
 priv struct Layers {
     cache: blood_overlays.SpriteCache
@@ -11,6 +14,10 @@ priv struct Layers {
     body: Vec<u8> = []
     page: Vec<u8> = []
     last_path: str = ""
+    has_logo: bool = false
+    progress_fill: i64 = -1
+    progress_seg: i64 = -1
+    progress_rect: blood_metal.Rect = blood_metal.Rect {}
 }
 
 priv fn bounds(r: blood_plan.Rect) -> blood_backdrops.Rect {
@@ -73,7 +80,7 @@ priv fn has_cards(plan: blood_plan.RenderPlan) -> bool {
 
 priv fn backdrop(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan)
     -> Layers needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
-    fails { blood_metal.MetalError, blood_backdrops.BackdropError } {
+    fails { blood_metal.MetalError, blood_backdrops.BackdropError, RenderError } {
     for face in plan.fonts {
         if !blood_overlays.register_font(face.path, face.family, face.weight) {
             fail blood_backdrops.BackdropError.FontUnreadable { path: face.path.clone() }
@@ -102,6 +109,27 @@ priv fn backdrop(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan)
         layers.body = move device.backdrop_with_body
     } else {
         r.set_backdrop_rgba(pixels, w, h)?
+    }
+    if s.logo is .Some(logo) && logo.opacity > 0.001 {
+        let src = r.load_source_info(logo.path) catch {
+            blood_metal.MetalError { code } => fail RenderError { message: "Cannot load logo ${logo.path} (Metal error $code)" }
+        }
+        let raw_len = src.width.to_u64() * src.height.to_u64() * 4
+        let raw = Vec.zeroed_u8(raw_len)
+        r.read_source_rgba(logo.path, mut raw)?
+        let tw = std.num.max(1, logo.w.round().to_u32())
+        let th = std.num.max(1, logo.h.round().to_u32())
+        if src.width != tw || src.height != th {
+            let packed = Vec.zeroed_u8(raw_len)
+            let plen = blood_metal.pack_rgba(raw, mut packed)?
+            let scratch = Vec.zeroed_u8(raw_len)
+            let scaled = Vec.zeroed_u8(tw.to_u64() * th.to_u64() * 4)
+            blood_metal.resize_packed(packed[0..plen], src.width, src.height, mut scratch, mut scaled, tw, th)?
+            r.upload_sprite_rgba(LOGO_SLOT, scaled, tw, th)?
+        } else {
+            r.upload_sprite_rgba(LOGO_SLOT, raw, src.width, src.height)?
+        }
+        layers.has_logo = true
     }
     layers
 }

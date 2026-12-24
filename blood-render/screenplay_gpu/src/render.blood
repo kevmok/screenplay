@@ -165,7 +165,7 @@ priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f
     }
     update_tint(mut r, mut layers, plan.setup, path, src)?
     let picture = frame(plan.setup, f, move path, src)?
-    overlays(mut r, mut layers.cache, plan.setup, f, mut picture)?
+    overlays(mut r, mut layers, plan.setup, f, mut picture)?
     picture
 }
 

@@ -4,8 +4,10 @@ import type {
   CalloutsConfig,
   DeviceConfig,
   LoadingConfig,
+  LogoPosition,
   RedactConfig,
   ScenarioConfig,
+  ThemeConfig,
   UserScenarioConfig,
   ViewportConfig,
   VoiceoverConfig,
@@ -201,6 +203,51 @@ export function resolveDevice(frame: ScenarioConfig["frame"]): DeviceConfig | nu
   return typeof d === "string" ? { ...base, kind: d } : { ...base, ...d };
 }
 
+export interface ResolvedLogo {
+  path: string;
+  position: LogoPosition;
+  height: number;
+  opacity: number;
+  margin: number;
+}
+
+/** A corner logo/watermark setting, filled out, or null when unset. */
+export function resolveLogo(logo: ScenarioConfig["frame"]["logo"]): ResolvedLogo | null {
+  if (!logo) return null;
+  const obj = typeof logo === "string" ? { path: logo } : logo;
+  return {
+    path: obj.path,
+    position: obj.position ?? "bottom-right",
+    height: obj.height ?? 36,
+    opacity: obj.opacity ?? 0.85,
+    margin: obj.margin ?? 28,
+  };
+}
+
+export interface ResolvedProgressBar {
+  position: "top" | "bottom";
+  height: number;
+  color: string;
+  trackColor: string;
+  labels: boolean;
+}
+
+/** A chapter progress bar setting, filled out, or null when disabled. */
+export function resolveProgressBar(
+  progressBar: ScenarioConfig["chapters"]["progressBar"],
+  theme?: Pick<ThemeConfig, "accent">,
+): ResolvedProgressBar | null {
+  if (!progressBar) return null;
+  const obj = progressBar === true ? {} : progressBar;
+  return {
+    position: obj.position ?? "bottom",
+    height: obj.height ?? 4,
+    color: obj.color ?? theme?.accent ?? "#ffffff",
+    trackColor: obj.trackColor ?? "rgba(255,255,255,0.22)",
+    labels: obj.labels ?? false,
+  };
+}
+
 /**
  * Viewports for a mobile take, sized like the common phones and tablets of their kind in CSS
  * pixels, laid out and touched as those are. A phone captures at 3x, as phones draw, so a zoom
@@ -305,4 +352,21 @@ export function withThemeFontFrom<T extends { theme?: { font?: string } }>(
   return font && !isAbsolute(font)
     ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } }
     : cfg;
+}
+
+/**
+ * A config with its corner logo file made absolute from `base`, so a later render finds it from
+ * any folder. Mirrors {@link withThemeFontFrom}.
+ */
+export function withLogoFrom<
+  T extends { frame?: { logo?: string | { path: string; [k: string]: unknown } } },
+>(cfg: T, base = process.cwd()): T {
+  const logo = cfg.frame?.logo;
+  if (!logo) return cfg;
+  if (typeof logo === "string") {
+    return isAbsolute(logo) ? cfg : { ...cfg, frame: { ...cfg.frame, logo: resolve(base, logo) } };
+  }
+  return isAbsolute(logo.path)
+    ? cfg
+    : { ...cfg, frame: { ...cfg.frame, logo: { ...logo, path: resolve(base, logo.path) } } };
 }

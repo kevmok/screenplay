@@ -85,9 +85,13 @@ import {
   resolveKeySfx,
   resolveCursorStyle,
   resolveDevice,
+  resolveLogo,
+  resolveProgressBar,
   resolveVoiceover,
   resolveWindow,
+  withLogoFrom,
   withThemeFontFrom,
+  type ResolvedLogo,
 } from "../config.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
@@ -98,7 +102,7 @@ import { decodeManifest } from "../schema/manifest.js";
 import { overlayFont, overlayFontFiles, themeFace, type FontFace } from "./fonts.js";
 import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
-import type { Box, CompositorSetup, CursorDraw, FrameInstruction } from "./draw.js";
+import type { Box, CompositorSetup, CursorDraw, FrameInstruction, LogoSetup } from "./draw.js";
 import {
   addStats,
   type BackgroundSpec,
@@ -109,6 +113,7 @@ import {
   type NativeWorkerData,
 } from "./native-worker.js";
 import { paintBackground } from "./background.js";
+import { resolveBackgroundPreset } from "./presets.js";
 import {
   bloodRenderer,
   buildRenderPlanV1,
@@ -307,6 +312,30 @@ export function layout(
   };
 }
 
+/** Size and position a resolved corner logo from its natural image dimensions. */
+export function logoLayout(
+  logo: ResolvedLogo,
+  absPath: string,
+  naturalWidth: number,
+  naturalHeight: number,
+  outputWidth: number,
+  outputHeight: number,
+  uiBase: number,
+): LogoSetup {
+  const aspect = naturalWidth / naturalHeight;
+  const h = logo.height * uiBase;
+  const w = h * aspect;
+  const m = logo.margin * uiBase;
+  return {
+    path: absPath,
+    x: logo.position.endsWith("left") ? m : outputWidth - m - w,
+    y: logo.position.startsWith("top") ? m : outputHeight - m - h,
+    w,
+    h,
+    opacity: logo.opacity,
+  };
+}
+
 /** "https://app.acme.dev/projects?x=1" -> "app.acme.dev/projects" */
 export function displayUrl(url: string): string {
   try {
@@ -409,6 +438,7 @@ export function planRender(
   const bounds = fill || device ? content : { x: 0, y: 0, w: W, h: H };
   // Where the camera's view is drawn: the whole output, or the page's box on the device's screen.
   const view = device ? content : { x: 0, y: 0, w: W, h: H };
+  const progressBar = resolveProgressBar(cfg.chapters.progressBar, cfg.theme);
 
   const instructions: FrameInstruction[] = [];
   const cuts: boolean[] = [];
@@ -548,6 +578,7 @@ export function planRender(
       caption: cap,
       card: cardAt(cfg, tAll, introMs, bodyDuration, outroMs),
       ...(menus.length ? { menus } : {}),
+      ...(progressBar ? { progress: totalFrames > 1 ? i / (totalFrames - 1) : 1 } : {}),
     });
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
@@ -593,6 +624,15 @@ export function planRender(
     },
     font: overlayFont(cfg.theme.font),
     ...labelLook(cfg.theme, H),
+    ...(progressBar
+      ? {
+          progressBar: {
+            ...progressBar,
+            height: progressBar.height * uiBase,
+            segments: [{ label: "", start: 0, end: 1 }],
+          },
+        }
+      : {}),
   };
   return { setup, instructions, outDuration, sounds, loading, ...(sfx.length ? { sfx } : {}) };
 }
@@ -903,12 +943,13 @@ export const render = Effect.fn("render.render")(function* (
   const subtitleTargets: (Target & { format: SubtitleFormat })[] = [];
   const silentImages: string[] = [];
   for (const spec of specs) {
-    // A theme's font that is still relative was given outside a scenario, so it is found from here.
+    // Relative theme fonts from outside a scenario resolve from cwd; relative logos in a
+    // recording's manifest or saved look resolve from the recording folder.
     const resolved = withThemeFontFrom(
       resolveConfig(
-        manifest.config,
-        saved,
-        opts.config,
+        withLogoFrom(manifest.config, dir),
+        saved && withLogoFrom(saved, dir),
+        opts.config && withLogoFrom(opts.config),
         spec.preset && presets[spec.preset].config,
       ),
     );
@@ -1069,6 +1110,47 @@ export const render = Effect.fn("render.render")(function* (
     log(
       `callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`,
     );
+  // Resolve corner logos once per look so both Skia and Metal share exact aspect-ratio bounds.
+  for (const entry of plans) {
+    const logo = resolveLogo(entry.group[0].cfg.frame.logo);
+    if (!logo) continue;
+    const candidates = isAbsolute(logo.path)
+      ? [logo.path]
+      : [resolve(logo.path), join(dir, logo.path)];
+    const logoPath = candidates.find((p) => existsSync(p));
+    if (!logoPath) {
+      return yield* new RenderError({
+        message: `Logo file not found: ${logo.path}`,
+        recording: dir,
+      });
+    }
+    const skia = yield* nativeCanvas;
+    const im = yield* Effect.try({
+      try: () => {
+        const img = new skia.Image();
+        img.src = readFileSync(logoPath);
+        return img;
+      },
+      catch: (cause) =>
+        new RenderError({
+          message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
+          recording: dir,
+          cause,
+        }),
+    });
+    if (!(im.width > 0 && im.height > 0)) {
+      return yield* new RenderError({
+        message: `Could not decode logo image ${logoPath}`,
+        recording: dir,
+      });
+    }
+    const { width: W, height: H } = entry.group[0].cfg.output;
+    entry.plan.setup = {
+      ...entry.plan.setup,
+      logo: logoLayout(logo, logoPath, im.width, im.height, W, H, entry.plan.setup.uiBase),
+    };
+  }
+
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   // A theme's colours and font are checked against the text each look draws, before any frame is.
   const themeNotes: string[] = [];
@@ -1596,12 +1678,13 @@ const dropLook = (json: unknown) => {
  * themselves is rasterised once in Chromium and handed over as an image.
  */
 const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDir: string) {
-  const bg = cfg.frame.background;
-  if (typeof bg === "object")
+  const raw = cfg.frame.background;
+  if (typeof raw === "object")
     return {
-      image: isAbsolute(bg.image) ? bg.image : resolve(bg.image),
-      fit: bg.fit,
+      image: isAbsolute(raw.image) ? raw.image : resolve(raw.image),
+      fit: raw.fit,
     } satisfies BackgroundSpec;
+  const bg = resolveBackgroundPreset(raw);
   const { createCanvas } = yield* nativeCanvas;
   const probe = createCanvas(4, 4).getContext("2d");
   if (paintBackground(probe, bg, 4, 4)) return { css: bg } satisfies BackgroundSpec;
@@ -1992,7 +2075,7 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
     look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
   if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music))
     look.audio = { ...look.audio, music: resolve(look.audio.music) };
-  return withThemeFontFrom(look);
+  return withLogoFrom(withThemeFontFrom(look));
 }
 
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */

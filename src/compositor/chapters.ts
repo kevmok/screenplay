@@ -8,7 +8,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "nod
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import type { Edit, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
-import { resolveConfig } from "../config.js";
+import { resolveConfig, resolveProgressBar } from "../config.js";
 import { RenderError, messageOf } from "../errors.js";
 import { lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
@@ -377,6 +377,7 @@ export function planChapters(
   // Each on its own chapter's clock: the render only counts them, for its log.
   const loading: RenderPlan["loading"] = [];
   const chapterStarts: ChapteredPlan["chapterStarts"] = [];
+  const chapterStartFrames: number[] = [];
   let setup: RenderPlan["setup"] | undefined;
   for (const [i, { ch, edited, unedited }] of each.entries()) {
     const next = ct.chapters[i + 1];
@@ -391,6 +392,7 @@ export function planChapters(
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
     const before = instructions.at(-1);
+    chapterStartFrames.push(instructions.length);
     chapterStarts.push({
       chapter: ch.index,
       name: ch.name,
@@ -410,8 +412,25 @@ export function planChapters(
     loading.push(...plan.loading);
     instructions.push(...frames);
   }
+  const pb = resolveProgressBar(cfg.chapters.progressBar, cfg.theme);
+  let finalSetup = setup!;
+  if (pb && instructions.length) {
+    const total = instructions.length;
+    const segments = chapterStarts.map((c, i) => ({
+      label: c.name,
+      start: chapterStartFrames[i] / total,
+      end: (chapterStartFrames[i + 1] ?? total) / total,
+    }));
+    finalSetup = {
+      ...finalSetup,
+      progressBar: { ...pb, height: pb.height * finalSetup.uiBase, segments },
+    };
+    for (let idx = 0; idx < total; idx++) {
+      instructions[idx] = { ...instructions[idx], progress: total > 1 ? idx / (total - 1) : 1 };
+    }
+  }
   return {
-    setup: setup!,
+    setup: finalSetup,
     instructions,
     outDuration: (instructions.length * 1000) / fps,
     sounds,

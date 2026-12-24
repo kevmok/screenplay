@@ -12,6 +12,30 @@ export interface Box {
   h: number;
 }
 
+export interface LogoSetup {
+  path: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  opacity: number;
+}
+
+export interface ProgressSegment {
+  label: string;
+  start: number;
+  end: number;
+}
+
+export interface ProgressBarSetup {
+  position: "top" | "bottom";
+  height: number;
+  color: string;
+  trackColor: string;
+  labels: boolean;
+  segments: ProgressSegment[];
+}
+
 /** Everything about the look that is the same for every frame. */
 export interface CompositorSetup {
   width: number;
@@ -37,6 +61,10 @@ export interface CompositorSetup {
   font: string;
   /** The theme's look for callout, caption and key labels. What it leaves out stays each overlay's own. */
   label?: LabelLook;
+  /** Corner logo or watermark, sized and positioned in output px. Omitted when unset. */
+  logo?: LogoSetup;
+  /** Segmented chapter progress bar along the top or bottom edge. Omitted when disabled. */
+  progressBar?: ProgressBarSetup;
 }
 
 export interface CursorDraw {
@@ -84,6 +112,8 @@ export interface FrameInstruction {
   blur?: { px: number; py: number; scale: number; cursor: CursorDraw | null }[];
   /** A crossfade from another frame, drawn whole under this one: alpha 0 shows only `from`. */
   fade?: { from: FrameInstruction; alpha: number };
+  /** Video progress 0..1 when `chapters.progressBar` is enabled. Omitted otherwise. */
+  progress?: number;
 }
 
 /** What the drawing needs from its host: the canvas context, decoded images, and a way to make canvases. */
@@ -96,6 +126,8 @@ export interface DrawEnv {
   img: any;
   /** The background, already rasterised at output size. */
   bg: any;
+  /** Preloaded corner logo image, when `setup.logo` is set. */
+  logo?: any;
   makeCanvas: (w: number, h: number) => any;
   makePath: (d?: string) => any;
   /** Lazily built, cached between frames. */
@@ -506,6 +538,90 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.restore();
   };
 
+  const drawLogo = () => {
+    const logo = cfg.logo;
+    if (!logo || !env.logo || logo.opacity <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, logo.opacity));
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(env.logo, logo.x, logo.y, logo.w, logo.h);
+    ctx.restore();
+  };
+
+  const drawProgressBar = () => {
+    const pb = cfg.progressBar;
+    if (!pb || f.progress === undefined || pb.segments.length === 0) return;
+    const progress = Math.max(0, Math.min(1, f.progress));
+    const padX = 8 * cfg.uiBase;
+    const padY = 6 * cfg.uiBase;
+    const gap = 4 * cfg.uiBase;
+    const barH = pb.height;
+    const trackX = padX;
+    const trackW = Math.max(0, W - 2 * padX);
+    if (trackW <= 0 || barH <= 0) return;
+    const y = pb.position === "top" ? padY : H - padY - barH;
+    const r = barH / 2;
+    const segs = pb.segments;
+    const n = segs.length;
+
+    let activeIdx = 0;
+    let activeSx0 = trackX;
+    for (let i = 0; i < n; i++) {
+      const seg = segs[i];
+      const sx0 = trackX + seg.start * trackW + (i > 0 ? gap / 2 : 0);
+      const sx1 = trackX + seg.end * trackW - (i < n - 1 ? gap / 2 : 0);
+      const sw = sx1 - sx0;
+      if (progress >= seg.start) {
+        activeIdx = i;
+        activeSx0 = sx0;
+      }
+      if (sw <= 0) continue;
+      const sr = Math.min(r, sw / 2, barH / 2);
+      ctx.save();
+      roundRect(ctx, sx0, y, sw, barH, sr);
+      ctx.fillStyle = pb.trackColor;
+      ctx.fill();
+      const span = seg.end - seg.start;
+      const segP =
+        span <= 0
+          ? progress >= seg.end
+            ? 1
+            : 0
+          : Math.max(0, Math.min(1, (progress - seg.start) / span));
+      if (segP > 0.001) {
+        const fw = sw * segP;
+        ctx.clip();
+        ctx.fillStyle = pb.color;
+        roundRect(ctx, sx0, y, fw, barH, Math.min(sr, fw / 2));
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    const activeLabel = pb.labels ? segs[activeIdx]?.label : "";
+    if (activeLabel) {
+      const fs = Math.max(10, Math.round(16 * (H / 1080)));
+      const lpX = fs * 0.65;
+      const lpY = fs * 0.32;
+      ctx.save();
+      ctx.font = `600 ${fs}px ${cfg.font}`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      const lw = ctx.measureText(activeLabel).width + 2 * lpX;
+      const lh = fs * 1.2 + 2 * lpY;
+      const lx = Math.max(trackX, Math.min(activeSx0, Math.max(trackX, trackX + trackW - lw)));
+      const labelGap = Math.max(4, 6 * cfg.uiBase);
+      const ly = pb.position === "top" ? y + barH + labelGap : y - lh - labelGap;
+      roundRect(ctx, lx, ly, lw, lh, Math.min(lh / 2, label.radius ?? lh / 2));
+      ctx.fillStyle = label.surface ?? "rgba(14,14,18,0.82)";
+      ctx.fill();
+      ctx.fillStyle = label.text ?? "#fff";
+      ctx.fillText(activeLabel, lx + lw / 2, ly + lh / 2 + fs * 0.05);
+      ctx.restore();
+    }
+  };
+
   const drawCard = () => {
     const card = f.card!;
     ctx.save();
@@ -588,6 +704,8 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
     const capTop = drawCaption();
     if (f.hud) drawHud(capTop);
+    drawLogo();
+    drawProgressBar();
   }
   if (f.card && f.card.alpha > 0.001) drawCard();
 }

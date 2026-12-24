@@ -20,6 +20,7 @@ import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
 import { capBps, isImage, sizeLimit } from "./outputs.js";
+import { resolveBackgroundPreset } from "./presets.js";
 import { collapseRepeats } from "./repeats.js";
 import { canvasColor } from "./theme.js";
 
@@ -172,18 +173,31 @@ function normalizeSetup(setup: CompositorSetup): CompositorSetup {
       surface: setup.label.surface && color(setup.label.surface),
       text: setup.label.text && color(setup.label.text),
     },
+    ...(setup.progressBar
+      ? {
+          progressBar: {
+            ...setup.progressBar,
+            color: color(setup.progressBar.color),
+            trackColor: color(setup.progressBar.trackColor),
+          },
+        }
+      : {}),
   };
 }
 
 function cannotNormalizeColors(cfg: ScenarioConfig): boolean {
   const candidates: Array<string | undefined> = [
-    typeof cfg.frame.background === "string" ? cfg.frame.background : undefined,
+    typeof cfg.frame.background === "string"
+      ? resolveBackgroundPreset(cfg.frame.background)
+      : undefined,
     typeof cfg.frame.shadow === "object" ? cfg.frame.shadow.color : undefined,
     cfg.cursor.color,
     cfg.theme.surface,
     cfg.theme.text,
     cfg.theme.accent,
     typeof cfg.callouts === "object" ? cfg.callouts.color : undefined,
+    typeof cfg.chapters.progressBar === "object" ? cfg.chapters.progressBar.color : undefined,
+    typeof cfg.chapters.progressBar === "object" ? cfg.chapters.progressBar.trackColor : undefined,
   ];
   return candidates.some((s) => s !== undefined && normalizeColors(s) === undefined);
 }
@@ -322,7 +336,12 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
     maxBytes: limit === undefined ? null : Math.max(1, limit - audio),
     draft: input.draft,
     background:
-      "css" in background ? { css: normalizeColors(background.css) ?? background.css } : background,
+      "css" in background
+        ? (() => {
+            const css = resolveBackgroundPreset(background.css);
+            return { css: normalizeColors(css) ?? css };
+          })()
+        : background,
     fonts: input.fonts,
     setup: normalizeSetup(input.setup),
     frames,
