@@ -9,6 +9,7 @@ Read the section that matches what you see. Each fix says why, so you can apply 
 - [Interrupted takes](#interrupted-takes)
 - [A chapter failed](#a-chapter-failed)
 - [Setup and doctor](#setup-and-doctor)
+- [Rendering and preview](#rendering-and-preview)
 - [Sessions](#sessions)
 - [MCP hosts](#mcp-hosts)
 
@@ -88,19 +89,28 @@ The record keeps the chapters recorded and ends with the command that records th
 
 ## Setup and doctor
 
-`npx screenplay setup` and `npx screenplay doctor` print one line per check. For each `✗`:
+`npx screenplay setup` prints one line per check. `npx screenplay doctor` returns JSON. For desktop apps, add `--app <app>` and check the native helper or Electron fuse and the host's permissions.
 
 | Check                                | Fix                                                                                                                                                                                                                                                            |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | node                                 | Install Node 22.19 or later. 0.3.0 does not run on Node 20                                                                                                                                                                                                     |
 | chromium                             | Run `npx screenplay setup` again (it downloads Chromium), or point `--chromium <path>` (or `SCREENPLAY_CHROMIUM_PATH`) at a Chrome you have                                                                                                                    |
 | ffmpeg                               | ffmpeg ships with the package. If it is still missing, set `FFMPEG_PATH` to an ffmpeg binary                                                                                                                                                                   |
-| native renderer                      | The Skia canvas binary didn't load, so nothing can render. Reinstall screenplay so `@napi-rs/canvas` fetches its binary for this platform                                                                                                                      |
-| `gpu` (doctor only)                  | Optional `screenplay-gpu` Metal renderer (prebuilt for macOS Apple Silicon inside `@screenplay-video/native-darwin-arm64`). Missing is never a failure: `screenplay` falls back to Skia automatically. Set `SCREENPLAY_RENDERER=skia` to force Skia            |
+| native renderer                      | Reinstall screenplay with optional dependencies so `@napi-rs/canvas` can load its platform binary                                                                                                                                                              |
+| `gpu` (doctor only)                  | Check `available`, `path`, `defaultRenderer` and `reason`. The optional `@screenplay-video/native-darwin-arm64` package supplies `screenplay-gpu` on Macs with Apple silicon                                                                                   |
 | headless launch on Linux             | System libraries are missing: `npx screenplay setup --with-deps` (needs sudo). Without sudo, give the user that command                                                                                                                                        |
 | `deterministicCapture` (doctor only) | Chromium's reason it can't draw frames on demand here. On macOS that is always so: record with the default screencast, or record the take on Linux. On Linux, unset `--chromium` and `SCREENPLAY_CHROMIUM_PATH`, since only Playwright's headless shell has it |
 
-Off macOS, headless Chromium composites in software, and a 2x capture of a scrolling page drops to about 40 fps. Record with `capture.mode: "deterministic"` to keep every frame (the take records slower), capture at `--dpr 1.5` to keep 60 fps, or pass the GPU's flags in `browser.args`.
+For frame drops in a software screencast, try `--dpr 1.5`. On Linux, `capture.mode: "deterministic"` keeps every frame at the cost of a longer recording.
+
+## Rendering and preview
+
+- **No zoom on a click.** `zoom.auto` defaults to `false`. Try `render <take> --draft --auto-zoom`. Manual zooms take precedence. For a custom `zoom.auto` object, omit the flag and check `onClicks` and `onTyping`. Unknown config keys are dropped.
+- **Unexpected renderer.** Set `SCREENPLAY_RENDERER=blood` for the fallback reason or `blood-only` to require Metal. Lossless MP4 uses Skia. WebM, animated WebP, GIF with `loop: false` or custom `colors`, and CSS Color 4 can all use Metal. If `SCREENPLAY_GPU_BINARY` points to an old build, unset it.
+- **VideoToolbox unavailable.** MP4 with `output.maxBytes` or `lossless` needs a software encoder. `--encoder x264` selects libx264 for H.264 or libx265 for `--codec hevc`. This setting is independent of the compositor.
+- **Preview opens a demo.** Pass a single take folder containing `manifest.json`. On a machine without `screenplay-gpu`, use `npx screenplay render <take> --draft`. A preview trim affects playback and **Export MP4** only. If **Save Look** reports overlapping zooms, adjust their start or duration.
+- **Missing or silent webcam.** Check `frame.pip.path` and `startAt`. The latter skips into the clip in seconds. The clip runs behind cards and disappears at its end. Use MP4 or WebM for sound and check `volume`. GIF and WebP also omit `audio.clicks` and `audio.keys`.
+- **Logo covers PiP.** Both default to `"bottom-right"`. Set `frame.logo` to `{ path: "mark.png", position: "top-left" }`. Check the keyframe sheet for caption or progress bar overlap.
 
 ## Sessions
 

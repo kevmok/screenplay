@@ -1,6 +1,6 @@
 # screenplay
 
-Your coding agent records polished demo videos of web apps: a smooth cursor, click ripples, eased zooms and a padded frame, the look Screen Studio made popular. It renders headless, so it runs on a Linux server as well as a Mac.
+Your coding agent records demo videos with a smooth cursor, click ripples, eased zooms and a padded frame. Web apps run in headless Chromium, even on a Linux server. On macOS and Windows, screenplay keeps [Electron apps](#electron-apps) hidden and records [native desktop apps](#native-desktop-apps-macos-and-windows) in the background.
 
 ![In a deploy dashboard, a preview branch is promoted to production: the camera zooms onto the confirm dialog, the 20 second build plays as a time-lapse, and the camera settles on the live deployment, inside a macOS window on a blue gradient](docs/media/hero.gif)
 
@@ -11,17 +11,17 @@ npx skills add kevmok/screenplay                          # teach your agent to 
 claude mcp add screenplay -- npx -y screenplay-video mcp  # optional: the faster MCP server
 ```
 
-An agent driving a browser live makes a jumpy video, because every pause while the model thinks ends up on camera. screenplay splits the job in two. The agent rehearses in a live browser, and the rehearsal becomes a script. The script then replays on its own clock, so the video never waits on the model. The cursor, zoom and frame are drawn afterwards, which means you can restyle a take without recording it again.
+The agent rehearses in the app, then exports the steps as a script. Only the replay goes on camera, so the video never waits on the model. screenplay draws the cursor, zoom and frame afterwards. You can [restyle a take](#restyle-a-take) without recording it again.
 
 ## What you get
 
-Every clip on this page is a real take of the demo app in [`examples/demo-app`](examples/demo-app), recorded by screenplay from the scenario named under it. [Run them yourself](#run-the-examples).
+These clips use the demo app in [`examples/demo-app`](examples/demo-app). [Run the scenarios yourself](#run-the-examples).
 
 **Spotlight, captions and title cards.** An intro card, then a spotlight that moves from the live URL to the build results to the preview list, with a caption for each, then an outro card. All of it is drawn after the take; the page is never touched. [`examples/spotlight.ts`](examples/spotlight.ts)
 
 ![A title card fades into the dashboard, which dims everything but the live URL, then the build results, then the preview deployments, with a caption above each](docs/media/spotlight.gif)
 
-**Slow steps, shortened.** The same 20 second build twice in one take: first sped up 8x with `s.lapse(8, …)`, then cut down with `s.trim(…)`. A wait you don't wrap plays in real time. [`examples/long-wait.ts`](examples/long-wait.ts)
+**Slow steps, shortened.** The same 20 second build plays twice in one take, first sped up 8x with `s.lapse(8, …)`, then cut down with `s.trim(…)`. [`examples/long-wait.ts`](examples/long-wait.ts)
 
 ![A build's progress bar sweeps to done as a time-lapse, then a second build jumps straight to done](docs/media/long-wait.gif)
 
@@ -79,17 +79,17 @@ claude mcp add screenplay -- npx -y screenplay-video mcp
 codex mcp add screenplay -- npx -y screenplay-video mcp
 ```
 
-Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and the CLI share one browser, so an agent can switch between them mid-task.
+Other clients take `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and the CLI share one session, so an agent can switch between them mid-task.
 
 `screenplay mcp` lists five tools:
 
-| Tool                                                              | What it does                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `screenplay_run {code, timeout, screenshot}`                      | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page.                      |
-| `screenplay_record {file, render, presets, chapter, from, draft}` | Records, renders and reviews a take. `presets` adds one file per preset, such as a README GIF. `chapter` and `from` record only some [chapters](#chapters) and keep the others. `draft` renders a quick `draft.mp4` instead of the video. |
-| `screenplay_dry_run {file, fast, scale}`                          | Runs a scenario at recording pace without capturing. Only worth it when a take creates data that is slow to reset.                                                                                                                        |
-| `screenplay_start {scenario, url, headed, viewport}`              | Starts the session with a login, a start URL, a visible window or a browser size. Optional.                                                                                                                                               |
-| `screenplay_stop`                                                 | Closes the session and clears `state`.                                                                                                                                                                                                    |
+| Tool                                                                            | What it does                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `screenplay_run {code, timeout, screenshot}`                                    | Runs a script against `s` (each `await s.click(...)` is one journaled step), `journal` (entries, drop, keep, setup, clear, export) and `state` (plain data kept between runs). With no code, it only shows the page. |
+| `screenplay_record {file, render, presets, chapter, from, take, draft}`         | Records, renders and reviews a take. `presets` adds files. `chapter` and `from` re-record [chapters](#chapters) in the newest take or the one `take` names. `draft` writes `draft.mp4`.                              |
+| `screenplay_dry_run {file, fast, scale}`                                        | Runs a scenario at recording pace without capturing. Only worth it when a take creates data that is slow to reset.                                                                                                   |
+| `screenplay_start {scenario, url, headed, viewport, app, appArgs, driver, cua}` | Starts a browser with a login, URL or viewport, launches a hidden Electron app or attaches to an open native window. Optional for web apps.                                                                          |
+| `screenplay_stop`                                                               | Closes the session and clears `state`.                                                                                                                                                                               |
 
 <details>
 <summary>What a script's reply holds, and plain tools for hosts that run code mode</summary>
@@ -234,7 +234,7 @@ With a session running, `record` and `dry-run` use a new tab of the session's br
 
 ## Scenarios
 
-The export is a plain TypeScript file, and you can edit it by hand. This is the hero clip's scenario, [`examples/hero.ts`](examples/hero.ts), without its pauses. The zooms and the time-lapse were added by hand after the export:
+The export is a plain TypeScript file. This shortened version of [`examples/hero.ts`](examples/hero.ts) inlines the viewport and leaves out a few pauses. The two `s.zoom()` calls and the time-lapse were added by hand after the export.
 
 ```ts
 import { defineScenario } from "screenplay-video";
@@ -284,7 +284,11 @@ await s.caption("Deploys in seconds"); // a line over the video, for as long as 
 await s.sound("chime.wav"); // a cue at this moment
 ```
 
-A spotlight or a callout follows its element as the page scrolls, and a second spotlight glides to its new target. Several callouts can be on at once, and `{ style: "box" }` draws round the element instead. A label goes where it covers the least of the page: the named elements the take's layout log has, and how busy the frame is under it, for text the log doesn't name. It keeps that side while it fits, so it doesn't jump as the page scrolls, and it stays off the other labels, the caption and the key pill. `{ side: "left" }` puts it on one side. `callouts: false` in the look renders the video without them, for labels you add in your own editor; `callouts: {}` brings them back. Clicks and typing get an automatic zoom unless `zoom: { auto: false }`.
+A spotlight or a callout follows its element as the page scrolls. A second spotlight glides to its new target. Several callouts can be on at once, and `{ style: "box" }` draws round an element. The label avoids other labels, captions and key pills. It uses the layout log and the pixels underneath to pick the side that covers the least, then stays there while it fits. Set `side: "left"` to pick a side yourself. `callouts: false` hides all callouts and `callouts: {}` brings them back.
+
+**Auto-zoom** defaults to off (`zoom.auto: false`). Set `zoom: { auto: true }` or pass `--auto-zoom` to `record` or `render`. The camera groups clicks and keystrokes that happen close together. It fits the controls in the layout log and pans between them at one scale. Manual zooms take precedence.
+
+To follow typing alone, use `zoom: { auto: { onClicks: false, scale: 1.8, dwell: 2 } }`. `dwell` holds the shot after the last action. `minGap` is the extra time in which another action keeps the same zoom. Both are in seconds. `padding` leaves room around the control in CSS pixels. `onClicks` and `onTyping` each default to `true`.
 
 ### Slow steps and spinners
 
@@ -412,9 +416,11 @@ A chapter's body is on camera from its first line. Its `setup` runs off camera b
 
 When a chapter fails, the others are kept and the error prints the command that records it again: `npx screenplay record demo.ts --chapter 3` records only chapter 3 into the newest take, and `--from 3` records it and every chapter after. One render stitches the chapters with a cut, a title card (`chapters: { transition: "card" }`) or a crossfade (`"fade"`). [`examples/chapters.ts`](examples/chapters.ts) is a take in four chapters.
 
+`chapters: { progressBar: true }` draws a progress bar along the bottom, with one segment per chapter. Use `progressBar: { position: "top", labels: true }` to show the current chapter's name at the top. `height`, `color` and `trackColor` set the thickness, fill and unplayed part.
+
 ### Electron apps
 
-screenplay records Electron apps, such as VS Code, the way it records a page, and you keep working while it does. It launches the app's own binary with its windows kept off screen: the app never becomes the active app, never takes focus, and nothing it does reaches your screen.
+screenplay records Electron apps, such as VS Code, the way it records a page, and you keep working while it does. It launches the app's own binary, keeps the windows off screen and leaves focus where it was.
 
 ```ts
 export default defineScenario(
@@ -449,37 +455,38 @@ To rehearse one, `npx screenplay session start --app <path> --app-arg <folder>` 
 
 ### Native desktop apps (macOS and Windows)
 
-screenplay also records native macOS and Windows apps while you keep working, using the `screenplay-native` helper (installed automatically as an optional `@screenplay-video/native-*` platform package). It sees and acts on an open window through the OS accessibility API (macOS AX / Windows UI Automation) without moving your real pointer, typing on your real keyboard, or raising the window, and captures frames directly via ScreenCaptureKit or Windows.Graphics.Capture.
+Open the app first. Its window can stay behind other windows while you work. Keep it still and leave it unminimized. The `screenplay-native` helper uses the window's accessibility controls without taking over your keyboard or pointer.
+
+These steps come from the [native recording test](test/native.e2e.test.ts). They use the IDs exposed by the [macOS test app](native/harness/macos).
 
 ```ts
 export default defineScenario(
   {
-    name: "native-notes",
-    app: {
-      bundleId: "com.apple.TextEdit", // macOS bundleId, or name / path: { mac, windows }
-      name: { mac: "TextEdit", windows: "notepad" },
-      window: "Untitled",
-    },
-    frame: { window: "native" }, // default for native takes: keeps the real title bar
+    name: "native-fixture",
+    app: { bundleId: "dev.screenplay.native-fixture" },
+    frame: { window: "native" }, // default for native takes, keeps the real title bar
   },
   async (s) => {
     await s.startRecording();
-    await s.type({ role: "textbox", name: "Text" }, "Launch plan");
-    await s.selectAll({ role: "textbox", name: "Text" });
-    await s.click({ id: "apply" }); // AXIdentifier (macOS) or AutomationId (Windows)
+    await s.click({ id: "increment" });
+    await s.type({ id: "name" }, "Hi", { instant: true });
     await s.setRange({ id: "volume" }, 75);
-    await s.menu(["File", "Save"]);
+    await s.menu(["Actions", "Reset Count"]);
     await s.stopRecording();
   },
 );
 ```
 
-- **Open the app first.** Native background mode never launches an app over your desktop; open the app beforehand (it can stay covered behind your other windows, just not minimized) and keep the window still during the take.
-- **Rehearsal, CLI and MCP:** `npx screenplay session start --app TextEdit` (or `--app com.apple.TextEdit`, `--app /System/Applications/Calculator.app`, or `screenplay_start { app: "TextEdit" }`), then `look`, `do`, `run` and `export`. Targets use `{ id }` (AXIdentifier / AutomationId) or `{ role, name }`. Extra verbs `s.setValue`, `s.selectAll`, `s.setRange`, `s.increment` and `s.decrement` (and `do set-value`, `select-all`, `set-range`, `increment`, `decrement`) work in background mode without real input.
-- **Permissions and `doctor`:** macOS needs Accessibility and Screen Recording granted to the app that runs screenplay (Terminal, VS Code, T3 Code, Claude). `npx screenplay doctor` (and `screenplay setup --app <app>`) checks the helper binary, both permissions, and names the exact host app that holds them. Windows needs no prompts.
-- **Background-safe by default:** Hover, pointer drag, right-click context menus, and raw keyboard shortcuts fail cleanly with `no_safe_route` instead of stealing focus or moving your cursor. On macOS, setting `app.cua: true` (or `--cua`) opts into Cua Driver routes for menu commands an app disables while in the background.
+- **Check the app.** Run `npx screenplay doctor --app TextEdit`. On macOS, grant Accessibility and Screen Recording to the host app it names. On Windows, use a running app name such as `notepad`.
+- **Rehearse.** Use `npx screenplay session start --app TextEdit` or `screenplay_start { app: "TextEdit" }`. You can also pass a path or macOS bundle ID. Use `look` to find targets by `{ role, name }` or `{ id }` (AXIdentifier on macOS, AutomationId on Windows).
+- **Use the app's controls.** Try `s.setValue`, `s.selectAll`, `s.setRange`, `s.increment`, `s.decrement` and `s.menu`. Background mode refuses hover, drag, context menus and raw shortcuts without a safe route. On macOS, `app.cua: true` or `--cua` permits extra menu routes that can activate the app.
+- **Export and verify.** Native export skips replay because it uses your open window. Restore the starting state before `npx screenplay dry-run demo.ts` and again before recording.
 
 ## The look
+
+![Aurora preset, 3D perspective tilt, dark macOS window, corner logo watermark, and circular PiP overlay rendered on Metal](docs/media/showcase-v07.gif)
+
+The dark macOS window tilts over the `aurora` background as the camera moves. The logo and picture-in-picture video stay in their corners.
 
 Capture and output are configured separately. The default captures a 1920x1080 browser at 2x, so zooms stay sharp, and renders a 1080p, 60 fps MP4. For 4K, raise `output` to 3840x2160 and capture at `deviceScaleFactor: 3`.
 
@@ -489,18 +496,19 @@ defineScenario(
     name: "demo",
     frame: {
       padding: 96,
-      background: "linear-gradient(135deg, #1e1b4b, #be185d)",
+      background: "aurora",
       borderRadius: 16,
-      window: "macos",
+      window: { style: "macos", dark: true },
+      tilt: true,
     },
     cursor: { size: "large", clickRipple: true },
-    zoom: { auto: true, autoScale: 1.6 },
+    zoom: { auto: true },
     keys: { mode: "shortcuts" },
     cards: {
       intro: { title: "Acme", subtitle: "Deploys in seconds" },
       outro: { title: "Try it at acme.dev" },
     },
-    audio: { music: "bed.mp3" },
+    audio: { clicks: true, keys: { style: "soft", volume: 0.2 } },
     output: { width: 1920, height: 1080, fps: 60 },
   },
   async (s) => {
@@ -509,7 +517,25 @@ defineScenario(
 );
 ```
 
-`frame.window` draws the page in a browser window with its address in the bar (`"macos"` or `"minimal"`, `{ dark: true }` for a dark bar). Fast zooms and cursor moves blur the way a camera's shutter would; `output.motionBlur` tunes or turns that off. Overlays use Inter, which ships with the package.
+`frame.background` takes a CSS colour, a gradient, an image (`{ image: "bg.png" }`) or one of ten presets. Choose `midnight`, `sunset`, `ocean`, `emerald`, `graphite`, `aurora`, `paper`, `slate`, `cobalt` or `amber`. You can use CSS Color 4 functions such as `oklch()`, `oklab()` and `color-mix()` in gradient stops too.
+
+`frame.window` draws a `"macos"` or `"minimal"` bar with the page's address. `frame.tilt: true` adds 3D perspective to zooms and pans. The default tilt is at most 5 degrees. Tune it with `tilt: { maxDeg: 3, perspective: 1400 }`. Phone and tablet frames stay flat. `output.motionBlur` controls the blur on fast camera and cursor moves.
+
+### Logo and picture-in-picture
+
+Pass an image path to `frame.logo` and a video path to `frame.pip`. Paths are relative to the scenario's folder. Both overlays default to the bottom right, so choose separate corners.
+
+```ts
+frame: {
+  logo: { path: "mark.png", position: "top-left", height: 36, opacity: 0.85, margin: 28 },
+  pip: {
+    path: "webcam.mp4", position: "bottom-right", size: 200, shape: "circle",
+    margin: 28, border: 3, borderColor: "white", shadow: true, startAt: 2, volume: 1,
+  },
+}
+```
+
+The webcam clip plays from the first frame of the output, even behind an intro card, and disappears when the clip ends. Here `startAt: 2` skips the first two seconds of the clip and its audio. MP4 and WebM mix that audio in sync. Set `volume: 0` to mute it, or `shape: "squircle"` for rounded corners.
 
 ### Your brand
 
@@ -540,11 +566,21 @@ npx screenplay render recordings/restyle-<time> --reset-look --width 1080 --heig
 
 The take remembers the look of its latest render, so a later `render` without flags keeps it. `--reset-look` goes back to the look it was recorded with.
 
-To try a look, render a draft first — or on macOS Apple Silicon, open the take directly in the native Metal preview (`npx screenplay preview recordings/demo-<time>`), which scrubs in real time, adjusts look presets/padding/radius/motion blur, saves changes straight back to `manifest.json`, and exports MP4s via VideoToolbox. `--draft` writes `draft.mp4` and its keyframe sheet at half the video's size, at most 30 fps and without motion blur, in a fraction of the time. A draft never writes over the take's video and never saves the look, so render once more without `--draft` to keep the look you chose.
+Try a look with `--draft`. It writes `draft.mp4` and its keyframe sheet at half the video's size, at most 30 fps and without motion blur. A draft leaves the take's video and saved look alone. Render again with the same settings and without `--draft` to keep the look.
 
 ```bash
 npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"padding":40,"background":"#0f172a"}}'
 ```
+
+### Edit in the Metal preview
+
+On a Mac with Apple silicon, `npx screenplay preview [take]` opens a native editor with a timeline and three tabs. Pass a take folder containing `manifest.json`, or leave it out to try the built-in demo. Scrub the timeline in real time or press Space to play.
+
+- **Look** adjusts the background, padding, corners and shadow. Choose Desktop, Phone Dark, Phone Light, Tablet Dark or Tablet Light.
+- In **Cam & Trim**, press `K` to add a zoom, then click the preview to aim it. Adjust the start, duration and scale. Set the in and out points with `[` and `]`.
+- In **Overlays**, add, edit and time captions, and move them to the top or bottom.
+
+**Save Look** updates frame settings, zooms and captions in `manifest.json`. Other fields and raw frames stay intact. **Export MP4** writes `preview-export.mp4` with VideoToolbox in one click. Trim applies only to preview playback and this export. Use `screenplay render` for the full audio mix.
 
 ### Fix a zoom, caption, spotlight or callout
 
@@ -563,6 +599,10 @@ npx screenplay render recordings/demo-<time> --config '{"edits":[
 
 A zoom onto a named element is framed as `s.zoom()` would frame it, and a spotlight or callout follows its element as it moves. A callout edit also takes `text`, `style` and `side`, and `screenplay frame` lists the callouts on screen at that moment. An edit starts at a step (`"step": 3`) or a time (`"at": 4.2`), and lasts `hold` seconds or `until` a time.
 
+### Clicks and keystrokes
+
+`audio: { clicks: true, keys: true }` synthesizes sounds from the recorded events, with no sound files to supply. Both are off by default. Each takes `{ style, volume }`. Clicks can be `"subtle"` or `"crisp"`, keys `"soft"` or `"mechanical"`. The top-level `keys` setting controls what appears on screen.
+
 ### Voiceover
 
 A voiceover is opt-in and local. `render --voiceover` speaks every caption, and every `s.say("…")` line (narration with no caption on screen), with macOS `say` or with a text-to-speech command you name, such as [Piper](https://github.com/rhasspy/piper) or espeak-ng. No text or audio leaves your machine: there is no cloud voice, no API key and no download.
@@ -578,7 +618,7 @@ Every look key, with its default, is in [`skills/screenplay-look/references/look
 
 ## Share it
 
-One render writes every file a launch needs. Each `-o` is one more file, its extension picks the format (`.mp4`, `.webm`, `.gif`, `.webp`), and each `--preset` adds a file shaped for where it goes. Files that draw the same frames, like an MP4 and a WebM of one look, are drawn once:
+Each `-o` writes a file. Its extension picks the format (`.mp4`, `.webm`, `.gif`, `.webp`). Each `--preset` adds a file shaped for where it goes.
 
 ```bash
 npx screenplay render recordings/demo-<time> -o demo.mp4 --preset webp --preset vertical --preset github
@@ -597,10 +637,11 @@ npx screenplay render recordings/demo-<time> -o demo.mp4 --preset webp --preset 
 
 A preset shapes only its own file and is never saved as the take's look. `record` takes `--preset` too, and a scenario's `outputs: [{ preset: "readme", file: "docs/media/demo.gif" }]` makes every take write those files.
 
-- **GIF and WebP.** Both are 960 px at 20 fps by default. A GIF uses one palette for the whole take, so flat UI colours hold still; a WebP is about a third of its bytes and sharper: the 10.6 s hero take is a 5.2 MB GIF and a 1.5 MB WebP. GitHub shows both inline; Safari animates a WebP from version 16. With [gifski](https://gif.ski) installed, `output.gif.encoder: "gifski"` makes a GIF with a palette per frame, which keeps gradients smooth.
-- **Size limits.** A GIF or WebP is kept under GitHub's 10 MB: one that comes out larger is made again at a lower frame rate and size until it fits. `output.maxBytes` sets another limit for any file (a video's bitrate is capped), and `false` lifts it.
-- **Subtitles.** `-o captions.vtt` or `-o captions.srt` writes the take's captions as WebVTT or SRT, timed to the video, without drawing a frame. `output.subtitles: ["vtt", "srt"]` writes them next to the video instead (`demo.mp4` and `demo.vtt`).
-- **YouTube chapters.** A take recorded in chapters writes `chapters.txt` next to the video, the chapter list for a YouTube description: `0:00 Find the project`, one line a chapter.
+- **MP4 and WebM.** MP4 defaults to `output.codec: "h264"`. Use `"hevc"` or `--codec hevc` for H.265. `output.encoder` or `--encoder auto|videotoolbox|x264` selects the MP4 encoder on `record` and `render`. `auto` uses VideoToolbox when available. `x264` selects software encoding with libx264 for H.264 or libx265 for HEVC. WebM always uses VP9.
+- **GIF and WebP.** Both default to 960 px on the long side at 20 fps. `output: { gif: { loop: false, colors: 128 } }` plays a GIF once with up to 128 colours. `output.webp.loop: false` plays a WebP once. GitHub shows both inline.
+- **Size limits.** GIF and WebP default to 10 MB. If an animation is too large, screenplay retries at a lower frame rate and size and warns if it still exceeds the limit. `output.maxBytes` sets a limit for any file. A capped MP4 uses software encoding. `maxBytes: false` lifts the limit.
+- **Subtitles.** If the take has captions, `-o captions.vtt` or `-o captions.srt` writes them as WebVTT or SRT, timed to the video, without drawing a frame. `output.subtitles: ["vtt", "srt"]` writes them next to the video instead (`demo.mp4` and `demo.vtt`).
+- **YouTube chapters.** With at least three chapters of 10 s or more each, the default render writes `chapters.txt` next to the video. Each line is ready for the description, like `0:00 Find the project`.
 - **Masters.** `output.lossless: true` encodes without loss, for an editor. It is much larger, and Safari and QuickTime can't open the lossless H.264, so never share it as the video.
 
 ## Run the examples
@@ -615,26 +656,72 @@ node dist/cli.js record examples/hero.ts
 
 The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.localhost` name to your own machine, so the window bar reads `harbor.localhost`. A build takes 20 seconds; `?build=5` in the URL makes it 5 while you rehearse. The examples share one browser size, set in [`examples/harbor.ts`](examples/harbor.ts): a 1280x720 page at 2x, so the text stays readable in a small GIF, except [`examples/phone.ts`](examples/phone.ts), which records a phone's page.
 
-`bun run examples:record` records every example and renders the README's files in [`docs/media`](docs/media) from the takes, serving the demo app itself. It writes a summary of each take and its warnings to `recordings/examples/summary.md`, and exits 1 when a take fails, with that take's `steps.jpg` showing the failing step. A workflow runs it after each release and opens a pull request with the new media: see [docs/releasing.md](docs/releasing.md).
+`bun run examples:record` records the examples and renders their clips and review sheets in [`docs/media`](docs/media) from the takes, serving the demo app itself. It writes a summary of each take and its warnings to `recordings/examples/summary.md`, and exits 1 when a take fails, with that take's `steps.jpg` showing the failing step. A workflow runs it after each release and opens a pull request with the new media: see [docs/releasing.md](docs/releasing.md).
+
+## Performance
+
+On an Apple M5 Pro, `screenplay-gpu` rendered three seconds of 4K60 with 16 motion blur samples per frame in **2.89 s**. Optimized Skia took 13.2 s.
+
+![Benchmark comparison: Blood Metal + VideoToolbox vs Skia on Apple M5 Pro](docs/media/bench-chart.png)
+
+| Take                                           |    Optimized Skia |      `screenplay-gpu` |   Speedup |     Peak RSS, Skia → GPU |
+| ---------------------------------------------- | ----------------: | --------------------: | --------: | -----------------------: |
+| `stress-4k60` · 180 frames, 16× blur           | 13.2 s · 13.6 fps | **2.89 s** · 62.3 fps | **4.57×** | 4,994 MiB → ~1.6–2.4 GiB |
+| `spotlight` · 731 frames, cards and spotlights |  2.02 s · 362 fps |  **0.99 s** · 742 fps | **2.05×** |   1,314 → 208 MiB (−84%) |
+| `hero` · 630 frames, zooms and time-lapse      |  2.08 s · 303 fps |  **1.84 s** · 342 fps | **1.13×** |   2,168 → ~747–1,111 MiB |
+| `hero` GIF · 210 frames, 960×540 at 20 fps     |  1.56 s · 5.12 MB |  **0.87 s** · 3.82 MB | **1.80×** |        2,037 → 1,075 MiB |
+
+The MP4s use x264 on Skia and VideoToolbox on Metal. `spotlight` and `hero` are 1080p60. Against the Skia MP4, SSIM was 0.994 for 4K and 0.996 for `hero`. The pure-Blood `blood_gif` encoder made a 25% smaller GIF than FFmpeg at slightly higher SSIM (0.972 vs 0.970).
+
+`screenplay preview` took **0.14–0.42 ms** of GPU time per scrubbed frame at p50. Even with 8× blur on 4K sources, the GPU stayed under 1 ms at p50, within the 8.33 ms frame budget at 120 fps.
+
+<details>
+<summary>Method, comparisons and how to reproduce</summary>
+
+Times are medians of five interleaved runs in fresh processes, including startup and encoding, excluding recording and review sheets. The 4K runs took 13.09–13.59 s on Skia and 2.87–2.95 s on Metal. Peak RSS ranges include measurements before and after the decoded frame cache was capped.
+
+Before optimization, Skia took 33.7 s (5.3 fps, median of three runs) for the same 4K workload on an M1 Pro. The **11.7×** difference includes the change of machine.
+
+In a separate M5 Pro test with matched shaders, `screenplay-gpu` led [`fframes`](https://github.com/dmtrKovalenko/fframes) (Rust, Skia on Metal) on all four workloads, including 70.6 vs 64.5 fps at 4K60 with 16× blur. On `spotlight`, `screenplay-gpu` collapsed static holds and used zero-copy VideoToolbox to reach 1,159 fps vs 250–630 fps for `fframes`, whose test skipped the title-card fades.
+
+To repeat the [renderer benchmark](scripts/bench-renderers.mjs) on macOS, install dependencies and Chromium, then run these commands from the repository root. Check that `doctor` finds `screenplay-gpu`. The script skips unavailable engines.
+
+```bash
+bun run build
+node dist/cli.js doctor
+node scripts/bench-renderers.mjs --trials 5 --preview
+```
+
+The script selects each renderer and encoder itself. For individual renders, use `SCREENPLAY_RENDERER=auto|blood|blood-only|skia` and `--encoder auto|videotoolbox|x264`.
+
+</details>
 
 ## How it works
 
-Playwright drives headless Chromium, or, for an [Electron app](#electron-apps), the app's own Chromium: screenplay starts the app with `--inspect-brk`, evaluates a hook in its paused main process that keeps every window hidden and records native menus, then attaches over CDP. Frames come from the DevTools screencast at the device scale: a 1920x1080 viewport at 2x is captured as 3840x2160, so a zoom has real pixels to show. On macOS the browser composites on the GPU, which keeps that at 60 fps. Every pointer move, click, key press, scroll, zoom and wait goes into a `manifest.json`.
+Playwright drives headless Chromium for web apps. For [Electron](#electron-apps), screenplay starts the app with `--inspect-brk`, installs a hook to hide its windows and record native menus, then attaches to the app's Chromium over CDP. The DevTools screencast supplies frames at device scale. A 1920×1080 viewport at 2x gives a zoom 3840×2160 pixels to work with.
+
+For an open [native desktop window](#native-desktop-apps-macos-and-windows), `screenplay-native` finds and operates controls through macOS Accessibility or Windows UI Automation. ScreenCaptureKit or Windows.Graphics.Capture records the window even when another one covers it. Each kind of take logs actions and camera cues in `manifest.json`.
 
 On Linux, `capture: { mode: "deterministic" }` has Chromium draw the take one frame at a time instead. The page's clock (its timers, animations and video) runs only between frames, for exactly 1/60 s each, so a heavy page or a machine without a GPU still makes every frame of a 60 fps video. A frame that is slow to draw makes the take slower to record, never the video choppier: in a Linux container without a GPU, the screencast caught a WebGL page at 5.5 fps, and deterministic capture kept all 600 frames of 10 s of it in 111 s. The scenario's pauses and waits run on the page's clock too, so they last as long in the video as they were written. A deterministic take launches its own headless browser, and `screenplay doctor` says whether this machine can run one.
 
-The compositor plans every output frame from that log. On macOS Apple Silicon, `screenplay-gpu` (a Metal + CoreGraphics + CoreText + VideoToolbox + SIMD GIF engine written in Blood, bundled inside `@screenplay-video/native-darwin-arm64`) renders MP4 and GIF outputs directly on the GPU with zero-copy NV12 VideoToolbox encoding by default, falling back automatically to Skia ([`@napi-rs/canvas`](https://github.com/Brooooooklyn/canvas)) worker threads + ffmpeg for WebM, WebP, lossless masters, or platforms without the GPU binary (`SCREENPLAY_RENDERER=auto|blood|blood-only|skia` overrides renderer selection, and `--encoder auto|videotoolbox|x264` or `output.encoder` lets you pair Metal GPU compositing with software x264 encoding). A run of frames where nothing moves is drawn once and held across its repeat count. The cursor path and camera moves are computed from the log, not from the capture, so they stay smooth even when the page stutters. Where the native canvas can't load for Skia fallback, `render` fails and says so, and `screenplay doctor` reports both the Skia canvas and `gpu` (`screenplay-gpu`) status.
+The compositor plans the camera and cursor from the log, so both stay smooth even when the page stutters. It draws a run of identical frames once and holds the picture.
 
-The output is H.264 MP4 by default, VP9 WebM, a GIF or an animated WebP. The videos are tagged BT.709. A GIF or WebP is drawn in RGB at its own size, so its colours never pass through video's YUV; libwebp makes its own YUV from the RGB frames. `output.lossless` encodes either without loss, as a master for an editor: much larger, and many players can't open the lossless H.264. Overlays use Inter, which ships with the package, so captions and title cards look the same on every machine.
+On Macs with Apple silicon, the default renderer is `screenplay-gpu`, written in Blood and bundled in `@screenplay-video/native-darwin-arm64`. The render plan resolves CSS Color 4 values to sRGB. Metal composites the page, 3D tilt, corner logo, chapter bar and PiP for all four formats.
+
+- For H.264 and HEVC MP4, Metal writes NV12 frames straight into VideoToolbox buffers without a copy. Software encoding keeps the Metal compositor.
+- For VP9 WebM and animated WebP, Metal supplies the frames to FFmpeg.
+- For GIF, the pure-Blood SIMD encoder honours `output.gif.loop` and `output.gif.colors`. You can also select [gifski](https://gif.ski) with `output.gif.encoder: "gifski"`. GIF and WebP retries for `output.maxBytes` reuse the frames in the same renderer process.
+
+Lossless MP4 masters use [Skia](https://github.com/Brooooooklyn/canvas) workers and FFmpeg. Other platforms use Skia too. On Apple silicon, screenplay falls back to Skia if the GPU binary is missing or the take exceeds its limits. `screenplay doctor` reports both renderers. Set `SCREENPLAY_RENDERER=blood` to log the reason for a fallback, `blood-only` to fail on it or `skia` to choose Skia directly.
 
 ## Limitations
 
-- Web apps and Electron apps only. Other desktop apps (native macOS or Windows, Tauri, .NET) aren't supported yet.
+- Desktop recording runs on macOS and Windows. Linux supports web apps only. Native background mode relies on the OS accessibility tree, so a raw canvas or an app that exposes few controls offers few element targets.
 - An Electron app with the `EnableNodeCliInspectArguments` fuse off can't be recorded, and neither can one that builds its windows from `BaseWindow` and `WebContentsView` instead of `BrowserWindow`: screenplay keeps those hidden, but records only a `BrowserWindow`'s page. A tray icon the app creates still appears in the menu bar, and Copy and Paste in the app use the real clipboard.
 - An Electron app's pages can't use notifications, HTML full screen, the camera or microphone, screen capture, location, the file pickers or printing during a take: screenplay refuses each, so a file input gets no file from a click; set it with `s.upload`. A preload in an isolated world that calls `showSaveFilePicker` or `print` itself isn't stopped.
 - In an Electron app, a keyboard shortcut bound to a native menu item doesn't reach it; pick the item with `s.menu`. Shortcuts the page handles itself work. Deterministic capture is refused for apps.
 - Pages that repaint faster than the screencast can encode drop frames: on a Mac, a canvas or WebGL page redrawn every frame at 2x lost a quarter to a third of them. The cursor and camera are unaffected. Deterministic capture drops none, but only on Linux: Chromium has no begin-frame control on macOS.
-- Off macOS, headless Chromium composites in software: a 2x capture of a scrolling page drops to about 40 fps, and heavy WebGL pages render slowly. Record with `capture.mode: "deterministic"` to keep every frame (recording takes longer), capture at `--dpr 1.5` to keep 60, or pass your GPU's flags in `browser.args`.
+- With software compositing, a 2x capture of a scrolling page can drop to about 40 fps. Try `--dpr 1.5` or pass your GPU's flags in `browser.args`. On Linux, `capture.mode: "deterministic"` keeps every frame at the cost of a longer recording.
 - In a deterministic take, network requests take their real time, which is less of the page's time while frames are slow to draw: a take recorded at half speed shows a 20 second server wait as 10 seconds.
 - The view doesn't list the hidden text boxes behind code editors and terminals. To type into one, click the editor first, then type with no target.
 

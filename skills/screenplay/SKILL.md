@@ -1,17 +1,17 @@
 ---
 name: screenplay
-description: Record a web app, or an Electron desktop app such as VS Code, as a polished demo video with screenplay (the screenplay-video npm package). Covers setup, the MCP server or the CLI, rehearsing in a live browser or a hidden app with code-mode scripts, exporting the rehearsal as a scenario, recording the take, and reviewing its warnings and sheets. Use whenever a website, web app or Electron app needs a demo video, GIF, walkthrough, feature clip, tutorial or screen recording, for a README, pull request, docs, launch or social feed, even if screenplay isn't named, and whenever a project has screenplay scenarios, a .screenplay folder or recordings/ takes. Editing a scenario file by hand (timing, overlays, redaction, chapters, phone takes, logins, a clean page) is the screenplay-scenarios skill. Restyling or re-exporting a recorded take (its look, file format, presets, zoom and caption fixes, voiceover) is the screenplay-look skill. Planning, scripting, a human voiceover and editing footage are the demo-video skill.
+description: Record a web app, hidden Electron app such as VS Code, or native macOS or Windows desktop app in the background with screenplay (the screenplay-video npm package). Use for a demo video, GIF, walkthrough, tutorial, screen recording or feature clip for a README, pull request, docs, launch or social feed. Covers setup, MCP and CLI, rehearsal scripts, exporting scenarios, recording takes and reviewing results. Also use with existing screenplay scenarios, a .screenplay folder or recordings/ takes. For editing scenario steps use screenplay-scenarios. For the interactive Metal preview, changing a look, auto-zoom, audio or re-exporting a take use screenplay-look. For planning and publishing a video use demo-video.
 ---
 
 # screenplay
 
-screenplay records web apps headlessly. You rehearse in a live browser, the rehearsal becomes a scenario file, and the scenario replays on its own clock while it records. Only the replay is filmed, so your thinking time never ends up on camera. Never record a live browser session with another tool, for the same reason. The cursor, camera, frame and overlays are drawn afterwards, so a take can be restyled without recording it again.
+screenplay records web apps in headless Chromium. On macOS and Windows it can launch Electron apps hidden or attach to a running native window in the background. For those, start with [Desktop apps](#desktop-apps-electron-and-native). Rehearse the steps, export a scenario and record its replay so thinking time stays off camera. The cursor, camera, frame and overlays are drawn afterwards.
 
 The loop, in this order:
 
 1. **Plan** three to six beats, and where the video goes.
 2. **Rehearse** them in the live session, one script per look at the page.
-3. **Mark** where the video starts, and export. screenplay replays the kept steps in a fresh tab to prove them, then writes the scenario.
+3. **Mark** where the video starts, then export. Web and Electron exports verify the steps by replaying them. Native exports skip that replay.
 4. **Record and review** the take: its warnings, its keyframe sheet, its step sheet.
 5. **Fix** with the tree in "After the review": rehearse again, edit the scenario, or render again.
 
@@ -27,7 +27,7 @@ Once per project. Every step is safe to repeat.
      ```bash
      mkdir -p videos && cd videos && npm init -y && npm pkg set type=module && npm i -D screenplay-video
      ```
-4. Run `npx screenplay setup`. It downloads Chromium once per machine, checks ffmpeg and the Skia renderer, and starts a headless browser. It ends with `Ready.` or with `✗` lines; `references/troubleshooting.md` ("Setup and doctor") fixes each. On Linux, a missing system library is the usual `✗`: run `npx screenplay setup --with-deps`, which needs sudo, and without sudo give the user that command.
+4. For desktop apps, run `npx screenplay setup --app <app>`. For web apps, run `npx screenplay setup`. It downloads Chromium once per machine, checks ffmpeg and the Skia renderer, and starts a headless browser. It ends with `Ready.` or with `✗` lines; `references/troubleshooting.md` ("Setup and doctor") fixes each. On Linux, a missing system library is the usual `✗`: run `npx screenplay setup --with-deps`, which needs sudo, and without sudo give the user that command.
 5. Register the MCP server if the agent you run in supports MCP:
    ```bash
    claude mcp add screenplay -- npx -y screenplay-video mcp     # Claude Code
@@ -37,7 +37,7 @@ Once per project. Every step is safe to repeat.
 
 To update: `npm i -D screenplay-video@latest`, then stop the session (below).
 
-Run `npx screenplay --version` before planning. Phone viewports, `clean`, redaction, callouts, chapters, `select`, `upload`, `lapse` and `trim` in a rehearsal, presets and drafts need the release after 0.3.0, and on 0.3.0 a session started with a scenario that has no `explore.setup` fails as a login. On 0.3.0, tell the user which of these the video needs and suggest the update.
+Check `npx screenplay --version` before planning. Use `npx screenplay record --help` to confirm support for `--auto-zoom` and `--codec` before relying on the new settings.
 
 ## MCP or CLI
 
@@ -58,12 +58,12 @@ Every MCP call and its CLI command are in `references/code-mode-api.md` ("MCP an
 
 ## The session
 
-The first step starts one headless Chrome that every later step, the MCP server and the CLI all share. It runs until you stop it.
+For a web app, the first step starts one headless Chrome that every later step, the MCP server and the CLI all share. It runs until you stop it.
 
 - **Stop it when you finish, and after every update** (`screenplay_stop` or `npx screenplay session stop`), because a session keeps running the code it started with.
 - **One port, one session.** The default port is 9222. A second agent on the same machine sets `SCREENPLAY_SESSION_PORT=9322` (any free port) on every command, `record` and `dry-run` included, and in the MCP server's environment. A command without it looks on 9222, doesn't find your session, and records in a fresh browser that isn't logged in.
 - **Start the session with the scenario whose config the take will use** (`screenplay_start {scenario: "demo.ts"}`, or `--scenario demo.ts` on the first command): a login, a `clean` page, a phone viewport. The session keeps the settings it started with, so a rehearsal without them waits for text and clicks a layout the take won't have.
-- **Takes run in a tab of the session**, with its login and data. A record log line `Not using the session browser: <why>` means the scenario's browser settings differ from the session's, and the take runs in a fresh browser, logged out unless the scenario logs in itself (exported scenarios do). `--no-session` always uses a fresh browser.
+- **Web takes can run in a tab of the session**, with its login and data. A record log line `Not using the session browser: <why>` means the scenario's browser settings differ from the session's, and the take runs in a fresh browser, logged out unless the scenario logs in itself (exported scenarios do). `--no-session` always uses a fresh browser.
 
 ## Plan before the first goto
 
@@ -241,7 +241,9 @@ The export inherits the config and login of the scenario the session started wit
 
 `screenplay_record {file}` or `npx screenplay record demo.ts` writes `recordings/<name>-<time>/` with `output.mp4`, `steps.jpg` and `output-keyframes.jpg`, and returns JSON with `warnings` when there are any. When the plan named a place, add its preset (screenplay-look, "Which file"): `--preset readme` or `screenplay_record {file, presets: ["readme"]}` also writes that file and its own keyframe sheet, listed under `outputs`.
 
-Review every take in this order:
+Automatic zooms are off by default. Use `record --auto-zoom` to group clicks and typing into smooth pans. Manual zooms win. To tune the camera, set `zoom.auto` in the scenario or [render the take again](../screenplay-look/SKILL.md#follow-clicks-and-typing). Use scenario config for MCP, which takes no camera or codec flags.
+
+Review every take in this order.
 
 1. **`warnings`.** Each names what happened and what to change. Fix them unless the video meant it (a loading bar that is the point of the beat). `references/troubleshooting.md` gives the fix for each.
 2. **`output-keyframes.jpg`**, about one frame a second of the finished video, and the sheet of every other file in `outputs`. It is the only sheet that shows zooms, spotlights, callouts, captions and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off, on each sheet, because a vertical cut can crop away what the 16:9 sheet shows.
@@ -259,17 +261,20 @@ What needs to change?
 │   → rehearse that part again and export (to a new file if you edited the steps block).
 │     A rehearsed target is proven by the export's replay; a typed one is a guess.
 ├── What happens on the page while it records: timing, typing speed, a pause, a wait's
-│   time-lapse or trim, a sound, what is redacted, a callout, the viewport or device
+│   time-lapse or trim, an s.sound cue, what is redacted, the viewport or device
 │   scale, and the zooms, captions, spotlights and callouts of takes still to record
 │   → edit the scenario (screenplay-scenarios), then record again
 └── How the recorded take looks or which file it becomes: background, window, device
-    frame, cursor, title cards, music, voiceover, size, aspect ratio, GIF or WebP,
-    subtitles, a size limit, how fast spinners play, a redaction box, or a zoom, caption,
+    frame, tilt, logo, PiP video, cursor, cards, progress bar, click and key sounds,
+    music, voiceover, codec, size, aspect ratio, GIF, WebP, subtitles, auto-zoom,
+    a size limit, how fast spinners play, a redaction box, or a zoom, caption,
     spotlight or callout of this take in the wrong place, with the wrong words, missing or extra
     → `npx screenplay render <take>` (screenplay-look). Never record again for these: the
       take keeps its raw frames and where each named element was, and a render takes
       seconds. Try each change as a `--draft` first (screenplay-look, "Draft, then render").
 ```
+
+On Macs with Apple silicon, `npx screenplay preview <take>` opens the [Metal editor](../screenplay-look/SKILL.md#edit-in-the-metal-preview). Scrub, aim zooms, edit captions and switch device frames. **Save Look** merges the edits into `manifest.json`. Trim affects only playback and **Export MP4**. Use `render` for the full audio mix.
 
 ## Desktop apps (Electron and native)
 
@@ -299,8 +304,8 @@ Check the app with `npx screenplay doctor --app <path | bundleId | name>`:
 1. **Make sure the app is already open** (it can stay covered behind other windows, just not minimized) and check permissions with `npx screenplay doctor --app <name | bundleId | path>`. On macOS, Accessibility and Screen Recording must be enabled for the host app `doctor` names (`permissionHost`).
 2. **Start the session:** `npx screenplay session start --app TextEdit` (or `--app com.apple.TextEdit`, `--app /System/Applications/Calculator.app`, or `screenplay_start { app: "TextEdit" }`).
 3. **Rehearse with background-safe verbs:** `click`, `type`, `setValue` (`do set-value`), `selectAll` (`do select-all`), `setRange` (`do set-range`), `increment`, `decrement`, `scroll`, `menu(["File", "Save"])`, plus camera/overlay verbs (`zoom`, `spotlight`, `callout`, `caption`, `redact`). Prefer `{ id }` (AXIdentifier / AutomationId) or `{ role, name }` targets.
-4. **Respect background limits:** hover, pointer drag, right-click context menus, and raw shortcuts fail cleanly with `no_safe_route` instead of interrupting the user. Don't move or resize the target window mid-take. On macOS, `app.cua: true` (`--cua`) opts into Cua Driver routes if a menu item is disabled in the background.
-5. **Export and record:** native takes default to `frame.window: "native"` (keeping the real title bar with rounded corners, shadow and background) and write `layout.jsonl` for render-time edits.
+4. **Respect background limits:** hover, pointer drag, right-click context menus, and raw shortcuts fail cleanly with `no_safe_route` instead of interrupting the user. Don't move or resize the target window mid-take. Raw canvas controls may have no accessible targets. On macOS, `app.cua: true` (`--cua`) permits extra menu routes that can activate the app.
+5. **Export, verify and record.** Native export skips replay. Restore the window's starting state before `npx screenplay dry-run demo.ts` and again before recording. Native takes default to `frame.window: "native"` (keeping the real title bar with rounded corners, shadow and background) and write `layout.jsonl` for render-time edits.
 
 ## Logged-in apps
 

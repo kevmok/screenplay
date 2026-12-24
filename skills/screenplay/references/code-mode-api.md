@@ -2,14 +2,17 @@
 
 What a rehearsal script can call: the body of `screenplay_run {code}` over MCP, or a file (or stdin) given to `npx screenplay run`. This is the interface `apiInterface()` in `src/code-mode/api.ts` prints, the same text the `screenplay_run` tool description shows. 0.3.0's takes no `{ role, name }` or `{ text }` target and refuses `caption(null)`: pass it an element from `s.find`, and clear a caption with `s.caption()`.
 
-Read it when a script needs a method or option the skill does not show, or the CLI command for an MCP call ([MCP and CLI](#mcp-and-cli)). Two things trip scripts up:
+Read it when a script needs a method or option the skill does not show, or the CLI command for an MCP call ([MCP and CLI](#mcp-and-cli)). Keep the rehearsal interface separate from the render settings.
 
 - This `s` is not the `s` of a scenario file. It has only the methods below: no `s.page`, `s.ready`, `s.run`, `s.keep` or step options such as `wpm` or `scale`. A script that names one runs nothing, and the reply lists what `s` has. Those belong in the exported scenario, edited by hand.
+- `s.zoom(target)` and `s.zoomOut()` journal manual camera moves. Automatic zooms are off by default. Enable them with `zoom: { auto: true }` in the exported scenario or `--auto-zoom` on `record` or `render`. `s.autoZoom(on)` belongs to scenario files only.
 - A target written as in a scenario, `{ role, name }` or `{ text }`, is acted on and journaled as written, so its name is a string. For a RegExp, find the element with `s.find(role, /…/)` and pass that. `s.waitFor` takes text or such a target, and `{ gone: true }` waits for it to disappear.
 
 ```ts
 /** A PageElement from s.find() or s.look(), a number from the latest view ("12"), plain words ("new project"), role:name ("button:Create"), text=…, css=…, "x,y", or a target as a scenario writes it. */
-type Target = string | number | PageElement | RoleTarget | TextTarget;
+type Target = string | number | PageElement | IdTarget | RoleTarget | TextTarget;
+/** A native app developer id (macOS AXIdentifier or Windows AutomationId). */
+type IdTarget = { id: string };
 /** As in a scenario, and journaled as written. The name is a string: the element with exactly that name, or else one whose name contains it, in any case. For a RegExp, pass the element s.find(role, /…/) returns. */
 type RoleTarget = { role: string; name: string; exact?: boolean; nth?: number; near?: string };
 /** Text on the page, as in a scenario, and journaled as written. */
@@ -77,7 +80,7 @@ interface S {
   scrollTo(target: Target, opts?: Which): Promise<string>;
   /** Wait until text (or a target) shows, or is gone. Default timeout 30000ms. */
   waitFor(
-    target: string | RoleTarget | TextTarget,
+    target: string | IdTarget | RoleTarget | TextTarget,
     opts?: { gone?: boolean; timeout?: number },
   ): Promise<string>;
   /** Wait until the URL matches this regular expression. Default timeout 30000ms. */
@@ -110,8 +113,18 @@ interface S {
   dblclick(target: Target, opts?: Which): Promise<string>;
   /** Right-click an element. In an Electron app, the reply lists the native menu it opened; pick from it with menu(). */
   rightClick(target: Target, opts?: Which): Promise<string>;
-  /** Pick an item of an Electron app's native menu by its labels: "File > Save", or ["Share", "Copy link"]. From the open context menu if there is one, else from the app menu. */
+  /** Pick an item of a desktop app's native menu by its labels: "File > Save", or ["Share", "Copy link"]. From the open context menu if there is one (Electron), else from the app menu bar. */
   menu(labels: string | string[]): Promise<string>;
+  /** Set a field's value directly (accessibility setValue on native apps, fill on web). */
+  setValue(target: Target, value: string, opts?: Which): Promise<string>;
+  /** Select all text in a field (accessibility selectAll on native apps without stealing focus). */
+  selectAll(target: Target, opts?: Which): Promise<string>;
+  /** Set a slider or range control to a numeric value. */
+  setRange(target: Target, value: number, opts?: Which): Promise<string>;
+  /** Increment a slider or stepper control by one step. */
+  increment(target: Target, opts?: Which): Promise<string>;
+  /** Decrement a slider or stepper control by one step. */
+  decrement(target: Target, opts?: Which): Promise<string>;
   /** Press on one element, drag to another, and release there. */
   drag(from: Target, to: Target): Promise<string>;
   /** Pick an option of a <select>, a listbox, or a control that opens one: its value or label, { label }, { value } or { index } (from 0). A listbox that is not native is opened with a click and the option clicked. */
@@ -187,18 +200,23 @@ declare function sleep(ms: number): Promise<void>;
 
 ## MCP and CLI
 
-| Step                                   | MCP                                                               | CLI                                                                                               |
-| -------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Show the page                          | `screenplay_run {}` (no code)                                     | `npx screenplay look` (`--filter <text>`, `--all`)                                                |
-| Act, one step or many                  | `screenplay_run {code}`                                           | `npx screenplay run script.ts`, or `run -` with the script on stdin                               |
-| One step                               | in a script                                                       | `npx screenplay do <verb> <target> [text]`                                                        |
-| Mark                                   | `await s.mark("start")` in a script                               | `npx screenplay mark start`                                                                       |
-| Journal                                | `journal.entries()`, `drop`, `keep`, `setup`, `clear` in a script | `npx screenplay journal [drop\|keep\|setup\|clear] 3-5`                                           |
-| Export                                 | `return journal.export("demo.ts")` in a script                    | `npx screenplay session export demo.ts`                                                           |
-| Record                                 | `screenplay_record {file, presets, chapter, from, take, draft}`   | `npx screenplay record demo.ts` (`--preset`, `--chapter`, `--from`, `-o`, `--draft`)              |
-| Dry run                                | `screenplay_dry_run {file, fast, scale}`                          | `npx screenplay dry-run demo.ts`                                                                  |
-| Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}`              | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts` |
-| Start on an Electron app               | `screenplay_start {app, appArgs, viewport}`                       | `npx screenplay session start --app <path> --app-arg <folder>`                                    |
-| Stop                                   | `screenplay_stop`                                                 | `npx screenplay session stop`                                                                     |
+| Step                                   | MCP                                                                     | CLI                                                                                                 |
+| -------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Show the page                          | `screenplay_run {}` (no code)                                           | `npx screenplay look` (`--filter <text>`, `--all`)                                                  |
+| Act, one step or many                  | `screenplay_run {code}`                                                 | `npx screenplay run script.ts`, or `run -` with the script on stdin                                 |
+| One step                               | in a script                                                             | `npx screenplay do <verb> <target> [text]`                                                          |
+| Mark                                   | `await s.mark("start")` in a script                                     | `npx screenplay mark start`                                                                         |
+| Journal                                | `journal.entries()`, `drop`, `keep`, `setup`, `clear` in a script       | `npx screenplay journal [drop\|keep\|setup\|clear] 3-5`                                             |
+| Export                                 | `return journal.export("demo.ts")` in a script                          | `npx screenplay session export demo.ts`                                                             |
+| Record                                 | `screenplay_record {file, render, presets, chapter, from, take, draft}` | `npx screenplay record demo.ts` (`--no-render`, `--preset`, `--chapter`, `--from`, `-o`, `--draft`) |
+| Dry run                                | `screenplay_dry_run {file, fast, scale}`                                | `npx screenplay dry-run demo.ts`                                                                    |
+| Start with a login, a config or a size | `screenplay_start {scenario, url, headed, viewport}`                    | `--scenario login.ts` on the first command, or `npx screenplay session start --scenario login.ts`   |
+| Start on an Electron app               | `screenplay_start {app, appArgs, viewport}`                             | `npx screenplay session start --app <path> --app-arg <folder>`                                      |
+| Attach to a native window              | `screenplay_start {app: "TextEdit", driver: "native"}`                  | `npx screenplay session start --app TextEdit --driver native`                                       |
+| Restyle                                | CLI                                                                     | `npx screenplay render <take> --config '{"frame":{"background":"aurora"}}'`                         |
+| Edit interactively on Apple silicon    | CLI                                                                     | `npx screenplay preview [take]`                                                                     |
+| Stop                                   | `screenplay_stop`                                                       | `npx screenplay session stop`                                                                       |
 
-CLI scripts have `journal` too, so either path can tidy and export from a script.
+CLI scripts have `journal` too. For native apps, export skips the replay because it attaches to an existing window. Restore the starting state before verifying with `dry-run`.
+
+`record` and `render` also accept `--auto-zoom`, `--codec h264|hevc` and `--encoder auto|videotoolbox|x264`. Over MCP put `zoom.auto`, `output.codec`, `output.encoder` and other [look settings](../../screenplay-look/references/look-config.md) in the scenario. `screenplay_record` takes no extra config object.

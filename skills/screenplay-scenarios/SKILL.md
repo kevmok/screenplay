@@ -1,6 +1,6 @@
 ---
 name: screenplay-scenarios
-description: Write and edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Use when changing an exported scenario's steps, targets, pacing, waits, time-lapses or trims; recording an Electron app (app, s.menu, a signed-in profile); adding a zoom, spotlight, callout, caption, sound or s.say narration to takes still to record; hiding customer or private data with redact; recording a phone or tablet layout with touch; splitting a long or flaky scenario into chapters, or recording a failed chapter again; logging in (withExplore, storage state, screenplay login); hiding dev badges and cookie banners and pinning the clock with clean; checking an edit with a dry run; recording from code with the SDK; or looking up a scenario method or config key. Rehearsing and exporting in a live browser is the screenplay skill. Changing a take already recorded, including its zooms, captions, spotlights, callouts and redaction boxes, is the screenplay-look skill.
+description: Write or edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Use for changing the steps, targets, pacing, waits, time-lapses or trims in an exported scenario, recording hidden Electron or background native macOS and Windows apps, planning manual zooms or auto-zoom, adding spotlights, callouts, captions, sounds or s.say narration, redacting private data, recording phone and tablet layouts, splitting takes into chapters, recording a failed chapter again, signing in with withExplore or saved state, cleaning a page, checking a dry run or using the SDK. Includes scenario methods and config keys. Rehearsing and exporting is the screenplay skill. Restyling a take or editing it in the Metal preview is the screenplay-look skill.
 ---
 
 # screenplay scenarios
@@ -111,19 +111,21 @@ What should the viewer notice?
 │   → s.callout(target, "Your balance"); s.wait(1400) … s.calloutOff()
 ├── What the beat means, wherever it happens → s.caption("Deploys in seconds")
 ├── Something to hear said, not read → s.say("…"), for a voiceover
-├── A click or typing they already follow → nothing: auto zoom follows clicks and typing
+├── A series of controls the viewer needs to follow → enable auto-zoom for that stretch
 └── A moment to hear → s.sound("chime.wav")
 ```
 
 A spotlight says where, so it suits a region. A callout says where and what, so it suits one control or value. A caption says what without where, so it suits the beat. Never put a callout and a caption up at once with the same words, because the viewer reads them twice.
 
-- **Zoom two to four times a minute**, because constant camera motion is harder to watch than a still frame. Hold each zoom 1500 ms, then `zoomOut()` before the cursor travels far. Zoom onto the text itself, not its full-width row: a zoom fits what is drawn, and the take warns when the target is too big. Put `s.autoZoom(false)` before three or more clicks less than 2 s apart and `s.autoZoom(true)` after, because the automatic zoom holds each click 1.5 s and closer clicks keep the camera moving.
+- **For one detail**, use `s.zoom(target)`, hold for 1500 ms and call `s.zoomOut()` before the cursor travels far. Aim at the value itself. A full-width row may be too large to magnify.
+- **Auto-zoom is off by default.** Set `zoom: { auto: true }` or use `--auto-zoom` on `record` or `render`. The camera fits logged controls, groups nearby clicks and typing and pans between targets. Manual zooms win. To follow just part of a scenario, call `s.autoZoom(true)` before it and `s.autoZoom(false)` after it, without `await`.
+- **For typing alone**, set `zoom: { auto: { onClicks: false, onTyping: true, scale: 1.6, padding: 24, dwell: 1.4, minGap: 0.8 } }`. Padding is in CSS pixels. The hold and the gap before a new zoom are in seconds. Omit `--auto-zoom` to keep these options.
 - **Spotlight what stays on the page.** A spotlight follows its element until `spotlightOff()`; if the page removes the element, the spotlight ends and the take warns. A second `spotlight()` glides to the new target.
 - **A caption is one line of eight words or fewer.** It stays until the next caption, `{ hold: ms }`, or its reading time (900 ms plus 320 ms a word, 1800 to 8000 ms), counted in the video, so a lapse or trim under it doesn't cut it short. It doesn't wait: on a page where nothing else happens, follow it with `s.wait(900 + 320 * words)`, at least 1800, so the video doesn't move on under it. `s.caption(null)` clears it.
 - **A callout label is two to five words**, because it sits at the element at 28 px and a longer one wraps over the page. Hold it with `s.wait(1400)`. Keep at most two on at once, because each label needs a free side of its element. `{ style: "box" }` draws round an element smaller than its label. Leave `side` off, because the render puts the label where it covers the least of the page and keeps it there; give one only when a recorded take shows the label over something, and then with an edit (screenplay-look). `calloutOff(target)` ends one, `calloutOff()` every one.
 - **`s.say("…")` is a line for the voiceover, with no caption.** It is spoken only when the look turns `voiceover` on (screenplay-look, "Voiceover"); otherwise it changes nothing. Write numbers and product names the way they sound ("version two point one"), because a TTS reads "v2.1" badly. Never `say` a caption's words: captions are spoken too, so the viewer would hear them twice.
 - **Give a spoken line its time.** Neither a caption nor `s.say()` waits, and a line that needs longer than the steps after it leave holds the video still until it ends. To have it spoken over action, follow it with `s.wait()` of about 400 ms a word (150 words a minute), or put the steps it describes before the next line.
-- **A sound** plays from that moment; a relative path is read from the folder screenplay runs in. A music bed for the whole video is a look setting (screenplay-look).
+- **For a cue**, use `s.sound("chime.wav")` with a path relative to the working directory. For synthesized effects, set `audio.clicks` or `audio.keys` to `true` or `{ style, volume }`. Click styles are `"subtle"` and `"crisp"`. Key styles are `"soft"` and `"mechanical"`. Both effects are off by default.
 - `s.mark("name")` labels a beat in the dry-run sheet and `manifest.json`, and changes nothing in the video.
 
 ## Private data
@@ -249,7 +251,7 @@ await s.chapter("Check the deployment", async () => { … });   // no setup: con
 - **Outside the chapters, put only what every take needs**: the login and the first goto. It runs off camera before every take, so anything else there slows every chapter recorded again.
 - **End every chapter zoomed out, with the spotlight off**, because the next chapter starts on the full frame.
 - **Give each chapter a unique name, and keep it.** A chapter is recorded again by name or number, and a renamed chapter is a new one.
-- How chapters join (a cut, a title card or a fade) is a look key: screenplay-look, "Title cards, music and chapter transitions".
+- `chapters: { transition: "fade", progressBar: { position: "top", labels: true } }` joins chapters with a crossfade and labels the active segment. `progressBar: true` draws an unlabelled bar at the bottom. Review the stitched file after changing transitions.
 
 ### When a chapter fails
 
@@ -270,7 +272,7 @@ What does the error say?
 
 ## Electron apps
 
-A scenario with `app` records an Electron app's window instead of a page. Each take launches its own copy, its windows kept off screen, with a fresh profile, so it never touches the user's own copy.
+When `app.path` names an Electron app, screenplay records its window. Each take launches its own copy, its windows kept off screen, with a fresh profile, so it never touches the user's own copy.
 
 ```ts
 export default defineScenario(
@@ -311,6 +313,12 @@ export default defineScenario(
 - **For a signed-in take, ask the user to sign in once in a demo profile, and pass its folder as `app.profile`.** They open the app themselves with `--user-data-dir=<folder>` (VS Code: `code --user-data-dir <folder>`), sign in and quit; you can't, because that window shows. Every take copies the folder and deletes the copy, so it starts signed in and the folder stays as it was. Never point `app.profile` at the user's own profile, because the video would show their account and data.
 - **`capture.mode: "deterministic"` is refused for an app**, and `browser.executablePath`, `headless`, `userDataDir`, `storageState` and `args` do nothing, because the app runs its own Chromium.
 
+## Native desktop apps
+
+On macOS and Windows, open the target window first and leave it in place. It can stay covered. Run `npx screenplay doctor --app <name>` to check accessibility and capture permissions. On macOS grant Accessibility and Screen Recording to the host it names.
+
+Set `app: { driver: "native", name: "TextEdit" }` or use the app identifier for the target platform. Keep the default `frame.window: "native"` for the real title bar. Use `{ id }` or `{ role, name }` from the accessibility tree. Prefer `s.setRange(target, 75)` over a drag and `s.menu(["File", "Save"])` over raw shortcuts. A native take uses the existing window and data. Restore the starting state before another run.
+
 ## Logged-in apps
 
 ```
@@ -342,6 +350,12 @@ export default withExplore(
 - **Never write a credential into a scenario file**, because scenario files get committed.
 - **`npx screenplay login --url <app> -o state.json` needs a display**, so run it on a laptop. An agent can't press Enter, so add `--wait-for-url <regex>` to save once a tab reaches a logged-in URL, and `--timeout <seconds>` to give up. Then set `browser: { storageState: "state.json" }`.
 - **Set a theme the app stores itself in `setup`**, as above, because `browser.colorScheme: "dark"` sets only `prefers-color-scheme`.
+
+## Set the look for future takes
+
+Set [look options](references/scenario-api.md#config) in the scenario config, outside the exported steps. For example, `frame: { background: "aurora", tilt: true, logo: { path: "mark.png", position: "top-left" }, pip: "webcam.mp4" }` keeps the logo clear of the bottom-right webcam. Both files resolve from the scenario folder. Check the PiP sound against the edited video. Set `volume: 0` on the clip to mute it.
+
+`output.codec` defaults to `"h264"`. Use `--codec hevc` for H.265 MP4. `output.encoder` or `--encoder auto|videotoolbox|x264` chooses hardware or software encoding. On a Mac with Apple silicon, `npx screenplay preview <take>` lets you try frame, zoom and caption edits. **Save Look** changes that take. Copy settings into the scenario to apply them to future takes.
 
 ## Check the edit
 

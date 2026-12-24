@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- `screenplay preview [take]` now has three tabs. Switch between desktop and four phone and tablet finishes in **Look**. In **Cam & Trim**, add a zoom with `K`, click to aim it and adjust its scale and timing. Set in and out points for playback and **Export MP4**. In **Overlays**, add, remove, rewrite and time captions. **Save Look** merges the frame, caption position and zoom and caption edits into `manifest.json` without dropping unrelated fields. Trim stays local to the preview.
+- `frame.background` accepts ten gradient presets on Skia and Metal. Choose `midnight`, `sunset`, `ocean`, `emerald`, `graphite`, `aurora`, `paper`, `slate`, `cobalt` or `amber`.
+- `frame.tilt: true` adds perspective to zooms and pans. Set `maxDeg` and `perspective` to tune it. The cursor, click ripples and callouts follow the page. Phone and tablet frames stay flat.
+- `frame.logo` places a watermark in a corner. Pass an image path or set `path`, `position`, `height`, `opacity` and `margin`.
+- `frame.pip` overlays a video as a circle or squircle. Set its corner, size, margin, border and shadow. `startAt` skips into the clip and its audio together. MP4 and WebM mix the clip at the chosen `volume`. Set it to `0` to mute it.
+- `chapters.progressBar` draws one segment per chapter along the top or bottom edge. Choose the height, fill and track colours and whether to show the active chapter's name.
+- `audio.clicks` and `audio.keys` synthesize sounds from the take without extra files. Choose subtle or crisp clicks and soft or mechanical keys, each with its own volume. Sounds follow cuts, time-lapses, chapter transitions and voiceover holds.
+- `record` and `render` accept `--codec hevc` or `output.codec: "hevc"` for H.265 MP4 with the `hvc1` tag. H.264 remains the default. `--encoder auto` uses VideoToolbox when available. `--encoder x264` selects libx264 for H.264 and libx265 for HEVC.
+
+### Changed
+
+- **Auto-zoom is now off by default.** Use `--auto-zoom` on `record` or `render`, or set `zoom: { auto: true }`. Nearby clicks and typing share a zoom. The camera fits controls using the layout log and pans between them. Manual zooms take precedence. `zoom.auto` also accepts `scale`, `dwell`, `minGap`, `padding`, `onClicks` and `onTyping`. The default scale is now 1.55 and the hold is 1.4 s.
+- `screenplay-gpu` now composites VP9 WebM and animated WebP on Metal. FFmpeg encodes the frames. Lossless MP4 masters still use Skia.
+- GIFs with `loop: false` or a custom `colors` count now use the SIMD `blood_gif` encoder on the default Metal path. For GIF and WebP, `screenplay-gpu` retries `output.maxBytes` in process using cached frames, without drawing the take again.
+- CSS Color 4 functions such as `oklch()`, `oklab()` and nested `color-mix()` resolve to sRGB for Metal without changing the saved look.
+- Metal drafts decode large source images at the resolution the shot needs. Full renders keep the original resolution.
+
+### Fixed
+
+- A manual zoom edit that displaces an automatic zoom now marks it as removed in the render report. Other zooms keep their original numbers.
+- A typing-only take no longer pans towards a nonexistent cursor. A key without coordinates can use the last clicked text field even when click zooms are off.
+- The macOS release workflow now fetches Blood dependencies before building `screenplay-gpu` on a clean runner. The artifact upload and download steps use pinned Node 24 actions.
+
 ## 0.6.0
 
 ### Added

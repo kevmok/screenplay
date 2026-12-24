@@ -1,13 +1,13 @@
 ---
 name: screenplay-look
-description: Restyle and re-export a recorded screenplay take with `screenplay render`, without recording it again. Use when a take needs another background, browser window, phone or tablet frame, cursor, key overlay, caption or callout style (or no callouts), brand fonts and colours (theme), title cards, music, size, aspect ratio or frame rate; a GIF, animated WebP, an MP4 under a size limit, subtitles (WebVTT, SRT) or a lossless master; a preset for a README, GitHub, YouTube, Shorts, Reels, TikTok, Instagram or LinkedIn; a zoom, caption, spotlight or callout moved, reworded, removed or added (edits, screenplay frame); a name or figure hidden after the fact; spinners sped up or slowed; a local voiceover that speaks the captions; or a quick --draft to try a look. Also deterministic capture, when a Linux take drops frames. Also when choosing those settings before a take. Recording a take is the screenplay skill. Changing what happens on the page, or the overlays of takes still to record, is the screenplay-scenarios skill.
+description: Restyle or re-export a screenplay take with screenplay render or the native Metal editor (screenplay preview) without recording again. Use for backgrounds, CSS colours, window and device frames, perspective tilt, corner logos, picture-in-picture video, auto-zoom, cursor and key overlays, brand fonts, title cards, chapter progress bars, music, click and keystroke sounds, voiceover, redactions and timing fixes. Covers drafts, edits to zooms, captions, spotlights and callouts, size limits, subtitles, H.264 or HEVC MP4, VP9 WebM, GIF, animated WebP, lossless masters and presets for docs and social feeds. Also covers choosing these settings before a take and deterministic capture on Linux. For recording use screenplay. For changing the steps use screenplay-scenarios.
 ---
 
 # screenplay looks
 
 A take keeps its raw frames, an event log (`manifest.json`) and where each named element was (`layout.jsonl`). The cursor, camera, frame and overlays are drawn from them at render time, so a render changes them in seconds. Every look key with its default, the presets and the render flags are in `references/look-config.md`.
 
-Run `npx screenplay --version` first. GIFs, WebPs, subtitles, presets, several files per render, `output.maxBytes`, the look's `edits`, `screenplay frame`, the voiceover and `--draft` need the release after 0.3.0, and an edit that names an element needs a take recorded with it. On 0.3.0, render one MP4 or WebM per command and convert a GIF outside screenplay.
+Check `npx screenplay render --help` for `--auto-zoom` and `--codec` before using the new look settings. Older versions can silently discard unfamiliar config keys.
 
 ## Render or record again
 
@@ -27,7 +27,7 @@ Is what should change read while recording?
 
 ## Draft, then render
 
-`--draft` writes `<take>/draft.mp4` and `draft-keyframes.jpg` at half the video's size, at most 30 fps, without motion blur, in about a sixth of the time (0.6 s against 3.7 s for the 10.6 s hero example).
+`--draft` writes `<take>/draft.mp4` and `draft-keyframes.jpg` at half the video's size, at most 30 fps, without motion blur. On Metal, drafts decode large sources at the resolution the shot needs.
 
 ```
 What is this render for?
@@ -44,7 +44,17 @@ What is this render for?
 - **A draft keeps the video's timing**: every zoom, caption, card and cut starts and ends when it does in the video, so check an edit's timing on a draft.
 - **A draft is one MP4.** It takes one `-o` (an `.mp4`) or one `--preset` at most. `--draft --preset vertical` drafts the vertical cut at 540x960, the quickest way to see what a crop cuts off. For a GIF, draft its look as an MP4, then render the GIF once, because its colours and size show only in the GIF.
 - **`record --draft`** (`screenplay_record {file, draft: true}`) renders a draft instead of the video. Use it only when the look will change after the take, because a settled look still needs the full render on top.
-- **Interactive GPU preview (macOS Apple Silicon):** `npx screenplay preview <take>` opens the take in the native Metal preview window to scrub frames, tweak the look, save changes directly to `manifest.json`, and export an MP4. On Apple Silicon, `screenplay render` also uses `screenplay-gpu` by default for MP4 and GIF outputs, falling back automatically to Skia for WebM, WebP, lossless, or unsupported options (`SCREENPLAY_RENDERER=skia|blood|blood-only|auto`).
+
+## Edit in the Metal preview
+
+On a Mac with Apple silicon, run `npx screenplay preview <take>` on the folder containing `manifest.json`. Without a take it opens a demo.
+
+1. In **Look**, set the background and padding. Switch between desktop and light or dark phone and tablet frames.
+2. Scrub to the action. In **Cam & Trim**, press `K`, then click the preview to aim the zoom. Select a zoom to adjust its scale, start and duration. Set in and out points with `[` and `]`.
+3. In **Overlays**, add, rewrite or retime captions. Check playback with Space.
+4. Resolve overlapping zooms. **Save Look** merges the frame, caption position and zoom and caption edits into `manifest.json` without dropping unrelated fields. **Export MP4** writes `preview-export.mp4` via VideoToolbox. Trim applies only to playback and this export.
+
+Use `render` for the full audio mix, other formats and chaptered takes. Check the final file and its keyframe sheet.
 
 ## Which file
 
@@ -70,7 +80,7 @@ Where will it be watched?
 ```
 
 - **Several places → one file each, from one render.** Never pick one shape for all: a 16:9 video in a 9:16 feed plays as a letterbox a third of the screen high.
-- **Unsure between GIF and WebP → render both** (`--preset readme --preset webp`): they share one drawing, so the second costs about 2 s.
+- **Unsure between GIF and WebP** → render both with `--preset readme --preset webp`. Compare size and legibility.
 - **The take has captions and goes to YouTube, LinkedIn, a `<video>` or a translator → also write subtitles** (Subtitles, below), because those players let viewers turn captions on, and a translator works from the text.
 
 ## Render a take
@@ -80,10 +90,16 @@ npx screenplay render <take> -o <take>/demo.mp4 --preset readme --preset vertica
 ```
 
 - **Each `-o` and each `--preset` is one file**, all from one command. `--preset name` writes `<take>/<name>.<format>`; `--preset name=path/file.mp4` names the file. The extension picks the format: `.mp4`, `.webm`, `.gif`, `.webp`, or `.vtt` and `.srt` for subtitles.
-- **The take remembers its look, and a preset is never part of it.** A render saves its `--config`, `--width`, `--height` and `--fps` in `manifest.json`, and the next render starts from them. A preset applies only to its own file, so after `--preset vertical` a plain render is still 16:9.
+- **The take remembers its look, and a preset is never part of it.** A full render saves look overrides, including `--auto-zoom`, `--codec` and `--encoder`, in `manifest.json` (`take.json` for chapters), and the next render starts from them. A preset applies only to its own file, so after `--preset vertical` a plain render is still 16:9.
 - **Several files that differ in more than shape** (a dark and a light background, a master and a shareable file) → one render each, each with `--reset-look`, its whole look and its own `-o`, because a render merges its flags into the saved look and never removes one. Run the take's main look last, because the last render's look is the one saved.
 - **Check the keyframe sheet of every file** the JSON lists, because a vertical or square cut can crop away what the 16:9 sheet shows.
 - To make every take of a scenario write the same files, put them in its config: `outputs: [{}, { preset: "readme", file: "docs/media/demo.gif" }]` (`{}` is the default file).
+
+## Codec and renderer
+
+- For broad playback support keep the default H.264 MP4. Choose `--codec hevc` for an H.265 MP4 when the destination accepts it. `output.codec` takes `"h264"` or `"hevc"`. WebM uses VP9.
+- Leave `output.encoder` at `"auto"` for VideoToolbox where available. `--encoder x264` keeps Metal compositing and uses software libx264 or libx265, depending on the codec. A size cap forces software encoding. `--encoder videotoolbox` warns if it can't use hardware.
+- On Macs with Apple silicon, `screenplay-gpu` composites MP4, WebM, animated WebP and GIF on Metal. Lossless MP4, unsupported settings and platforms without the binary use Skia. Check `npx screenplay doctor` or run with `SCREENPLAY_RENDERER=blood` for the fallback reason.
 
 ## GIF and WebP size
 
@@ -106,7 +122,8 @@ After rendering, what does the file's entry in the JSON say?
 
 - **Never use `--fps` for a GIF or WebP.** It sets the video's rate, does nothing to the GIF, and is saved for the next MP4. Use `output.gif.fps` or `output.webp.fps`, at most 50, because browsers play a faster GIF in slow motion.
 - **Record a GIF's take with a 1280x720 viewport** (`viewport: { width: 1280, height: 720, deviceScaleFactor: 2 }`, or `record --viewport 1280x720`). At 960 px, 14 px text from a 1920-wide page is about 6 px tall and blurs; from a 1280-wide page it is about 9 px. The viewport is capture, so an existing take can't change it.
-- **gifski** (`output.gif.encoder: "gifski"`) gives a GIF a palette per frame, which removes the dot pattern ffmpeg's dithering leaves on dark gradients. Use it for a gradient or photo background, or when the user calls the GIF grainy. Run `gifski --version` first. Never install it without asking, because it is a system package, and never set it in a config CI renders, because CI has no gifski.
+- **For a GIF that plays once**, set `output.gif.loop: false`. `output.gif.colors` sets the palette size from 2 to 256. Both work with Metal's built-in SIMD GIF encoder. Metal retries oversized GIFs and WebPs in process using cached frames.
+- **For a different GIF palette**, `output.gif.encoder: "gifski"` uses an external encoder and ignores `colors`. Check `gifski --version` first.
 - **Keep `webp.quality` at 80 or above** (75 shows blocks in a gradient), and never set `webp.lossless` for a README, because it comes out larger than the GIF.
 - **A WebP needs the ffmpeg screenplay ships.** With `FFMPEG_PATH` pointing at one without libwebp (Homebrew's), the render fails before drawing: unset it.
 - **`output.maxBytes` in `--config` is saved with the look**, so it applies to every later file of that take. To limit one file, use a preset that sets it (`readme`, `webp`, `github`). `maxBytes: false` lifts the limit, only for a file never shown on GitHub.
@@ -117,7 +134,7 @@ After rendering, what does the file's entry in the JSON say?
 - **WebVTT for the web** (a `<track>`, most upload forms), because a browser's `<track>` reads only WebVTT; **SRT** only when a form or editor refuses VTT.
 - **Write subtitles in the same render as their video, with the same `edits` list**, because cues follow the video's clock and its edited captions, and a different `fps`, cards or edits change the clock.
 - **Hand the file over as captions viewers turn on, never as forced subtitles**, because the captions are already drawn into the video and a player showing both shows each twice.
-- A take with no `s.caption()` steps writes no file and warns; captions are scenario steps (screenplay-scenarios).
+- Without captions, a render warns and skips the subtitle file. A subtitles-only render fails. Add captions with `edits` or in the scenario.
 
 ## Window, device or crop
 
@@ -144,6 +161,12 @@ What size was the take recorded at? (manifest.json "viewport")
 - **Keep the status bar** (`statusBar: true`), because it holds the camera cutout, which otherwise covers the page's header. Turn it off only for a page that pads for a status bar itself (`env(safe-area-inset-top)`).
 - **Leave `cursor.style` at `"auto"`**: a take recorded with touch gets a touch indicator, because an arrow on a phone's screen tells the viewer it is a desktop browser pretending.
 - **Show a phone take's GIF 320 px wide in a README** (`<img src="…" width="320">`), because a full-width 9:16 GIF fills two screens.
+
+## Follow clicks and typing
+
+`zoom.auto` defaults to `false`. Try `npx screenplay render <take> --auto-zoom --draft`. The camera groups nearby actions, fits controls from the layout log and pans between them. Manual zooms win. Check each group before adding numbered edits.
+
+To tune the planner, omit `--auto-zoom` and use `-c '{"zoom":{"auto":{"onClicks":false,"onTyping":true,"scale":1.6,"padding":24,"dwell":1.4,"minGap":0.8}}}'`. This follows typing alone. `padding` is in CSS pixels. `dwell` and `minGap` are seconds. Repeat the chosen flags without `--draft` to save.
 
 ## Fix a zoom, caption, spotlight or callout
 
@@ -255,6 +278,21 @@ How does the spinner look in the video?
 - **Leave a label's side to the render** unless the user says one covers something: without a `side`, it goes where it covers the least of the page, which only a take with `layout.jsonl` can tell. Then give that callout a `side` with an edit, because a side is kept whenever it fits.
 - **`callouts: false` when the user will add labels in their own editor**, because drawn-in labels can't be moved there. It is saved with the look, and `callouts: {}` brings them back.
 
+### Background, tilt and corner overlays
+
+Try `-c '{"frame":{"background":"aurora","tilt":true}}'`. `frame.background` takes a named gradient, a CSS colour or gradient including `oklch()`, `oklab()` and `color-mix()`, or an image. `frame.tilt` follows zooms and pans. Use `{ maxDeg: 3, perspective: 1400 }` for a smaller tilt. Device frames stay flat.
+
+```json
+{
+  "frame": {
+    "logo": { "path": "mark.png", "position": "top-left" },
+    "pip": { "path": "webcam.mp4", "shape": "squircle", "volume": 0.8 }
+  }
+}
+```
+
+`frame.logo` and `frame.pip` also accept bare paths. Both default to the bottom right. Check they leave controls and labels visible. PiP defaults to a circle. `startAt` skips seconds of the source clip and its audio together. Set `volume: 0` to mute it. See [frame options](references/look-config.md#frame) for presets, paths and dimensions.
+
 ## A brand's font and colours
 
 `theme` sets one brand for every overlay (keys and defaults in `references/look-config.md`, "theme"). Set it from what the user gives:
@@ -293,7 +331,9 @@ What did the user give?
 
 - **A title has five words or fewer and a subtitle one line**, because a card is on screen for 2.4 s. `"intro": false` removes a card an earlier look added.
 - **Keep `musicVolume` at 0.35 or lower under a voice**, so the voice stays on top. A relative music path is read from the folder `render` runs in, then the take folder.
-- **A take recorded in chapters** writes `chapters.txt`, the YouTube chapter list, next to the video, and joins its chapters by `chapters.transition`:
+- **For click and keystroke sounds**, set `audio.clicks` and `audio.keys` to `true` or `{ style, volume }`. Both default to off. Clicks can be `"subtle"` or `"crisp"` and keys `"soft"` or `"mechanical"`. The renderer synthesizes them without files for MP4 and WebM.
+- **For a chapter progress bar**, set `chapters.progressBar: true`. Use `{ position: "top", labels: true }` to keep it above bottom captions and name the current chapter.
+- **A take recorded in chapters** with at least three chapters of 10 s each also gets a YouTube chapter list. Choose `chapters.transition` for the joins.
 
 ```
 Which transition?
@@ -334,7 +374,7 @@ npx screenplay render <take> -c '{"voiceover":{"command":"piper --model ~/voices
 ## Sharpness, 4K and masters
 
 - **For 4K output, record again** with `output: { width: 3840, height: 2160 }` and `deviceScaleFactor: 3` (`--dpr 3`), so zooms still have pixels to show. Device scale is capture, so a render can't raise it.
-- **Off macOS, record with deterministic capture (next section), or capture at `--dpr 1.5`**, because headless Chromium composites in software there and a 2x capture of a scrolling page drops to about 40 fps.
+- **On Linux, consider deterministic capture** (next section). For a software screencast, try `--dpr 1.5` to reduce frame drops on scrolling pages.
 - **`output.lossless: true` only for a master handed to an editor.** It is several times larger and its H.264 doesn't open in Safari or QuickTime, so never send it as the shareable video. Render it alone with `--reset-look` and its own `-o`, then give the next shareable render `--reset-look` too, because the saved look now has lossless on.
 - **Turn motion blur off** (`output.motionBlur.enabled: false`) only for a still-frame export, or when text must stay crisp during camera moves.
 
