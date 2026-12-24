@@ -68,6 +68,8 @@ await s.run(async (page) => {
 
 ## Pacing
 
+- **Fast capture is the default (`capture.pacing: "fast"`).** Virtual-timeline fast capture executes pure overlays (`zoom`, `spotlight`, `callout`, `caption`) in ~0ms, synthesizes Bezier cursor travel, compresses typing 4–5x and stretches it back to `motion.wpm` on the virtual timeline, and uses quiet-detect waits so recording runs dramatically faster while preserving smooth output timing. Set `capture: { pacing: "realtime" }` only when you specifically need real-time capture wall clocks.
+- **Timing tweaks in post:** You can also cut dead air, freeze a frame for longer reading, or speed up/slow down spans at render time using temporal `edits` (`cut`, `freeze`, `speed`) via `screenplay_edits` / `screenplay render` without re-recording (screenplay-look, "Fix a zoom, caption, spotlight or callout").
 - **Between steps:** leave the export's `s.wait(800)`, and `s.wait(600)` after typing. Raise one to 1500 ms after a step whose result the viewer must read (a status, a new row), because at 800 ms the result is on screen for under a second before the cursor moves on. Never hold a still page past 2000 ms without something moving, because the take warns at 4 s of nothing moving and viewers read it as frozen.
 - **After navigation:** `s.ready()`, never a fixed wait. It waits for the network to go quiet and the element count to settle, which a single-page app needs after `load`.
 - **Typing:** `motion.wpm` is 220. Slow text the viewer must read with `{ wpm: 120 }`, because at 220 it is gone before it is read. Type long filler text with `{ instant: true }`, because watching it type out is dead time.
@@ -251,6 +253,32 @@ await s.chapter("Check the deployment", async () => { … });   // no setup: con
 - **Outside the chapters, put only what every take needs**: the login and the first goto. It runs off camera before every take, so anything else there slows every chapter recorded again.
 - **End every chapter zoomed out, with the spotlight off**, because the next chapter starts on the full frame.
 - **Give each chapter a unique name, and keep it.** A chapter is recorded again by name or number, and a renamed chapter is a new one.
+- **Parallel independent chapters with `s.chapters([...])`:** When multiple chapters each have their own `setup` and do not depend on each other's mutations, run them concurrently in parallel tabs:
+  ```ts
+  await s.chapters([
+    {
+      name: "Dashboard overview",
+      setup: async (ch) => {
+        await ch.goto(DASHBOARD);
+        await ch.ready();
+      },
+      body: async (ch) => {
+        /* … */
+      },
+    },
+    {
+      name: "Billing settings",
+      setup: async (ch) => {
+        await ch.goto(BILLING);
+        await ch.ready();
+      },
+      body: async (ch) => {
+        /* … */
+      },
+    },
+  ]);
+  ```
+  Each chapter in `s.chapters([...])` gets its own tab, screencast, and clock, then stitches seamlessly into the same `take.json` order.
 - `chapters: { transition: "fade", progressBar: { position: "top", labels: true } }` joins chapters with a crossfade and labels the active segment. `progressBar: true` draws an unlabelled bar at the bottom. Review the stitched file after changing transitions.
 
 ### When a chapter fails

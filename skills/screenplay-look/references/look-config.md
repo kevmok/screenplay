@@ -26,6 +26,22 @@ Every key `screenplay render` can change on an existing take, with its default f
 - [voiceover](#voiceover)
 - [Capture keys](#capture-keys)
 
+## preview-sheet and MCP studio tools
+
+`npx screenplay preview-sheet <take-dir>` (MCP: `screenplay_preview_sheet`) renders a labelled JPEG contact sheet in ~60–150ms without encoding video or saving the look:
+
+| Flag / Option          | Does                                                                             |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| `--config '{…}'`, `-c` | Unsaved look/edits override (MCP `config` accepts JSON string or object)         |
+| `-o, --out file`       | Output JPEG path (default `<take>/preview-sheet.jpg`)                            |
+| `--count n`            | Number of automatically picked frames (default 9, max 16)                        |
+| `--at 0,1.5,4.2`       | Explicit video timestamps in seconds (MCP: `timestamps: [0, 1.5, 4.2]`, 1 to 16) |
+| `--width px`           | Tile width in pixels (default 480, max 2048)                                     |
+| `--columns n`          | Tiles per row                                                                    |
+| `--grid`               | Overlay a rule-of-thirds composition grid on each tile                           |
+
+Over MCP, `screenplay_edits` inspects, appends, replaces, removes (by 1-based index), or clears saved edits on `manifest.json`/`take.json` and returns an updated preview sheet; `screenplay_frame` inspects one timestamp with optional `grid`/`boxes`/`config`; `screenplay_render` renders final outputs, presets, or drafts.
+
 ## render flags
 
 `npx screenplay render <take-dir>` takes:
@@ -222,6 +238,9 @@ When and how long, for every kind:
 
 | Edit                                                                                      | Does                                                                                                                                                  |
 | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ cut: true, step \| at, hold \| until }`                                                | Cuts a span out of the video at render time (discarding sound/say/caption/key/click cues inside it)                                                   |
+| `{ freeze: true, step \| at, hold }`                                                      | Freezes on the frame at `at`/`step` for `hold` seconds (extending active captions across the freeze)                                                  |
+| `{ speed: N, step \| at, hold \| until, ramp? }`                                          | Plays a span at `N`x speed (`> 1` faster, `< 1` slower), with optional `ramp` ease-in/out in seconds                                                  |
 | `{ zoom: n, remove: true }`                                                               | Takes zoom n out. An automatic zoom is left out by turning automatic zooming off around its clicks                                                    |
 | `{ zoom: n, box: { x, y, width, height } }`                                               | Frames the box instead, with `zoom.margin` around it, up to `zoom.maxScale`. An automatic zoom becomes one that holds still                           |
 | `{ zoom: n, box: { role, name } }`                                                        | Frames the element instead, as `s.zoom()` does: what of it is drawn, with `zoom.margin`; one too big to fit gets `zoom.autoScale` on its centre       |

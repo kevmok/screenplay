@@ -1,8 +1,13 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
-import { assert, describe, it } from "@effect/vitest";
+import { createCanvas } from "@napi-rs/canvas";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import { apiInterface } from "../src/code-mode/api.js";
 import { lookReport, MAX_TIMEOUT_MS, Rehearsal, runCode } from "../src/code-mode/run.js";
+import { RenderLayer } from "../src/compositor/render.js";
 import {
   callTool,
   CLASSIC_INSTRUCTIONS,
@@ -10,7 +15,10 @@ import {
   TOOLS,
   toolDefinitions,
 } from "../src/mcp.js";
-import type { CommandReply } from "../src/runner/session-store.js";
+import { SessionRpcs } from "../src/protocol.js";
+import { CommandQueue, layerHttp, layerServe, serverPort } from "../src/protocol-server.js";
+import type { CommandReply, SessionInfo } from "../src/runner/session-store.js";
+import { manifest } from "./helpers.js";
 import { mismatches } from "./json-schema.js";
 
 const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
@@ -19,6 +27,10 @@ const CODE_TOOLS = [
   "screenplay_run",
   "screenplay_dry_run",
   "screenplay_record",
+  "screenplay_preview_sheet",
+  "screenplay_edits",
+  "screenplay_frame",
+  "screenplay_render",
   "screenplay_start",
   "screenplay_stop",
 ];
@@ -89,7 +101,7 @@ describe("mcp tools", () => {
     assert.isFalse(toolDefinitions("all").some((t) => "input" in t));
   });
 
-  it("code mode lists five tools, and --tools all the classic per-step tools too", () => {
+  it("code mode lists nine tools (rehearsal + studio), and --tools all the classic per-step tools too", () => {
     assert.deepStrictEqual(
       toolDefinitions("code").map((t) => t.name),
       CODE_TOOLS,
@@ -98,7 +110,7 @@ describe("mcp tools", () => {
       toolDefinitions("all").map((t) => t.name),
       [...CODE_TOOLS, ...CLASSIC_TOOLS],
     );
-    // Code mode's five say less than the ten did.
+    // Code mode's nine say less than all fourteen.
     assert.isBelow(
       JSON.stringify(toolDefinitions("code")).length,
       JSON.stringify(toolDefinitions("all")).length - 3000,
@@ -338,5 +350,477 @@ describe("screenplay_run's structured reply, where nothing is known", () => {
           assert.deepStrictEqual(mismatches(OUTPUT_SCHEMA, report), []);
         }
       }),
+  );
+});
+
+const studioRoot = mkdtempSync(join(tmpdir(), "screenplay-mcp-studio-"));
+afterAll(() => rmSync(studioRoot, { recursive: true, force: true }));
+
+function makeFixtureTake(dir: string) {
+  mkdirSync(join(dir, "frames"), { recursive: true });
+  const m = manifest(
+    [
+      { type: "step", name: "mark", detail: "Checkout", t: 200 },
+      { type: "caption", t: 1000, text: "Review", hold: 1000 },
+    ],
+    {
+      config: {
+        viewport: { width: 320, height: 180, deviceScaleFactor: 1 },
+        output: { width: 320, height: 180, fps: 10 },
+        frame: { padding: 8 },
+      },
+    },
+  );
+  const frame = createCanvas(320, 180);
+  const ctx = frame.getContext("2d");
+  const frames = [0, 1, 2, 3].map((i) => {
+    ctx.fillStyle = ["#c0392b", "#2980b9", "#27ae60", "#f1c40f"][i];
+    ctx.fillRect(0, 0, 320, 180);
+    const file = `${i}.jpg`;
+    writeFileSync(join(dir, "frames", file), frame.toBuffer("image/jpeg"));
+    return { t: i * 1000, file };
+  });
+  const json = JSON.stringify(
+    { ...m, viewport: { width: 320, height: 180, deviceScaleFactor: 1 }, frames },
+    null,
+    2,
+  );
+  writeFileSync(join(dir, "manifest.json"), json);
+  return { json, config: m.config };
+}
+
+describe("MCP screenshot forwarding & 1-pass record schemas", () => {
+  it.live(
+    "screenplay_run, screenplay_do, and screenplay_look forward screenshot: false to the daemon",
+    () => {
+      const received: Array<{ rpc: string; view?: boolean }> = [];
+      const handlers = SessionRpcs.toLayer(
+        Effect.gen(function* () {
+          const queue = yield* CommandQueue;
+          return SessionRpcs.of({
+            Health: () => Effect.succeed({ ok: true }),
+            Shutdown: () => Effect.void,
+            Do: (req) =>
+              queue.run(
+                req.verb,
+                45_000,
+                Effect.sync(() => {
+                  received.push({ rpc: "Do", view: req.view });
+                  return {
+                    ok: true,
+                    lines: [`✓ #1 await s.click(${JSON.stringify(req.args?.[0] ?? "")});`],
+                  };
+                }),
+              ),
+            Look: (req) =>
+              queue.run(
+                "look",
+                45_000,
+                Effect.sync(() => {
+                  received.push({ rpc: "Look", view: req.view });
+                  return {
+                    ok: true,
+                    lines: ['/builds.html  "Builds"', '  1 button "Retry"'],
+                    page: { url: "http://127.0.0.1/builds.html", title: "Builds", elements: [] },
+                  };
+                }),
+              ),
+            Journal: () => queue.run("journal", 45_000, Effect.succeed({ ok: true, lines: [] })),
+            Export: (req) =>
+              queue.run(
+                "export",
+                45_000,
+                Effect.succeed({ ok: true, lines: [`Wrote ${req.file}`] }),
+              ),
+            Mark: () => queue.run("mark", 45_000, Effect.succeed({ ok: true, lines: [] })),
+            CaptureStart: () => Effect.succeed({ id: "1", origin: Date.now() }),
+            CaptureSetWriting: () => Effect.void,
+            CaptureActivity: () => Effect.succeed({ lastFrameWallMs: 0 }),
+            CaptureWritten: () => Effect.succeed({ frames: [] }),
+            CaptureStop: () => Effect.succeed({ frames: [], frameSize: null }),
+          });
+        }),
+      );
+      const serverLayer = layerServe.pipe(
+        Layer.provide(handlers),
+        Layer.provide(CommandQueue.layer((w, ms) => `timeout ${w} ${ms}`)),
+        Layer.provideMerge(layerHttp),
+        Layer.merge(RenderLayer),
+      );
+      return Effect.gen(function* () {
+        const controlPort = yield* serverPort;
+        const sessionFile = join(studioRoot, "mock-session.json");
+        const info: SessionInfo = {
+          pid: process.pid,
+          port: 9399,
+          cdpUrl: "http://127.0.0.1:9399",
+          userDataDir: "/tmp/none",
+          startedAt: new Date().toISOString(),
+          controlPort,
+        };
+        writeFileSync(sessionFile, JSON.stringify(info));
+        const prev = process.env.SCREENPLAY_SESSION_FILE;
+        process.env.SCREENPLAY_SESSION_FILE = sessionFile;
+        try {
+          const ran = yield* callTool(tool("screenplay_run"), {
+            code: 'await s.click("Retry");',
+            screenshot: false,
+          });
+          assert.isFalse(ran.isError);
+          assert.strictEqual(ran.content.filter((c) => c.type === "image").length, 0);
+
+          const ranLook = yield* callTool(tool("screenplay_run"), { screenshot: false });
+          assert.isFalse(ranLook.isError);
+          assert.strictEqual(ranLook.content.filter((c) => c.type === "image").length, 0);
+
+          const did = yield* callTool(tool("screenplay_do"), {
+            verb: "click",
+            target: "Retry",
+            screenshot: false,
+          });
+          assert.isFalse(did.isError);
+          assert.strictEqual(did.content.filter((c) => c.type === "image").length, 0);
+
+          const looked = yield* callTool(tool("screenplay_look"), { screenshot: false });
+          assert.isFalse(looked.isError);
+          assert.strictEqual(looked.content.filter((c) => c.type === "image").length, 0);
+
+          assert.deepStrictEqual(received, [
+            { rpc: "Do", view: false },
+            { rpc: "Look", view: false },
+            { rpc: "Look", view: false },
+            { rpc: "Do", view: false },
+            { rpc: "Look", view: false },
+          ]);
+        } finally {
+          if (prev === undefined) delete process.env.SCREENPLAY_SESSION_FILE;
+          else process.env.SCREENPLAY_SESSION_FILE = prev;
+        }
+      }).pipe(Effect.provide(serverLayer), Effect.scoped);
+    },
+  );
+
+  it("screenplay_record accepts fromSession, draft, and render: false schemas cleanly", () => {
+    const decode = (args: unknown) =>
+      Schema.decodeUnknownSync(tool("screenplay_record").input as Schema.Codec<unknown, unknown>)(
+        args,
+      );
+    assert.deepStrictEqual(decode({ fromSession: true }), { fromSession: true });
+    assert.deepStrictEqual(decode({ fromSession: true, file: "demo.ts", draft: true }), {
+      fromSession: true,
+      file: "demo.ts",
+      draft: true,
+    });
+    assert.deepStrictEqual(decode({ file: "demo.ts", render: false }), {
+      file: "demo.ts",
+      render: false,
+    });
+    assert.deepStrictEqual(
+      decode({ file: "demo.ts", presets: ["readme"], chapter: [1, "two"], from: 2 }),
+      { file: "demo.ts", presets: ["readme"], chapter: ["1", "two"], from: "2" },
+    );
+  });
+
+  it.effect(
+    "screenplay_record refuses missing file when fromSession is not true, and draft with presets",
+    () =>
+      Effect.gen(function* () {
+        const missing = yield* callTool(tool("screenplay_record"), {});
+        assert.isTrue(missing.isError);
+        assert.include((missing.content[0] as { text: string }).text, "fromSession");
+
+        const badDraft = yield* callTool(tool("screenplay_record"), {
+          file: "demo.ts",
+          draft: true,
+          presets: ["readme"],
+        });
+        assert.isTrue(badDraft.isError);
+        assert.include((badDraft.content[0] as { text: string }).text, "no presets");
+      }),
+  );
+});
+
+describe("MCP studio tools (preview_sheet, edits, frame, render)", () => {
+  it.live(
+    "screenplay_preview_sheet returns a valid JPEG + timestamps without modifying manifest.json",
+    () =>
+      Effect.gen(function* () {
+        const dir = join(studioRoot, "preview");
+        const { json } = makeFixtureTake(dir);
+        const res = yield* callTool(tool("screenplay_preview_sheet"), {
+          dir,
+          count: 4,
+          grid: true,
+          config: { edits: [{ cut: true, at: 2, until: 3 }] },
+        });
+        assert.isNotTrue(res.isError);
+        const textBlock = res.content.find((c) => c.type === "text") as {
+          type: "text";
+          text: string;
+        };
+        const imgBlock = res.content.find((c) => c.type === "image") as {
+          type: "image";
+          data: Uint8Array;
+          mimeType: string;
+        };
+        assert.ok(imgBlock, "preview_sheet returns an image");
+        assert.strictEqual(imgBlock.mimeType, "image/jpeg");
+        assert.strictEqual(Buffer.from(imgBlock.data).toString("hex", 0, 2), "ffd8");
+        const parsed = JSON.parse(textBlock.text);
+        assert.strictEqual(parsed.duration, 3);
+        assert.strictEqual(parsed.frames.length, 4);
+        assert.strictEqual(parsed.temporal.length, 1);
+        // Unsaved preview must not mutate manifest.json.
+        assert.strictEqual(readFileSync(join(dir, "manifest.json"), "utf8"), json);
+
+        // JSON string config also works, and invalid JSON returns an error.
+        const strRes = yield* callTool(tool("screenplay_preview_sheet"), {
+          dir,
+          timestamps: [0, 1.5],
+          config: JSON.stringify({ frame: { padding: 16 } }),
+        });
+        assert.isNotTrue(strRes.isError);
+        assert.deepStrictEqual(
+          JSON.parse((strRes.content[0] as { text: string }).text).frames.map(
+            (f: { t: number }) => f.t,
+          ),
+          [0, 1.5],
+        );
+
+        const badJson = yield* callTool(tool("screenplay_preview_sheet"), {
+          dir,
+          config: "{not json",
+        });
+        assert.isTrue(badJson.isError);
+      }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live(
+    "screenplay_edits lists, adds temporal + overlay edits, validates bad edits, persists, removes, replaces, and clears",
+    () =>
+      Effect.gen(function* () {
+        const dir = join(studioRoot, "edits");
+        makeFixtureTake(dir);
+
+        // 1. List with no mutations returns current edits and timeline without preview image.
+        const listed = yield* callTool(tool("screenplay_edits"), { dir });
+        assert.isNotTrue(listed.isError);
+        assert.strictEqual(listed.content.filter((c) => c.type === "image").length, 0);
+        const listData = JSON.parse((listed.content[0] as { text: string }).text);
+        assert.strictEqual(listData.saved, false);
+        assert.deepStrictEqual(listData.edits, []);
+        assert.isAtLeast(listData.captions.length, 1);
+
+        // 2. Add temporal (cut, freeze, speed) + overlay (caption) edits -> persists & returns preview JPEG.
+        const added = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          add: [
+            { cut: true, at: 2, until: 3 },
+            { freeze: true, at: 1, hold: 1 },
+            { speed: 2, at: 0, until: 1 },
+            { caption: "Added note", at: 0.2, hold: 0.6 },
+          ],
+        });
+        assert.isNotTrue(added.isError, (added.content[0] as { text: string }).text);
+        const addData = JSON.parse((added.content[0] as { text: string }).text);
+        assert.strictEqual(addData.saved, true);
+        assert.strictEqual(addData.edits.length, 4);
+        assert.strictEqual(addData.edits[0].index, 1);
+        assert.strictEqual(addData.edits[3].index, 4);
+        assert.strictEqual(addData.temporal.length, 3);
+        const addImg = added.content.find((c) => c.type === "image") as {
+          type: "image";
+          data: Uint8Array;
+          mimeType: string;
+        };
+        assert.ok(addImg, "mutating screenplay_edits returns preview sheet by default");
+        assert.strictEqual(addImg.mimeType, "image/jpeg");
+        assert.strictEqual(Buffer.from(addImg.data).toString("hex", 0, 2), "ffd8");
+
+        const persisted = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+        assert.strictEqual(persisted.renderConfig.edits.length, 4);
+
+        // 3. Invalid edits fail schema or semantic validation and do NOT touch manifest.json.
+        const badSchema = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          add: [{ speed: -2, at: 0, until: 1 }],
+        });
+        assert.isTrue(badSchema.isError);
+        const badSemantic = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          add: [{ zoom: 99, remove: true }],
+        });
+        assert.isTrue(badSemantic.isError);
+        assert.strictEqual(
+          JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig.edits.length,
+          4,
+        );
+
+        // 4. Out-of-range removeIndices fails cleanly.
+        const badIndex = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          removeIndices: [10],
+        });
+        assert.isTrue(badIndex.isError);
+
+        // 5. Remove 1-based indices [2, 4] with preview: false.
+        const removed = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          removeIndices: [2, 4],
+          preview: false,
+        });
+        assert.isNotTrue(removed.isError);
+        assert.strictEqual(removed.content.filter((c) => c.type === "image").length, 0);
+        const afterRemove = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+        assert.strictEqual(afterRemove.renderConfig.edits.length, 2);
+        assert.strictEqual(afterRemove.renderConfig.edits[0].cut, true);
+        assert.strictEqual(afterRemove.renderConfig.edits[1].speed, 2);
+
+        // 6. Replace all edits.
+        const replaced = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          replace: [{ freeze: true, at: 1.5, hold: 2 }],
+          preview: false,
+        });
+        assert.isNotTrue(replaced.isError);
+        const afterReplace = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+        assert.deepStrictEqual(afterReplace.renderConfig.edits, [
+          { freeze: true, at: 1.5, hold: 2 },
+        ]);
+
+        // 7. Clear all edits removes renderConfig when empty.
+        const cleared = yield* callTool(tool("screenplay_edits"), {
+          dir,
+          clear: true,
+          preview: false,
+        });
+        assert.isNotTrue(cleared.isError);
+        const afterClear = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+        assert.isUndefined(afterClear.renderConfig);
+      }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live("screenplay_edits persists to take.json for chaptered takes", () =>
+    Effect.gen(function* () {
+      const dir = join(studioRoot, "chaptered-edits");
+      const { config } = makeFixtureTake(join(dir, "one"));
+      makeFixtureTake(join(dir, "two"));
+      const createdAt = "2026-01-01T00:00:00.000Z";
+      writeFileSync(
+        join(dir, "take.json"),
+        JSON.stringify({
+          version: 1,
+          createdAt,
+          updatedAt: createdAt,
+          config,
+          chapters: ["one", "two"].map((name) => ({
+            name,
+            dir: name,
+            status: "recorded",
+            setup: false,
+          })),
+        }),
+      );
+      const res = yield* callTool(tool("screenplay_edits"), {
+        dir,
+        add: [{ chapter: "two", speed: 2, at: 0, until: 2 }],
+      });
+      assert.isNotTrue(res.isError, (res.content[0] as { text: string }).text);
+      const takeJson = JSON.parse(readFileSync(join(dir, "take.json"), "utf8"));
+      assert.deepStrictEqual(takeJson.renderConfig.edits, [
+        { chapter: "two", speed: 2, at: 0, until: 2 },
+      ]);
+      assert.strictEqual(res.content.filter((c) => c.type === "image").length, 1);
+    }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live(
+    "screenplay_frame returns an annotated PNG image and honors config, grid, and boxes options",
+    () =>
+      Effect.gen(function* () {
+        const dir = join(studioRoot, "frame");
+        const { json } = makeFixtureTake(dir);
+
+        const res = yield* callTool(tool("screenplay_frame"), { dir, at: "1.5s" });
+        assert.isNotTrue(res.isError, (res.content[0] as { text: string }).text);
+        const img = res.content.find((c) => c.type === "image") as {
+          type: "image";
+          data: Uint8Array;
+          mimeType: string;
+        };
+        assert.ok(img, "screenplay_frame returns an image");
+        assert.strictEqual(img.mimeType, "image/png");
+        assert.strictEqual(Buffer.from(img.data).toString("hex", 0, 4), "89504e47");
+        const data = JSON.parse((res.content[0] as { text: string }).text);
+        assert.strictEqual(data.at, 1.5);
+        assert.deepStrictEqual(data.page, { width: 320, height: 180 });
+        assert.isAtLeast(data.captions.length, 1);
+
+        // Unsaved config override (freeze extends video so at: 5 is valid) + grid:false, boxes:false.
+        const custom = yield* callTool(tool("screenplay_frame"), {
+          dir,
+          at: 5,
+          grid: false,
+          boxes: false,
+          config: { edits: [{ freeze: true, at: 1.5, hold: 4 }] },
+        });
+        assert.isNotTrue(custom.isError, (custom.content[0] as { text: string }).text);
+        const customImg = custom.content.find((c) => c.type === "image") as {
+          type: "image";
+          data: Uint8Array;
+          mimeType: string;
+        };
+        assert.strictEqual(customImg.mimeType, "image/png");
+        assert.strictEqual(Buffer.from(customImg.data).toString("hex", 0, 4), "89504e47");
+        // Config override must not modify manifest.json.
+        assert.strictEqual(readFileSync(join(dir, "manifest.json"), "utf8"), json);
+      }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live(
+    "screenplay_render renders a fixture take and returns output paths + keyframe sheet JPEG",
+    () =>
+      Effect.gen(function* () {
+        const dir = join(studioRoot, "render");
+        makeFixtureTake(dir);
+
+        const res = yield* callTool(tool("screenplay_render"), {
+          dir,
+          draft: true,
+          config: { frame: { padding: 12 } },
+        });
+        assert.isNotTrue(res.isError, (res.content[0] as { text: string }).text);
+        const data = JSON.parse((res.content[0] as { text: string }).text);
+        assert.ok(existsSync(data.video), `video exists: ${data.video}`);
+        assert.ok(existsSync(data.keyframes), `keyframes exist: ${data.keyframes}`);
+        assert.isAbove(data.durationMs, 0);
+        assert.isAtLeast(data.renderMs, 0);
+        assert.strictEqual(data.outputs.length, 1);
+        const img = res.content.find((c) => c.type === "image") as {
+          type: "image";
+          data: Uint8Array;
+          mimeType: string;
+        };
+        assert.ok(img, "screenplay_render returns keyframe sheet JPEG");
+        assert.strictEqual(img.mimeType, "image/jpeg");
+        assert.strictEqual(Buffer.from(img.data).toString("hex", 0, 2), "ffd8");
+        // Draft with default saveLook does not persist renderConfig.
+        assert.isUndefined(
+          JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig,
+        );
+
+        // Full render with saveLook: false leaves manifest.json renderConfig untouched.
+        const unsaved = yield* callTool(tool("screenplay_render"), {
+          dir,
+          out: join(dir, "unsaved.mp4"),
+          config: { frame: { padding: 16 } },
+          saveLook: false,
+        });
+        assert.isNotTrue(unsaved.isError, (unsaved.content[0] as { text: string }).text);
+        assert.ok(existsSync(join(dir, "unsaved.mp4")));
+        assert.isUndefined(
+          JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig,
+        );
+      }).pipe(Effect.provide(RenderLayer)),
   );
 });

@@ -45,7 +45,7 @@ Parallel `record` runs need nothing extra, because each one launches its own bro
 
 ## Record
 
-1. Record with `npx screenplay record NN-take.ts`, and review it by the screenplay skill's [Record and review the take](../../screenplay/SKILL.md#record-and-review-the-take): its warnings, its keyframe sheet, and `steps.jpg`. Dry-run first only where screenplay-scenarios' [Check the edit](../../screenplay-scenarios/SKILL.md#check-the-edit) says to, because a take reviews itself and a dry run paces the page as long as a take does.
+1. Record with `npx screenplay record NN-take.ts` (screenplay defaults to `capture.pacing: "fast"`, and independent sections in one scenario can run concurrently with `s.chapters([...])`), and review it by the screenplay skill's [Record and review the take](../../screenplay/SKILL.md#record-and-review-the-take): its warnings, its keyframe sheet (or `npx screenplay preview-sheet <take>` for ~60ms visual QA), and `steps.jpg`. Dry-run first only where screenplay-scenarios' [Check the edit](../../screenplay-scenarios/SKILL.md#check-the-edit) says to, because a take reviews itself and a dry run paces the page as long as a take does.
 2. Show the user the take as soon as it renders, with its path. Keep recording the other takes while they watch.
 3. Log it in `record/takes.md`: scenario, inputs, surface, result, what differs from the script, and each output file.
 4. When prep's side-effects answer says to protect what a take creates, protect what the usable take created, by the app note, so no later cleanup deletes what the video shows.
@@ -54,13 +54,13 @@ Done when every take the shot plan needs is logged as usable, what it created is
 
 ## Re-render with the house look
 
-A re-render changes the look, zooms, or lapse speed without recording again. Pass the house look. screenplay saves it in the take's `manifest.json`, so later re-renders keep it:
+A re-render changes the look, zooms, overlays, or timing (`cut`, `freeze`, `speed`) without recording again. Check look and edit changes in ~60ms first with `npx screenplay preview-sheet recordings/<take> -c "$(cat ../../../_shared/look.json)"`, then render with the house look. screenplay saves it in the take's `manifest.json`, so later re-renders keep it:
 
 ```bash
 npx screenplay render recordings/<take> -o recordings/<take>/output-v2.mp4 -c "$(cat ../../../_shared/look.json)"
 ```
 
-The house look turns off screenplay's speed-up of loading spinners (`"loading": false`), because the edit speeds up each wait itself and badges it "Sped up", and a spinner sped up in the take would carry no badge. Fix a zoom, caption, or spotlight in the wrong place with an edit in the look's `edits`, by screenplay-look's [Fix a zoom, caption, spotlight or callout](../../screenplay-look/SKILL.md#fix-a-zoom-caption-spotlight-or-callout), and pass every edit the take keeps in each render, because `edits` replaces the saved list.
+The house look turns off screenplay's speed-up of loading spinners (`"loading": false`), because the edit speeds up each wait itself and badges it "Sped up", and a spinner sped up in the take would carry no badge. Fix a zoom, caption, spotlight, callout, or pacing segment (`cut`, `freeze`, `speed`) in the wrong place with an edit in the look's `edits`, by screenplay-look's [Fix a zoom, caption, spotlight or callout](../../screenplay-look/SKILL.md#fix-a-zoom-caption-spotlight-or-callout), and pass every edit the take keeps in each render, because `edits` replaces the saved list.
 
 Before hand-editing `manifest.json`, copy it to `manifest.vN.json`. Log each new output and what changed in `takes.md`.
 

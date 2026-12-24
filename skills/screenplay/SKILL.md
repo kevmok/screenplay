@@ -7,13 +7,13 @@ description: Record a web app, hidden Electron app such as VS Code, or native ma
 
 screenplay records web apps in headless Chromium. On macOS and Windows it can launch Electron apps hidden or attach to a running native window in the background. For those, start with [Desktop apps](#desktop-apps-electron-and-native). Rehearse the steps, export a scenario and record its replay so thinking time stays off camera. The cursor, camera, frame and overlays are drawn afterwards.
 
-The loop, in this order:
+The loop — **Fast First Cut → Slow Down & Edit** — in this order:
 
 1. **Plan** three to six beats, and where the video goes.
-2. **Rehearse** them in the live session, one script per look at the page.
-3. **Mark** where the video starts, then export. Web and Electron exports verify the steps by replaying them. Native exports skip that replay.
-4. **Record and review** the take: its warnings, its keyframe sheet, its step sheet.
-5. **Fix** with the tree in "After the review": rehearse again, edit the scenario, or render again.
+2. **Rehearse** them in the live session, one script per look at the page. Pass `screenshot: false` on `screenplay_run` when you only need the text diff or returned elements.
+3. **Mark** where the video starts, then capture fast in 1 pass: `capture.pacing: "fast"` is the default (synthetic Bezier cursor moves, fast typing, quiet-detect waits; independent `s.chapters([...])` run in parallel). Over MCP, call `screenplay_record { fromSession: true, file: "demo.ts", draft: true }` (or `render: false`) to export with `verify: false` and record immediately on the warm session browser without a redundant replay. Over CLI, export then record.
+4. **Review and slow down to edit in post** without re-recording: inspect with `screenplay_preview_sheet` (`npx screenplay preview-sheet <take>`, ~60–150ms, zero video encoding), apply zooms, overlays, and timing edits (`cut`, `freeze`, `speed`) with `screenplay_edits`, inspect exact pixels with `screenplay_frame`, and export final files with `screenplay_render`.
+5. **Fix** with the tree in "After the review": edit in post first, edit the scenario only for new page behavior, or rehearse again for new targets.
 
 ## Install and set up
 
@@ -43,15 +43,16 @@ Check `npx screenplay --version` before planning. Use `npx screenplay record --h
 
 ```
 Is screenplay_run in your tool list?
-├── Yes → rehearse with screenplay_run. Its replies carry the screenshot inline,
-│   and `state` lasts between scripts.
+├── Yes → rehearse with screenplay_run (pass screenshot: false when reading data only),
+│   capture in 1 pass with screenplay_record { fromSession: true }, and edit/render in
+│   post with screenplay_preview_sheet, screenplay_edits, screenplay_frame and
+│   screenplay_render. Replies carry images inline, and `state` lasts between scripts.
 │   └── Does your host write code that calls MCP tools itself?
 │       └── Yes → register `screenplay mcp --tools all` instead. It adds one tool per
 │                 step (screenplay_do, screenplay_look, screenplay_mark, screenplay_journal,
 │                 screenplay_export), so the host doesn't wrap one code mode in another.
 └── No → the CLI. `npx screenplay run script.ts` (or `run -` with the script on stdin)
-          takes the same scripts. It prints the screenshot's path instead of the image,
-          and each run starts with an empty `state`.
+          takes the same scripts, and `preview-sheet`, `frame` and `render` handle post.
 ```
 
 Every MCP call and its CLI command are in `references/code-mode-api.md` ("MCP and CLI").
@@ -239,17 +240,17 @@ The export inherits the config and login of the scenario the session started wit
 
 ## Record and review the take
 
-`screenplay_record {file}` or `npx screenplay record demo.ts` writes `recordings/<name>-<time>/` with `output.mp4`, `steps.jpg` and `output-keyframes.jpg`, and returns JSON with `warnings` when there are any. When the plan named a place, add its preset (screenplay-look, "Which file"): `--preset readme` or `screenplay_record {file, presets: ["readme"]}` also writes that file and its own keyframe sheet, listed under `outputs`.
+`screenplay_record { fromSession: true, file: "demo.ts", draft: true }` exports the active session with `verify: false` and records immediately on the warm session browser in 1 pass (no redundant verify replay). Or pass `{ file: "demo.ts" }` for an existing scenario, `{ render: false }` to capture raw frames + `steps.jpg` only for immediate post-editing, or `npx screenplay record demo.ts`. Recording writes `recordings/<name>-<time>/` with `output.mp4` (or `draft.mp4`), `steps.jpg` and keyframe sheet, and returns JSON with `warnings` when there are any. When the plan named a place, add its preset (screenplay-look, "Which file"): `--preset readme` or `screenplay_record {file, presets: ["readme"]}` also writes that file and its own keyframe sheet, listed under `outputs`.
 
-Automatic zooms are off by default. Use `record --auto-zoom` to group clicks and typing into smooth pans. Manual zooms win. To tune the camera, set `zoom.auto` in the scenario or [render the take again](../screenplay-look/SKILL.md#follow-clicks-and-typing). Use scenario config for MCP, which takes no camera or codec flags.
+Automatic zooms are off by default. Use `record --auto-zoom` to group clicks and typing into smooth pans. Manual zooms win. To tune the camera, set `zoom.auto` in the scenario or [render the take again](../screenplay-look/SKILL.md#follow-clicks-and-typing) (`screenplay_render { dir, config: { zoom: { auto: true } } }`).
 
 Review every take in this order.
 
 1. **`warnings`.** Each names what happened and what to change. Fix them unless the video meant it (a loading bar that is the point of the beat). `references/troubleshooting.md` gives the fix for each.
-2. **`output-keyframes.jpg`**, about one frame a second of the finished video, and the sheet of every other file in `outputs`. It is the only sheet that shows zooms, spotlights, callouts, captions and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off, on each sheet, because a vertical cut can crop away what the 16:9 sheet shows.
+2. **`output-keyframes.jpg`** (or `screenplay_preview_sheet` / `npx screenplay preview-sheet <take>` in ~60–150ms when `render: false`), showing zooms, spotlights, callouts, captions, temporal edits and the cursor. Check that every planned beat is on it and that nothing the viewer must read is cut off, on each sheet, because a vertical cut can crop away what the 16:9 sheet shows.
 3. **`steps.jpg`**, the page after each step, redacted as the video is. Check that each step landed, that nothing is loading or broken, and that no customer name or figure shows.
 
-Fix everything the three show in one pass, then record again, because each take costs a full run. A take is done when its warnings are gone or intended, every beat shows on the keyframe sheet, and nothing is cut off. Share the video, the GIF or the sheets, never the take folder (screenplay-scenarios, "Private data").
+Fix look, framing, overlay, and timing issues in post first (`screenplay_edits`, `screenplay_preview_sheet`, `screenplay_frame`, `screenplay_render`). Only record again when the page behavior or capture viewport itself must change. A take is done when its warnings are gone or intended, every beat shows on the keyframe sheet, and nothing is cut off. Share the video, the GIF or the sheets, never the take folder (screenplay-scenarios, "Private data").
 
 A take recorded in chapters reviews each chapter as a take, and a failed chapter is recorded again alone: follow screenplay-scenarios, "When a chapter fails".
 
@@ -264,14 +265,17 @@ What needs to change?
 │   time-lapse or trim, an s.sound cue, what is redacted, the viewport or device
 │   scale, and the zooms, captions, spotlights and callouts of takes still to record
 │   → edit the scenario (screenplay-scenarios), then record again
-└── How the recorded take looks or which file it becomes: background, window, device
-    frame, tilt, logo, PiP video, cursor, cards, progress bar, click and key sounds,
-    music, voiceover, codec, size, aspect ratio, GIF, WebP, subtitles, auto-zoom,
-    a size limit, how fast spinners play, a redaction box, or a zoom, caption,
-    spotlight or callout of this take in the wrong place, with the wrong words, missing or extra
-    → `npx screenplay render <take>` (screenplay-look). Never record again for these: the
-      take keeps its raw frames and where each named element was, and a render takes
-      seconds. Try each change as a `--draft` first (screenplay-look, "Draft, then render").
+└── How the recorded take looks, its timing edits, or which file it becomes: background,
+    window, device frame, tilt, logo, PiP video, cursor, cards, progress bar, click and key
+    sounds, music, voiceover, codec, size, aspect ratio, GIF, WebP, subtitles, auto-zoom,
+    a size limit, how fast spinners play, a redaction box, timing edits (`cut`, `freeze`,
+    `speed`), or a zoom, caption, spotlight or callout of this take in the wrong place, with
+    the wrong words, missing or extra
+    → edit in post (screenplay-look). Never record again for these: the take keeps its raw
+      frames and where each named element was. Check changes in ~60–150ms with
+      `screenplay_preview_sheet` (`npx screenplay preview-sheet <take>`), save edits with
+      `screenplay_edits`, inspect pixels with `screenplay_frame` (`npx screenplay frame`),
+      and export with `screenplay_render` (`npx screenplay render <take>`).
 ```
 
 On Macs with Apple silicon, `npx screenplay preview <take>` opens the [Metal editor](../screenplay-look/SKILL.md#edit-in-the-metal-preview). Scrub, aim zooms, edit captions and switch device frames. **Save Look** merges the edits into `manifest.json`. Trim affects only playback and **Export MP4**. Use `render` for the full audio mix.
