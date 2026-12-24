@@ -48,9 +48,16 @@ priv fn handle_save_look(mut s: AppState) needs { std.sys.Fs } {
         s.set_toast("Demo mode: pass a take dir to save manifest.json", true)
         return
     }
-    let look = s.look_settings()
+    if s.zoom_edits_dirty && has_zoom_overlap(s.zoom_items.view_of()) {
+        s.set_toast("Save blocked: zoom spans overlap (adjust Start/Duration)", true)
+        return
+    }
+    let payload = s.save_payload()
+    let wrote_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty
+    let wrote_caps = payload.caption_position_dirty
+    let active_trim = s.has_active_trim()
     let res: Result<(), LoadError> = try {
-        save_look_to_take(s.take.dir, look)?
+        save_editor_to_take(s.take.dir, payload)?
         Result.Ok(())
     } catch {
         e => Result.Err(e)
@@ -61,7 +68,15 @@ priv fn handle_save_look(mut s: AppState) needs { std.sys.Fs } {
             s.take.padding = s.padding
             s.take.border_radius = s.corner_radius
             s.take.shadow_enabled = s.show_shadow
-            s.set_toast("Saved renderConfig.frame to manifest.json", false)
+            s.take.device.mode = s.device_mode
+            s.take.device.color_light = s.device_color_light
+            s.take.caption_cfg.position_top = s.caption_position_top
+            let msg = "Saved renderConfig.frame"
+            if wrote_caps { msg.push(" + captions") }
+            if wrote_edits { msg.push(" + edits") }
+            msg.push(" to manifest.json")
+            if active_trim { msg.push(" (trim is preview/export only)") }
+            s.set_toast(msg, false)
         }
         .Err(LoadError.Io { detail }) => s.set_toast("Save failed: $detail", true)
         .Err(LoadError.Parse { detail }) => s.set_toast("Save failed: $detail", true)

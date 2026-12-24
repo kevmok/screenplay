@@ -1,4 +1,4 @@
-/// Sleek dark native GPU desktop UI for screenplay GPU look-preview and timeline scrubbing.
+/// Sleek dark native GPU desktop editor for screenplay look, zoom keyframes, captions, trim, and device frames.
 namespace blood_preview_ui
 
 // Studio palette (Linear / Obsidian dark look with screenplay amber & camera cyan accents).
@@ -12,14 +12,30 @@ priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0x8A93A8u32, 1.0) }
 priv fn c_amber() -> ui.Color { ui.Color.from_rgb(0xFFB020u32, 1.0) }
 priv fn c_amber_soft() -> ui.Color { ui.Color.from_rgb(0xFFB020u32, 0.16) }
 priv fn c_cyan() -> ui.Color { ui.Color.from_rgb(0x00E5FFu32, 1.0) }
+priv fn c_cyan_soft() -> ui.Color { ui.Color.from_rgb(0x00E5FFu32, 0.16) }
 priv fn c_magenta() -> ui.Color { ui.Color.from_rgb(0xEC008Cu32, 0.42) }
 priv fn c_green() -> ui.Color { ui.Color.from_rgb(0x10B981u32, 1.0) }
 priv fn c_red() -> ui.Color { ui.Color.from_rgb(0xEF4444u32, 1.0) }
+priv fn c_red_soft() -> ui.Color { ui.Color.from_rgb(0xEF4444u32, 0.16) }
 priv fn c_track_bg() -> ui.Color { ui.Color.from_rgb(0x202430u32, 1.0) }
+priv fn c_trim_dim() -> ui.Color { ui.Color.from_rgb(0x050609u32, 0.72) }
+
+priv const INSPECTOR_W: f32 = 320.0
+priv const TIMELINE_H: f32 = 148.0
 
 priv fn font_title() -> ui.Font { ui.Font.sized(13.0, 0u8) }
 priv fn font_small() -> ui.Font { ui.Font.sized(10.5, 0u8) }
 priv fn font_mono() -> ui.Font { ui.Font.sized(11.0, 1u8) }
+
+priv fn fill_quad(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, col: ui.Color) {
+    if x1 <= x0 || y1 <= y0 { return }
+    let a = ui.canvas.Pt.new(x0, y0)
+    let b = ui.canvas.Pt.new(x1, y0)
+    let p = ui.canvas.Pt.new(x1, y1)
+    let d = ui.canvas.Pt.new(x0, y1)
+    c.tri_solid(a, b, p, col, 0u32)
+    c.tri_solid(a, p, d, col, 0u32)
+}
 
 priv fn marker_color(kind: MarkerKind) -> ui.Color {
     match kind {
@@ -32,6 +48,48 @@ priv fn marker_color(kind: MarkerKind) -> ui.Color {
         .Spotlight => ui.Color.from_rgb(0xFACC15u32, 1.0)
         .Callout => ui.Color.from_rgb(0xFB7185u32, 1.0)
     }
+}
+
+priv fn tab_index(tab: InspectorTab) -> u64 {
+    match tab {
+        .Look => 0
+        .CameraTrim => 1
+        .Overlays => 2
+    }
+}
+
+priv fn tab_from_index(ix: u64) -> InspectorTab {
+    match ix {
+        1 => .CameraTrim
+        2 => .Overlays
+        _ => .Look
+    }
+}
+
+priv fn small_btn_style(mut v: ui.View<Msg>, active: bool, accent: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if active { ui.Color.with_alpha(accent, 0.20) } else { c_card() }),
+        hover_bg: .Some(if active { ui.Color.with_alpha(accent, 0.30) } else { ui.Color.from_rgb(0x252A38u32, 1.0) }),
+        border: .Some(if active { ui.Color.with_alpha(accent, 0.65) } else { c_border() }),
+        border_w: 1.0,
+        radius: 5.0,
+        color: .Some(if active { accent } else { c_ink() }),
+        font: ui.Font.sized(10.0, 1u8),
+        pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }
+    })
+}
+
+priv fn danger_btn_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_red_soft()),
+        hover_bg: .Some(ui.Color.from_rgb(0xEF4444u32, 0.28)),
+        border: .Some(ui.Color.from_rgb(0xEF4444u32, 0.50)),
+        border_w: 1.0,
+        radius: 5.0,
+        color: .Some(c_red()),
+        font: ui.Font.sized(10.0, 1u8),
+        pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }
+    })
 }
 
 priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
@@ -54,7 +112,7 @@ priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
         pad: ui.Insets { left: 7.0, top: 3.0, right: 7.0, bottom: 3.0, specified: true }
     })
     let gpu_badge_style = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x00E5FFu32, 0.14)),
+        bg: .Some(c_cyan_soft()),
         border: .Some(ui.Color.from_rgb(0x00E5FFu32, 0.42)),
         border_w: 1.0,
         radius: 5.0,
@@ -94,7 +152,7 @@ priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
             } else {
                 ui.kit.badge(mut v, "live_badge", "LIVE TAKE", .Ok, .Dark)
             }
-            v.text("hints", "Space Play  ·  <-/-> Step  ·  Z Zoom  ·  G Grid", muted_style)
+            v.text("hints", "Space Play · K +Zoom · [ ] Trim · Z Auto · G Grid", muted_style)
             v.button_styled("btn_reset", "Reset Look", reset_style, Msg.ResetLook)
         }
     }
@@ -103,20 +161,20 @@ priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
 priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
     let stage_style = v.style(ui.Style {
         bg: .Some(c_stage()),
-        pad: ui.Insets { left: 18.0, top: 14.0, right: 18.0, bottom: 14.0, specified: true }
+        pad: ui.Insets { left: 18.0, top: 12.0, right: 18.0, bottom: 12.0, specified: true }
     })
 
     // Compute display size fitting cleanly inside the center column at the GPU buffer's aspect ratio.
     let vp = v.vp()
-    let left_w = std.num.max<f32>(420.0, vp.w - 304.0)
-    let left_h = std.num.max<f32>(300.0, vp.h - 44.0 - 122.0)
+    let left_w = std.num.max<f32>(420.0, vp.w - INSPECTOR_W)
+    let left_h = std.num.max<f32>(280.0, vp.h - 44.0 - TIMELINE_H)
     let tex_aspect = if s.tex_h > 0 {
         s.tex_w.to_f32() / s.tex_h.to_f32()
     } else {
         16.0 / 9.0
     }
     let avail_w = std.num.max<f32>(280.0, left_w - 40.0)
-    let avail_h = std.num.max<f32>(180.0, left_h - 52.0)
+    let avail_h = std.num.max<f32>(160.0, left_h - 44.0)
     let disp_w = avail_w
     let disp_h = disp_w / tex_aspect
     if disp_h > avail_h {
@@ -124,12 +182,13 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
         disp_w = disp_h * tex_aspect
     }
 
+    let aim_active = s.aim_zoom_mode && s.selected_zoom.is_some()
     let frame_shell_style = v.style(ui.Style {
         radius: 10.0,
         squircle: true,
         clip_children: true,
-        border: .Some(ui.Color.from_rgb(0xFFFFFFu32, 0.14)),
-        border_w: 1.0
+        border: .Some(if aim_active { c_cyan() } else { ui.Color.from_rgb(0xFFFFFFu32, 0.14) }),
+        border_w: if aim_active { 1.5 } else { 1.0 }
     })
     let placeholder_style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x131620u32, 1.0)),
@@ -147,6 +206,16 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
     let comp_h_f = std.num.max<f32>(1.0, layout.comp_h.to_f32())
     let sx_disp = disp_w / comp_w_f
     let sy_disp = disp_h / comp_h_f
+    let reticle_opt: Option<(f32, f32)> = if aim_active {
+        if s.selected_zoom is .Some(zidx) && zidx < s.zoom_items.len() && !s.zoom_items[zidx].deleted {
+            let z = s.zoom_items[zidx]
+            .Some(viewport_to_stage_point(z.target.cx, z.target.cy, disp_w, disp_h, cam_px, cam_py, cam_scale, layout, false, vw, vh))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
 
     v.col("stage", ui.Box {
         style: stage_style,
@@ -175,7 +244,7 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
                 }
             }
 
-            // Lightweight vector HUD overlay: optional 100px CSS coordinate grid + active zoom outline.
+            // Lightweight vector HUD overlay: CSS grid, zoom border, and click-to-aim crosshair reticle.
             v.canvas_static("overlay", ui.Size { w: disp_w, h: disp_h }) { mut c =>
                 if show_grd {
                     let grid_st = ui.canvas.StrokeStyle.plain(c_magenta())
@@ -214,10 +283,40 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
                     c.line(ui.canvas.Pt.new(disp_w - inset, disp_h - inset), ui.canvas.Pt.new(inset, disp_h - inset), border_st)
                     c.line(ui.canvas.Pt.new(inset, disp_h - inset), ui.canvas.Pt.new(inset, inset), border_st)
                 }
+
+                if reticle_opt is .Some(pt) {
+                    let rx = std.num.clamp<f32>(pt.0, 8.0, disp_w - 8.0)
+                    let ry = std.num.clamp<f32>(pt.1, 8.0, disp_h - 8.0)
+                    let ret_st = ui.canvas.StrokeStyle { width: 1.75, ink: c_cyan() }
+                    c.ring(ui.canvas.Pt.new(rx, ry), 11.0, 0.0, 6.283185, 1.0, ret_st)
+                    c.line(ui.canvas.Pt.new(rx - 17.0, ry), ui.canvas.Pt.new(rx - 6.0, ry), ret_st)
+                    c.line(ui.canvas.Pt.new(rx + 6.0, ry), ui.canvas.Pt.new(rx + 17.0, ry), ret_st)
+                    c.line(ui.canvas.Pt.new(rx, ry - 17.0), ui.canvas.Pt.new(rx, ry - 6.0), ret_st)
+                    c.line(ui.canvas.Pt.new(rx, ry + 6.0), ui.canvas.Pt.new(rx, ry + 17.0), ret_st)
+                }
+            }
+
+            if aim_active {
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Down { .. } => {
+                            let rw = if ev.rect.w > 0.0 { ev.rect.w } else { disp_w }
+                            let rh = if ev.rect.h > 0.0 { ev.rect.h } else { disp_h }
+                            let (vx, vy) = stage_point_to_viewport(ev.x, ev.y, rw, rh, cam_px, cam_py, cam_scale, layout, false, vw, vh)
+                            .Send(Msg.AimZoomAt {
+                                vx_x10: std.f64.round(vx * 10.0).to_i64(),
+                                vy_x10: std.f64.round(vy * 10.0).to_i64()
+                            })
+                        }
+                        _ => .Pass
+                    }
+                }
             }
         }
 
-        if !s.status_msg.is_empty() {
+        if aim_active {
+            v.text("aim_hint", "Aim mode active — click anywhere on the stage to center the selected zoom", v.style(ui.Style.plain().with_color(c_cyan()).with_font(font_small())))
+        } else if !s.status_msg.is_empty() {
             v.text("status_hint", s.status_msg, v.style(ui.Style.plain().with_color(c_muted()).with_font(font_small())))
         }
     }
@@ -228,7 +327,7 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
         bg: .Some(c_panel()),
         border: .Some(c_border()),
         border_w: 1.0,
-        pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 10.0, specified: true }
+        pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 8.0, specified: true }
     })
     let btn_sec = v.style(ui.Style {
         bg: .Some(c_card()),
@@ -237,27 +336,35 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
         border_w: 1.0,
         radius: 6.0,
         color: .Some(c_ink()),
-        font: ui.Font.sized(11.5, 1u8),
-        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true }
+        font: ui.Font.sized(11.0, 1u8),
+        pad: ui.Insets { left: 9.0, top: 4.0, right: 9.0, bottom: 4.0, specified: true }
     })
     let btn_play = v.style(ui.Style {
         bg: .Some(c_amber()),
         hover_bg: .Some(ui.Color.from_rgb(0xFFC24Au32, 1.0)),
         radius: 6.0,
         color: .Some(ui.Color.from_rgb(0x141008u32, 1.0)),
-        font: ui.Font.sized(11.5, 0u8),
-        pad: ui.Insets { left: 16.0, top: 5.0, right: 16.0, bottom: 5.0, specified: true }
+        font: ui.Font.sized(11.0, 0u8),
+        pad: ui.Insets { left: 14.0, top: 4.0, right: 14.0, bottom: 4.0, specified: true }
     })
+    let btn_zoom_add = small_btn_style(mut v, true, c_amber())
+    let btn_trim = small_btn_style(mut v, s.has_active_trim(), c_cyan())
     let mono_bright = v.style(ui.Style.plain().with_color(c_ink()).with_font(font_mono()))
     let mono_muted = v.style(ui.Style.plain().with_color(c_muted()).with_font(font_mono()))
     let zoom_badge = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x00E5FFu32, 0.14)),
+        bg: .Some(c_cyan_soft()),
         border: .Some(ui.Color.from_rgb(0x00E5FFu32, 0.45)),
         border_w: 1.0,
         radius: 5.0,
         color: .Some(c_cyan()),
         font: ui.Font.sized(10.5, 1u8),
         pad: ui.Insets { left: 7.0, top: 3.0, right: 7.0, bottom: 3.0, specified: true }
+    })
+    let lane_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x161922u32, 1.0)),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 5.0
     })
     let track_style = v.style(ui.Style {
         bg: .Some(c_track_bg()),
@@ -273,17 +380,24 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
     let intro_ms = s.intro_ms()
     let dur = std.num.max<f64>(1.0, total_dur_ms)
     let cur_ms = s.t_ms
+    let (trim_in, trim_out) = s.effective_trim_bounds()
+    let trim_in_ratio = std.num.clamp<f32>((trim_in / dur).to_f32(), 0.0, 1.0)
+    let trim_out_ratio = std.num.clamp<f32>((trim_out / dur).to_f32(), 0.0, 1.0)
+    let is_trimmed = s.has_active_trim()
     let vp = v.vp()
-    let scrubber_w = std.num.clamp<f32>(vp.w - 304.0 - 36.0, 280.0, 1400.0)
-    let scrubber_h = 34.0f32
+    let scrubber_w = std.num.clamp<f32>(vp.w - INSPECTOR_W - 36.0, 280.0, 1400.0)
+    let zoom_lane_h = 18.0f32
+    let scrubber_h = 30.0f32
     let marker_count = std.num.min<u64>(s.take.markers.len(), 64)
     let markers_view = s.take.markers.view_of()
+    let zooms_view = s.zoom_items.view_of()
+    let sel_zoom = s.selected_zoom
 
     v.col("timeline", ui.Box {
         style: tl_style,
         w: .Fill,
-        h: .Fixed { pt: 122.0 },
-        gap: 9.0
+        h: .Fixed { pt: TIMELINE_H },
+        gap: 6.0
     }) { mut v =>
         v.row("tl_controls", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.row("transport", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
@@ -293,17 +407,64 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
                 v.button_styled("btn_play", play_label, btn_play, Msg.TogglePlay)
                 v.button_styled("btn_next", "->", btn_sec, Msg.StepNext)
                 v.button_styled("btn_end", ">|", btn_sec, Msg.JumpEnd)
+                v.button_styled("btn_add_zoom_tl", "+ Zoom", btn_zoom_add, Msg.AddZoom)
+                v.button_styled("btn_trim_in_tl", "[ In", btn_trim, Msg.SetTrimIn)
+                v.button_styled("btn_trim_out_tl", "] Out", btn_trim, Msg.SetTrimOut)
+                if is_trimmed {
+                    v.button_styled("btn_trim_rst_tl", "Reset Trim", btn_sec, Msg.ResetTrim)
+                }
             }
-            v.row("readouts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 14.0 }) { mut v =>
+            v.row("readouts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
                 let tc = "${format_time_ms(cur_ms)} / ${format_time_ms(total_dur_ms)}"
                 v.text("tc", tc, mono_bright)
-                let tb_frame = frame_at_ms(cur_ms, s.take.fps)
-                let fr = "frame ${s.current_frame_idx + 1}/${s.take.frames.len()}  ·  tb#${tb_frame} (${s.take.fps} FPS)"
+                let fr = "f${s.current_frame_idx + 1}/${s.take.frames.len()} · ${s.take.fps}fps"
                 v.text("fr", fr, mono_muted)
                 v.text("zbadge", format_scale(total_zoom), zoom_badge)
             }
         }
 
+        // Clickable zoom keyframe bar lane directly above the scrubber.
+        v.stack("zoom_lane_wrap", ui.Box {
+            style: lane_style,
+            w: .Fixed { pt: scrubber_w },
+            h: .Fixed { pt: zoom_lane_h }
+        }) { mut v =>
+            v.canvas_static("zoom_lane_canvas", ui.Size { w: scrubber_w, h: zoom_lane_h }) { mut c =>
+                for zi in 0..zooms_view.len() {
+                    let z = zooms_view[zi]
+                    if z.deleted { continue }
+                    let x0 = std.num.clamp<f32>(((intro_ms + z.start_ms) / dur).to_f32() * scrubber_w, 2.0, scrubber_w - 8.0)
+                    let x1 = std.num.clamp<f32>(((intro_ms + z.end_ms) / dur).to_f32() * scrubber_w, x0 + 8.0, scrubber_w - 2.0)
+                    let is_sel = sel_zoom == .Some(zi)
+                    let fill_col = if is_sel {
+                        ui.Color.from_rgb(0x00E5FFu32, 0.44)
+                    } else {
+                        ui.Color.from_rgb(0xFFB020u32, 0.30)
+                    }
+                    let edge_col = if is_sel { c_cyan() } else { c_amber() }
+                    fill_quad(mut c, x0, 2.5, x1, zoom_lane_h - 2.5, fill_col)
+                    let est = ui.canvas.StrokeStyle { width: if is_sel { 1.75 } else { 1.0 }, ink: edge_col }
+                    c.line(ui.canvas.Pt.new(x0, 2.5), ui.canvas.Pt.new(x1, 2.5), est)
+                    c.line(ui.canvas.Pt.new(x0, zoom_lane_h - 2.5), ui.canvas.Pt.new(x1, zoom_lane_h - 2.5), est)
+                    c.line(ui.canvas.Pt.new(x0, 2.0), ui.canvas.Pt.new(x0, zoom_lane_h - 2.0), est)
+                }
+                let ph_x = std.num.clamp<f32>(ratio * scrubber_w, 0.0, scrubber_w)
+                c.line(ui.canvas.Pt.new(ph_x, 0.0), ui.canvas.Pt.new(ph_x, zoom_lane_h), ui.canvas.StrokeStyle { width: 1.5, ink: c_amber() })
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { .. } => {
+                        let w = if ev.rect.w > 0.0 { ev.rect.w } else { scrubber_w }
+                        let rx = std.num.clamp<f32>(ev.x / w, 0.0, 1.0)
+                        let milli = std.f32.round(rx * 1000.0).to_i64()
+                        .Send(Msg.ClickZoomBar { ratio_milli: milli })
+                    }
+                    _ => .Pass
+                }
+            }
+        }
+
+        // Main timeline scrubber with visual dimmed trim regions and bracket handles.
         v.stack("scrubber_wrap", ui.Box {
             style: track_style,
             w: .Fixed { pt: scrubber_w },
@@ -313,8 +474,8 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
                 let tick_st = ui.canvas.StrokeStyle.plain(ui.Color.from_rgb(0xFFFFFFu32, 0.08))
                 for ti in 1..20u64 {
                     let tx = (ti.to_f32() / 20.0) * scrubber_w
-                    let top_y = if ti % 5 == 0 { 6.0f32 } else { 12.0f32 }
-                    c.line(ui.canvas.Pt.new(tx, top_y), ui.canvas.Pt.new(tx, scrubber_h - 6.0), tick_st)
+                    let top_y = if ti % 5 == 0 { 5.0f32 } else { 10.0f32 }
+                    c.line(ui.canvas.Pt.new(tx, top_y), ui.canvas.Pt.new(tx, scrubber_h - 5.0), tick_st)
                 }
 
                 let ph_x = std.num.clamp<f32>(ratio * scrubber_w, 0.0, scrubber_w)
@@ -337,16 +498,27 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
                     let m = markers_view[mi]
                     let mx = std.num.clamp<f32>(((intro_ms + m.t_ms) / dur).to_f32() * scrubber_w, 4.0, scrubber_w - 4.0)
                     let mcol = marker_color(m.kind)
-                    if m.kind is .Zoom {
-                        let mx_end = std.num.clamp<f32>(((intro_ms + m.end_ms) / dur).to_f32() * scrubber_w, mx + 6.0, scrubber_w - 4.0)
-                        let span_st = ui.canvas.StrokeStyle {
-                            width: 6.0,
-                            ink: ui.Color.from_rgb(0xFFB020u32, 0.28)
-                        }
-                        c.line(ui.canvas.Pt.new(mx, 6.0), ui.canvas.Pt.new(mx_end, 6.0), span_st)
-                    }
                     let mst = ui.canvas.StrokeStyle { width: 2.5, ink: mcol }
-                    c.line(ui.canvas.Pt.new(mx, scrubber_h - 11.0), ui.canvas.Pt.new(mx, scrubber_h - 3.0), mst)
+                    c.line(ui.canvas.Pt.new(mx, scrubber_h - 10.0), ui.canvas.Pt.new(mx, scrubber_h - 2.0), mst)
+                }
+
+                // Visual dimmed trim regions + crisp In/Out bracket handles.
+                let tx0 = std.num.clamp<f32>(trim_in_ratio * scrubber_w, 0.0, scrubber_w)
+                let tx1 = std.num.clamp<f32>(trim_out_ratio * scrubber_w, tx0, scrubber_w)
+                if is_trimmed {
+                    if tx0 > 1.0 {
+                        fill_quad(mut c, 0.0, 0.0, tx0, scrubber_h, c_trim_dim())
+                    }
+                    if tx1 < scrubber_w - 1.0 {
+                        fill_quad(mut c, tx1, 0.0, scrubber_w, scrubber_h, c_trim_dim())
+                    }
+                    let tr_st = ui.canvas.StrokeStyle { width: 2.5, ink: c_cyan() }
+                    c.line(ui.canvas.Pt.new(tx0, 1.0), ui.canvas.Pt.new(tx0, scrubber_h - 1.0), tr_st)
+                    c.line(ui.canvas.Pt.new(tx0, 2.0), ui.canvas.Pt.new(std.num.min<f32>(scrubber_w, tx0 + 7.0), 2.0), tr_st)
+                    c.line(ui.canvas.Pt.new(tx0, scrubber_h - 2.0), ui.canvas.Pt.new(std.num.min<f32>(scrubber_w, tx0 + 7.0), scrubber_h - 2.0), tr_st)
+                    c.line(ui.canvas.Pt.new(tx1, 1.0), ui.canvas.Pt.new(tx1, scrubber_h - 1.0), tr_st)
+                    c.line(ui.canvas.Pt.new(std.num.max<f32>(0.0, tx1 - 7.0), 2.0), ui.canvas.Pt.new(tx1, 2.0), tr_st)
+                    c.line(ui.canvas.Pt.new(std.num.max<f32>(0.0, tx1 - 7.0), scrubber_h - 2.0), ui.canvas.Pt.new(tx1, scrubber_h - 2.0), tr_st)
                 }
 
                 let head_st = ui.canvas.StrokeStyle { width: 2.5, ink: c_amber() }
@@ -400,12 +572,357 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn draw_tab_look(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleId, lbl_style: ui.StyleId, val_style: ui.StyleId) {
+    let bg_labels: [str] = ["Mid", "Sun", "Ocean", "Emld", "Graph"]
+    let dev_ix = device_preset_index(s.device_mode, s.device_color_light)
+    let has_theme = s.take.theme.font.is_some()
+        || s.take.theme.accent.is_some()
+        || s.take.theme.surface.is_some()
+        || s.take.theme.text.is_some()
+        || s.take.theme.radius.is_some()
+    let has_cards = s.take.cards.intro.is_some() || s.take.cards.outro.is_some()
+    let cam = s.current_camera()
+    let cur = cursor_at(s.take.cursor_samples.view_of(), s.source_time_ms())
+
+    // Background theme section.
+    v.col("sec_bg", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_bg", "BACKGROUND THEME", sec_style)
+        ui.kit.segments(mut v, "bg_seg", bg_labels, bg_theme_index(s.bg_theme), 286.0, .Dark) { ix =>
+            Msg.SetBgTheme { theme: bg_theme_from_index(ix) }
+        }
+        let bg_label = if s.use_take_bg { "Manifest Custom CSS" } else { bg_theme_name(s.bg_theme) }
+        v.text("bg_name", bg_label, val_style)
+    }
+
+    ui.kit.divider_h(mut v, "div1", .Dark)
+
+    // Frame geometry controls.
+    v.col("sec_geom", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.text("h_geom", "FRAME GEOMETRY", sec_style)
+        v.row("pad_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("pad_lbl", "Padding", lbl_style)
+            v.text("pad_val", "${s.padding.to_u64()} pt", val_style)
+        }
+        ui.kit.slider(mut v, "pad_slider", "Padding", s.padding, ui.kit.SliderSpec { min: 0.0, max: 80.0, step: 1.0, width: 282.0 }, .Dark) { val =>
+            Msg.SetPadding { pt_x10: std.f32.round(val * 10.0).to_i64() }
+        }
+
+        v.row("rad_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("rad_lbl", "Corner Radius", lbl_style)
+            v.text("rad_val", "${s.corner_radius.to_u64()} pt", val_style)
+        }
+        ui.kit.slider(mut v, "rad_slider", "Corner Radius", s.corner_radius, ui.kit.SliderSpec { min: 0.0, max: 32.0, step: 1.0, width: 282.0 }, .Dark) { val =>
+            Msg.SetRadius { pt_x10: std.f32.round(val * 10.0).to_i64() }
+        }
+
+        ui.kit.switch_compact(mut v, "sw_chrome", "Window Bar (CoreText)", s.show_chrome, Msg.ToggleChrome, .Dark)
+        ui.kit.switch_compact(mut v, "sw_shadow", "Drop Shadow (CG)", s.show_shadow, Msg.ToggleShadow, .Dark)
+    }
+
+    ui.kit.divider_h(mut v, "div_dev", .Dark)
+
+    // 5-preset Device Frame switcher wired live to CoreGraphics + saved to renderConfig.frame.device.
+    v.col("sec_dev", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_dev", "DEVICE FRAME", sec_style)
+        v.row("dev_row_1", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let st0 = small_btn_style(mut v, dev_ix == 0, c_amber())
+            let st1 = small_btn_style(mut v, dev_ix == 1, c_cyan())
+            let st2 = small_btn_style(mut v, dev_ix == 2, c_cyan())
+            v.button_styled("dev_p0", "Desktop", st0, Msg.SetDevicePreset { index: 0 })
+            v.button_styled("dev_p1", "Phone Dark", st1, Msg.SetDevicePreset { index: 1 })
+            v.button_styled("dev_p2", "Phone Light", st2, Msg.SetDevicePreset { index: 2 })
+        }
+        v.row("dev_row_2", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let st3 = small_btn_style(mut v, dev_ix == 3, c_cyan())
+            let st4 = small_btn_style(mut v, dev_ix == 4, c_cyan())
+            v.button_styled("dev_p3", "Tablet Dark", st3, Msg.SetDevicePreset { index: 3 })
+            v.button_styled("dev_p4", "Tablet Light", st4, Msg.SetDevicePreset { index: 4 })
+        }
+        if has_theme || has_cards {
+            v.row("parity_badges", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                if has_theme {
+                    ui.kit.badge(mut v, "theme_badge", "THEME", .Ok, .Dark)
+                }
+                if has_cards {
+                    ui.kit.badge(mut v, "cards_badge", "CARDS", .Warn, .Dark)
+                }
+            }
+        }
+    }
+
+    ui.kit.divider_h(mut v, "div3", .Dark)
+
+    // Compact live telemetry.
+    v.col("sec_meta", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("h_meta", "LIVE TELEMETRY", sec_style)
+        v.row("m_time", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("mt_k", "Time / Cur", lbl_style)
+            let snapped_ms = ms_at_frame(frame_at_ms(s.t_ms, s.take.fps), s.take.fps)
+            v.text("mt_v", "${format_time_ms(snapped_ms)} · ${cur.0.to_u64()},${cur.1.to_u64()}", val_style)
+        }
+        v.row("m_cam", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("mc_k", "Camera", lbl_style)
+            v.text("mc_v", "${cam.cx.to_u64()},${cam.cy.to_u64()} ${format_scale(cam.scale)}", val_style)
+        }
+        v.row("m_gpu", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("mgpu_k", "GPU / BG / Dec", lbl_style)
+            v.text("mgpu_v", "${format_ms_2(s.last_gpu_ms)} · ${format_ms_2(s.last_backdrop_ms)}", val_style)
+        }
+    }
+}
+
+priv fn draw_tab_camera_trim(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleId, lbl_style: ui.StyleId, val_style: ui.StyleId) {
+    let total_ms = std.num.max<f64>(200.0, s.total_duration_ms())
+    let body_ms = std.num.max<f64>(200.0, s.take.duration_ms)
+    let (trim_in, trim_out) = s.effective_trim_bounds()
+    let kept_ms = std.num.max<f64>(0.0, trim_out - trim_in)
+    let is_trimmed = s.has_active_trim()
+    let note_style = v.style(ui.Style.plain().with_color(c_muted()).with_font(ui.Font.sized(9.5, 0u8)))
+    let warn_style = v.style(ui.Style {
+        bg: .Some(c_red_soft()),
+        border: .Some(ui.Color.from_rgb(0xEF4444u32, 0.50)),
+        border_w: 1.0,
+        radius: 5.0,
+        color: .Some(c_red()),
+        font: font_small(),
+        pad: ui.Insets { left: 7.0, top: 4.0, right: 7.0, bottom: 4.0, specified: true }
+    })
+
+    // Trim In / Out section.
+    v.col("sec_trim", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_trim", "TRIM RANGE", sec_style)
+        v.row("trim_btns", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let st_in = small_btn_style(mut v, is_trimmed, c_cyan())
+            let st_rst = small_btn_style(mut v, false, c_muted())
+            v.button_styled("btn_set_in", "Set In [", st_in, Msg.SetTrimIn)
+            v.button_styled("btn_set_out", "Set Out ]", st_in, Msg.SetTrimOut)
+            v.button_styled("btn_reset_trim", "Reset", st_rst, Msg.ResetTrim)
+        }
+        v.row("trim_ro", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("tr_lbl", "In / Out / Kept", lbl_style)
+            v.text("tr_val", "${format_time_ms(trim_in)}–${format_time_ms(trim_out)} (${format_time_ms(kept_ms)})", val_style)
+        }
+        ui.kit.slider(mut v, "trim_in_sl", "Trim In", (trim_in / 1000.0).to_f32(), ui.kit.SliderSpec { min: 0.0, max: (total_ms / 1000.0).to_f32(), step: 0.05, width: 282.0 }, .Dark) { val =>
+            Msg.SetTrimInMs { ms: std.f32.round(val * 1000.0).to_i64() }
+        }
+        ui.kit.slider(mut v, "trim_out_sl", "Trim Out", (trim_out / 1000.0).to_f32(), ui.kit.SliderSpec { min: 0.0, max: (total_ms / 1000.0).to_f32(), step: 0.05, width: 282.0 }, .Dark) { val =>
+            Msg.SetTrimOutMs { ms: std.f32.round(val * 1000.0).to_i64() }
+        }
+        v.text("trim_note", "Applies to playback & Export MP4 (schema has no trim edit).", note_style)
+    }
+
+    ui.kit.divider_h(mut v, "div_zt", .Dark)
+
+    // Interactive Zoom Keyframe Editor.
+    v.col("sec_zooms", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_zooms", "ZOOM KEYFRAMES", sec_style)
+        v.row("zm_actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let st_add = small_btn_style(mut v, true, c_amber())
+            let st_aim = small_btn_style(mut v, s.aim_zoom_mode, c_cyan())
+            v.button_styled("btn_add_zoom", "+ Zoom (K)", st_add, Msg.AddZoom)
+            v.button_styled("btn_aim_zoom", if s.aim_zoom_mode { "Aiming" } else { "Aim Stage" }, st_aim, Msg.ToggleAimZoom)
+            if s.selected_zoom.is_some() {
+                let st_del = danger_btn_style(mut v)
+                v.button_styled("btn_del_zoom", "Delete", st_del, Msg.DeleteSelectedZoom)
+            }
+        }
+
+        if has_zoom_overlap(s.zoom_items.view_of()) {
+            v.text("zm_overlap_warn", "Overlap detected: adjust Start/Duration before Save", warn_style)
+        }
+
+        // Selectable zoom pills (compact wrapping-friendly rows of 3).
+        let live_idxs: Vec<u64> = []
+        for zi in 0..s.zoom_items.len() {
+            if !s.zoom_items[zi].deleted {
+                live_idxs.push(zi)
+            }
+        }
+        if live_idxs.is_empty() {
+            v.text("no_zooms", "No zoom keyframes — click + Zoom (K)", lbl_style)
+        } else {
+            let show_n = std.num.min<u64>(live_idxs.len(), 6)
+            v.row("zm_pills_1", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                let n1 = std.num.min<u64>(show_n, 3)
+                for pi in 0..n1 {
+                    let zi = live_idxs[pi]
+                    let z = s.zoom_items[zi]
+                    let st = small_btn_style(mut v, s.selected_zoom == .Some(zi), c_cyan())
+                    v.button_styled("zp_${zi}", "#${pi + 1} ${format_scale(z.target.scale)}", st, Msg.SelectZoom { index: zi })
+                }
+            }
+            if show_n > 3 {
+                v.row("zm_pills_2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                    for pi in 3..show_n {
+                        let zi = live_idxs[pi]
+                        let z = s.zoom_items[zi]
+                        let st = small_btn_style(mut v, s.selected_zoom == .Some(zi), c_cyan())
+                        v.button_styled("zp_${zi}", "#${pi + 1} ${format_scale(z.target.scale)}", st, Msg.SelectZoom { index: zi })
+                    }
+                }
+            }
+        }
+
+        if s.selected_zoom is .Some(zidx) && zidx < s.zoom_items.len() && !s.zoom_items[zidx].deleted {
+            let z = s.zoom_items[zidx]
+            let hold_s = std.num.max<f64>(0.2, (z.end_ms - z.start_ms) / 1000.0)
+            let max_hold_s = std.num.max<f32>(1.0, ((body_ms - z.start_ms) / 1000.0).to_f32())
+            v.row("zs_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("zs_lbl", "Scale", lbl_style)
+                v.text("zs_val", format_scale(z.target.scale), val_style)
+            }
+            ui.kit.slider(mut v, "zs_sl", "Zoom Scale", z.target.scale.to_f32(), ui.kit.SliderSpec { min: 1.2, max: 3.0, step: 0.05, width: 282.0 }, .Dark) { val =>
+                Msg.SetZoomScale { x100: std.f32.round(val * 100.0).to_i64() }
+            }
+
+            v.row("zst_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("zst_lbl", "Start / Duration", lbl_style)
+                v.text("zst_val", "${format_time_ms(z.start_ms)} · ${format_ms_2(hold_s * 1000.0)}", val_style)
+            }
+            ui.kit.slider(mut v, "zst_sl", "Zoom Start", (z.start_ms / 1000.0).to_f32(), ui.kit.SliderSpec { min: 0.0, max: (body_ms / 1000.0).to_f32(), step: 0.05, width: 282.0 }, .Dark) { val =>
+                Msg.SetZoomStart { ms: std.f32.round(val * 1000.0).to_i64() }
+            }
+            ui.kit.slider(mut v, "zdur_sl", "Zoom Duration", hold_s.to_f32(), ui.kit.SliderSpec { min: 0.2, max: max_hold_s, step: 0.1, width: 282.0 }, .Dark) { val =>
+                Msg.SetZoomHold { ms: std.f32.round(val * 1000.0).to_i64() }
+            }
+
+            v.row("zcx_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("zcx_lbl", "Center X / Y", lbl_style)
+                v.text("zcx_val", "${z.target.cx.to_u64()}, ${z.target.cy.to_u64()} px", val_style)
+            }
+            ui.kit.slider(mut v, "zcx_sl", "Center X", z.target.cx.to_f32(), ui.kit.SliderSpec { min: 0.0, max: s.take.viewport_w.to_f32(), step: 4.0, width: 282.0 }, .Dark) { val =>
+                Msg.SetZoomCenterX { px: std.f32.round(val).to_i64() }
+            }
+            ui.kit.slider(mut v, "zcy_sl", "Center Y", z.target.cy.to_f32(), ui.kit.SliderSpec { min: 0.0, max: s.take.viewport_h.to_f32(), step: 4.0, width: 282.0 }, .Dark) { val =>
+                Msg.SetZoomCenterY { px: std.f32.round(val).to_i64() }
+            }
+        }
+    }
+
+    ui.kit.divider_h(mut v, "div_zopt", .Dark)
+
+    v.col("sec_zopt", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        ui.kit.switch_compact(mut v, "sw_zoom", "Auto Zoom Keyframes", s.auto_zoom, Msg.ToggleAutoZoom, .Dark)
+        v.row("zm_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.text("zm_lbl", "Inspect Zoom", lbl_style)
+            v.text("zm_val", format_scale(s.zoom_mult.to_f64()), val_style)
+        }
+        ui.kit.slider(mut v, "zm_slider", "Inspect Zoom", s.zoom_mult, ui.kit.SliderSpec { min: 1.0, max: 2.5, step: 0.05, width: 282.0 }, .Dark) { val =>
+            Msg.SetZoomMult { x100: std.f32.round(val * 100.0).to_i64() }
+        }
+    }
+}
+
+priv fn draw_tab_overlays(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleId, lbl_style: ui.StyleId, val_style: ui.StyleId) {
+    let body_ms = std.num.max<f64>(200.0, s.take.duration_ms)
+    let pos_labels: [str] = ["Bottom", "Top"]
+    let field_style = v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 6.0,
+        color: .Some(c_ink()),
+        font: ui.Font.sized(11.0, 0u8),
+        pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0, specified: true }
+    })
+
+    // Interactive Caption Editor.
+    v.col("sec_caps", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_caps", "CAPTIONS", sec_style)
+        v.row("cap_actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let st_add = small_btn_style(mut v, true, c_green())
+            v.button_styled("btn_add_cap", "+ Caption", st_add, Msg.AddCaption)
+            if s.selected_caption.is_some() {
+                let st_del = danger_btn_style(mut v)
+                v.button_styled("btn_del_cap", "Delete", st_del, Msg.DeleteSelectedCaption)
+            }
+        }
+
+        v.text("cap_pos_lbl", "Position (all captions)", lbl_style)
+        ui.kit.segments(mut v, "cap_pos_seg", pos_labels, if s.caption_position_top { 1 } else { 0 }, 286.0, .Dark) { ix =>
+            Msg.SetCaptionPosition { top: ix == 1 }
+        }
+
+        let live_caps: Vec<u64> = []
+        for ci in 0..s.caption_items.len() {
+            if !s.caption_items[ci].deleted {
+                live_caps.push(ci)
+            }
+        }
+        if live_caps.is_empty() {
+            v.text("no_caps", "No captions — click + Caption", lbl_style)
+        } else {
+            let show_n = std.num.min<u64>(live_caps.len(), 6)
+            v.row("cap_pills_1", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                let n1 = std.num.min<u64>(show_n, 4)
+                for pi in 0..n1 {
+                    let ci = live_caps[pi]
+                    let st = small_btn_style(mut v, s.selected_caption == .Some(ci), c_green())
+                    v.button_styled("cp_${ci}", "C${pi + 1}", st, Msg.SelectCaption { index: ci })
+                }
+            }
+            if show_n > 4 {
+                v.row("cap_pills_2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                    for pi in 4..show_n {
+                        let ci = live_caps[pi]
+                        let st = small_btn_style(mut v, s.selected_caption == .Some(ci), c_green())
+                        v.button_styled("cp_${ci}", "C${pi + 1}", st, Msg.SelectCaption { index: ci })
+                    }
+                }
+            }
+        }
+
+        if s.selected_caption is .Some(cidx) && cidx < s.caption_items.len() && !s.caption_items[cidx].deleted {
+            let cap = s.caption_items[cidx]
+            v.field("cap_text_field", "Caption Text", cap.text, ui.FieldSpec {
+                w: .Fill,
+                h: .Fixed { pt: 30.0 },
+                font: .Some(ui.Font.sized(11.0, 0u8)),
+                style: field_style
+            }) { move next =>
+                Msg.SetCaptionText { text: move next }
+            }
+            v.row("cap_presets", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                let pst = small_btn_style(mut v, false, c_muted())
+                v.button_styled("cp_p0", "Highlight", pst, Msg.ApplyCaptionPreset { index: 0 })
+                v.button_styled("cp_p1", "Click", pst, Msg.ApplyCaptionPreset { index: 1 })
+                v.button_styled("cp_p2", "Live", pst, Msg.ApplyCaptionPreset { index: 2 })
+                v.button_styled("cp_p3", "Done", pst, Msg.ApplyCaptionPreset { index: 3 })
+            }
+            v.row("cst_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("cst_lbl", "Start / End", lbl_style)
+                v.text("cst_val", "${format_time_ms(cap.start_ms)} – ${format_time_ms(cap.end_ms)}", val_style)
+            }
+            ui.kit.slider(mut v, "cst_sl", "Caption Start", (cap.start_ms / 1000.0).to_f32(), ui.kit.SliderSpec { min: 0.0, max: (body_ms / 1000.0).to_f32(), step: 0.05, width: 282.0 }, .Dark) { val =>
+                Msg.SetCaptionStart { ms: std.f32.round(val * 1000.0).to_i64() }
+            }
+            ui.kit.slider(mut v, "cend_sl", "Caption End", (cap.end_ms / 1000.0).to_f32(), ui.kit.SliderSpec { min: 0.15, max: (body_ms / 1000.0).to_f32(), step: 0.05, width: 282.0 }, .Dark) { val =>
+                Msg.SetCaptionEnd { ms: std.f32.round(val * 1000.0).to_i64() }
+            }
+        }
+    }
+
+    ui.kit.divider_h(mut v, "div_ov", .Dark)
+
+    // Layer visibility switches.
+    v.col("sec_ov_vis", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        v.text("h_ov_vis", "LAYER VISIBILITY", sec_style)
+        ui.kit.switch_compact(mut v, "sw_cursor", "Cursor & Click Ripples", s.show_cursor, Msg.ToggleCursor, .Dark)
+        ui.kit.switch_compact(mut v, "sw_captions", "Captions (CoreText)", s.show_captions, Msg.ToggleCaptions, .Dark)
+        ui.kit.switch_compact(mut v, "sw_callouts", "Callouts", s.show_callouts, Msg.ToggleCallouts, .Dark)
+        ui.kit.switch_compact(mut v, "sw_spotlights", "Spotlights", s.show_spotlights, Msg.ToggleSpotlights, .Dark)
+        ui.kit.switch_compact(mut v, "sw_redactions", "Redactions", s.show_redactions, Msg.ToggleRedactions, .Dark)
+        ui.kit.switch_compact(mut v, "sw_key_hud", "Key Shortcut HUD", s.show_key_hud, Msg.ToggleKeyHud, .Dark)
+        ui.kit.switch_compact(mut v, "sw_grid", "CSS Grid (100px)", s.show_grid, Msg.ToggleGrid, .Dark)
+    }
+}
+
 priv fn draw_inspector(s: AppState, mut v: ui.View<Msg>) {
     let side_style = v.style(ui.Style {
         bg: .Some(c_panel()),
         border: .Some(c_border()),
         border_w: 1.0,
-        pad: ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 14.0, specified: true }
+        pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 12.0, specified: true }
     })
     let sec_style = v.style(ui.Style.plain().with_color(c_amber()).with_font(ui.Font.sized(10.5, 1u8)))
     let lbl_style = v.style(ui.Style.plain().with_color(c_muted()).with_font(font_small()))
@@ -420,7 +937,7 @@ priv fn draw_inspector(s: AppState, mut v: ui.View<Msg>) {
         radius: 6.0,
         color: .Some(if save_enabled { c_green() } else { c_muted() }),
         font: ui.Font.sized(11.0, 0u8),
-        pad: ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 7.0, specified: true }
+        pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0, specified: true }
     })
     let export_style = v.style(ui.Style {
         bg: .Some(c_amber()),
@@ -428,7 +945,7 @@ priv fn draw_inspector(s: AppState, mut v: ui.View<Msg>) {
         radius: 6.0,
         color: .Some(ui.Color.from_rgb(0x141008u32, 1.0)),
         font: ui.Font.sized(11.0, 0u8),
-        pad: ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 7.0, specified: true }
+        pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0, specified: true }
     })
     let toast_col = if s.toast_is_err { c_red() } else { c_green() }
     let toast_style = v.style(ui.Style {
@@ -438,29 +955,18 @@ priv fn draw_inspector(s: AppState, mut v: ui.View<Msg>) {
         radius: 6.0,
         color: .Some(c_ink()),
         font: font_small(),
-        pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0, specified: true }
+        pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0, specified: true }
     })
-
-    let cam = s.current_camera()
-    let cur = cursor_at(s.take.cursor_samples.view_of(), s.source_time_ms())
-    let bg_labels: [str] = ["Mid", "Sun", "Ocean", "Emld", "Graph"]
-    let dev_labels: [str] = ["None", "Phone", "Tablet"]
-    let has_theme = s.take.theme.font.is_some()
-        || s.take.theme.accent.is_some()
-        || s.take.theme.surface.is_some()
-        || s.take.theme.text.is_some()
-        || s.take.theme.radius.is_some()
-    let has_cards = s.take.cards.intro.is_some() || s.take.cards.outro.is_some()
+    let tab_labels: [str] = ["Look", "Cam & Trim", "Overlays"]
 
     v.scroll("inspector", ui.Box {
         style: side_style,
-        w: .Fixed { pt: 304.0 },
+        w: .Fixed { pt: INSPECTOR_W },
         h: .Fill,
-        gap: 12.0
+        gap: 10.0
     }) { mut v =>
         // Companion actions: Save Look & Export MP4.
-        v.col("sec_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            v.text("h_actions", "ACTIONS", sec_style)
+        v.col("sec_actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             v.row("action_btns", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                 let save_label = if save_enabled { "Save Look" } else { "Save (Demo)" }
                 v.button_styled("btn_save_look", save_label, save_style, Msg.SaveLook)
@@ -471,118 +977,22 @@ priv fn draw_inspector(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
+        // Inspector tabs keep every section compact with no vertical overflow.
+        ui.kit.tabs(mut v, "insp_tabs", tab_labels, tab_index(s.inspector_tab), .Pill, .Dark) { ix =>
+            Msg.SetInspectorTab { tab: tab_from_index(ix) }
+        }
+
         ui.kit.divider_h(mut v, "div0", .Dark)
 
-        // Background theme section.
-        v.col("sec_bg", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            v.text("h_bg", "BACKGROUND THEME", sec_style)
-            ui.kit.segments(mut v, "bg_seg", bg_labels, bg_theme_index(s.bg_theme), 270.0, .Dark) { ix =>
-                Msg.SetBgTheme { theme: bg_theme_from_index(ix) }
-            }
-            let bg_label = if s.use_take_bg { "Manifest Custom CSS" } else { bg_theme_name(s.bg_theme) }
-            v.text("bg_name", bg_label, val_style)
-        }
-
-        ui.kit.divider_h(mut v, "div1", .Dark)
-
-        // Frame geometry controls.
-        v.col("sec_geom", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
-            v.text("h_geom", "FRAME GEOMETRY", sec_style)
-            v.row("pad_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("pad_lbl", "Padding", lbl_style)
-                v.text("pad_val", "${s.padding.to_u64()} pt", val_style)
-            }
-            ui.kit.slider(mut v, "pad_slider", "Padding", s.padding, ui.kit.SliderSpec { min: 0.0, max: 80.0, step: 1.0, width: 266.0 }, .Dark) { val =>
-                Msg.SetPadding { pt_x10: std.f32.round(val * 10.0).to_i64() }
-            }
-
-            v.row("rad_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("rad_lbl", "Corner Radius", lbl_style)
-                v.text("rad_val", "${s.corner_radius.to_u64()} pt", val_style)
-            }
-            ui.kit.slider(mut v, "rad_slider", "Corner Radius", s.corner_radius, ui.kit.SliderSpec { min: 0.0, max: 32.0, step: 1.0, width: 266.0 }, .Dark) { val =>
-                Msg.SetRadius { pt_x10: std.f32.round(val * 10.0).to_i64() }
-            }
-
-            ui.kit.switch_compact(mut v, "sw_chrome", "Window Bar (CoreText)", s.show_chrome, Msg.ToggleChrome, .Dark)
-            ui.kit.switch_compact(mut v, "sw_shadow", "Drop Shadow (CG)", s.show_shadow, Msg.ToggleShadow, .Dark)
-            v.text("dev_lbl", "Device Frame", lbl_style)
-            ui.kit.segments(mut v, "dev_seg", dev_labels, device_mode_index(s.device_mode), 270.0, .Dark) { ix =>
-                Msg.SetDeviceMode { mode: device_mode_from_index(ix) }
-            }
-            if has_theme || has_cards {
-                v.row("parity_badges", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    if has_theme {
-                        ui.kit.badge(mut v, "theme_badge", "THEME", .Ok, .Dark)
-                    }
-                    if has_cards {
-                        ui.kit.badge(mut v, "cards_badge", "CARDS", .Warn, .Dark)
-                    }
-                }
-            }
-        }
-
-        ui.kit.divider_h(mut v, "div2", .Dark)
-
-        // Camera & overlays.
-        v.col("sec_cam", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
-            v.text("h_cam", "CAMERA & OVERLAYS", sec_style)
-            ui.kit.switch_compact(mut v, "sw_zoom", "Auto Zoom Keyframes", s.auto_zoom, Msg.ToggleAutoZoom, .Dark)
-            v.row("zm_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("zm_lbl", "Inspect Zoom", lbl_style)
-                v.text("zm_val", format_scale(s.zoom_mult.to_f64()), val_style)
-            }
-            ui.kit.slider(mut v, "zm_slider", "Inspect Zoom", s.zoom_mult, ui.kit.SliderSpec { min: 1.0, max: 2.5, step: 0.05, width: 266.0 }, .Dark) { val =>
-                Msg.SetZoomMult { x100: std.f32.round(val * 100.0).to_i64() }
-            }
-            ui.kit.switch_compact(mut v, "sw_cursor", "Cursor & Click Ripples", s.show_cursor, Msg.ToggleCursor, .Dark)
-            ui.kit.switch_compact(mut v, "sw_captions", "Captions", s.show_captions, Msg.ToggleCaptions, .Dark)
-            ui.kit.switch_compact(mut v, "sw_callouts", "Callouts", s.show_callouts, Msg.ToggleCallouts, .Dark)
-            ui.kit.switch_compact(mut v, "sw_spotlights", "Spotlights", s.show_spotlights, Msg.ToggleSpotlights, .Dark)
-            ui.kit.switch_compact(mut v, "sw_redactions", "Redactions", s.show_redactions, Msg.ToggleRedactions, .Dark)
-            ui.kit.switch_compact(mut v, "sw_key_hud", "Key Shortcut HUD", s.show_key_hud, Msg.ToggleKeyHud, .Dark)
-            ui.kit.switch_compact(mut v, "sw_grid", "CSS Grid (100px)", s.show_grid, Msg.ToggleGrid, .Dark)
-        }
-
-        ui.kit.divider_h(mut v, "div3", .Dark)
-
-        // Live GPU & moment telemetry.
-        v.col("sec_meta", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-            v.text("h_meta", "LIVE TELEMETRY", sec_style)
-            v.row("m_time", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mt_k", "Time", lbl_style)
-                let snapped_ms = ms_at_frame(frame_at_ms(s.t_ms, s.take.fps), s.take.fps)
-                v.text("mt_v", format_time_ms(snapped_ms), val_style)
-            }
-            v.row("m_cam", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mc_k", "Camera", lbl_style)
-                v.text("mc_v", "${cam.cx.to_u64()},${cam.cy.to_u64()} ${format_scale(cam.scale)}", val_style)
-            }
-            v.row("m_cur", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mcur_k", "Cursor", lbl_style)
-                v.text("mcur_v", "${cur.0.to_u64()}, ${cur.1.to_u64()}", val_style)
-            }
-            v.row("m_vp", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mvp_k", "Viewport", lbl_style)
-                v.text("mvp_v", "${s.take.viewport_w.to_u64()}x${s.take.viewport_h.to_u64()}", val_style)
-            }
-            v.row("m_gpu", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mgpu_k", "Metal GPU", lbl_style)
-                v.text("mgpu_v", format_ms_2(s.last_gpu_ms), val_style)
-            }
-            v.row("m_bg", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mbg_k", "Backdrop", lbl_style)
-                v.text("mbg_v", format_ms_2(s.last_backdrop_ms), val_style)
-            }
-            v.row("m_dec", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
-                v.text("mdec_k", "Decode", lbl_style)
-                v.text("mdec_v", format_ms_2(s.last_decode_ms), val_style)
-            }
+        match s.inspector_tab {
+            .Look => draw_tab_look(s, mut v, sec_style, lbl_style, val_style)
+            .CameraTrim => draw_tab_camera_trim(s, mut v, sec_style, lbl_style, val_style)
+            .Overlays => draw_tab_overlays(s, mut v, sec_style, lbl_style, val_style)
         }
     }
 }
 
-/// Root view function drawing header, GPU viewport stage, timeline scrubber, and look inspector sidebar.
+/// Root view function drawing header, GPU viewport stage, timeline scrubber, and tabbed inspector sidebar.
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { style: v.style(ui.Style.plain().with_bg(c_bg())), w: .Fill, h: .Fill }) { mut v =>
         v.key(.Space, ui.Mods {}, Msg.TogglePlay)
@@ -590,6 +1000,9 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         v.key(.Right, ui.Mods {}, Msg.StepNext)
         v.key(.Home, ui.Mods {}, Msg.JumpStart)
         v.key(.End, ui.Mods {}, Msg.JumpEnd)
+        v.key(.Char { ch: 'k' }, ui.Mods {}, Msg.AddZoom)
+        v.key(.Char { ch: '[' }, ui.Mods {}, Msg.SetTrimIn)
+        v.key(.Char { ch: ']' }, ui.Mods {}, Msg.SetTrimOut)
         v.key(.Char { ch: 'z' }, ui.Mods {}, Msg.ToggleAutoZoom)
         v.key(.Char { ch: 'g' }, ui.Mods {}, Msg.ToggleGrid)
         v.key(.Escape, ui.Mods {}, Msg.Quit)

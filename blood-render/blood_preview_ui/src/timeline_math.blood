@@ -1019,3 +1019,248 @@ pub fn device_mode_from_index(ix: u64) -> DeviceMode {
         _ => .None
     }
 }
+
+/// Maps `(mode, color_light)` onto the 5-preset device frame switcher index.
+pub fn device_preset_index(mode: DeviceMode, color_light: bool) -> u64 {
+    match mode {
+        .None => 0
+        .Phone => if color_light { 2 } else { 1 }
+        .Tablet => if color_light { 4 } else { 3 }
+    }
+}
+
+/// Maps a 5-preset device switcher index onto `(mode, color_light)`.
+pub fn device_preset_from_index(ix: u64) -> (DeviceMode, bool) {
+    match ix {
+        1 => (.Phone, false)
+        2 => (.Phone, true)
+        3 => (.Tablet, false)
+        4 => (.Tablet, true)
+        _ => (.None, false)
+    }
+}
+
+/// Returns the display label for a device frame preset index (`0..=4`).
+pub fn device_preset_label(ix: u64) -> str {
+    match ix {
+        1 => "Phone Dark"
+        2 => "Phone Light"
+        3 => "Tablet Dark"
+        4 => "Tablet Light"
+        _ => "Desktop"
+    }
+}
+
+/// Quick caption text presets for one-click cycling in the Overlays inspector.
+pub fn caption_preset_text(ix: u64) -> str {
+    match ix {
+        0 => "Key highlight"
+        1 => "Click here to continue"
+        2 => "Updated in real time"
+        _ => "Done — ready to ship"
+    }
+}
+
+/// Inverse-projects a displayed stage point `(disp_x, disp_y)` back into viewport CSS pixels `(vp_x, vp_y)`.
+pub fn stage_point_to_viewport(
+    disp_x: f32,
+    disp_y: f32,
+    disp_w: f32,
+    disp_h: f32,
+    cam_px: f32,
+    cam_py: f32,
+    cam_scale: f32,
+    eff_layout: CompLayout,
+    in_device: bool,
+    vw: f64,
+    vh: f64
+) -> (f64, f64) {
+    let comp_w = std.num.max<f32>(1.0, eff_layout.comp_w.to_f32())
+    let comp_h = std.num.max<f32>(1.0, eff_layout.comp_h.to_f32())
+    let dw = std.num.max<f32>(1.0, disp_w)
+    let dh = std.num.max<f32>(1.0, disp_h)
+    let ox = (disp_x / dw) * comp_w
+    let oy = (disp_y / dh) * comp_h
+    let view_x = if in_device { eff_layout.content_x } else { 0.0 }
+    let view_y = if in_device { eff_layout.content_y } else { 0.0 }
+    let view_w = if in_device { eff_layout.content_w } else { comp_w }
+    let view_h = if in_device { eff_layout.content_h } else { comp_h }
+    let sc = std.num.max<f32>(0.01, cam_scale)
+    let comp_x = (ox - (view_x + view_w * 0.5)) / sc + cam_px
+    let comp_y = (oy - (view_y + view_h * 0.5)) / sc + cam_py
+    let cw = std.num.max<f32>(1.0, eff_layout.content_w)
+    let ch = std.num.max<f32>(1.0, eff_layout.content_h)
+    let nx = std.num.clamp<f64>(((comp_x - eff_layout.content_x) / cw).to_f64(), 0.0, 1.0)
+    let ny = std.num.clamp<f64>(((comp_y - eff_layout.content_y) / ch).to_f64(), 0.0, 1.0)
+    (nx * std.num.max<f64>(1.0, vw), ny * std.num.max<f64>(1.0, vh))
+}
+
+/// Projects a viewport CSS point `(vp_x, vp_y)` into displayed stage coordinates `(disp_x, disp_y)`.
+pub fn viewport_to_stage_point(
+    vp_x: f64,
+    vp_y: f64,
+    disp_w: f32,
+    disp_h: f32,
+    cam_px: f32,
+    cam_py: f32,
+    cam_scale: f32,
+    eff_layout: CompLayout,
+    in_device: bool,
+    vw: f64,
+    vh: f64
+) -> (f32, f32) {
+    let comp_w = std.num.max<f32>(1.0, eff_layout.comp_w.to_f32())
+    let comp_h = std.num.max<f32>(1.0, eff_layout.comp_h.to_f32())
+    let safe_vw = std.num.max<f64>(1.0, vw)
+    let safe_vh = std.num.max<f64>(1.0, vh)
+    let comp_x = eff_layout.content_x + (vp_x / safe_vw).to_f32() * eff_layout.content_w
+    let comp_y = eff_layout.content_y + (vp_y / safe_vh).to_f32() * eff_layout.content_h
+    let view_x = if in_device { eff_layout.content_x } else { 0.0 }
+    let view_y = if in_device { eff_layout.content_y } else { 0.0 }
+    let view_w = if in_device { eff_layout.content_w } else { comp_w }
+    let view_h = if in_device { eff_layout.content_h } else { comp_h }
+    let (ox, oy) = comp_to_output_in_view(comp_x, comp_y, cam_px, cam_py, cam_scale, view_x, view_y, view_w, view_h)
+    ((ox / comp_w) * disp_w, (oy / comp_h) * disp_h)
+}
+
+/// Computes the viewport CSS box framed by a camera target (matching `boxOf` in `src/compositor/edits.ts`).
+pub fn zoom_box_of(target: CameraTarget, vw: f64, vh: f64) -> VpRect {
+    let safe_vw = std.num.max<f64>(1.0, vw)
+    let safe_vh = std.num.max<f64>(1.0, vh)
+    let s = std.num.clamp<f64>(target.scale, 1.0, 3.0)
+    let bw = safe_vw / s
+    let bh = safe_vh / s
+    VpRect {
+        x: std.f64.round(std.num.clamp<f64>(target.cx - bw * 0.5, 0.0, std.num.max<f64>(0.0, safe_vw - bw))),
+        y: std.f64.round(std.num.clamp<f64>(target.cy - bh * 0.5, 0.0, std.num.max<f64>(0.0, safe_vh - bh))),
+        w: std.num.max<f64>(1.0, std.f64.round(bw)),
+        h: std.num.max<f64>(1.0, std.f64.round(bh))
+    }
+}
+
+/// Clamps `(in_ms, out_ms)` so `0 <= in_ms < out_ms <= total_ms` (with a 100 ms minimum kept window when possible).
+pub fn clamp_trim_range(in_ms: f64, out_ms: f64, total_ms: f64) -> (f64, f64) {
+    let safe_total = std.num.max<f64>(0.0, total_ms)
+    if safe_total <= 0.0 { return (0.0, 0.0) }
+    let min_span = std.num.min<f64>(100.0, safe_total)
+    let ti = std.num.clamp<f64>(in_ms, 0.0, std.num.max<f64>(0.0, safe_total - min_span))
+    let to = std.num.clamp<f64>(out_ms, ti + min_span, safe_total)
+    (ti, to)
+}
+
+/// Rebuilds sorted `zoom`/`zoomOut` camera keyframes from non-deleted [[ZoomItem]] spans.
+pub fn rebuild_zoom_keys_from_items(items: [ZoomItem], vw: f64, vh: f64) -> Vec<ZoomKey> {
+    let active: Vec<ZoomItem> = []
+    for i in 0..items.len() {
+        if !items[i].deleted {
+            active.push(items[i].clone())
+        }
+    }
+    active.sort_by { a, b =>
+        if a.start_ms < b.start_ms { .Less }
+        else if a.start_ms > b.start_ms { .Greater }
+        else { .Equal }
+    }
+    let out: Vec<ZoomKey> = []
+    for i in 0..active.len() {
+        let z = active[i]
+        out.push(ZoomKey {
+            t_ms: z.start_ms,
+            duration_ms: z.trans_ms,
+            easing: z.easing,
+            target: z.target,
+            follow: z.follow
+        })
+        let close_zoom = if i + 1 < active.len() {
+            active[i + 1].start_ms > z.end_ms + 1.0
+        } else {
+            true
+        }
+        if close_zoom {
+            out.push(ZoomKey {
+                t_ms: z.end_ms,
+                duration_ms: z.out_trans_ms,
+                easing: z.out_easing,
+                target: CameraTarget { cx: vw * 0.5, cy: vh * 0.5, scale: 1.0 },
+                follow: false
+            })
+        }
+    }
+    out
+}
+
+/// Rebuilds sorted [[CaptionSpan]] list from non-deleted [[CaptionItem]] spans.
+pub fn rebuild_captions_from_items(items: [CaptionItem]) -> Vec<CaptionSpan> {
+    let out: Vec<CaptionSpan> = []
+    for i in 0..items.len() {
+        if !items[i].deleted && !items[i].text.trim().is_empty() {
+            out.push(CaptionSpan {
+                t_ms: items[i].start_ms,
+                end_ms: items[i].end_ms,
+                text: items[i].text.clone()
+            })
+        }
+    }
+    out.sort_by { a, b =>
+        if a.t_ms < b.t_ms { .Less }
+        else if a.t_ms > b.t_ms { .Greater }
+        else { .Equal }
+    }
+    out
+}
+
+/// Returns true if any two non-deleted zoom spans overlap (which `src/compositor/edits.ts` rejects).
+pub fn has_zoom_overlap(items: [ZoomItem]) -> bool {
+    let active: Vec<ZoomItem> = []
+    for i in 0..items.len() {
+        if !items[i].deleted {
+            active.push(items[i].clone())
+        }
+    }
+    if active.len() < 2 { return false }
+    active.sort_by { a, b =>
+        if a.start_ms < b.start_ms { .Less }
+        else if a.start_ms > b.start_ms { .Greater }
+        else { .Equal }
+    }
+    for i in 0..active.len() - 1 {
+        if active[i].end_ms > active[i + 1].start_ms + 1.0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns the index into `items` of the zoom bar hit by normalized timeline `ratio`, if any.
+pub fn zoom_item_at_ratio(items: [ZoomItem], intro_ms: f64, total_dur_ms: f64, ratio: f32) -> Option<u64> {
+    if !(total_dur_ms > 0.0) { return .None }
+    let t_out_ms = std.num.clamp<f32>(ratio, 0.0, 1.0).to_f64() * total_dur_ms
+    let t_src_ms = t_out_ms - intro_ms
+    for i in 0..items.len() {
+        let z = items[i].clone()
+        if z.deleted { continue }
+        if t_src_ms >= z.start_ms && t_src_ms <= z.end_ms {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Returns a representative source timestamp inside a zoom's steady hold so selection reveals the zoomed view.
+pub fn zoom_peak_ms(z: ZoomItem) -> f64 {
+    let span = std.num.max<f64>(0.0, z.end_ms - z.start_ms)
+    z.start_ms + std.num.min<f64>(z.trans_ms, span * 0.5)
+}
+
+/// Returns the index into `items` of the non-deleted caption active at `t_src_ms`, if any.
+pub fn caption_item_at_ms(items: [CaptionItem], t_src_ms: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..items.len() {
+        let c = items[i]
+        if c.deleted { continue }
+        if t_src_ms >= c.start_ms && t_src_ms <= c.end_ms {
+            best = .Some(i)
+        }
+    }
+    best
+}

@@ -81,6 +81,41 @@ pub enum DeviceMode {
     Tablet
 }
 
+/// Curated device frame presets combining bezel kind and finish.
+@derive(Copy, Eq)
+pub enum DevicePreset {
+    Desktop
+    PhoneDark
+    PhoneLight
+    TabletDark
+    TabletLight
+}
+
+/// Editable zoom hold span backing both the live Metal camera and `renderConfig.edits`.
+pub struct ZoomItem {
+    pub orig_index: Option<u64> = .None
+    pub start_ms: f64
+    pub end_ms: f64
+    pub trans_ms: f64 = 650.0
+    pub easing: EaseKind = .Smooth
+    pub out_trans_ms: f64 = 650.0
+    pub out_easing: EaseKind = .Smooth
+    pub target: CameraTarget
+    pub follow: bool = false
+    pub modified: bool = false
+    pub deleted: bool = false
+}
+
+/// Editable caption span backing both live CoreText sprites and `renderConfig.edits`.
+pub struct CaptionItem {
+    pub orig_index: Option<u64> = .None
+    pub start_ms: f64
+    pub end_ms: f64
+    pub text: str
+    pub modified: bool = false
+    pub deleted: bool = false
+}
+
 /// Parsed `frame.device` configuration.
 pub struct DeviceSettings {
     pub mode: DeviceMode = .None
@@ -286,6 +321,24 @@ pub struct LookSettings {
     pub shadow_blur: f64
     pub shadow_offset_y: f64
     pub shadow_color: str
+    pub device_mode: DeviceMode = .None
+    pub device_color_light: bool = false
+    pub write_device: bool = false
+}
+
+/// Complete editor save payload merged losslessly into `manifest.json` under `renderConfig`.
+pub struct SavePayload {
+    pub look: LookSettings
+    pub caption_position_top: bool = false
+    pub caption_position_dirty: bool = false
+    pub zoom_edits: Vec<ZoomItem> = []
+    pub zoom_edits_dirty: bool = false
+    pub caption_edits: Vec<CaptionItem> = []
+    pub caption_edits_dirty: bool = false
+    pub viewport_w: f64 = 1920.0
+    pub viewport_h: f64 = 1080.0
+    pub intro_ms: f64 = 0.0
+    pub total_dur_ms: f64 = 0.0
 }
 
 /// Parsed screenplay recording take (either loaded from disk or generated as built-in demo).
@@ -320,6 +373,8 @@ pub struct Take {
     pub cursor_samples: Vec<CursorSample> = []
     pub clicks: Vec<ClickSpan> = []
     pub captions: Vec<CaptionSpan> = []
+    pub zoom_items: Vec<ZoomItem> = []
+    pub caption_items: Vec<CaptionItem> = []
     pub spotlights: Vec<SpotlightSpan> = []
     pub redact_rules: Vec<RedactRule> = []
     pub callouts: Vec<CalloutSpan> = []
@@ -1235,6 +1290,19 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
     let final_dur = if duration_ms > 0.0 { duration_ms } else { last_frame_t }
     if final_dur < last_frame_t { final_dur = last_frame_t }
 
+    let zoom_items = build_zoom_items_from_keys(zoom_keys.view_of(), final_dur)
+    let caption_items = build_caption_items_from_spans(captions.view_of())
+    let intro_ms = if cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
+    if rc_opt is .Some(rc_edits) {
+        let (tz, tc) = apply_saved_edits(rc_edits, vp_w, vp_h, intro_ms, final_dur, mut zoom_items, mut caption_items)
+        if tz {
+            zoom_keys = rebuild_zoom_keys_local(zoom_items.view_of(), vp_w, vp_h)
+        }
+        if tc {
+            captions = rebuild_captions_local(caption_items.view_of())
+        }
+    }
+
     Take {
         dir: dir.clone(),
         title: base_name(dir),
@@ -1266,6 +1334,8 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         cursor_samples,
         clicks,
         captions,
+        zoom_items,
+        caption_items,
         spotlights,
         redact_rules,
         callouts,
@@ -1298,7 +1368,70 @@ priv fn push_num_rounded(mut out: std.bytes.Bytes, val: f64) {
     out.push_i64(rounded)
 }
 
-priv fn emit_look_frame_fields(mut out: std.bytes.Bytes, mut first: bool, look: LookSettings) {
+priv fn push_f64_2(mut out: std.bytes.Bytes, val: f64) {
+    let safe = if val < 0.0 { 0.0 } else { val }
+    let hundredths = std.f64.round(safe * 100.0).to_u64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    out.push_u64(whole)
+    if frac != 0 {
+        out.push_byte('.')
+        if frac < 10 {
+            out.push_byte('0')
+            out.push_u64(frac)
+        } else if frac % 10 == 0 {
+            out.push_u64(frac / 10)
+        } else {
+            out.push_u64(frac)
+        }
+    }
+}
+
+priv fn emit_merged_device_value(
+    mut out: std.bytes.Bytes,
+    existing: Option<std.json.Cursor>,
+    mode: DeviceMode,
+    color_light: bool
+) fails { LoadError } {
+    if mode is .None {
+        out.push_str("false")
+        return
+    }
+    let kind_str = if mode is .Tablet { "tablet" } else { "phone" }
+    let color_str = if color_light { "light" } else { "dark" }
+    out.push_byte('{')
+    let first = true
+    if existing is .Some(dc_val) {
+        let dc = dc_val
+        let dk = dc.kind() catch { std.json.Bad { .. } => .Null }
+        if dk is .Object {
+            while (try { dc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.frame.device field" } }) is .Some(field) {
+                if !key_eq(field.key_raw, "kind") && !key_eq(field.key_raw, "color") {
+                    push_sep(mut out, mut first)
+                    out.push_byte('"')
+                    out.push_bytes(field.key_raw)
+                    out.push_str("\":")
+                    let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid device field value" } }
+                    out.push_bytes(raw)
+                }
+            }
+        }
+    }
+    push_sep(mut out, mut first)
+    out.push_str("\"kind\":")
+    std.json.push_str(mut out, kind_str)
+    push_sep(mut out, mut first)
+    out.push_str("\"color\":")
+    std.json.push_str(mut out, color_str)
+    out.push_byte('}')
+}
+
+priv fn emit_look_frame_fields(
+    mut out: std.bytes.Bytes,
+    mut first: bool,
+    look: LookSettings,
+    existing_device: Option<std.json.Cursor>
+) fails { LoadError } {
     push_sep(mut out, mut first)
     out.push_str("\"background\":")
     std.json.push_str(mut out, look.background)
@@ -1324,17 +1457,39 @@ priv fn emit_look_frame_fields(mut out: std.bytes.Bytes, mut first: bool, look: 
     } else {
         out.push_str("false")
     }
+
+    if look.write_device {
+        push_sep(mut out, mut first)
+        out.push_str("\"device\":")
+        emit_merged_device_value(mut out, existing_device, look.device_mode, look.device_color_light)?
+    }
 }
 
 priv fn emit_merged_frame_object(mut out: std.bytes.Bytes, existing: Option<std.json.Cursor>, look: LookSettings) fails { LoadError } {
     out.push_byte('{')
     let first = true
+    let dev_buf = std.bytes.Bytes.new()
+    let has_dev = false
     if existing is .Some(fc_val) {
         let fc = fc_val
         let kind = fc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig.frame must be an object" } }
         if kind is .Object {
             while (try { fc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.frame field" } }) is .Some(field) {
-                if !key_eq(field.key_raw, "background")
+                if key_eq(field.key_raw, "device") {
+                    if look.write_device {
+                        let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid frame.device value" } }
+                        dev_buf.clear()
+                        dev_buf.push_bytes(raw)
+                        has_dev = true
+                    } else {
+                        push_sep(mut out, mut first)
+                        out.push_byte('"')
+                        out.push_bytes(field.key_raw)
+                        out.push_str("\":")
+                        let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid frame.device value" } }
+                        out.push_bytes(raw)
+                    }
+                } else if !key_eq(field.key_raw, "background")
                     && !key_eq(field.key_raw, "padding")
                     && !key_eq(field.key_raw, "borderRadius")
                     && !key_eq(field.key_raw, "shadow") {
@@ -1348,27 +1503,270 @@ priv fn emit_merged_frame_object(mut out: std.bytes.Bytes, existing: Option<std.
             }
         }
     }
-    emit_look_frame_fields(mut out, mut first, look)
+    let existing_device: Option<std.json.Cursor> = if has_dev {
+        .Some(std.json.Cursor.new(dev_buf.view_of()))
+    } else {
+        .None
+    }
+    emit_look_frame_fields(mut out, mut first, look, existing_device)?
     out.push_byte('}')
 }
 
-priv fn emit_merged_render_config(mut out: std.bytes.Bytes, existing: Option<std.json.Cursor>, look: LookSettings) fails { LoadError } {
+priv fn emit_merged_captions_object(
+    mut out: std.bytes.Bytes,
+    existing: Option<std.json.Cursor>,
+    position_top: bool
+) fails { LoadError } {
+    out.push_byte('{')
+    let first = true
+    if existing is .Some(cc_val) {
+        let cc = cc_val
+        let kind = cc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig.captions must be an object" } }
+        if kind is .Object {
+            while (try { cc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.captions field" } }) is .Some(field) {
+                if !key_eq(field.key_raw, "position") {
+                    push_sep(mut out, mut first)
+                    out.push_byte('"')
+                    out.push_bytes(field.key_raw)
+                    out.push_str("\":")
+                    let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid captions field value" } }
+                    out.push_bytes(raw)
+                }
+            }
+        }
+    }
+    push_sep(mut out, mut first)
+    out.push_str("\"position\":")
+    std.json.push_str(mut out, if position_top { "top" } else { "bottom" })
+    out.push_byte('}')
+}
+
+priv fn push_page_box(mut out: std.bytes.Bytes, target: CameraTarget, vw: f64, vh: f64) {
+    let safe_vw = std.num.max<f64>(1.0, vw)
+    let safe_vh = std.num.max<f64>(1.0, vh)
+    let s = std.num.clamp<f64>(target.scale, 1.0, 3.0)
+    let raw_w = safe_vw / s
+    let raw_h = safe_vh / s
+    let bx = std.f64.round(std.num.clamp<f64>(target.cx - raw_w * 0.5, 0.0, std.num.max<f64>(0.0, safe_vw - raw_w)))
+    let by = std.f64.round(std.num.clamp<f64>(target.cy - raw_h * 0.5, 0.0, std.num.max<f64>(0.0, safe_vh - raw_h)))
+    let bw = std.num.max<f64>(1.0, std.f64.round(raw_w))
+    let bh = std.num.max<f64>(1.0, std.f64.round(raw_h))
+    out.push_str("{\"x\":")
+    push_num_rounded(mut out, bx)
+    out.push_str(",\"y\":")
+    push_num_rounded(mut out, by)
+    out.push_str(",\"width\":")
+    push_num_rounded(mut out, bw)
+    out.push_str(",\"height\":")
+    push_num_rounded(mut out, bh)
+    out.push_byte('}')
+}
+
+priv fn clamped_edit_window_s(start_ms: f64, end_ms: f64, intro_ms: f64, total_dur_ms: f64) -> (f64, f64) {
+    let max_s = if total_dur_ms > 0.0 {
+        std.f64.round((total_dur_ms / 1000.0) * 100.0) / 100.0
+    } else {
+        std.f64.round(((intro_ms + end_ms) / 1000.0) * 100.0) / 100.0
+    }
+    let lo_max = std.num.max<f64>(0.0, max_s - 0.1)
+    let s0 = std.num.clamp<f64>(std.f64.round(((intro_ms + std.num.max<f64>(0.0, start_ms)) / 1000.0) * 100.0) / 100.0, 0.0, lo_max)
+    let s1_raw = std.f64.round(((intro_ms + std.num.max<f64>(0.0, end_ms)) / 1000.0) * 100.0) / 100.0
+    let s1 = std.num.clamp<f64>(s1_raw, s0 + 0.1, std.num.max<f64>(s0 + 0.1, max_s))
+    (s0, s1)
+}
+
+priv fn should_keep_existing_edit(ev: std.json.Cursor, replace_zooms: bool, replace_caps: bool) -> bool {
+    let kind = ev.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Object) { return false }
+    if (ev.opt_field("spotlight") catch { std.json.Bad { .. } => .None }).is_some()
+        || (ev.opt_field("callout") catch { std.json.Bad { .. } => .None }).is_some()
+        || (ev.opt_field("chapter") catch { std.json.Bad { .. } => .None }).is_some() {
+        return true
+    }
+    let cap_opt = ev.opt_field("caption") catch { std.json.Bad { .. } => .None }
+    if cap_opt.is_some() {
+        if !replace_caps { return true }
+        // Preserve step-anchored caption edits that preview UI cannot represent.
+        return (ev.opt_field("step") catch { std.json.Bad { .. } => .None }).is_some()
+    }
+    if !replace_zooms { return true }
+    // Preserve NamedElement or step-anchored zoom edits that preview UI cannot represent.
+    if (ev.opt_field("step") catch { std.json.Bad { .. } => .None }).is_some() {
+        return true
+    }
+    let zoom_opt = ev.opt_field("zoom") catch { std.json.Bad { .. } => .None }
+    if zoom_opt is .Some(zc) {
+        if (zc.opt_field("role") catch { std.json.Bad { .. } => .None }).is_some() {
+            return true
+        }
+    }
+    let box_opt = ev.opt_field("box") catch { std.json.Bad { .. } => .None }
+    if box_opt is .Some(bc) {
+        if (bc.opt_field("role") catch { std.json.Bad { .. } => .None }).is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn emit_merged_edits_array(
+    mut out: std.bytes.Bytes,
+    existing: Option<std.json.Cursor>,
+    payload: SavePayload
+) fails { LoadError } {
+    out.push_byte('[')
+    let first = true
+    if existing is .Some(arr_val) {
+        let arr = arr_val
+        let kind = arr.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig.edits must be an array" } }
+        if kind is .Array {
+            while (try { arr.next_elem()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.edits element" } }) is .Some(ev) {
+                if should_keep_existing_edit(ev, payload.zoom_edits_dirty, payload.caption_edits_dirty) {
+                    let raw = ev.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid edit entry" } }
+                    push_sep(mut out, mut first)
+                    out.push_bytes(raw)
+                }
+            }
+        }
+    }
+
+    if payload.zoom_edits_dirty {
+        for i in 0..payload.zoom_edits.len() {
+            let z = payload.zoom_edits[i]
+            if z.deleted {
+                if z.orig_index is .Some(n) && n >= 1 {
+                    push_sep(mut out, mut first)
+                    out.push_str("{\"zoom\":")
+                    out.push_u64(n)
+                    out.push_str(",\"remove\":true}")
+                }
+            } else if z.orig_index is .Some(n) && n >= 1 {
+                if z.modified {
+                    let (s0, s1) = clamped_edit_window_s(z.start_ms, z.end_ms, payload.intro_ms, payload.total_dur_ms)
+                    push_sep(mut out, mut first)
+                    out.push_str("{\"zoom\":")
+                    out.push_u64(n)
+                    out.push_str(",\"at\":")
+                    push_f64_2(mut out, s0)
+                    out.push_str(",\"until\":")
+                    push_f64_2(mut out, s1)
+                    out.push_str(",\"box\":")
+                    push_page_box(mut out, z.target, payload.viewport_w, payload.viewport_h)
+                    out.push_str(",\"scale\":")
+                    push_f64_2(mut out, std.num.clamp<f64>(z.target.scale, 1.0, 3.0))
+                    out.push_byte('}')
+                }
+            } else {
+                let (s0, s1) = clamped_edit_window_s(z.start_ms, z.end_ms, payload.intro_ms, payload.total_dur_ms)
+                push_sep(mut out, mut first)
+                out.push_str("{\"zoom\":")
+                push_page_box(mut out, z.target, payload.viewport_w, payload.viewport_h)
+                out.push_str(",\"at\":")
+                push_f64_2(mut out, s0)
+                out.push_str(",\"until\":")
+                push_f64_2(mut out, s1)
+                out.push_str(",\"scale\":")
+                push_f64_2(mut out, std.num.clamp<f64>(z.target.scale, 1.0, 3.0))
+                out.push_byte('}')
+            }
+        }
+    }
+
+    if payload.caption_edits_dirty {
+        for i in 0..payload.caption_edits.len() {
+            let c = payload.caption_edits[i]
+            if c.deleted {
+                if c.orig_index is .Some(n) && n >= 1 {
+                    push_sep(mut out, mut first)
+                    out.push_str("{\"caption\":")
+                    out.push_u64(n)
+                    out.push_str(",\"remove\":true}")
+                }
+            } else if c.orig_index is .Some(n) && n >= 1 {
+                if c.modified && !c.text.trim().is_empty() {
+                    let (s0, s1) = clamped_edit_window_s(c.start_ms, c.end_ms, payload.intro_ms, payload.total_dur_ms)
+                    push_sep(mut out, mut first)
+                    out.push_str("{\"caption\":")
+                    out.push_u64(n)
+                    out.push_str(",\"text\":")
+                    std.json.push_str(mut out, c.text)
+                    out.push_str(",\"at\":")
+                    push_f64_2(mut out, s0)
+                    out.push_str(",\"until\":")
+                    push_f64_2(mut out, s1)
+                    out.push_byte('}')
+                }
+            } else if !c.text.trim().is_empty() {
+                let (s0, s1) = clamped_edit_window_s(c.start_ms, c.end_ms, payload.intro_ms, payload.total_dur_ms)
+                push_sep(mut out, mut first)
+                out.push_str("{\"caption\":")
+                std.json.push_str(mut out, c.text)
+                out.push_str(",\"at\":")
+                push_f64_2(mut out, s0)
+                out.push_str(",\"until\":")
+                push_f64_2(mut out, s1)
+                out.push_byte('}')
+            }
+        }
+    }
+
+    out.push_byte(']')
+}
+
+priv fn has_emitted_edits(payload: SavePayload) -> bool {
+    if payload.zoom_edits_dirty {
+        for i in 0..payload.zoom_edits.len() {
+            let z = payload.zoom_edits[i]
+            if z.deleted && z.orig_index.is_some() { return true }
+            if !z.deleted && (z.orig_index.is_none() || z.modified) { return true }
+        }
+    }
+    if payload.caption_edits_dirty {
+        for i in 0..payload.caption_edits.len() {
+            let c = payload.caption_edits[i]
+            if c.deleted && c.orig_index.is_some() { return true }
+            if !c.deleted && !c.text.trim().is_empty() && (c.orig_index.is_none() || c.modified) { return true }
+        }
+    }
+    false
+}
+
+priv fn emit_merged_render_config_with_payload(
+    mut out: std.bytes.Bytes,
+    existing: Option<std.json.Cursor>,
+    payload: SavePayload
+) fails { LoadError } {
     out.push_byte('{')
     let first = true
     let saw_frame = false
+    let saw_captions = false
+    let saw_edits = false
+    let touch_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty
     if existing is .Some(rc_val) {
         let rc = rc_val
         let kind = rc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig must be an object" } }
         if kind is .Object {
             while (try { rc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig field" } }) is .Some(field) {
-                push_sep(mut out, mut first)
-                out.push_byte('"')
-                out.push_bytes(field.key_raw)
-                out.push_str("\":")
                 if key_eq(field.key_raw, "frame") {
                     saw_frame = true
-                    emit_merged_frame_object(mut out, .Some(field.value), look)?
+                    push_sep(mut out, mut first)
+                    out.push_str("\"frame\":")
+                    emit_merged_frame_object(mut out, .Some(field.value), payload.look)?
+                } else if key_eq(field.key_raw, "captions") && payload.caption_position_dirty {
+                    saw_captions = true
+                    push_sep(mut out, mut first)
+                    out.push_str("\"captions\":")
+                    emit_merged_captions_object(mut out, .Some(field.value), payload.caption_position_top)?
+                } else if key_eq(field.key_raw, "edits") && touch_edits {
+                    saw_edits = true
+                    push_sep(mut out, mut first)
+                    out.push_str("\"edits\":")
+                    emit_merged_edits_array(mut out, .Some(field.value), payload)?
                 } else {
+                    push_sep(mut out, mut first)
+                    out.push_byte('"')
+                    out.push_bytes(field.key_raw)
+                    out.push_str("\":")
                     let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig value" } }
                     out.push_bytes(raw)
                 }
@@ -1378,20 +1776,31 @@ priv fn emit_merged_render_config(mut out: std.bytes.Bytes, existing: Option<std
     if !saw_frame {
         push_sep(mut out, mut first)
         out.push_str("\"frame\":")
-        emit_merged_frame_object(mut out, .None, look)?
+        emit_merged_frame_object(mut out, .None, payload.look)?
+    }
+    if !saw_captions && payload.caption_position_dirty {
+        push_sep(mut out, mut first)
+        out.push_str("\"captions\":")
+        emit_merged_captions_object(mut out, .None, payload.caption_position_top)?
+    }
+    if !saw_edits && touch_edits && has_emitted_edits(payload) {
+        push_sep(mut out, mut first)
+        out.push_str("\"edits\":")
+        emit_merged_edits_array(mut out, .None, payload)?
     }
     out.push_byte('}')
 }
 
-/// Losslessly merges `renderConfig.frame` (`background`, `padding`, `borderRadius`, `shadow`) into
-/// an existing `manifest.json` string, preserving every other top-level, `renderConfig`, and `frame` field.
-pub fn merge_render_config_json(existing_json: str, look: LookSettings) -> str fails { LoadError } {
+/// Losslessly merges `renderConfig.frame` (including `device`), optional `renderConfig.captions.position`,
+/// and optional `renderConfig.edits` (matching `src/schema/config.ts`) into an existing `manifest.json` string,
+/// preserving every other top-level, `renderConfig`, and untouched edit entry verbatim.
+pub fn merge_editor_config_json(existing_json: str, payload: SavePayload) -> str fails { LoadError } {
     let root = std.json.Cursor.new(std.bytes.of_str(existing_json))
     let root_kind = root.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "manifest is not valid JSON" } }
     if !(root_kind is .Object) {
         fail .Parse { detail: "manifest root must be a JSON object" }
     }
-    let out = std.bytes.Bytes.with_capacity(existing_json.len() + 256)
+    let out = std.bytes.Bytes.with_capacity(existing_json.len() + 512)
     out.push_byte('{')
     let first = true
     let saw_rc = false
@@ -1402,7 +1811,7 @@ pub fn merge_render_config_json(existing_json: str, look: LookSettings) -> str f
         out.push_str("\":")
         if key_eq(field.key_raw, "renderConfig") {
             saw_rc = true
-            emit_merged_render_config(mut out, .Some(field.value), look)?
+            emit_merged_render_config_with_payload(mut out, .Some(field.value), payload)?
         } else {
             let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid manifest field value" } }
             out.push_bytes(raw)
@@ -1411,7 +1820,7 @@ pub fn merge_render_config_json(existing_json: str, look: LookSettings) -> str f
     if !saw_rc {
         push_sep(mut out, mut first)
         out.push_str("\"renderConfig\":")
-        emit_merged_render_config(mut out, .None, look)?
+        emit_merged_render_config_with_payload(mut out, .None, payload)?
     }
     out.push_byte('}')
     let compact = out.to_str() catch { _ => fail .Parse { detail: "encoded manifest is not valid UTF-8" } }
@@ -1419,6 +1828,355 @@ pub fn merge_render_config_json(existing_json: str, look: LookSettings) -> str f
     let res = pretty.clone()
     res.push("\n")
     res
+}
+
+/// Losslessly merges `renderConfig.frame` (`background`, `padding`, `borderRadius`, `shadow`) into
+/// an existing `manifest.json` string, preserving every other top-level, `renderConfig`, and `frame` field.
+pub fn merge_render_config_json(existing_json: str, look: LookSettings) -> str fails { LoadError } {
+    merge_editor_config_json(existing_json, SavePayload { look: look.clone() })?
+}
+
+/// Builds editable [[ZoomItem]] hold spans from sorted `zoom`/`zoomOut` manifest keyframes.
+pub fn build_zoom_items_from_keys(keys: [ZoomKey], duration_ms: f64) -> Vec<ZoomItem> {
+    let items: Vec<ZoomItem> = []
+    let orig_n: u64 = 1
+    let i: u64 = 0
+    while i < keys.len() {
+        let k = keys[i]
+        if k.target.scale > 1.001 {
+            let end_ms = duration_ms
+            let out_trans_ms: f64 = k.duration_ms
+            let out_easing = k.easing
+            if i + 1 < keys.len() {
+                let next = keys[i + 1]
+                end_ms = next.t_ms
+                if next.target.scale <= 1.001 {
+                    out_trans_ms = next.duration_ms
+                    out_easing = next.easing
+                }
+            }
+            if end_ms < k.t_ms + 100.0 {
+                end_ms = std.num.max<f64>(k.t_ms + 100.0, duration_ms)
+            }
+            items.push(ZoomItem {
+                orig_index: .Some(orig_n),
+                start_ms: k.t_ms,
+                end_ms,
+                trans_ms: k.duration_ms,
+                easing: k.easing,
+                out_trans_ms,
+                out_easing,
+                target: k.target,
+                follow: k.follow,
+                modified: false,
+                deleted: false
+            })
+            orig_n += 1
+        }
+        i += 1
+    }
+    items
+}
+
+/// Builds editable [[CaptionItem]] spans from parsed manifest captions.
+pub fn build_caption_items_from_spans(caps: [CaptionSpan]) -> Vec<CaptionItem> {
+    let items: Vec<CaptionItem> = []
+    for i in 0..caps.len() {
+        let c = caps[i]
+        items.push(CaptionItem {
+            orig_index: .Some(i + 1),
+            start_ms: c.t_ms,
+            end_ms: std.num.max<f64>(c.t_ms + 100.0, c.end_ms),
+            text: c.text.clone(),
+            modified: false,
+            deleted: false
+        })
+    }
+    items
+}
+
+priv fn parse_edit_seconds_cursor(c: std.json.Cursor) -> Option<f64> {
+    let kind = c.kind() catch { std.json.Bad { .. } => return .None }
+    match kind {
+        .Number => {
+            let v = c.as_f64() catch { std.json.Bad { .. } => return .None }
+            if v >= 0.0 { .Some(v) } else { .None }
+        }
+        .Str => {
+            let s = c.as_str() catch { std.json.Bad { .. } => return .None }
+            let trimmed = s.trim()
+            let clean = if trimmed.ends_with("s") {
+                trimmed[..trimmed.len() - 1].trim()
+            } else {
+                trimmed
+            }
+            let v = std.num.parse_f64(clean) catch { std.Malformed { .. } => return .None }
+            if v >= 0.0 { .Some(v) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn opt_edit_seconds(obj: std.json.Cursor, key: str) -> Option<f64> {
+    let f_opt = obj.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(fc) = f_opt else { return .None }
+    parse_edit_seconds_cursor(fc)
+}
+
+priv fn target_from_box(b: VpRect, scale_opt: Option<f64>, vw: f64, vh: f64) -> CameraTarget {
+    let margin: f64 = 0.12
+    let bw = std.num.max<f64>(1.0, b.w)
+    let bh = std.num.max<f64>(1.0, b.h)
+    let fit = if scale_opt is .Some(sc) && sc >= 1.0 {
+        sc
+    } else {
+        let sx = (vw * (1.0 - margin * 2.0)) / bw
+        let sy = (vh * (1.0 - margin * 2.0)) / bh
+        std.num.clamp<f64>(std.num.min<f64>(sx, sy), 1.0, 3.0)
+    }
+    CameraTarget {
+        cx: std.num.clamp<f64>(b.x + b.w * 0.5, 0.0, vw),
+        cy: std.num.clamp<f64>(b.y + b.h * 0.5, 0.0, vh),
+        scale: std.num.clamp<f64>(fit, 1.0, 3.0)
+    }
+}
+
+priv fn rebuild_zoom_keys_local(items: [ZoomItem], vw: f64, vh: f64) -> Vec<ZoomKey> {
+    let active: Vec<ZoomItem> = []
+    for i in 0..items.len() {
+        if !items[i].deleted {
+            active.push(items[i].clone())
+        }
+    }
+    active.sort_by { a, b =>
+        if a.start_ms < b.start_ms { .Less }
+        else if a.start_ms > b.start_ms { .Greater }
+        else { .Equal }
+    }
+    let out: Vec<ZoomKey> = []
+    for i in 0..active.len() {
+        let z = active[i]
+        out.push(ZoomKey {
+            t_ms: z.start_ms,
+            duration_ms: z.trans_ms,
+            easing: z.easing,
+            target: z.target,
+            follow: z.follow
+        })
+        let close_zoom = if i + 1 < active.len() {
+            active[i + 1].start_ms > z.end_ms + 1.0
+        } else {
+            true
+        }
+        if close_zoom {
+            out.push(ZoomKey {
+                t_ms: z.end_ms,
+                duration_ms: z.out_trans_ms,
+                easing: z.out_easing,
+                target: CameraTarget { cx: vw * 0.5, cy: vh * 0.5, scale: 1.0 },
+                follow: false
+            })
+        }
+    }
+    out
+}
+
+priv fn rebuild_captions_local(items: [CaptionItem]) -> Vec<CaptionSpan> {
+    let out: Vec<CaptionSpan> = []
+    for i in 0..items.len() {
+        if !items[i].deleted && !items[i].text.trim().is_empty() {
+            out.push(CaptionSpan {
+                t_ms: items[i].start_ms,
+                end_ms: items[i].end_ms,
+                text: items[i].text.clone()
+            })
+        }
+    }
+    out.sort_by { a, b =>
+        if a.t_ms < b.t_ms { .Less }
+        else if a.t_ms > b.t_ms { .Greater }
+        else { .Equal }
+    }
+    out
+}
+
+priv fn apply_saved_edits(
+    rc: std.json.Cursor,
+    vw: f64,
+    vh: f64,
+    intro_ms: f64,
+    body_dur_ms: f64,
+    mut zoom_items: Vec<ZoomItem>,
+    mut caption_items: Vec<CaptionItem>
+) -> (bool, bool) {
+    let ed_opt = rc.opt_field("edits") catch { std.json.Bad { .. } => .None }
+    let .Some(arr_val) = ed_opt else { return (false, false) }
+    let arr_kind = arr_val.kind() catch { std.json.Bad { .. } => .Null }
+    if !(arr_kind is .Array) { return (false, false) }
+    let touched_zoom = false
+    let touched_cap = false
+    let arr = arr_val
+    while (try { arr.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(ev) {
+        let ev_kind = ev.kind() catch { std.json.Bad { .. } => .Null }
+        if !(ev_kind is .Object) { continue }
+        // Ignore chaptered edits and spotlight/callout edits in this preview pass.
+        if (ev.opt_field("spotlight") catch { std.json.Bad { .. } => .None }).is_some()
+            || (ev.opt_field("callout") catch { std.json.Bad { .. } => .None }).is_some()
+            || (ev.opt_field("chapter") catch { std.json.Bad { .. } => .None }).is_some()
+            || (ev.opt_field("step") catch { std.json.Bad { .. } => .None }).is_some() {
+            continue
+        }
+        let remove = ev.bool_or("remove", false) catch { std.json.Bad { .. } => false }
+        let at_s = opt_edit_seconds(ev, "at")
+        let until_s = opt_edit_seconds(ev, "until")
+        let hold_s = ev.opt_f64("hold") catch { std.json.Bad { .. } => .None }
+
+        let cap_opt = ev.opt_field("caption") catch { std.json.Bad { .. } => .None }
+        if cap_opt is .Some(cc) {
+            let ck = cc.kind() catch { std.json.Bad { .. } => .Null }
+            match ck {
+                .Number => {
+                    let n = cc.as_u64() catch { std.json.Bad { .. } => 0 }
+                    if n >= 1 {
+                        for ci in 0..caption_items.len() {
+                            if caption_items[ci].orig_index == .Some(n) {
+                                if remove {
+                                    caption_items[ci].deleted = true
+                                } else {
+                                    let s_ms = if at_s is .Some(a) {
+                                        std.num.clamp<f64>(a * 1000.0 - intro_ms, 0.0, body_dur_ms)
+                                    } else {
+                                        caption_items[ci].start_ms
+                                    }
+                                    let e_ms = if until_s is .Some(u) {
+                                        std.num.clamp<f64>(u * 1000.0 - intro_ms, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                                    } else if hold_s is .Some(h) && h > 0.0 {
+                                        std.num.clamp<f64>(s_ms + h * 1000.0, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                                    } else {
+                                        caption_items[ci].end_ms
+                                    }
+                                    caption_items[ci].start_ms = s_ms
+                                    caption_items[ci].end_ms = e_ms
+                                    if opt_str_field(ev, "text") is .Some(tx) && !tx.trim().is_empty() {
+                                        caption_items[ci].text = tx
+                                    }
+                                    caption_items[ci].modified = true
+                                }
+                                touched_cap = true
+                                break
+                            }
+                        }
+                    }
+                }
+                .Str => {
+                    let .Some(txt) = as_opt_str(cc) else { continue }
+                    if !txt.trim().is_empty() {
+                        if at_s is .Some(a) {
+                            let s_ms = std.num.clamp<f64>(a * 1000.0 - intro_ms, 0.0, body_dur_ms)
+                            let e_ms = if until_s is .Some(u) {
+                                std.num.clamp<f64>(u * 1000.0 - intro_ms, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                            } else if hold_s is .Some(h) && h > 0.0 {
+                                std.num.clamp<f64>(s_ms + h * 1000.0, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                            } else {
+                                std.num.min<f64>(std.num.max<f64>(s_ms + 100.0, body_dur_ms), s_ms + 2400.0)
+                            }
+                            caption_items.push(CaptionItem {
+                                orig_index: .None,
+                                start_ms: s_ms,
+                                end_ms: e_ms,
+                                text: txt,
+                                modified: true,
+                                deleted: false
+                            })
+                            touched_cap = true
+                        }
+                    }
+                }
+                _ => ()
+            }
+            continue
+        }
+
+        // Zoom edit (explicit `zoom` field, or legacy `box` field without kind).
+        let zoom_n: Option<u64> = .None
+        let zoom_rect: Option<VpRect> = .None
+        if (ev.opt_field("zoom") catch { std.json.Bad { .. } => .None }) is .Some(zc) {
+            let zk = zc.kind() catch { std.json.Bad { .. } => .Null }
+            if zk is .Number {
+                let n = zc.as_u64() catch { std.json.Bad { .. } => 0 }
+                if n >= 1 { zoom_n = .Some(n) }
+            } else if zk is .Object {
+                zoom_rect = parse_vp_rect(zc)
+            }
+        }
+        let box_rect: Option<VpRect> = if (ev.opt_field("box") catch { std.json.Bad { .. } => .None }) is .Some(bc) {
+            parse_vp_rect(bc)
+        } else {
+            .None
+        }
+        let scale_opt = ev.opt_f64("scale") catch { std.json.Bad { .. } => .None }
+        if zoom_n is .Some(n) {
+            for zi in 0..zoom_items.len() {
+                if zoom_items[zi].orig_index == .Some(n) {
+                    if remove {
+                        zoom_items[zi].deleted = true
+                    } else {
+                        let s_ms = if at_s is .Some(a) {
+                            std.num.clamp<f64>(a * 1000.0 - intro_ms, 0.0, body_dur_ms)
+                        } else {
+                            zoom_items[zi].start_ms
+                        }
+                        let e_ms = if until_s is .Some(u) {
+                            std.num.clamp<f64>(u * 1000.0 - intro_ms, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                        } else if hold_s is .Some(h) && h > 0.0 {
+                            std.num.clamp<f64>(s_ms + h * 1000.0, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                        } else {
+                            zoom_items[zi].end_ms
+                        }
+                        zoom_items[zi].start_ms = s_ms
+                        zoom_items[zi].end_ms = e_ms
+                        if box_rect is .Some(vr) {
+                            zoom_items[zi].target = target_from_box(vr, scale_opt, vw, vh)
+                        } else if scale_opt is .Some(sc) && sc >= 1.0 {
+                            zoom_items[zi].target.scale = std.num.clamp<f64>(sc, 1.0, 3.0)
+                        }
+                        zoom_items[zi].modified = true
+                    }
+                    touched_zoom = true
+                    break
+                }
+            }
+        } else {
+            let add_rect: Option<VpRect> = if zoom_rect is .Some(zr) { .Some(zr) } else { box_rect }
+            if add_rect is .Some(vr) {
+                if at_s is .Some(a) {
+                    let s_ms = std.num.clamp<f64>(a * 1000.0 - intro_ms, 0.0, body_dur_ms)
+                    let e_ms = if until_s is .Some(u) {
+                        std.num.clamp<f64>(u * 1000.0 - intro_ms, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                    } else if hold_s is .Some(h) && h > 0.0 {
+                        std.num.clamp<f64>(s_ms + h * 1000.0, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                    } else {
+                        std.num.min<f64>(std.num.max<f64>(s_ms + 100.0, body_dur_ms), s_ms + 1500.0)
+                    }
+                    zoom_items.push(ZoomItem {
+                        orig_index: .None,
+                        start_ms: s_ms,
+                        end_ms: e_ms,
+                        trans_ms: 650.0,
+                        easing: .Smooth,
+                        out_trans_ms: 650.0,
+                        out_easing: .Smooth,
+                        target: target_from_box(vr, scale_opt, vw, vh),
+                        follow: false,
+                        modified: true,
+                        deleted: false
+                    })
+                    touched_zoom = true
+                }
+            }
+        }
+    }
+    (touched_zoom, touched_cap)
 }
 
 /// Loads a `screenplay` take directory by reading `<dir>/manifest.json`.
@@ -1430,17 +2188,23 @@ pub fn load_take(dir: str) -> Take needs { std.sys.Fs } fails { LoadError } {
     parse_manifest(raw.view_of(), dir)?
 }
 
-/// Atomically updates (or adds) `renderConfig.frame` in `<dir>/manifest.json` while preserving all other fields.
-pub fn save_look_to_take(dir: str, look: LookSettings) needs { std.sys.Fs } fails { LoadError } {
+/// Atomically updates (or adds) `renderConfig.frame`, optional `renderConfig.captions`, and optional
+/// `renderConfig.edits` in `<dir>/manifest.json` while preserving all other fields verbatim.
+pub fn save_editor_to_take(dir: str, payload: SavePayload) needs { std.sys.Fs } fails { LoadError } {
     let manifest_path = std.path.join(dir, "manifest.json")
     let raw = std.sys.Fs.read_regular_bounded(manifest_path, 32 * 1024 * 1024) catch {
         std.sys.IoError { .. } => fail .Io { detail: "could not read $manifest_path" }
     }
     let existing = raw.to_str() catch { _ => fail .Parse { detail: "$manifest_path is not valid UTF-8" } }
-    let updated = merge_render_config_json(existing, look)?
+    let updated = merge_editor_config_json(existing, payload)?
     std.sys.Fs.write_atomic(manifest_path, std.bytes.of_str(updated)) catch {
         std.sys.IoError { .. } => fail .Io { detail: "could not write $manifest_path" }
     }
+}
+
+/// Atomically updates (or adds) `renderConfig.frame` in `<dir>/manifest.json` while preserving all other fields.
+pub fn save_look_to_take(dir: str, look: LookSettings) needs { std.sys.Fs } fails { LoadError } {
+    save_editor_to_take(dir, SavePayload { look: look.clone() })?
 }
 
 /// Built-in synthetic demo take so the app launches and scrubs immediately without a recording path.
@@ -1543,6 +2307,8 @@ pub fn demo_take() -> Take {
         markers,
         cursor_samples,
         clicks,
-        captions
+        captions,
+        zoom_items: build_zoom_items_from_keys(zoom_keys.view_of(), 6000.0),
+        caption_items: build_caption_items_from_spans(captions.view_of())
     }
 }

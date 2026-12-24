@@ -420,7 +420,7 @@ priv fn make_backdrop_key(s: AppState, layout: CompLayout) -> BackdropCacheKey {
         shadow_y_x10: std.f32.round(s.shadow_offset_y * 10.0).to_i64(),
         shadow_color: s.shadow_color.clone(),
         device_mode: s.device_mode,
-        device_color_light: s.take.device.color_light,
+        device_color_light: s.device_color_light,
         device_status_bar: s.take.device.status_bar,
         device_time: s.take.device.time.clone(),
         device_camera_pill: s.take.device.camera_pill,
@@ -439,7 +439,7 @@ priv fn build_device_spec(s: AppState, comp_w: u32, shadow_opt: Option<blood_bac
     let scale_ref = std.num.clamp<f64>(comp_w.to_f64() / 960.0, 0.25, 4.0)
     blood_backdrops.DeviceSpec {
         kind: if s.device_mode is .Tablet { .Tablet } else { .Phone },
-        color: if s.take.device.color_light { .Light } else { .Dark },
+        color: if s.device_color_light { .Light } else { .Dark },
         status_bar: s.take.device.status_bar,
         time: s.take.device.time.clone(),
         camera: if s.take.device.camera_pill { .Pill } else { .Hole },
@@ -1034,7 +1034,7 @@ priv fn build_frame_at(
                 frame_w: comp_w_f,
                 frame_h: comp_h_f,
                 font_size: std.num.max<f32>(11.0, s.take.caption_cfg.font_size * h_scale),
-                position: if s.take.caption_cfg.position_top { .Top } else { .Bottom },
+                position: if s.caption_position_top { .Top } else { .Bottom },
                 offset: s.take.caption_cfg.offset,
                 max_width: s.take.caption_cfg.max_width,
                 alpha: cap_pair.1,
@@ -1173,11 +1173,12 @@ pub fn export_take_mp4(
     let eh = if height % 2 != 0 { std.num.max<u32>(16u32, height - 1) } else { std.num.max<u32>(16u32, height) }
     let fps = if fps_override > 0 { std.num.clamp<u32>(fps_override, 1u32, 120u32) }
         else { std.num.clamp<u32>(if s.take.fps > 0 { s.take.fps } else { 30u32 }, 1u32, 120u32) }
-    let total_dur_ms = s.total_duration_ms()
+    let (trim_start, trim_end) = s.effective_trim_bounds()
+    let span_ms = std.num.max<f64>(1.0, trim_end - trim_start)
     let frame_count: u64 = if max_frames > 0 {
         max_frames
-    } else if total_dur_ms > 0.0 {
-        std.num.clamp<u64>(std.f64.round((total_dur_ms / 1000.0) * fps.to_f64()).to_u64(), 1, 3600)
+    } else if span_ms > 0.0 {
+        std.num.clamp<u64>(std.f64.round((span_ms / 1000.0) * fps.to_f64()).to_u64(), 1, 3600)
     } else {
         std.num.max<u64>(1, s.take.frames.len())
     }
@@ -1216,16 +1217,15 @@ pub fn export_take_mp4(
     }
 
     let gpu_ns_sum: u64 = 0
-    let dur_ms = std.num.max<f64>(1.0, total_dur_ms)
     let intro_ms = s.intro_ms()
     let ns_per_frame: i64 = (1_000_000_000 / fps.to_u64()).to_i64()
 
     try {
         for fi in 0..frame_count {
             let t_out_ms = if frame_count <= 1 {
-                0.0
+                trim_start
             } else {
-                std.num.min<f64>(dur_ms, (fi.to_f64() / fps.to_f64()) * 1000.0)
+                std.num.min<f64>(trim_end, trim_start + (fi.to_f64() / fps.to_f64()) * 1000.0)
             }
             let t_src_ms = std.num.clamp<f64>(t_out_ms - intro_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
             let src_idx = frame_index_at(s.take.frames.view_of(), t_src_ms) ?? 0

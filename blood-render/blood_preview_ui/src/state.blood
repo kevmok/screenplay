@@ -7,8 +7,16 @@ pub enum WinId {
     Main
 }
 
-/// Messages driving timeline playback, scrubbing, look inspection, Save Look, and Export MP4.
+/// Active inspector tab preventing vertical overflow across look, camera/trim, and overlay controls.
 @derive(Copy, Eq)
+pub enum InspectorTab {
+    Look
+    CameraTrim
+    Overlays
+}
+
+/// Messages driving timeline playback, scrubbing, look/device controls, zoom/caption/trim editing, Save Look, and Export MP4.
+@derive(Eq)
 pub enum Msg {
     TogglePlay
     Tick
@@ -18,11 +26,37 @@ pub enum Msg {
     JumpEnd
     ScrubRatio { ratio_milli: i64 }
     JumpMarker { index: u64 }
+    SetInspectorTab { tab: InspectorTab }
     SetBgTheme { theme: BgTheme }
     SetPadding { pt_x10: i64 }
     SetRadius { pt_x10: i64 }
     SetZoomMult { x100: i64 }
     SetDeviceMode { mode: DeviceMode }
+    SetDevicePreset { index: u64 }
+    AddZoom
+    SelectZoom { index: u64 }
+    ClickZoomBar { ratio_milli: i64 }
+    DeleteSelectedZoom
+    SetZoomScale { x100: i64 }
+    SetZoomStart { ms: i64 }
+    SetZoomHold { ms: i64 }
+    SetZoomCenterX { px: i64 }
+    SetZoomCenterY { px: i64 }
+    ToggleAimZoom
+    AimZoomAt { vx_x10: i64, vy_x10: i64 }
+    AddCaption
+    SelectCaption { index: u64 }
+    DeleteSelectedCaption
+    SetCaptionText { text: str }
+    ApplyCaptionPreset { index: u64 }
+    SetCaptionPosition { top: bool }
+    SetCaptionStart { ms: i64 }
+    SetCaptionEnd { ms: i64 }
+    SetTrimIn
+    SetTrimOut
+    SetTrimInMs { ms: i64 }
+    SetTrimOutMs { ms: i64 }
+    ResetTrim
     ToggleChrome
     ToggleCursor
     ToggleShadow
@@ -45,6 +79,7 @@ pub struct AppState {
     pub playing: bool = false
     pub t_ms: f64 = 0.0
     pub current_frame_idx: u64 = 0
+    pub inspector_tab: InspectorTab = .Look
     pub bg_theme: BgTheme = .Midnight
     pub use_take_bg: bool = false
     pub padding: f32 = 34.0
@@ -53,6 +88,19 @@ pub struct AppState {
     pub shadow_offset_y: f32 = 16.0
     pub shadow_color: str = "rgba(0,0,0,0.48)"
     pub device_mode: DeviceMode = .None
+    pub device_color_light: bool = false
+    pub device_dirty: bool = false
+    pub caption_position_top: bool = false
+    pub caption_position_dirty: bool = false
+    pub zoom_items: Vec<ZoomItem> = []
+    pub selected_zoom: Option<u64> = .None
+    pub aim_zoom_mode: bool = false
+    pub zoom_edits_dirty: bool = false
+    pub caption_items: Vec<CaptionItem> = []
+    pub selected_caption: Option<u64> = .None
+    pub caption_edits_dirty: bool = false
+    pub trim_in_ms: f64 = 0.0
+    pub trim_out_ms: f64 = 0.0
     pub show_chrome: bool = true
     pub show_cursor: bool = true
     pub show_shadow: bool = true
@@ -91,10 +139,39 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
     let use_take_bg = !take.is_demo && !take.background.is_empty()
     let bg_theme = match_bg_theme(take.background)
     let device_mode = take.device.mode
+    let device_color_light = take.device.color_light
+    let caption_position_top = take.caption_cfg.position_top
     let show_chrome = if device_mode is .None { take.window.enabled } else { false }
     let show_callouts = take.callout_cfg.enabled
     let show_redactions = take.redact_cfg.enabled
     let show_key_hud = !(take.key_cfg.mode is .Off)
+    let zoom_items = if !take.zoom_items.is_empty() {
+        take.zoom_items.clone()
+    } else {
+        build_zoom_items_from_keys(take.zoom_keys.view_of(), take.duration_ms)
+    }
+    let caption_items = if !take.caption_items.is_empty() {
+        take.caption_items.clone()
+    } else {
+        build_caption_items_from_spans(take.captions.view_of())
+    }
+    let selected_zoom: Option<u64> = .None
+    for zi in 0..zoom_items.len() {
+        if !zoom_items[zi].deleted {
+            selected_zoom = .Some(zi)
+            break
+        }
+    }
+    let selected_caption: Option<u64> = .None
+    for ci in 0..caption_items.len() {
+        if !caption_items[ci].deleted {
+            selected_caption = .Some(ci)
+            break
+        }
+    }
+    let intro_ms = if take.cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
+    let outro_ms = if take.cards.outro is .Some(oc) { oc.duration_ms } else { 0.0 }
+    let total_dur = intro_ms + std.num.max<f64>(0.0, take.duration_ms) + outro_ms
     AppState {
         take: move take,
         bg_theme,
@@ -105,6 +182,14 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
         shadow_offset_y: sh_y,
         shadow_color: sh_col,
         device_mode,
+        device_color_light,
+        caption_position_top,
+        zoom_items,
+        selected_zoom,
+        caption_items,
+        selected_caption,
+        trim_in_ms: 0.0,
+        trim_out_ms: total_dur,
         show_chrome,
         show_shadow: sh_on,
         show_callouts,
@@ -142,8 +227,39 @@ pub fn AppState.look_settings(s: AppState) -> LookSettings {
         shadow_enabled: s.show_shadow,
         shadow_blur: s.shadow_blur.to_f64() * scale_ref / 2.0,
         shadow_offset_y: s.shadow_offset_y.to_f64() * scale_ref / 2.0,
-        shadow_color: s.shadow_color.clone()
+        shadow_color: s.shadow_color.clone(),
+        device_mode: s.device_mode,
+        device_color_light: s.device_color_light,
+        write_device: s.device_dirty
     }
+}
+
+pub fn AppState.save_payload(s: AppState) -> SavePayload {
+    SavePayload {
+        look: s.look_settings(),
+        caption_position_top: s.caption_position_top,
+        caption_position_dirty: s.caption_position_dirty,
+        zoom_edits: s.zoom_items.clone(),
+        zoom_edits_dirty: s.zoom_edits_dirty,
+        caption_edits: s.caption_items.clone(),
+        caption_edits_dirty: s.caption_edits_dirty,
+        viewport_w: s.take.viewport_w,
+        viewport_h: s.take.viewport_h,
+        intro_ms: s.intro_ms(),
+        total_dur_ms: s.total_duration_ms()
+    }
+}
+
+pub fn AppState.has_active_trim(s: AppState) -> bool {
+    let total = s.total_duration_ms()
+    s.trim_in_ms > 0.5 || (total > 0.0 && s.trim_out_ms < total - 0.5)
+}
+
+pub fn AppState.effective_trim_bounds(s: AppState) -> (f64, f64) {
+    let total = s.total_duration_ms()
+    if !(total > 0.0) { return (0.0, 0.0) }
+    let out = if s.trim_out_ms > 0.0 { s.trim_out_ms } else { total }
+    clamp_trim_range(s.trim_in_ms, out, total)
 }
 
 pub fn AppState.intro_ms(s: AppState) -> f64 {
@@ -229,14 +345,51 @@ pub fn AppState.step_frames(mut s: AppState, delta: i64) {
 pub fn AppState.advance_playback(mut s: AppState, dt_ms: f64) {
     let total = s.total_duration_ms()
     if !s.playing || !(dt_ms > 0.0) || !(total > 0.0) { return }
-    let next = s.t_ms + std.num.min<f64>(dt_ms, 100.0)
-    if next >= total {
-        s.t_ms = next - total
+    let (lo, hi) = s.effective_trim_bounds()
+    let span = hi - lo
+    if !(span > 0.0) { return }
+    let cur = if s.t_ms < lo || s.t_ms >= hi { lo } else { s.t_ms }
+    let next = cur + std.num.min<f64>(dt_ms, 100.0)
+    if next >= hi {
+        let wrap = (next - hi)
+        s.t_ms = lo + (if wrap < span { wrap } else { 0.0 })
     } else {
         s.t_ms = next
     }
     s.frame_dirty = true
     s.sync_frame_index()
+}
+
+pub fn AppState.rebuild_zooms(mut s: AppState) {
+    s.take.zoom_keys = rebuild_zoom_keys_from_items(
+        s.zoom_items.view_of(),
+        s.take.viewport_w,
+        s.take.viewport_h
+    )
+    s.frame_dirty = true
+}
+
+pub fn AppState.rebuild_captions(mut s: AppState) {
+    s.take.captions = rebuild_captions_from_items(s.caption_items.view_of())
+    s.frame_dirty = true
+}
+
+pub fn AppState.first_live_zoom(s: AppState) -> Option<u64> {
+    for i in 0..s.zoom_items.len() {
+        if !s.zoom_items[i].deleted {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn AppState.first_live_caption(s: AppState) -> Option<u64> {
+    for i in 0..s.caption_items.len() {
+        if !s.caption_items[i].deleted {
+            return .Some(i)
+        }
+    }
+    .None
 }
 
 pub fn AppState.reset_look(mut s: AppState) {
@@ -245,6 +398,10 @@ pub fn AppState.reset_look(mut s: AppState) {
     s.padding = std.num.clamp<f32>(s.take.padding, 0.0, 80.0)
     s.corner_radius = std.num.clamp<f32>(s.take.border_radius, 0.0, 32.0)
     s.device_mode = s.take.device.mode
+    s.device_color_light = s.take.device.color_light
+    s.device_dirty = false
+    s.caption_position_top = s.take.caption_cfg.position_top
+    s.caption_position_dirty = false
     s.show_chrome = if s.device_mode is .None { s.take.window.enabled } else { false }
     s.show_cursor = true
     s.show_shadow = s.take.shadow_enabled
@@ -259,6 +416,7 @@ pub fn AppState.reset_look(mut s: AppState) {
     s.show_redactions = s.take.redact_cfg.enabled
     s.show_key_hud = !(s.take.key_cfg.mode is .Off)
     s.zoom_mult = 1.0
+    s.aim_zoom_mode = false
     s.frame_dirty = true
 }
 
@@ -267,10 +425,34 @@ pub fn AppState.set_toast(mut s: AppState, msg: str, is_err: bool) {
     s.toast_is_err = is_err
 }
 
+priv fn select_zoom_and_seek(mut s: AppState, idx: u64) {
+    if idx >= s.zoom_items.len() || s.zoom_items[idx].deleted { return }
+    s.selected_zoom = .Some(idx)
+    s.auto_zoom = true
+    s.playing = false
+    s.seek_ms(s.intro_ms() + zoom_peak_ms(s.zoom_items[idx]))
+}
+
+priv fn select_caption_and_seek(mut s: AppState, idx: u64) {
+    if idx >= s.caption_items.len() || s.caption_items[idx].deleted { return }
+    s.selected_caption = .Some(idx)
+    s.show_captions = true
+    s.playing = false
+    let c = s.caption_items[idx]
+    let target = std.num.min<f64>(c.end_ms - 50.0, c.start_ms + 220.0)
+    s.seek_ms(s.intro_ms() + std.num.max<f64>(c.start_ms, target))
+}
+
 /// Pure state update handler shared by the desktop runner and headless tests.
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .TogglePlay => {
+            if !s.playing {
+                let (lo, hi) = s.effective_trim_bounds()
+                if s.t_ms < lo || s.t_ms >= hi - 5.0 {
+                    s.seek_ms(lo)
+                }
+            }
             s.playing = !s.playing
             s.last_tick_ns = 0
         }
@@ -288,11 +470,13 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StepNext => s.step_frames(1)
         .JumpStart => {
             s.playing = false
-            s.seek_ms(0.0)
+            let (lo, _) = s.effective_trim_bounds()
+            s.seek_ms(lo)
         }
         .JumpEnd => {
             s.playing = false
-            s.seek_ms(s.total_duration_ms())
+            let (_, hi) = s.effective_trim_bounds()
+            s.seek_ms(hi)
         }
         .ScrubRatio { ratio_milli } => {
             s.playing = false
@@ -302,8 +486,17 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .JumpMarker { index } => {
             if index < s.take.markers.len() {
                 s.playing = false
-                s.seek_ms(s.intro_ms() + s.take.markers[index].t_ms)
+                let m = s.take.markers[index]
+                s.seek_ms(s.intro_ms() + m.t_ms)
+                if m.kind is .Caption {
+                    if caption_item_at_ms(s.caption_items.view_of(), m.t_ms) is .Some(ci) {
+                        s.selected_caption = .Some(ci)
+                    }
+                }
             }
+        }
+        .SetInspectorTab { tab } => {
+            s.inspector_tab = tab
         }
         .SetBgTheme { theme } => {
             s.bg_theme = theme
@@ -334,8 +527,301 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetDeviceMode { mode } => {
             if !(s.device_mode == mode) {
                 s.device_mode = mode
+                s.device_dirty = true
                 s.frame_dirty = true
             }
+        }
+        .SetDevicePreset { index } => {
+            let (mode, light) = device_preset_from_index(index)
+            if !(s.device_mode == mode) || s.device_color_light != light || !s.device_dirty {
+                s.device_mode = mode
+                s.device_color_light = light
+                s.device_dirty = true
+                s.frame_dirty = true
+            }
+        }
+        .AddZoom => {
+            let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let t_src = std.num.clamp<f64>(s.source_time_ms(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
+            let end_ms = std.num.clamp<f64>(t_src + 1500.0, t_src + 200.0, dur)
+            let (cx, cy) = if !s.take.cursor_samples.is_empty() {
+                cursor_at(s.take.cursor_samples.view_of(), t_src)
+            } else {
+                (s.take.viewport_w * 0.5, s.take.viewport_h * 0.5)
+            }
+            let cx_c = std.num.clamp<f64>(cx, 0.0, s.take.viewport_w)
+            let cy_c = std.num.clamp<f64>(cy, 0.0, s.take.viewport_h)
+            s.zoom_items.push(ZoomItem {
+                orig_index: .None,
+                start_ms: t_src,
+                end_ms,
+                trans_ms: 650.0,
+                easing: .Smooth,
+                out_trans_ms: 650.0,
+                out_easing: .Smooth,
+                target: CameraTarget { cx: cx_c, cy: cy_c, scale: 1.8 },
+                follow: false,
+                modified: true,
+                deleted: false
+            })
+            let new_idx = s.zoom_items.len() - 1
+            s.selected_zoom = .Some(new_idx)
+            s.zoom_edits_dirty = true
+            s.auto_zoom = true
+            s.aim_zoom_mode = true
+            s.inspector_tab = .CameraTrim
+            s.rebuild_zooms()
+            s.playing = false
+            s.seek_ms(s.intro_ms() + zoom_peak_ms(s.zoom_items[new_idx]))
+            s.set_toast("Added 1.80x zoom — click stage to aim center", false)
+        }
+        .SelectZoom { index } => {
+            select_zoom_and_seek(mut s, index)
+        }
+        .ClickZoomBar { ratio_milli } => {
+            let ratio = ratio_milli.to_f32() / 1000.0
+            if zoom_item_at_ratio(s.zoom_items.view_of(), s.intro_ms(), s.total_duration_ms(), ratio) is .Some(zi) {
+                s.inspector_tab = .CameraTrim
+                select_zoom_and_seek(mut s, zi)
+            } else {
+                s.playing = false
+                s.scrub_to_ratio(ratio)
+            }
+        }
+        .DeleteSelectedZoom => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() {
+                if s.zoom_items[idx].orig_index.is_some() {
+                    s.zoom_items[idx].deleted = true
+                } else {
+                    let removed = try {
+                        let _ = s.zoom_items.remove(idx)?
+                        true
+                    } catch {
+                        NotFound { .. } => false
+                    }
+                    if !removed {
+                        s.set_toast("Zoom keyframe no longer exists", true)
+                        return
+                    }
+                }
+                s.zoom_edits_dirty = true
+                s.selected_zoom = s.first_live_zoom()
+                if s.selected_zoom.is_none() {
+                    s.aim_zoom_mode = false
+                }
+                s.rebuild_zooms()
+                s.set_toast("Removed zoom keyframe", false)
+            }
+        }
+        .SetZoomScale { x100 } => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                let sc = std.num.clamp<f64>(x100.to_f64() / 100.0, 1.2, 3.0)
+                s.zoom_items[idx].target.scale = sc
+                s.zoom_items[idx].modified = true
+                s.zoom_edits_dirty = true
+                s.auto_zoom = true
+                s.rebuild_zooms()
+            }
+        }
+        .SetZoomStart { ms } => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+                let cur_hold = std.num.max<f64>(200.0, s.zoom_items[idx].end_ms - s.zoom_items[idx].start_ms)
+                let next_start = std.num.clamp<f64>(ms.to_f64(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
+                let next_end = std.num.clamp<f64>(next_start + cur_hold, next_start + 200.0, dur)
+                s.zoom_items[idx].start_ms = next_start
+                s.zoom_items[idx].end_ms = next_end
+                s.zoom_items[idx].modified = true
+                s.zoom_edits_dirty = true
+                s.rebuild_zooms()
+            }
+        }
+        .SetZoomHold { ms } => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+                let start = s.zoom_items[idx].start_ms
+                let hold = std.num.clamp<f64>(ms.to_f64(), 200.0, std.num.max<f64>(200.0, dur - start))
+                s.zoom_items[idx].end_ms = start + hold
+                s.zoom_items[idx].modified = true
+                s.zoom_edits_dirty = true
+                s.rebuild_zooms()
+            }
+        }
+        .SetZoomCenterX { px } => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.zoom_items[idx].target.cx = std.num.clamp<f64>(px.to_f64(), 0.0, s.take.viewport_w)
+                s.zoom_items[idx].modified = true
+                s.zoom_edits_dirty = true
+                s.auto_zoom = true
+                s.rebuild_zooms()
+            }
+        }
+        .SetZoomCenterY { px } => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.zoom_items[idx].target.cy = std.num.clamp<f64>(px.to_f64(), 0.0, s.take.viewport_h)
+                s.zoom_items[idx].modified = true
+                s.zoom_edits_dirty = true
+                s.auto_zoom = true
+                s.rebuild_zooms()
+            }
+        }
+        .ToggleAimZoom => {
+            if s.selected_zoom.is_some() {
+                s.aim_zoom_mode = !s.aim_zoom_mode
+            } else {
+                s.aim_zoom_mode = false
+            }
+        }
+        .AimZoomAt { vx_x10, vy_x10 } => {
+            if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.zoom_items[idx].target.cx = std.num.clamp<f64>(vx_x10.to_f64() / 10.0, 0.0, s.take.viewport_w)
+                s.zoom_items[idx].target.cy = std.num.clamp<f64>(vy_x10.to_f64() / 10.0, 0.0, s.take.viewport_h)
+                s.zoom_items[idx].modified = true
+                s.zoom_edits_dirty = true
+                s.auto_zoom = true
+                s.rebuild_zooms()
+                s.set_toast(
+                    "Zoom center set to ${s.zoom_items[idx].target.cx.to_u64()}, ${s.zoom_items[idx].target.cy.to_u64()}",
+                    false
+                )
+            }
+        }
+        .AddCaption => {
+            let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let t_src = std.num.clamp<f64>(s.source_time_ms(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
+            let end_ms = std.num.clamp<f64>(t_src + 2000.0, t_src + 200.0, dur)
+            s.caption_items.push(CaptionItem {
+                orig_index: .None,
+                start_ms: t_src,
+                end_ms,
+                text: caption_preset_text(0),
+                modified: true,
+                deleted: false
+            })
+            let new_idx = s.caption_items.len() - 1
+            s.selected_caption = .Some(new_idx)
+            s.caption_edits_dirty = true
+            s.show_captions = true
+            s.inspector_tab = .Overlays
+            s.rebuild_captions()
+            s.playing = false
+            let show_ms = std.num.min<f64>(end_ms - 50.0, t_src + 220.0)
+            s.seek_ms(s.intro_ms() + std.num.max<f64>(t_src, show_ms))
+            s.set_toast("Added caption at ${format_time_ms(t_src)}", false)
+        }
+        .SelectCaption { index } => {
+            select_caption_and_seek(mut s, index)
+        }
+        .DeleteSelectedCaption => {
+            if s.selected_caption is .Some(idx) && idx < s.caption_items.len() {
+                if s.caption_items[idx].orig_index.is_some() {
+                    s.caption_items[idx].deleted = true
+                } else {
+                    let removed = try {
+                        let _ = s.caption_items.remove(idx)?
+                        true
+                    } catch {
+                        NotFound { .. } => false
+                    }
+                    if !removed {
+                        s.set_toast("Caption no longer exists", true)
+                        return
+                    }
+                }
+                s.caption_edits_dirty = true
+                s.selected_caption = s.first_live_caption()
+                s.rebuild_captions()
+                s.set_toast("Removed caption", false)
+            }
+        }
+        .SetCaptionText { text } => {
+            if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                if s.caption_items[idx].text != text {
+                    s.caption_items[idx].text = text
+                    s.caption_items[idx].modified = true
+                    s.caption_edits_dirty = true
+                    s.show_captions = true
+                    s.rebuild_captions()
+                }
+            }
+        }
+        .ApplyCaptionPreset { index } => {
+            if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                s.caption_items[idx].text = caption_preset_text(index)
+                s.caption_items[idx].modified = true
+                s.caption_edits_dirty = true
+                s.show_captions = true
+                s.rebuild_captions()
+            }
+        }
+        .SetCaptionPosition { top } => {
+            if s.caption_position_top != top || !s.caption_position_dirty {
+                s.caption_position_top = top
+                s.caption_position_dirty = true
+                s.show_captions = true
+                s.frame_dirty = true
+            }
+        }
+        .SetCaptionStart { ms } => {
+            if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+                let cur_end = s.caption_items[idx].end_ms
+                let next_start = std.num.clamp<f64>(ms.to_f64(), 0.0, std.num.max<f64>(0.0, dur - 150.0))
+                let next_end = std.num.clamp<f64>(cur_end, next_start + 150.0, dur)
+                s.caption_items[idx].start_ms = next_start
+                s.caption_items[idx].end_ms = next_end
+                s.caption_items[idx].modified = true
+                s.caption_edits_dirty = true
+                s.rebuild_captions()
+            }
+        }
+        .SetCaptionEnd { ms } => {
+            if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+                let start = s.caption_items[idx].start_ms
+                let next_end = std.num.clamp<f64>(ms.to_f64(), start + 150.0, dur)
+                s.caption_items[idx].end_ms = next_end
+                s.caption_items[idx].modified = true
+                s.caption_edits_dirty = true
+                s.rebuild_captions()
+            }
+        }
+        .SetTrimIn => {
+            let total = s.total_duration_ms()
+            let (_, cur_out) = s.effective_trim_bounds()
+            let (ti, to) = clamp_trim_range(s.t_ms, cur_out, total)
+            s.trim_in_ms = ti
+            s.trim_out_ms = to
+            s.set_toast("Trim In: ${format_time_ms(ti)}", false)
+        }
+        .SetTrimOut => {
+            let total = s.total_duration_ms()
+            let (cur_in, _) = s.effective_trim_bounds()
+            let (ti, to) = clamp_trim_range(cur_in, s.t_ms, total)
+            s.trim_in_ms = ti
+            s.trim_out_ms = to
+            s.set_toast("Trim Out: ${format_time_ms(to)}", false)
+        }
+        .SetTrimInMs { ms } => {
+            let total = s.total_duration_ms()
+            let (_, cur_out) = s.effective_trim_bounds()
+            let (ti, to) = clamp_trim_range(ms.to_f64(), cur_out, total)
+            s.trim_in_ms = ti
+            s.trim_out_ms = to
+            if s.t_ms < ti { s.seek_ms(ti) }
+        }
+        .SetTrimOutMs { ms } => {
+            let total = s.total_duration_ms()
+            let (cur_in, _) = s.effective_trim_bounds()
+            let (ti, to) = clamp_trim_range(cur_in, ms.to_f64(), total)
+            s.trim_in_ms = ti
+            s.trim_out_ms = to
+            if s.t_ms > to { s.seek_ms(to) }
+        }
+        .ResetTrim => {
+            s.trim_in_ms = 0.0
+            s.trim_out_ms = s.total_duration_ms()
+            s.set_toast("Trim reset to full take", false)
         }
         .ToggleChrome => {
             s.show_chrome = !s.show_chrome
