@@ -92,7 +92,6 @@ pub fn key_caption(spec: CaptionSpec) -> SpriteKey {
     buf.push_byte(position_to_i32(spec.position).to_u8())
     push_key_f32(mut buf, spec.offset)
     push_key_f32(mut buf, spec.max_width)
-    push_key_f32(mut buf, spec.alpha)
     push_key_label(mut buf, spec.label)
     SpriteKey.from_bytes(buf.view_of())
 }
@@ -115,7 +114,6 @@ pub fn key_hud(spec: HudSpec) -> SpriteKey {
     buf.push_byte(position_to_i32(spec.position).to_u8())
     push_key_f32(mut buf, spec.offset)
     push_key_opt_f32(mut buf, spec.cap_top)
-    push_key_f32(mut buf, spec.alpha)
     push_key_label(mut buf, spec.label)
     SpriteKey.from_bytes(buf.view_of())
 }
@@ -136,7 +134,6 @@ pub fn key_callout(spec: CalloutSpec) -> SpriteKey {
     push_key_color(mut buf, spec.color)
     push_key_f32(mut buf, spec.font_size)
     push_key_f32(mut buf, spec.max_width)
-    push_key_f32(mut buf, spec.alpha)
     push_key_str(mut buf, spec.font)
     push_key_label(mut buf, spec.label)
     SpriteKey.from_bytes(buf.view_of())
@@ -150,7 +147,6 @@ pub fn key_menu(spec: MenuSpec) -> SpriteKey {
     push_key_f32(mut buf, spec.w)
     push_key_f32(mut buf, spec.h)
     push_key_f32(mut buf, spec.scale)
-    push_key_f32(mut buf, spec.alpha)
     push_key_str(mut buf, spec.font)
     buf.push_u32_le(spec.rows.len().to_u32())
     for row in spec.rows {
@@ -205,7 +201,6 @@ pub fn key_title_card(spec: TitleCardSpec) -> SpriteKey {
         .None => buf.push_byte(0),
     }
     push_key_str(mut buf, spec.font)
-    push_key_f32(mut buf, spec.alpha)
     SpriteKey.from_bytes(buf.view_of())
 }
 
@@ -371,31 +366,61 @@ pub fn SpriteCache.insert(
     }
 }
 
+priv fn empty_cache_result() -> CacheResult {
+    CacheResult { slot_id: 0, is_new: false, x: 0.0, y: 0.0, width: 0, height: 0, cap_top: .None, rgba: [] }
+}
+
 pub fn SpriteCache.get_or_render_caption(mut c: SpriteCache, spec: CaptionSpec) -> CacheResult needs { CoreTextBridge } {
+    if (spec.alpha <= 0.001) { return empty_cache_result() }
     let key = key_caption(spec)
     if (c.lookup(key) is .Some(hit)) { return hit }
-    let res = render_caption(spec)
+    // Rasterize un-faded so fade-in/out frames share one GPU sprite and animate via Sprite.alpha.
+    let opaque = CaptionSpec {
+        text: spec.text.clone(), font: spec.font.clone(), frame_w: spec.frame_w, frame_h: spec.frame_h,
+        font_size: spec.font_size, position: spec.position, offset: spec.offset,
+        max_width: spec.max_width, alpha: 1.0, label: spec.label,
+    }
+    let res = render_caption(opaque)
     c.insert(key, move res.sprite, res.cap_top)
 }
 
 pub fn SpriteCache.get_or_render_hud(mut c: SpriteCache, spec: HudSpec) -> CacheResult needs { CoreTextBridge } {
+    if (spec.alpha <= 0.001) { return empty_cache_result() }
     let key = key_hud(spec)
     if (c.lookup(key) is .Some(hit)) { return hit }
-    let sprite = render_hud(spec)
+    let opaque = HudSpec {
+        kind: spec.kind, groups: spec.groups.clone(), font: spec.font.clone(),
+        frame_w: spec.frame_w, frame_h: spec.frame_h, font_size: spec.font_size,
+        position: spec.position, offset: spec.offset, cap_top: spec.cap_top,
+        alpha: 1.0, label: spec.label,
+    }
+    let sprite = render_hud(opaque)
     c.insert(key, move sprite, .None)
 }
 
 pub fn SpriteCache.get_or_render_callout(mut c: SpriteCache, spec: CalloutSpec) -> CacheResult needs { CoreTextBridge } {
+    if (spec.alpha <= 0.001) { return empty_cache_result() }
     let key = key_callout(spec)
     if (c.lookup(key) is .Some(hit)) { return hit }
-    let sprite = render_callout(spec)
+    let opaque = CalloutSpec {
+        text: spec.text.clone(), style: spec.style, side: spec.side, shift: spec.shift,
+        x: spec.x, y: spec.y, w: spec.w, h: spec.h, frame_w: spec.frame_w, frame_h: spec.frame_h,
+        color: spec.color, font_size: spec.font_size, max_width: spec.max_width,
+        alpha: 1.0, font: spec.font.clone(), label: spec.label,
+    }
+    let sprite = render_callout(opaque)
     c.insert(key, move sprite, .None)
 }
 
 pub fn SpriteCache.get_or_render_menu(mut c: SpriteCache, spec: MenuSpec) -> CacheResult needs { CoreTextBridge } {
+    if (spec.alpha <= 0.001) { return empty_cache_result() }
     let key = key_menu(spec)
     if (c.lookup(key) is .Some(hit)) { return hit }
-    let sprite = render_menu(spec)
+    let opaque = MenuSpec {
+        x: spec.x, y: spec.y, w: spec.w, h: spec.h, scale: spec.scale,
+        alpha: 1.0, rows: spec.rows.clone(), font: spec.font.clone(),
+    }
+    let sprite = render_menu(opaque)
     c.insert(key, move sprite, .None)
 }
 
@@ -407,8 +432,13 @@ pub fn SpriteCache.get_or_render_browser_bar(mut c: SpriteCache, spec: BrowserBa
 }
 
 pub fn SpriteCache.get_or_render_title_card(mut c: SpriteCache, spec: TitleCardSpec) -> CacheResult needs { CoreTextBridge } {
+    if (spec.alpha <= 0.001) { return empty_cache_result() }
     let key = key_title_card(spec)
     if (c.lookup(key) is .Some(hit)) { return hit }
-    let sprite = render_title_card(spec)
+    let opaque = TitleCardSpec {
+        frame_w: spec.frame_w, frame_h: spec.frame_h, title: spec.title.clone(),
+        subtitle: spec.subtitle.clone(), font: spec.font.clone(), alpha: 1.0,
+    }
+    let sprite = render_title_card(opaque)
     c.insert(key, move sprite, .None)
 }

@@ -459,6 +459,10 @@ pub struct Instruction {
     pub file: str
     /// Absolute path of the square overlay frame, absent when the clip has ended.
     @std.Json(omit_empty: true) pub pip_file: Option<str>
+    /// Optional hardware-decoded PiP video file path (uses AVAssetReader/VideoToolbox).
+    @std.Json(omit_empty: true) pub pip_video: Option<str> = .None
+    /// Optional PiP video timestamp in milliseconds (used with `pipVideo`).
+    @std.Json(omit_empty: true) pub pip_time_ms: Option<f64> = .None
     pub cam: Camera
     pub cursor: Option<Cursor>
     pub ripples: Vec<Ripple>
@@ -509,6 +513,8 @@ pub struct RenderPlan {
     /// The most the file may weigh, or none for no limit.
     pub max_bytes: Option<u64>
     pub draft: bool
+    /// Optional path to write a tiled JPEG contact sheet of ~12 downscaled keyframes during render.
+    @std.Json(omit_empty: true) pub keyframe_sheet: Option<str> = .None
     pub background: Background
     pub fonts: Vec<FontFace>
     pub setup: Setup

@@ -14,10 +14,10 @@ priv struct Layers {
     pip: PipLayer = PipLayer {}
     device: Option<blood_backdrops.DeviceSpec> = .None
     body: Vec<u8> = []
-    page: Vec<u8> = []
+    top_strip: Vec<u8> = []
+    home_strip: Vec<u8> = []
     last_path: str = ""
     has_logo: bool = false
-    progress_fill: i64 = -1
     progress_seg: i64 = -1
     progress_rect: blood_metal.Rect = blood_metal.Rect {}
 }
@@ -142,13 +142,39 @@ priv fn update_tint(mut r: blood_metal.MetalRenderer, mut layers: Layers, setup:
     fails { blood_metal.MetalError, blood_backdrops.BackdropError } {
     if path == layers.last_path { return }
     let .Some(spec) = layers.device else { return }
-    let size = src.width.to_u64() * src.height.to_u64() * 4
-    if layers.page.len() != size { layers.page = Vec.filled(size, 0) }
-    r.read_source_rgba(path, mut layers.page)?
-    layers.last_path = path.clone()
     let w = setup.width.to_u32()
     let h = setup.height.to_u32()
-    let tint = blood_backdrops.page_tint(layers.page, src.width, src.height, blood_backdrops.device_layout(spec, w, h))?
+    let dev_layout = blood_backdrops.device_layout(spec, w, h)
+    // Read only the tiny top edge strip and optional home-indicator strip instead of a full 4K frame.
+    let sw = src.width
+    let sh = src.height
+    let top_rows = std.num.max((sh.to_f64() * 0.002 + 0.5).floor().to_u32(), 1)
+    let top_rows_c = std.num.min(top_rows, sh)
+    let top_bytes = sw.to_u64() * top_rows_c.to_u64() * 4
+    if layers.top_strip.len() != top_bytes { layers.top_strip = Vec.filled(top_bytes, 0) }
+    r.read_source_region_rgba(path, 0, 0, sw, top_rows_c, mut layers.top_strip)?
+
+    let home_w: u32 = 0
+    let home_h: u32 = 0
+    if dev_layout.home is .Some(home) {
+        let kx = sw.to_f64() / dev_layout.page.w
+        let ky = sh.to_f64() / dev_layout.page.h
+        let x0 = std.num.min(((home.x - dev_layout.page.x) * kx).to_u32(), sw - 1)
+        let x1 = std.num.clamp(((home.x + home.w - dev_layout.page.x) * kx).to_u32(), x0 + 1, sw)
+        let y0 = std.num.min(((home.y - dev_layout.page.y) * ky).to_u32(), sh - 1)
+        let y1 = std.num.clamp(((home.y + 2.0 * home.h - dev_layout.page.y) * ky).to_u32(), y0 + 1, sh)
+        home_w = x1 - x0
+        home_h = y1 - y0
+        let home_bytes = home_w.to_u64() * home_h.to_u64() * 4
+        if layers.home_strip.len() != home_bytes { layers.home_strip = Vec.filled(home_bytes, 0) }
+        r.read_source_region_rgba(path, x0, y0, home_w, home_h, mut layers.home_strip)?
+    }
+    layers.last_path = path.clone()
+    let empty_strip: Vec<u8> = []
+    let tint = blood_backdrops.page_tint_strips(
+        layers.top_strip, sw, top_rows_c,
+        if home_w > 0 { layers.home_strip } else { empty_strip }, home_w, home_h
+    )?
     if tint == spec.tint { return }
     let updated = spec.clone()
     updated.tint = tint

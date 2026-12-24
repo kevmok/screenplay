@@ -10,6 +10,7 @@ pub linear struct PipeSink {
     priv width: u32
     priv height: u32
     priv y4m: Vec<u8>
+    priv raw_y4m: bool = false
 }
 
 priv fn frame_bytes(format: RawFormat, width: u32, height: u32, fps: f64) -> u64 fails { EncodeError } {
@@ -72,16 +73,44 @@ pub fn PipeSink.gifski(program: str, width: u32, height: u32, fps: u32,
     PipeSink { child, frame_size: width.to_u64() * height.to_u64() * 4, width, height, y4m: Vec.filled(size, 0) }
 }
 
+/// Accepts pre-converted BT.709 I420 frames and wraps them in YUV4MPEG2 for gifski (zero CPU conversion).
+pub fn PipeSink.gifski_i420(program: str, width: u32, height: u32, fps: u32,
+    output_args: Vec<str>) -> PipeSink needs { std.sys.Process } fails { EncodeError, std.sys.IoError } {
+    let size = frame_bytes(.I420, width, height, fps.to_f64())?
+    let args: Vec<str> = ["--quiet", "--fps", "$fps", "--y4m-color-override", "bt709"]
+    for arg in output_args { args.push(arg.clone()) }
+    args.push("-")
+    let child = spawn(program, move args)?
+    let header = "YUV4MPEG2 W$width H$height F${fps}:1 Ip A1:1 C420jpeg XCOLORRANGE=LIMITED\n"
+    child.write_all(header) catch { e => { child.abort(); fail e } }
+    PipeSink { child, frame_size: size, width, height, y4m: [], raw_y4m: true }
+}
+
 pub fn PipeSink.write_frame(mut sink: PipeSink, frame: [u8]) fails { EncodeError, std.sys.IoError } {
+    sink.write_frame_repeated(frame, 1)?
+}
+
+/// Writes `frame` repeated `repeat` times. For gifski RGBA input, converts to I420 once instead of `repeat` times.
+pub fn PipeSink.write_frame_repeated(mut sink: PipeSink, frame: [u8], repeat: u64) fails { EncodeError, std.sys.IoError } {
+    if repeat == 0 { return }
     if frame.len() != sink.frame_size {
         fail EncodeError { message: "Expected ${sink.frame_size} bytes per frame, received ${frame.len()}" }
     }
-    if sink.y4m.is_empty() {
-        sink.child.write_all(frame)?
+    if sink.raw_y4m {
+        for _ in 0..repeat {
+            sink.child.write_all("FRAME\n")?
+            sink.child.write_all(frame)?
+        }
+    } else if sink.y4m.is_empty() {
+        for _ in 0..repeat {
+            sink.child.write_all(frame)?
+        }
     } else {
         blood_yuv.rgba_to_i420_bt709(frame, sink.width, sink.height, mut sink.y4m)
-        sink.child.write_all("FRAME\n")?
-        sink.child.write_all(sink.y4m)?
+        for _ in 0..repeat {
+            sink.child.write_all("FRAME\n")?
+            sink.child.write_all(sink.y4m)?
+        }
     }
 }
 

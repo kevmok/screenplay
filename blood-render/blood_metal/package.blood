@@ -6,7 +6,7 @@ Package {
             c_sources: ["objc/blood_metal_bridge.m", "objc/test_targets.m"]
             c_flags: ["-fobjc-arc"]
             libs: ["compression"]
-            frameworks: ["Accelerate", "Metal", "QuartzCore", "CoreGraphics", "CoreText", "ImageIO", "CoreVideo", "IOSurface", "Foundation"]
+            frameworks: ["Accelerate", "AVFoundation", "CoreMedia", "Metal", "QuartzCore", "CoreGraphics", "CoreText", "ImageIO", "CoreVideo", "IOSurface", "Foundation"]
         }
     }
 }

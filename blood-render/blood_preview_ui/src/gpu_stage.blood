@@ -98,14 +98,31 @@ pub linear struct PreviewPipeline {
     pub last_gpu_ms: f64
     pub last_decode_ms: f64
     pub bake_count: u64
+    pub present_tex: u64 = 0u64
+    pub next_prefetch_idx: u64 = 0u64
 }
 
 pub fn PreviewPipeline.new(width: u32, height: u32) -> PreviewPipeline
+    needs { blood_metal.Metal } fails { StageError } {
+    PreviewPipeline.new_with_decode_limit(width, height, 0u32)?
+}
+
+/// Creates a preview pipeline capped at stage decode resolution (e.g. 960–1280px) to eliminate 4K playback stalls.
+pub fn PreviewPipeline.new_for_preview(width: u32, height: u32) -> PreviewPipeline
+    needs { blood_metal.Metal } fails { StageError } {
+    let cap = std.num.clamp<u32>(std.num.max<u32>(width, height), 960u32, 1280u32)
+    PreviewPipeline.new_with_decode_limit(width, height, cap)?
+}
+
+priv fn PreviewPipeline.new_with_decode_limit(width: u32, height: u32, max_decode_px: u32) -> PreviewPipeline
     needs { blood_metal.Metal } fails { StageError } {
     let ew = if width % 2 != 0 { std.num.max<u32>(16u32, width - 1) } else { std.num.max<u32>(16u32, width) }
     let eh = if height % 2 != 0 { std.num.max<u32>(16u32, height - 1) } else { std.num.max<u32>(16u32, height) }
     let renderer = blood_metal.MetalRenderer.new(ew, eh) catch {
         blood_metal.MetalError { code } => fail StageError { message: "Metal init failed (code $code)" }
+    }
+    if max_decode_px > 0u32 {
+        renderer.set_decode_max_pixels(max_decode_px)
     }
     PreviewPipeline {
         renderer,
@@ -127,12 +144,17 @@ pub fn PreviewPipeline.new(width: u32, height: u32) -> PreviewPipeline
         last_backdrop_ms: 0.0,
         last_gpu_ms: 0.0,
         last_decode_ms: 0.0,
-        bake_count: 0
+        bake_count: 0,
+        present_tex: 0u64,
+        next_prefetch_idx: 0u64
     }
 }
 
 pub fn PreviewPipeline.close(move p: PreviewPipeline) needs { blood_metal.Metal } {
-    let PreviewPipeline { renderer, .. } = move p
+    let PreviewPipeline { renderer, present_tex, .. } = move p
+    if present_tex != 0u64 {
+        blood_metal.release_present_texture(present_tex)
+    }
     renderer.close()
 }
 
@@ -559,6 +581,19 @@ pub fn ensure_backdrop(mut p: PreviewPipeline, s: AppState, layout: CompLayout, 
     true
 }
 
+priv fn prefetch_ahead(mut p: PreviewPipeline, s: AppState, current_idx: u64) needs { blood_metal.Metal } {
+    if s.take.is_demo || s.take.frames.is_empty() { return }
+    let frames_dir = std.path.join(s.take.dir, "frames")
+    let limit = std.num.min<u64>(s.take.frames.len(), current_idx + 9)
+    let i = current_idx + 1
+    while i < limit {
+        let path = std.path.join(frames_dir, s.take.frames[i].file)
+        if !p.renderer.prefetch_source(path) { break }
+        i += 1
+    }
+    p.next_prefetch_idx = i
+}
+
 priv fn ensure_source_uploaded(
     mut p: PreviewPipeline,
     s: AppState,
@@ -590,6 +625,8 @@ priv fn ensure_source_uploaded(
     if info.decoded {
         p.last_decode_ms = (std.sys.Clock.now() - t0).to_f64() / 1_000_000.0
     }
+    // Keep decode queue warm ahead of the playhead for stall-free 4K playback.
+    prefetch_ahead(mut p, s, frame_idx)
     (path, info.width, info.height)
 }
 
@@ -749,7 +786,7 @@ priv fn build_frame_at(
                 stage: blood_metal.OUTPUT,
                 slot_id: slot,
                 rect: blood_metal.Rect { x: title_res.x, y: title_res.y, w: title_res.width.to_f32(), h: title_res.height.to_f32() },
-                alpha: 1.0
+                alpha: std.num.clamp(full_card.alpha, 0.0, 1.0)
             })
         }
         return out
@@ -1017,7 +1054,7 @@ priv fn build_frame_at(
                         stage: blood_metal.CALLOUT,
                         slot_id: slot,
                         rect: blood_metal.Rect { x: co_res.x, y: co_res.y, w: co_res.width.to_f32(), h: co_res.height.to_f32() },
-                        alpha: 1.0
+                        alpha: std.num.clamp(co.alpha, 0.0, 1.0)
                     })
                 }
             }
@@ -1052,21 +1089,15 @@ priv fn build_frame_at(
                     stage: blood_metal.OUTPUT,
                     slot_id: slot,
                     rect: blood_metal.Rect { x: cx, y: cy, w: cw, h: ch },
-                    alpha: 1.0
+                    alpha: std.num.clamp(cap_pair.1, 0.0, 1.0)
                 })
             }
         }
     }
 
-    // Key shortcut / typed-text HUD stacked cleanly above any bottom caption.
-    if s.show_key_hud && !s.take.key_events.is_empty() {
-        let toasts = plan_key_toasts(
-            s.take.key_events.view_of(),
-            s.take.key_cfg,
-            s.take.redact_cfg,
-            s.take.redact_rules.view_of()
-        )
-        if active_key_hud(toasts.view_of(), t_src_ms) is .Some(hud) {
+    // Key shortcut / typed-text HUD stacked cleanly above any bottom caption (using cached key_toasts).
+    if s.show_key_hud && !s.take.key_toasts.is_empty() {
+        if active_key_hud(s.take.key_toasts.view_of(), t_src_ms) is .Some(hud) && hud.alpha > 0.001 {
             let hud_res = p.sprites.get_or_render_hud(blood_overlays.HudSpec {
                 kind: if hud.is_shortcut { .Shortcut } else { .Text },
                 groups: hud.groups.clone(),
@@ -1090,7 +1121,7 @@ priv fn build_frame_at(
                     stage: blood_metal.OUTPUT,
                     slot_id: slot,
                     rect: blood_metal.Rect { x: hx, y: hy, w: hw, h: hh },
-                    alpha: 1.0
+                    alpha: std.num.clamp(hud.alpha, 0.0, 1.0)
                 })
             }
         }
@@ -1123,12 +1154,39 @@ priv fn build_frame_at(
                 stage: blood_metal.OUTPUT,
                 slot_id: slot,
                 rect: blood_metal.Rect { x: tx, y: ty, w: tw, h: th },
-                alpha: 1.0
+                alpha: std.num.clamp(card.alpha, 0.0, 1.0)
             })
         }
     }
 
     out
+}
+
+/// Renders the current preview frame directly into a persistent private Metal texture (zero CPU copy!).
+pub fn render_preview_texture(mut p: PreviewPipeline, s: AppState) -> u64
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock }
+    fails { StageError } {
+    if p.present_tex == 0u64 {
+        p.present_tex = p.renderer.create_present_texture(p.width, p.height) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Present texture alloc failed (code $code)" }
+        }
+    }
+    let layout = composition_layout(
+        p.width,
+        p.height,
+        s.take.viewport_w,
+        s.take.viewport_h,
+        s.padding,
+        s.corner_radius,
+        s.effective_chrome()
+    )
+    let _ = ensure_backdrop(mut p, s, layout, false)?
+    let frame = build_frame_at(mut p, s, layout, s.t_ms, s.current_frame_idx, 1)?
+    p.renderer.render_to_metal_texture(frame, p.present_tex) catch {
+        blood_metal.MetalError { code } => fail StageError { message: "Metal texture render failed (code $code)" }
+    }
+    p.last_gpu_ms = p.renderer.last_gpu_ns().to_f64() / 1_000_000.0
+    p.present_tex
 }
 
 /// Renders the current preview frame on the Metal GPU into `out_rgba` (`width * height * 4` bytes).
@@ -1156,7 +1214,34 @@ pub fn render_preview_rgba(
     p.last_gpu_ms = p.renderer.last_gpu_ns().to_f64() / 1_000_000.0
 }
 
-/// Exports the current look to an H.264 MP4 via zero-copy `render_to_cvpixelbuffer` + `blood_encode` VideoToolbox.
+@derive(Copy)
+priv struct ExportPending {
+    buffer: u64
+    pts: i64
+    duration: i64
+}
+
+priv fn push_oldest_export(
+    mut renderer: blood_metal.MetalRenderer,
+    mut queue: Vec<ExportPending>,
+    pool: blood_encode.PixelBufferPool,
+    mut encoder: blood_encode.VideoEncoder
+) -> u64
+    needs { blood_metal.Metal, blood_encode.VideoToolbox }
+    fails { StageError } {
+    let pending = queue.remove(0) catch { _ => fail StageError { message: "Missing pending export frame" } }
+    defer pool.release(pending.buffer)
+    renderer.wait_submission() catch {
+        blood_metal.MetalError { code } => fail StageError { message: "Metal wait failed (code $code)" }
+    }
+    let gpu_ns = renderer.last_gpu_ns()
+    encoder.push_pixel_buffer(pending.buffer, pending.pts, pending.duration) catch {
+        blood_encode.EncodeError { message } => fail StageError { message }
+    }
+    gpu_ns
+}
+
+/// Exports the current look to an H.264 MP4 via pipelined `submit_to_cvpixelbuffer` + prefetch + static-hold VFR collapsing.
 pub fn export_take_mp4(
     s: AppState,
     out_path: str,
@@ -1183,7 +1268,7 @@ pub fn export_take_mp4(
         std.num.max<u64>(1, s.take.frames.len())
     }
 
-    let pipeline = PreviewPipeline.new(ew, eh)?
+    let pipeline = PreviewPipeline.new_with_decode_limit(ew, eh, if s.auto_zoom { 0u32 } else { std.num.max<u32>(ew, eh) })?
     defer pipeline.close()
     register_fonts(mut pipeline, s.take.theme.font)
 
@@ -1211,7 +1296,8 @@ pub fn export_take_mp4(
         codec: .H264,
         crf_equiv: 20u32,
         fast_start: true,
-        realtime: false
+        realtime: false,
+        queued_frames: 2u32
     }) catch {
         blood_encode.EncodeError { message } => fail StageError { message }
     }
@@ -1219,6 +1305,8 @@ pub fn export_take_mp4(
     let gpu_ns_sum: u64 = 0
     let intro_ms = s.intro_ms()
     let ns_per_frame: i64 = (1_000_000_000 / fps.to_u64()).to_i64()
+    let queue: Vec<ExportPending> = []
+    let last_frame_key: Option<blood_metal.Frame> = .None
 
     try {
         for fi in 0..frame_count {
@@ -1230,22 +1318,56 @@ pub fn export_take_mp4(
             let t_src_ms = std.num.clamp<f64>(t_out_ms - intro_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
             let src_idx = frame_index_at(s.take.frames.view_of(), t_src_ms) ?? 0
             let frame = build_frame_at(mut pipeline, s, layout, t_out_ms, src_idx, motion_blur_samples)?
+            let pts_ns = fi.to_i64() * ns_per_frame
+            let dur_ns = (fi + 1).to_i64() * ns_per_frame - pts_ns
+
+            // Static-hold VFR collapsing: extend the last queued frame's duration if identical.
+            let is_same = if !queue.is_empty() && last_frame_key is .Some(prev) {
+                prev.source == frame.source
+                    && prev.scene.spotlight_alpha == frame.scene.spotlight_alpha
+                    && prev.cameras.len() == frame.cameras.len()
+                    && prev.sprites.len() == frame.sprites.len()
+                    && prev.ripples.is_empty() && frame.ripples.is_empty()
+                    && prev.redactions.len() == frame.redactions.len()
+                    && prev.cameras[0].px == frame.cameras[0].px
+                    && prev.cameras[0].py == frame.cameras[0].py
+                    && prev.cameras[0].scale == frame.cameras[0].scale
+                    && prev.cameras[0].cursor.x == frame.cameras[0].cursor.x
+                    && prev.cameras[0].cursor.y == frame.cameras[0].cursor.y
+                    && prev.cameras[0].cursor.alpha == frame.cameras[0].cursor.alpha
+                    && prev.fade_alpha == frame.fade_alpha
+                    && !s.take.is_demo
+            } else { false }
+            if is_same {
+                let tail = queue.len() - 1
+                queue[tail].duration += dur_ns
+                continue
+            }
+
             let pb = pool.acquire() catch {
                 blood_encode.EncodeError { message } => fail StageError { message }
             }
-            defer pool.release(pb)
-            pipeline.renderer.render_to_cvpixelbuffer(frame, pb) catch {
-                blood_metal.MetalError { code } => fail StageError { message: "Metal 420v render failed (code $code)" }
+            pipeline.renderer.submit_to_cvpixelbuffer(frame.clone(), pb) catch {
+                blood_metal.MetalError { code } => {
+                    pool.release(pb)
+                    fail StageError { message: "Metal 420v submit failed (code $code)" }
+                }
             }
-            gpu_ns_sum += pipeline.renderer.last_gpu_ns()
-            let pts_ns = fi.to_i64() * ns_per_frame
-            let next_pts = (fi + 1).to_i64() * ns_per_frame
-            encoder.push_pixel_buffer(pb, pts_ns, next_pts - pts_ns) catch {
-                blood_encode.EncodeError { message } => fail StageError { message }
+            last_frame_key = .Some(move frame)
+            queue.push(ExportPending { buffer: pb, pts: pts_ns, duration: dur_ns })
+            if queue.len() >= 3 {
+                gpu_ns_sum += push_oldest_export(mut pipeline.renderer, mut queue, pool, mut encoder)?
             }
+        }
+        while !queue.is_empty() {
+            gpu_ns_sum += push_oldest_export(mut pipeline.renderer, mut queue, pool, mut encoder)?
         }
     } catch {
         e => {
+            for pending in queue {
+                pipeline.renderer.wait_submission() catch { _ => () }
+                pool.release(pending.buffer)
+            }
             encoder.abort()
             fail e
         }
@@ -1255,8 +1377,8 @@ pub fn export_take_mp4(
         blood_encode.EncodeError { message } => fail StageError { message }
     }
     let wall_ms = (std.sys.Clock.now() - start_all) / 1_000_000
-    let avg_gpu_ms = if frame_count > 0 {
-        (gpu_ns_sum.to_f64() / frame_count.to_f64()) / 1_000_000.0
+    let avg_gpu_ms = if enc_stats.encoded_frames > 0 {
+        (gpu_ns_sum.to_f64() / enc_stats.encoded_frames.to_f64()) / 1_000_000.0
     } else {
         0.0
     }
@@ -1329,7 +1451,7 @@ pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
     let h = s.tex_h
 
     let t_init0 = std.sys.Clock.now()
-    let pipeline = PreviewPipeline.new(w, h)?
+    let pipeline = PreviewPipeline.new_for_preview(w, h)?
     let init_ms = (std.sys.Clock.now() - t_init0).to_f64() / 1_000_000.0
     defer pipeline.close()
 

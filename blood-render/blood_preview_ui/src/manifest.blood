@@ -326,6 +326,26 @@ pub struct LookSettings {
     pub write_device: bool = false
 }
 
+/// Kind of temporal edit stored in `renderConfig.edits` (matches Phase 0 `src/schema/config.ts`).
+@derive(Copy, Eq)
+pub enum TemporalEditKind {
+    Cut
+    Freeze
+    Speed
+}
+
+/// Editable temporal segment (`cut`, `freeze`, `speed`) persisted in `renderConfig.edits`.
+@derive(Copy)
+pub struct TemporalEdit {
+    pub orig_index: Option<u64> = .None
+    pub kind: TemporalEditKind
+    pub start_ms: f64
+    pub end_ms: f64
+    pub speed: f64 = 2.0
+    pub modified: bool = false
+    pub deleted: bool = false
+}
+
 /// Complete editor save payload merged losslessly into `manifest.json` under `renderConfig`.
 pub struct SavePayload {
     pub look: LookSettings
@@ -335,6 +355,8 @@ pub struct SavePayload {
     pub zoom_edits_dirty: bool = false
     pub caption_edits: Vec<CaptionItem> = []
     pub caption_edits_dirty: bool = false
+    pub temporal_edits: Vec<TemporalEdit> = []
+    pub temporal_edits_dirty: bool = false
     pub viewport_w: f64 = 1920.0
     pub viewport_h: f64 = 1080.0
     pub intro_ms: f64 = 0.0
@@ -375,10 +397,12 @@ pub struct Take {
     pub captions: Vec<CaptionSpan> = []
     pub zoom_items: Vec<ZoomItem> = []
     pub caption_items: Vec<CaptionItem> = []
+    pub temporal_edits: Vec<TemporalEdit> = []
     pub spotlights: Vec<SpotlightSpan> = []
     pub redact_rules: Vec<RedactRule> = []
     pub callouts: Vec<CalloutSpan> = []
     pub key_events: Vec<KeyEvent> = []
+    pub key_toasts: Vec<KeyToast> = []
     pub urls: Vec<UrlSample> = []
 }
 
@@ -1292,9 +1316,10 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
 
     let zoom_items = build_zoom_items_from_keys(zoom_keys.view_of(), final_dur)
     let caption_items = build_caption_items_from_spans(captions.view_of())
+    let temporal_edits: Vec<TemporalEdit> = []
     let intro_ms = if cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
     if rc_opt is .Some(rc_edits) {
-        let (tz, tc) = apply_saved_edits(rc_edits, vp_w, vp_h, intro_ms, final_dur, mut zoom_items, mut caption_items)
+        let (tz, tc) = apply_saved_edits(rc_edits, vp_w, vp_h, intro_ms, final_dur, mut zoom_items, mut caption_items, mut temporal_edits)
         if tz {
             zoom_keys = rebuild_zoom_keys_local(zoom_items.view_of(), vp_w, vp_h)
         }
@@ -1302,6 +1327,9 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
             captions = rebuild_captions_local(caption_items.view_of())
         }
     }
+    let key_toasts = if !key_events.is_empty() {
+        plan_key_toasts(key_events.view_of(), key_cfg, redact_cfg, redact_rules.view_of())
+    } else { [] }
 
     Take {
         dir: dir.clone(),
@@ -1336,10 +1364,12 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         captions,
         zoom_items,
         caption_items,
+        temporal_edits,
         spotlights,
         redact_rules,
         callouts,
         key_events,
+        key_toasts,
         urls
     }
 }
@@ -1575,9 +1605,14 @@ priv fn clamped_edit_window_s(start_ms: f64, end_ms: f64, intro_ms: f64, total_d
     (s0, s1)
 }
 
-priv fn should_keep_existing_edit(ev: std.json.Cursor, replace_zooms: bool, replace_caps: bool) -> bool {
+priv fn should_keep_existing_edit(ev: std.json.Cursor, replace_zooms: bool, replace_caps: bool, replace_temporal: bool) -> bool {
     let kind = ev.kind() catch { std.json.Bad { .. } => return false }
     if !(kind is .Object) { return false }
+    if (ev.opt_field("cut") catch { std.json.Bad { .. } => .None }).is_some()
+        || (ev.opt_field("freeze") catch { std.json.Bad { .. } => .None }).is_some()
+        || (ev.opt_field("speed") catch { std.json.Bad { .. } => .None }).is_some() {
+        return !replace_temporal
+    }
     if (ev.opt_field("spotlight") catch { std.json.Bad { .. } => .None }).is_some()
         || (ev.opt_field("callout") catch { std.json.Bad { .. } => .None }).is_some()
         || (ev.opt_field("chapter") catch { std.json.Bad { .. } => .None }).is_some() {
@@ -1621,7 +1656,7 @@ priv fn emit_merged_edits_array(
         let kind = arr.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig.edits must be an array" } }
         if kind is .Array {
             while (try { arr.next_elem()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.edits element" } }) is .Some(ev) {
-                if should_keep_existing_edit(ev, payload.zoom_edits_dirty, payload.caption_edits_dirty) {
+                if should_keep_existing_edit(ev, payload.zoom_edits_dirty, payload.caption_edits_dirty, payload.temporal_edits_dirty) {
                     let raw = ev.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid edit entry" } }
                     push_sep(mut out, mut first)
                     out.push_bytes(raw)
@@ -1710,10 +1745,50 @@ priv fn emit_merged_edits_array(
         }
     }
 
+    if payload.temporal_edits_dirty {
+        for i in 0..payload.temporal_edits.len() {
+            let te = payload.temporal_edits[i]
+            if te.deleted { continue }
+            let (s0, s1) = clamped_edit_window_s(te.start_ms, te.end_ms, payload.intro_ms, payload.total_dur_ms)
+            push_sep(mut out, mut first)
+            match te.kind {
+                .Cut => {
+                    out.push_str("{\"cut\":true,\"at\":")
+                    push_f64_2(mut out, s0)
+                    out.push_str(",\"until\":")
+                    push_f64_2(mut out, s1)
+                    out.push_byte('}')
+                }
+                .Freeze => {
+                    let hold = std.num.max<f64>(0.1, std.f64.round(((te.end_ms - te.start_ms) / 1000.0) * 100.0) / 100.0)
+                    out.push_str("{\"freeze\":true,\"at\":")
+                    push_f64_2(mut out, s0)
+                    out.push_str(",\"hold\":")
+                    push_f64_2(mut out, hold)
+                    out.push_byte('}')
+                }
+                .Speed => {
+                    out.push_str("{\"speed\":")
+                    push_f64_2(mut out, std.num.clamp<f64>(te.speed, 0.25, 8.0))
+                    out.push_str(",\"at\":")
+                    push_f64_2(mut out, s0)
+                    out.push_str(",\"until\":")
+                    push_f64_2(mut out, s1)
+                    out.push_byte('}')
+                }
+            }
+        }
+    }
+
     out.push_byte(']')
 }
 
 priv fn has_emitted_edits(payload: SavePayload) -> bool {
+    if payload.temporal_edits_dirty {
+        for i in 0..payload.temporal_edits.len() {
+            if !payload.temporal_edits[i].deleted { return true }
+        }
+    }
     if payload.zoom_edits_dirty {
         for i in 0..payload.zoom_edits.len() {
             let z = payload.zoom_edits[i]
@@ -1741,7 +1816,7 @@ priv fn emit_merged_render_config_with_payload(
     let saw_frame = false
     let saw_captions = false
     let saw_edits = false
-    let touch_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty
+    let touch_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty || payload.temporal_edits_dirty
     if existing is .Some(rc_val) {
         let rc = rc_val
         let kind = rc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig must be an object" } }
@@ -2007,7 +2082,8 @@ priv fn apply_saved_edits(
     intro_ms: f64,
     body_dur_ms: f64,
     mut zoom_items: Vec<ZoomItem>,
-    mut caption_items: Vec<CaptionItem>
+    mut caption_items: Vec<CaptionItem>,
+    mut temporal_edits: Vec<TemporalEdit>
 ) -> (bool, bool) {
     let ed_opt = rc.opt_field("edits") catch { std.json.Bad { .. } => .None }
     let .Some(arr_val) = ed_opt else { return (false, false) }
@@ -2019,6 +2095,32 @@ priv fn apply_saved_edits(
     while (try { arr.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(ev) {
         let ev_kind = ev.kind() catch { std.json.Bad { .. } => .Null }
         if !(ev_kind is .Object) { continue }
+        // Parse temporal edits (cut / freeze / speed) per Phase 0 src/schema/config.ts.
+        let is_cut = ev.bool_or("cut", false) catch { std.json.Bad { .. } => false }
+        let is_freeze = ev.bool_or("freeze", false) catch { std.json.Bad { .. } => false }
+        let speed_opt = ev.opt_f64("speed") catch { std.json.Bad { .. } => .None }
+        if is_cut || is_freeze || (speed_opt is .Some(sv) && sv > 0.0) {
+            let at_t = opt_edit_seconds(ev, "at")
+            let until_t = opt_edit_seconds(ev, "until")
+            let hold_t = ev.opt_f64("hold") catch { std.json.Bad { .. } => .None }
+            if at_t is .Some(a) {
+                let s_ms = std.num.clamp<f64>(a * 1000.0 - intro_ms, 0.0, body_dur_ms)
+                let e_ms = if until_t is .Some(u) {
+                    std.num.clamp<f64>(u * 1000.0 - intro_ms, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms))
+                } else if hold_t is .Some(h) && h > 0.0 {
+                    std.num.clamp<f64>(s_ms + h * 1000.0, s_ms + 100.0, std.num.max<f64>(s_ms + 100.0, body_dur_ms + h * 1000.0))
+                } else {
+                    std.num.min<f64>(std.num.max<f64>(s_ms + 100.0, body_dur_ms), s_ms + 1000.0)
+                }
+                let kind = if is_cut { TemporalEditKind.Cut } else if is_freeze { TemporalEditKind.Freeze } else { TemporalEditKind.Speed }
+                let sp = if speed_opt is .Some(sv) && sv > 0.0 { sv } else { 1.0 }
+                temporal_edits.push(TemporalEdit {
+                    orig_index: .Some(temporal_edits.len() + 1),
+                    kind, start_ms: s_ms, end_ms: e_ms, speed: sp, modified: false, deleted: false
+                })
+            }
+            continue
+        }
         // Ignore chaptered edits and spotlight/callout edits in this preview pass.
         if (ev.opt_field("spotlight") catch { std.json.Bad { .. } => .None }).is_some()
             || (ev.opt_field("callout") catch { std.json.Bad { .. } => .None }).is_some()

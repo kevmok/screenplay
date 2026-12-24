@@ -57,6 +57,13 @@ pub enum Msg {
     SetTrimInMs { ms: i64 }
     SetTrimOutMs { ms: i64 }
     ResetTrim
+    AddCut
+    AddFreeze
+    AddSpeed
+    SelectTemporal { index: u64 }
+    DeleteSelectedTemporal
+    SetTemporalSpeed { x100: i64 }
+    SetTemporalHold { ms: i64 }
     ToggleChrome
     ToggleCursor
     ToggleShadow
@@ -99,6 +106,9 @@ pub struct AppState {
     pub caption_items: Vec<CaptionItem> = []
     pub selected_caption: Option<u64> = .None
     pub caption_edits_dirty: bool = false
+    pub temporal_edits: Vec<TemporalEdit> = []
+    pub selected_temporal: Option<u64> = .None
+    pub temporal_edits_dirty: bool = false
     pub trim_in_ms: f64 = 0.0
     pub trim_out_ms: f64 = 0.0
     pub show_chrome: bool = true
@@ -169,6 +179,16 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
             break
         }
     }
+    let temporal_edits = take.temporal_edits.clone()
+    let selected_temporal: Option<u64> = if !temporal_edits.is_empty() { .Some(0) } else { .None }
+    if take.key_toasts.is_empty() && !take.key_events.is_empty() {
+        take.key_toasts = plan_key_toasts(
+            take.key_events.view_of(),
+            take.key_cfg,
+            take.redact_cfg,
+            take.redact_rules.view_of()
+        )
+    }
     let intro_ms = if take.cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
     let outro_ms = if take.cards.outro is .Some(oc) { oc.duration_ms } else { 0.0 }
     let total_dur = intro_ms + std.num.max<f64>(0.0, take.duration_ms) + outro_ms
@@ -188,6 +208,8 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
         selected_zoom,
         caption_items,
         selected_caption,
+        temporal_edits,
+        selected_temporal,
         trim_in_ms: 0.0,
         trim_out_ms: total_dur,
         show_chrome,
@@ -243,6 +265,8 @@ pub fn AppState.save_payload(s: AppState) -> SavePayload {
         zoom_edits_dirty: s.zoom_edits_dirty,
         caption_edits: s.caption_items.clone(),
         caption_edits_dirty: s.caption_edits_dirty,
+        temporal_edits: s.temporal_edits.clone(),
+        temporal_edits_dirty: s.temporal_edits_dirty,
         viewport_w: s.take.viewport_w,
         viewport_h: s.take.viewport_h,
         intro_ms: s.intro_ms(),
@@ -822,6 +846,85 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.trim_in_ms = 0.0
             s.trim_out_ms = s.total_duration_ms()
             s.set_toast("Trim reset to full take", false)
+        }
+        .AddCut => {
+            let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let (t_in, t_out) = s.effective_trim_bounds()
+            let intro = s.intro_ms()
+            let (start_ms, end_ms) = if s.has_active_trim() {
+                (std.num.clamp<f64>(t_in - intro, 0.0, dur - 100.0), std.num.clamp<f64>(t_out - intro, 100.0, dur))
+            } else {
+                let st = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur - 100.0)
+                (st, std.num.clamp<f64>(st + 1000.0, st + 100.0, dur))
+            }
+            s.temporal_edits.push(TemporalEdit {
+                orig_index: .None, kind: .Cut, start_ms, end_ms, speed: 1.0, modified: true, deleted: false
+            })
+            s.selected_temporal = .Some(s.temporal_edits.len() - 1)
+            s.temporal_edits_dirty = true
+            s.inspector_tab = .CameraTrim
+            s.set_toast("Added cut ${format_time_ms(start_ms)}–${format_time_ms(end_ms)}", false)
+        }
+        .AddFreeze => {
+            let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let start_ms = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur)
+            s.temporal_edits.push(TemporalEdit {
+                orig_index: .None, kind: .Freeze, start_ms, end_ms: start_ms + 1000.0, speed: 0.0, modified: true, deleted: false
+            })
+            s.selected_temporal = .Some(s.temporal_edits.len() - 1)
+            s.temporal_edits_dirty = true
+            s.inspector_tab = .CameraTrim
+            s.set_toast("Added 1.0s freeze at ${format_time_ms(start_ms)}", false)
+        }
+        .AddSpeed => {
+            let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let start_ms = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur - 100.0)
+            let end_ms = std.num.clamp<f64>(start_ms + 2000.0, start_ms + 100.0, dur)
+            s.temporal_edits.push(TemporalEdit {
+                orig_index: .None, kind: .Speed, start_ms, end_ms, speed: 2.0, modified: true, deleted: false
+            })
+            s.selected_temporal = .Some(s.temporal_edits.len() - 1)
+            s.temporal_edits_dirty = true
+            s.inspector_tab = .CameraTrim
+            s.set_toast("Added 2.00x speed ${format_time_ms(start_ms)}–${format_time_ms(end_ms)}", false)
+        }
+        .SelectTemporal { index } => {
+            if index < s.temporal_edits.len() && !s.temporal_edits[index].deleted {
+                s.selected_temporal = .Some(index)
+                s.playing = false
+                s.seek_ms(s.intro_ms() + s.temporal_edits[index].start_ms)
+            }
+        }
+        .DeleteSelectedTemporal => {
+            if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() {
+                s.temporal_edits[idx].deleted = true
+                s.temporal_edits_dirty = true
+                let next_sel: Option<u64> = .None
+                for i in 0..s.temporal_edits.len() {
+                    if !s.temporal_edits[i].deleted {
+                        next_sel = .Some(i)
+                        break
+                    }
+                }
+                s.selected_temporal = next_sel
+                s.set_toast("Removed temporal edit", false)
+            }
+        }
+        .SetTemporalSpeed { x100 } => {
+            if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+                s.temporal_edits[idx].speed = std.num.clamp<f64>(x100.to_f64() / 100.0, 0.25, 8.0)
+                s.temporal_edits[idx].modified = true
+                s.temporal_edits_dirty = true
+            }
+        }
+        .SetTemporalHold { ms } => {
+            if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+                let st = s.temporal_edits[idx].start_ms
+                let hold = std.num.clamp<f64>(ms.to_f64(), 100.0, 30000.0)
+                s.temporal_edits[idx].end_ms = st + hold
+                s.temporal_edits[idx].modified = true
+                s.temporal_edits_dirty = true
+            }
         }
         .ToggleChrome => {
             s.show_chrome = !s.show_chrome
