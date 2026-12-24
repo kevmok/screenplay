@@ -1,0 +1,529 @@
+namespace blood_backdrops
+
+@derive(Copy, Eq, Show)
+pub enum DeviceKind { Phone, Tablet }
+
+/// The body: a graphite rim with a black bezel, or a silver rim with a white one. `Midnight` and
+/// `Silver` are other names for those two; `device.ts` has no further palettes.
+@derive(Copy, Eq, Show)
+pub enum DeviceColor { Dark, Light, Midnight, Silver }
+
+/// A phone's camera cutout. A tablet has a lens in its bezel whatever this says.
+@derive(Copy, Eq, Show)
+pub enum Camera { Hole, Pill }
+
+/// What the overlay takes from the page. Draw the overlay again when it changes.
+@derive(Copy, Eq, Show)
+pub struct PageTint {
+    /// The colour of the page's top edge, which the status bar takes on.
+    pub top: Rgba = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    /// Whether the page is light under the home indicator, which is then dark.
+    pub light_below: bool = true
+}
+
+@derive(Eq, Show)
+pub struct DeviceSpec {
+    pub kind: DeviceKind = .Phone
+    pub color: DeviceColor = .Dark
+    pub status_bar: bool = true
+    pub time: str = "9:30"
+    pub camera: Camera = .Hole
+    pub home_indicator: bool = true
+    /// The page in CSS px. Wider than tall turns the device on its side.
+    pub page_width: f64
+    pub page_height: f64
+    /// The least space between the body and the frame's edges, in output px.
+    pub padding: f64
+    pub shadow: Option<Shadow> = .None
+    pub tint: PageTint = PageTint {}
+}
+
+@derive(Copy, Eq, Show)
+pub enum CutoutShape { Hole, Pill, Lens }
+
+/// A camera, centred on (x, y).
+@derive(Copy, Eq, Show)
+pub struct Cutout {
+    pub shape: CutoutShape
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+/// Where everything of a device sits, in output px.
+@derive(Eq, Show)
+pub struct DeviceLayout {
+    /// The screen's short side, the unit every other size is a fraction of.
+    pub unit: f64
+    pub body: Rect
+    pub body_radius: f64
+    /// The rim's width, from the body's edge to the bezel.
+    pub rim: f64
+    pub screen: Rect
+    pub screen_radius: f64
+    /// The page, on the screen below the status bar. The zoomed page is drawn clipped to this.
+    pub page: Rect
+    pub status: Option<Rect>
+    pub status_font_size: f64
+    pub camera: Cutout
+    /// Side buttons, behind the body so only their outer edge shows.
+    pub buttons: Vec<Rect>
+    pub home: Option<Rect>
+}
+
+/// The two textures around a device's page, premultiplied sRGB RGBA8, and where the page goes.
+pub struct DeviceLayers {
+    pub layout: DeviceLayout
+    /// Drawn first: the background, the shadow, the buttons and the body, its screen black. Opaque.
+    pub backdrop_with_body: Vec<u8>
+    /// Drawn over the zoomed page: the screen's rounded corners, status bar, home indicator and camera.
+    pub foreground_overlay: Vec<u8>
+}
+
+/// Proportions, as fractions of the screen's short side.
+priv struct Proportions {
+    rim: f64
+    bezel: f64
+    screen_radius: f64
+    status: f64
+    font: f64
+    protrude: f64
+    home_w: f64
+    home_w_side: f64
+    home_h: f64
+    home_gap: f64
+}
+
+priv const PHONE: Proportions = Proportions {
+    rim: 0.02, bezel: 0.034, screen_radius: 0.13, status: 0.12, font: 0.04, protrude: 0.008
+    home_w: 0.34, home_w_side: 0.56, home_h: 0.012, home_gap: 0.02
+}
+
+priv const TABLET: Proportions = Proportions {
+    rim: 0.012, bezel: 0.05, screen_radius: 0.028, status: 0.034, font: 0.0165, protrude: 0.005
+    home_w: 0.24, home_w_side: 0.24, home_h: 0.0065, home_gap: 0.011
+}
+
+@derive(Copy)
+priv enum Side { Left, Right, Top }
+
+/// A button on the upright body: its side, and where it starts and ends as fractions of that side.
+@derive(Copy)
+priv struct Button {
+    side: Side
+    from: f64
+    to: f64
+}
+
+priv fn buttons_of(kind: DeviceKind) -> Vec<Button> {
+    match kind {
+        .Phone => [
+            Button { side: .Left, from: 0.19, to: 0.225 },
+            Button { side: .Left, from: 0.26, to: 0.33 },
+            Button { side: .Left, from: 0.355, to: 0.425 },
+            Button { side: .Right, from: 0.29, to: 0.4 },
+        ]
+        .Tablet => [
+            Button { side: .Top, from: 0.78, to: 0.87 },
+            Button { side: .Right, from: 0.09, to: 0.15 },
+            Button { side: .Right, from: 0.17, to: 0.23 },
+        ]
+    }
+}
+
+/// The device's geometry in a `width` x `height` output, centred, as large as the padding allows.
+pub fn device_layout(spec: DeviceSpec, width: u32, height: u32) -> DeviceLayout {
+    let p = match spec.kind { .Phone => PHONE, .Tablet => TABLET }
+    let phone = spec.kind is .Phone
+    let side = spec.page_width > spec.page_height
+    let aspect = spec.page_width / spec.page_height
+    let full_w = width.to_f64()
+    let full_h = height.to_f64()
+    // A phone on its side hides its status bar, as phones do in landscape.
+    let strip = if spec.status_bar && !(phone && side) { p.status } else { 0.0 }
+    // The page and body at a short side of 1.
+    let page_w = if side { (1.0 - strip) * aspect } else { 1.0 }
+    let page_h = if side { 1.0 - strip } else { 1.0 / aspect }
+    let edge = p.rim + p.bezel
+    let bw = page_w + 2.0 * edge
+    let bh = page_h + strip + 2.0 * edge
+    let k = ((full_w - 2.0 * spec.padding) / (bw + 2.0 * p.protrude))
+        .min((full_h - 2.0 * spec.padding) / (bh + 2.0 * p.protrude))
+        .max(0.000001)
+
+    let body = Rect { x: (full_w - bw * k) / 2.0, y: (full_h - bh * k) / 2.0, w: bw * k, h: bh * k }
+    let screen = Rect { x: body.x + edge * k, y: body.y + edge * k, w: page_w * k, h: (page_h + strip) * k }
+
+    // The camera, placed as on the upright device (u across, v down from the screen's top), then
+    // turned with the body: upright top becomes the left edge.
+    let v = if !phone { - p.bezel / 2.0 } else if strip > 0.0 { strip / 2.0 } else if spec.camera is .Pill { 0.05 } else { 0.045 }
+    let cx = screen.x + (if side { v } else { 0.5 }) * k
+    let cy = screen.y + (if side { 0.5 } else { v }) * k
+    let camera = if !phone {
+        Cutout { shape: .Lens, x: cx, y: cy, w: 0.014 * k, h: 0.014 * k }
+    } else if spec.camera is .Pill {
+        let long = 0.25 * k
+        let short = 0.072 * k
+        Cutout { shape: .Pill, x: cx, y: cy, w: if side { short } else { long }, h: if side { long } else { short } }
+    } else {
+        Cutout { shape: .Hole, x: cx, y: cy, w: 0.032 * k, h: 0.032 * k }
+    }
+
+    // Buttons on the upright body, then turned a quarter anticlockwise: (u, v) -> (v, width - u).
+    let upright_w = if side { bh } else { bw }
+    let upright_h = if side { bw } else { bh }
+    let depth = 3.0 * p.protrude
+    let buttons: Vec<Rect> = []
+    for b in buttons_of(spec.kind) {
+        let r = match b.side {
+            .Top => Rect { x: b.from * upright_w, y: - p.protrude, w: (b.to - b.from) * upright_w, h: depth }
+            .Left => Rect { x: - p.protrude, y: b.from * upright_h, w: depth, h: (b.to - b.from) * upright_h }
+            .Right => Rect { x: upright_w + p.protrude - depth, y: b.from * upright_h, w: depth, h: (b.to - b.from) * upright_h }
+        }
+        let t = if side { Rect { x: r.y, y: upright_w - r.x - r.w, w: r.h, h: r.w } } else { r }
+        buttons.push(Rect { x: body.x + t.x * k, y: body.y + t.y * k, w: t.w * k, h: t.h * k })
+    }
+
+    let hw = (if side { p.home_w_side } else { p.home_w }) * k
+    let hh = p.home_h * k
+    let home = Rect {
+        x: screen.x + (screen.w - hw) / 2.0
+        y: screen.y + screen.h - p.home_gap * k - hh
+        w: hw
+        h: hh
+    }
+
+    DeviceLayout {
+        unit: k
+        body
+        body_radius: p.screen_radius * k + edge * k
+        rim: p.rim * k
+        screen
+        screen_radius: p.screen_radius * k
+        page: Rect { x: screen.x, y: screen.y + strip * k, w: page_w * k, h: page_h * k }
+        status: if strip > 0.0 { .Some(Rect { x: screen.x, y: screen.y, w: screen.w, h: strip * k }) } else { .None }
+        status_font_size: p.font * k
+        camera
+        buttons
+        home: if spec.home_indicator { .Some(home) } else { .None }
+    }
+}
+
+@derive(Copy)
+priv struct Palette {
+    dark: bool
+    /// From the body's top to its bottom, evenly spaced.
+    rim: [Rgba; 4]
+    /// The outer edge of a button, then the one against the body.
+    button: [Rgba; 2]
+    bezel: Rgba
+    /// The display's border around the page.
+    mask: Rgba
+    edge: Rgba
+    /// The highlight along the rim, at its top and its middle.
+    shine: [Rgba; 2]
+    pane: Rgba
+    sheen: Rgba
+    lens: Rgba
+}
+
+priv fn white(alpha: u8) -> Rgba { Rgba { r: 255, g: 255, b: 255, a: alpha } }
+
+priv fn black(alpha: u8) -> Rgba { Rgba { r: 0, g: 0, b: 0, a: alpha } }
+
+// Alphas are in 255ths, as the canvas rounds them: 0.55 is 140, 0.34 is 87.
+priv fn palette(color: DeviceColor) -> Palette {
+    match color {
+        .Dark | .Midnight => Palette {
+            dark: true
+            rim: [rgb(0x4a4b52), rgb(0x2a2b30), rgb(0x1d1e22), rgb(0x2f3035)]
+            button: [rgb(0x3d3e44), rgb(0x222327)]
+            bezel: rgb(0x050506)
+            mask: rgb(0x050506)
+            edge: black(140)
+            shine: [white(87), white(13)]
+            pane: white(18)
+            sheen: white(13)
+            lens: rgb(0x11131a)
+        }
+        .Light | .Silver => Palette {
+            dark: false
+            rim: [rgb(0xfbfbfc), rgb(0xdcdde2), rgb(0xc9cad0), rgb(0xe4e5e9)]
+            button: [rgb(0xe6e7eb), rgb(0xb9bac1)]
+            bezel: rgb(0xf7f7f8)
+            mask: rgb(0x17181b)
+            edge: black(56)
+            shine: [white(242), white(64)]
+            pane: black(20)
+            sheen: white(128)
+            lens: rgb(0x2a2d35)
+        }
+    }
+}
+
+/// Fails unless `rgba` is `width * height` pixels.
+priv fn check_pixels(rgba: [u8], width: u64, height: u64) fails { BackdropError } {
+    if width == 0 || height == 0 || rgba.len() != width * height * 4 {
+        fail .BadSize { message: "${rgba.len()} bytes is not ${width}x${height} RGBA8" }
+    }
+}
+
+priv fn check_inputs(rgba: [u8], spec: DeviceSpec, width: u32, height: u32) fails { BackdropError } {
+    check_pixels(rgba, width.to_u64(), height.to_u64())?
+    if !(spec.page_width > 0.0 && spec.page_height > 0.0) {
+        fail .BadSize { message: "a page of ${spec.page_width}x${spec.page_height} has no shape" }
+    }
+}
+
+/// The background with the device's shadow, buttons and body on it, its screen black.
+priv fn render_body(backdrop: [u8], spec: DeviceSpec, d: DeviceLayout, width: u32, height: u32)
+    -> Vec<u8> needs { CoreGraphics } fails { BackdropError } {
+    let col = palette(spec.color)
+    let u = d.unit
+    let body = rounded_path(d.body, d.body_radius)
+    let bottom = d.body.y + d.body.h
+    let c = open_canvas(width, height)?
+    defer close_canvas(move c)
+    load_canvas(c, backdrop)?
+
+    // Two shadows: the frame's soft one, and a tight contact shadow that seats the body on the background.
+    if spec.shadow is .Some(s) {
+        cast_shadow(c, body, s.blur, s.offset_y, shadow_color(s)?)?
+    }
+    cast_shadow(c, body, 0.025 * u, 0.008 * u, black(89))?
+
+    // Buttons first, so the body covers all but their outer edge.
+    for b in d.buttons {
+        let upright = b.w < b.h
+        let outward = upright && b.x + b.w / 2.0 < d.body.x + d.body.w / 2.0
+        let stops = [
+            Stop { pos: 0.0, color: if outward { col.button[0] } else { col.button[1] } },
+            Stop { pos: 1.0, color: if outward { col.button[1] } else { col.button[0] } },
+        ]
+        let shape = rounded_path(b, b.w.min(b.h) / 2.0)
+        fill_path(c, shape, if upright { linear_paint(b.x, 0.0, b.x + b.w, 0.0, stops) }
+            else { linear_paint(0.0, b.y, 0.0, b.y + b.h, stops) })?
+        stroke_path(c, shape, solid(col.edge), (0.002 * u).max(0.75))?
+    }
+
+    // The rim, lit from above, with a hairline to keep it apart from a background of its own colour.
+    let rim: Vec<Stop> = [Stop { pos: i.to_f64() / 3.0, color: col.rim[i] } for i in 0..4]
+    fill_path(c, body, linear_paint(0.0, d.body.y, 0.0, bottom, rim))?
+    stroke_path(c, body, solid(col.edge), (0.0025 * u).max(1.0))?
+    // A highlight along the rim's inner half, brighter at the top: the edge catches the light.
+    let shine = [
+        Stop { pos: 0.0, color: col.shine[0] },
+        Stop { pos: 0.5, color: col.shine[1] },
+        Stop { pos: 1.0, color: white(31) },
+    ]
+    stroke_path(c, rounded_path(inset(d.body, d.rim * 0.4), d.body_radius - d.rim * 0.4),
+        linear_paint(0.0, d.body.y, 0.0, bottom, shine), (0.004 * u).max(1.0))?
+
+    // The bezel, a pane of glass from the rim to the screen, with a faint sheen across its upper half.
+    let pane = inset(d.body, d.rim)
+    let glass = rounded_path(pane, d.body_radius - d.rim)
+    fill_path(c, glass, solid(col.bezel))?
+    stroke_path(c, glass, solid(col.pane), (0.002 * u).max(1.0))?
+    let sheen = [Stop { pos: 0.0, color: col.sheen }, Stop { pos: 1.0, color: white(0) }]
+    fill_path(c, glass, linear_paint(pane.x, pane.y, pane.x + pane.w * 0.6, pane.y + pane.h * 0.6, sheen))?
+
+    // The display's black border, which a white bezel shows as a thin dark line around the page.
+    let mask = 0.008 * u
+    fill_path(c, rounded_path(inset(d.screen, - mask), d.screen_radius + mask), solid(col.mask))?
+    fill_path(c, rounded_path(d.screen, d.screen_radius), solid(BLACK))?
+    read_canvas(c)?
+}
+
+/// The time on the left; signal, wifi and battery on the right.
+priv fn draw_status_bar(c: Canvas, spec: DeviceSpec, bar: Rect, fs: f64, ink: Rgba, font: str) needs { CoreGraphics } fails { BackdropError } {
+    let paint = solid(ink)
+    let faint = solid(Rgba { a: 102, ..ink })
+    let cy = bar.y + bar.h / 2.0
+    // Far enough in that nothing touches the screen's rounded corner.
+    let margin = fs * (if spec.kind is .Phone { 1.9 } else { 1.5 })
+    paint_text(c, spec.time, font, fs, 600, bar.x + margin, cy + fs * 0.04, ink)?
+
+    // Battery: an outline, the terminal and its charge.
+    let bw = fs * 1.5
+    let bh = fs * 0.72
+    let bx = bar.x + bar.w - margin - bw - fs * 0.1
+    let by = cy - bh / 2.0
+    stroke_path(c, rounded_path(Rect { x: bx, y: by, w: bw, h: bh }, fs * 0.2), faint, fs * 0.075)?
+    let terminal = Rect { x: bx + bw + fs * 0.05, y: cy - fs * 0.13, w: fs * 0.08, h: fs * 0.26 }
+    fill_path(c, rounded_path(terminal, fs * 0.04), faint)?
+    let charge = Rect { x: bx + fs * 0.12, y: by + fs * 0.12, w: (bw - fs * 0.24) * 0.8, h: bh - fs * 0.24 }
+    fill_path(c, rounded_path(charge, fs * 0.1), paint)?
+
+    // Wifi: two arcs and a dot, fanning upward.
+    let wx = bx - fs
+    let wy = cy + fs * 0.34
+    for r in [fs * 0.62, fs * 0.38] {
+        stroke_round(c, arc_path(wx, wy, r, - PI * 0.74, - PI * 0.26), paint, fs * 0.15)?
+    }
+    fill_path(c, circle_path(wx, wy - fs * 0.04, fs * 0.1), paint)?
+
+    // Signal: four bars, rising.
+    let bar_w = fs * 0.18
+    let gap = fs * 0.09
+    let sx = wx - fs - 4.0 * bar_w - 3.0 * gap
+    for i in 0..4 {
+        let h = fs * (0.3 + i.to_f64() * 0.15)
+        let rising = Rect { x: sx + i.to_f64() * (bar_w + gap), y: cy + fs * 0.36 - h, w: bar_w, h }
+        fill_path(c, rounded_path(rising, fs * 0.05), paint)?
+    }
+}
+
+priv fn draw_camera(c: Canvas, cam: Cutout, lens: Rgba) needs { CoreGraphics } fails { BackdropError } {
+    match cam.shape {
+        .Pill => {
+            let pill = Rect { x: cam.x - cam.w / 2.0, y: cam.y - cam.h / 2.0, w: cam.w, h: cam.h }
+            fill_path(c, rounded_path(pill, cam.w.min(cam.h) / 2.0), solid(BLACK))?
+        }
+        .Hole => { fill_path(c, circle_path(cam.x, cam.y, cam.w / 2.0), solid(BLACK))? }
+        .Lens => {}
+    }
+    // The lens: a dark disc with a faint blue glint, inside the cutout or in the bezel.
+    let wide = cam.shape is .Pill && cam.w > cam.h
+    let tall = cam.shape is .Pill && cam.w <= cam.h
+    let lx = if wide { cam.x + cam.w / 2.0 - cam.h / 2.0 } else { cam.x }
+    let ly = if tall { cam.y - cam.h / 2.0 + cam.w / 2.0 } else { cam.y }
+    let lr = cam.w.min(cam.h) * 0.32
+    let glass = [
+        Stop { pos: 0.0, color: rgb(0x2b3550) },
+        Stop { pos: 0.6, color: lens },
+        Stop { pos: 1.0, color: rgb(0x050608) },
+    ]
+    fill_path(c, circle_path(lx, ly, if cam.shape is .Lens { cam.w / 2.0 } else { lr }),
+        radial_paint(lx - lr * 0.3, ly - lr * 0.3, lx, ly, lr, lr, glass))?
+    fill_path(c, circle_path(lx - lr * 0.35, ly - lr * 0.35, lr * 0.22), solid(Rgba { r: 160, g: 180, b: 255, a: 89 }))?
+}
+
+priv fn luminance(c: Rgba) -> f64 {
+    (0.2126 * c.r.to_f64() + 0.7152 * c.g.to_f64() + 0.0722 * c.b.to_f64()) / 255.0
+}
+
+/// What goes over the page, on transparent pixels. `body` is `backdrop_with_body`, whose bezel the
+/// screen's corners are cut from. Call this again, instead of `render_device_layers`, when only
+/// `spec.tint` changed.
+pub fn render_device_overlay(body: [u8], spec: DeviceSpec, width: u32, height: u32, font_family: str)
+    -> Vec<u8> needs { CoreGraphics } fails { BackdropError } {
+    check_inputs(body, spec, width, height)?
+    let d = device_layout(spec, width, height)
+    let col = palette(spec.color)
+    let screen = outward(d.screen)
+    let c = open_canvas(width, height)?
+    defer close_canvas(move c)
+
+    if d.status is .Some(bar) {
+        let strip = Rect { h: bar.y + bar.h - screen.y, ..screen }
+        fill_path(c, rect_path(strip), solid(spec.tint.top))?
+    }
+    // The page covers whole pixels and has square corners; the body around the screen takes back what
+    // is not the screen's. device.ts clips the page to its box and again to the rounded screen, so
+    // the straight edges are taken back twice.
+    for hole in [rect_path(d.screen), rounded_path(d.screen, d.screen_radius)] {
+        let around = rect_path(screen)
+        for v in hole { around.push(v) }
+        paint_pixels(c, body, around)?
+    }
+
+    if d.status is .Some(bar) {
+        let ink = if luminance(spec.tint.top) > 0.55 { rgb(0x0b0b0d) } else { white(255) }
+        draw_status_bar(c, spec, bar, d.status_font_size, ink, font_family)?
+    }
+    if d.home is .Some(home) {
+        fill_path(c, rounded_path(home, home.h / 2.0), solid(if spec.tint.light_below { black(199) } else { white(209) }))?
+    }
+    draw_camera(c, d.camera, col.lens)?
+    // A stroke of bezel along the screen's edge hides the half-covered pixels at the corners.
+    let line = (0.003 * d.unit).max(1.0)
+    stroke_path(c, rounded_path(inset(d.screen, 0.25 - line / 2.0), d.screen_radius + line / 2.0 - 0.25), solid(col.mask), line)?
+    read_canvas(c)?
+}
+
+/// A device around the page, as one texture to draw under the zoomed page and one to draw over it.
+/// `backdrop` is `width * height * 4` bytes from a `render_backdrop_*` call without a window shadow;
+/// `font_family` is a CSS font list for the status bar's time.
+pub fn render_device_layers(backdrop: [u8], device: DeviceSpec, width: u32, height: u32, font_family: str)
+    -> DeviceLayers needs { CoreGraphics } fails { BackdropError } {
+    check_inputs(backdrop, device, width, height)?
+    let layout = device_layout(device, width, height)
+    let body = render_body(backdrop, device, layout, width, height)?
+    let overlay = render_device_overlay(body, device, width, height, font_family)?
+    DeviceLayers { layout, backdrop_with_body: body, foreground_overlay: overlay }
+}
+
+@derive(Copy)
+priv struct Bucket {
+    key: u64
+    n: u64 = 0
+    r: u64 = 0
+    g: u64 = 0
+    b: u64 = 0
+}
+
+/// The commonest colour, near enough: the mean of the fullest 16-level bucket, so a logo in a
+/// header doesn't tint the bar.
+priv fn commonest(rgba: [u8]) -> Rgba {
+    let slot: Vec<u64> = Vec.filled(4096, 0)
+    let buckets: Vec<Bucket> = []
+    for i in 0..rgba.len() / 4 {
+        let r = rgba[i * 4].to_u64()
+        let g = rgba[i * 4 + 1].to_u64()
+        let b = rgba[i * 4 + 2].to_u64()
+        let key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+        if slot[key] == 0 {
+            buckets.push(Bucket { key })
+            slot[key] = buckets.len()
+        }
+        let at = slot[key] - 1
+        let e = buckets[at]
+        buckets[at] = Bucket { key, n: e.n + 1, r: e.r + r, g: e.g + g, b: e.b + b }
+    }
+    let best = Bucket { key: 0 }
+    for e in buckets {
+        if e.n > best.n { best = e }
+    }
+    if best.n == 0 { return white(255) }
+    let n = best.n.to_f64()
+    Rgba { r: channel(best.r.to_f64() / n), g: channel(best.g.to_f64() / n), b: channel(best.b.to_f64() / n) }
+}
+
+/// The status bar's colour and the home indicator's contrast for a captured page of opaque RGBA8.
+/// Read it from the page as captured, before any zoom.
+pub fn page_tint(page: [u8], page_width: u32, page_height: u32, layout: DeviceLayout) -> PageTint fails { BackdropError } {
+    let w = page_width.to_u64()
+    let h = page_height.to_u64()
+    check_pixels(page, w, h)?
+    // The top edge, averaged down to 32 samples.
+    let rows = std.num.max((h.to_f64() * 0.002 + 0.5).floor().to_u64(), 1)
+    let samples: Vec<u8> = []
+    for i in 0..32 {
+        let from = i * w / 32
+        let to = std.num.max((i + 1) * w / 32, from + 1)
+        for j in 0..4 {
+            let sum: u64 = 0
+            for y in 0..rows {
+                for x in from..to { sum += page[(y * w + x) * 4 + j].to_u64() }
+            }
+            let n = rows * (to - from)
+            samples.push(((sum + n / 2) / n).to_u8())
+        }
+    }
+    let top = commonest(samples)
+    let .Some(home) = layout.home else { return PageTint { top } }
+
+    // The page under and just around the home indicator.
+    let kx = w.to_f64() / layout.page.w
+    let ky = h.to_f64() / layout.page.h
+    let x0 = std.num.min(((home.x - layout.page.x) * kx).to_u64(), w - 1)
+    let x1 = std.num.clamp(((home.x + home.w - layout.page.x) * kx).to_u64(), x0 + 1, w)
+    let y0 = std.num.min(((home.y - home.h - layout.page.y) * ky).to_u64(), h - 1)
+    let y1 = std.num.clamp(((home.y + 2.0 * home.h - layout.page.y) * ky).to_u64(), y0 + 1, h)
+    let below: Vec<u8> = []
+    for y in y0..y1 {
+        for v in page[(y * w + x0) * 4..(y * w + x1) * 4] { below.push(v) }
+    }
+    PageTint { top, light_below: luminance(commonest(below)) > 0.5 }
+}

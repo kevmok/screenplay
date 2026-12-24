@@ -1,0 +1,179 @@
+namespace blood_backdrops
+
+/// The CoreGraphics bridge in `objc/blood_backdrops_bridge.m`. Provide it around any `render_*` call.
+pub extern service CoreGraphics {
+    fn open(width: u32, height: u32, mut handle: u64) -> i32 = "bb_open"
+    fn close(handle: u64) = "bb_close"
+    fn load(handle: u64, rgba: [u8]) -> i32 = "bb_load"
+    fn read(handle: u64, mut rgba: [u8]) -> i32 = "bb_read"
+    fn fill(handle: u64, path: [f64], paint: [f64]) -> i32 = "bb_fill"
+    fn stroke(handle: u64, path: [f64], paint: [f64], width: f64, round_caps: u32) -> i32 = "bb_stroke"
+    fn shadow(handle: u64, path: [f64], blur: f64, offset_y: f64, r: f64, g: f64, b: f64, a: f64) -> i32 = "bb_shadow"
+    fn pixels(handle: u64, rgba: [u8], path: [f64]) -> i32 = "bb_pixels"
+    fn image(handle: u64, path: [u8], contain: u32) -> i32 = "bb_image"
+    fn text(handle: u64, text: [u8], families: [u8], size: f64, weight: u32, x: f64, y: f64,
+            r: f64, g: f64, b: f64, a: f64) -> i32 = "bb_text"
+    fn register_font(path: [u8], family: [u8]) -> i32 = "bb_register_font"
+}
+
+/// A box in output px, from its top left corner.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+priv fn inset(b: Rect, d: f64) -> Rect {
+    Rect { x: b.x + d, y: b.y + d, w: b.w - 2.0 * d, h: b.h - 2.0 * d }
+}
+
+/// The whole pixels the box touches.
+priv fn outward(b: Rect) -> Rect {
+    let x = b.x.floor()
+    let y = b.y.floor()
+    Rect { x, y, w: (b.x + b.w).ceil() - x, h: (b.y + b.h).ceil() - y }
+}
+
+/// An open bitmap. Every operation takes top-left coordinates in px.
+priv linear struct Canvas {
+    handle: u64
+    size: u64
+}
+
+priv fn check_status(operation: str, status: i32) fails { BackdropError } {
+    if status != 0 { fail .Native { operation: operation.clone(), status } }
+}
+
+priv fn open_canvas(width: u32, height: u32) -> Canvas needs { CoreGraphics } fails { BackdropError } {
+    if width == 0 || height == 0 { fail .BadSize { message: "a canvas of ${width}x${height} has no pixels" } }
+    let handle: u64 = 0
+    check_status("open", CoreGraphics.open(width, height, mut handle))?
+    Canvas { handle, size: width.to_u64() * height.to_u64() * 4 }
+}
+
+priv fn close_canvas(move c: Canvas) needs { CoreGraphics } {
+    let Canvas { handle, size: _ } = move c
+    CoreGraphics.close(handle)
+}
+
+/// The pixels so far: rows from the top, premultiplied sRGB RGBA8.
+priv fn read_canvas(c: Canvas) -> Vec<u8> needs { CoreGraphics } fails { BackdropError } {
+    let out: Vec<u8> = Vec.filled(c.size, 0)
+    check_status("read", CoreGraphics.read(c.handle, mut out))?
+    out
+}
+
+priv fn load_canvas(c: Canvas, rgba: [u8]) needs { CoreGraphics } fails { BackdropError } {
+    if rgba.len() != c.size { fail .BadSize { message: "expected ${c.size} bytes of RGBA8, got ${rgba.len()}" } }
+    check_status("load", CoreGraphics.load(c.handle, rgba))?
+}
+
+/// Draws `rgba`, as large as the canvas, where the path has an odd winding.
+priv fn paint_pixels(c: Canvas, rgba: [u8], path: [f64]) needs { CoreGraphics } fails { BackdropError } {
+    if rgba.len() != c.size { fail .BadSize { message: "expected ${c.size} bytes of RGBA8, got ${rgba.len()}" } }
+    check_status("pixels", CoreGraphics.pixels(c.handle, rgba, path))?
+}
+
+priv fn fill_path(c: Canvas, path: [f64], paint: [f64]) needs { CoreGraphics } fails { BackdropError } {
+    check_status("fill", CoreGraphics.fill(c.handle, path, paint))?
+}
+
+priv fn stroke_path(c: Canvas, path: [f64], paint: [f64], width: f64) needs { CoreGraphics } fails { BackdropError } {
+    check_status("stroke", CoreGraphics.stroke(c.handle, path, paint, width, 0))?
+}
+
+priv fn stroke_round(c: Canvas, path: [f64], paint: [f64], width: f64) needs { CoreGraphics } fails { BackdropError } {
+    check_status("stroke", CoreGraphics.stroke(c.handle, path, paint, width, 1))?
+}
+
+/// Fills the path with black and drops its shadow around it.
+priv fn cast_shadow(c: Canvas, path: [f64], blur: f64, offset_y: f64, color: Rgba) needs { CoreGraphics } fails { BackdropError } {
+    check_status("shadow", CoreGraphics.shadow(c.handle, path, blur, offset_y,
+        unit(color.r), unit(color.g), unit(color.b), unit(color.a)))?
+}
+
+priv fn paint_image(c: Canvas, path: str, fit: Fit) needs { CoreGraphics } fails { BackdropError } {
+    if CoreGraphics.image(c.handle, path, if fit is .Contain { 1 } else { 0 }) != 0 {
+        fail .ImageUnreadable { path: path.clone() }
+    }
+}
+
+/// A line of text from `x`, its middle at `y`. `families` is a CSS font list.
+priv fn paint_text(c: Canvas, text: str, families: str, size: f64, weight: u32, x: f64, y: f64, color: Rgba)
+    needs { CoreGraphics } fails { BackdropError } {
+    let names: Vec<str> = [name.replace("\"", "").replace("'", "") for name in split_top(families)]
+    check_status("text", CoreGraphics.text(c.handle, text, std.text.join(names, "\n"), size, weight, x, y,
+        unit(color.r), unit(color.g), unit(color.b), unit(color.a)))?
+}
+
+/// Loads a font file (TTF, OTF or WOFF2) for this process, to be asked for as `family` in a font list.
+/// Several files may share a family, one per weight. It wins over an installed font of that name.
+pub fn register_font(path: str, family: str) needs { CoreGraphics } fails { BackdropError } {
+    if CoreGraphics.register_font(path, family) != 0 { fail .FontUnreadable { path: path.clone() } }
+}
+
+priv fn unit(v: u8) -> f64 { v.to_f64() / 255.0 }
+
+// Paths and paints, encoded as the bridge reads them.
+
+priv fn rect_path(b: Rect) -> Vec<f64> {
+    let right = b.x + b.w
+    let bottom = b.y + b.h
+    [0.0, b.x, b.y, 1.0, right, b.y, 1.0, right, bottom, 1.0, b.x, bottom, 5.0]
+}
+
+/// A rounded rectangle with circular corners, as `device.ts` draws them.
+priv fn rounded_path(b: Rect, radius: f64) -> Vec<f64> {
+    let r = radius.min(b.w / 2.0).min(b.h / 2.0).max(0.0)
+    let right = b.x + b.w
+    let bottom = b.y + b.h
+    [0.0, b.x + r, b.y,
+     3.0, right, b.y, right, bottom, r,
+     3.0, right, bottom, b.x, bottom, r,
+     3.0, b.x, bottom, b.x, b.y, r,
+     3.0, b.x, b.y, right, b.y, r,
+     5.0]
+}
+
+/// A rounded rectangle whose corners are quadratic curves, as `draw.ts` draws the window.
+priv fn window_path(b: Rect, r: f64) -> Vec<f64> {
+    let right = b.x + b.w
+    let bottom = b.y + b.h
+    [0.0, b.x + r, b.y,
+     1.0, right - r, b.y,
+     2.0, right, b.y, right, b.y + r,
+     1.0, right, bottom - r,
+     2.0, right, bottom, right - r, bottom,
+     1.0, b.x + r, bottom,
+     2.0, b.x, bottom, b.x, bottom - r,
+     1.0, b.x, b.y + r,
+     2.0, b.x, b.y, b.x + r, b.y,
+     5.0]
+}
+
+priv fn arc_path(cx: f64, cy: f64, r: f64, from: f64, to: f64) -> Vec<f64> { [4.0, cx, cy, r, from, to] }
+
+priv fn circle_path(cx: f64, cy: f64, r: f64) -> Vec<f64> { arc_path(cx, cy, r, 0.0, 2.0 * PI) }
+
+priv fn solid(c: Rgba) -> Vec<f64> { [0.0, unit(c.r), unit(c.g), unit(c.b), unit(c.a)] }
+
+priv fn push_stops(mut paint: Vec<f64>, stops: [Stop]) {
+    for s in stops {
+        for v in [s.pos, unit(s.color.r), unit(s.color.g), unit(s.color.b), unit(s.color.a)] { paint.push(v) }
+    }
+}
+
+priv fn linear_paint(x0: f64, y0: f64, x1: f64, y1: f64, stops: [Stop]) -> Vec<f64> {
+    let paint: Vec<f64> = [1.0, x0, y0, x1, y1]
+    push_stops(mut paint, stops)
+    paint
+}
+
+/// Position 0 is the point (fx, fy) and position 1 the ellipse around (cx, cy).
+priv fn radial_paint(fx: f64, fy: f64, cx: f64, cy: f64, rx: f64, ry: f64, stops: [Stop]) -> Vec<f64> {
+    let paint: Vec<f64> = [2.0, fx, fy, cx, cy, rx, ry]
+    push_stops(mut paint, stops)
+    paint
+}

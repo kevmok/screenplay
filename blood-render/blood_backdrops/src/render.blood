@@ -1,0 +1,69 @@
+namespace blood_backdrops
+
+/// A drop shadow, in the terms of `frame.shadow`: `blur` is a canvas shadowBlur, `color` any CSS
+/// colour `parse_color` reads.
+@derive(Eq, Show)
+pub struct Shadow {
+    pub blur: f64
+    pub offset_y: f64
+    pub color: str
+}
+
+/// How an image fills the frame: covering it, or whole inside it with black around.
+@derive(Copy, Eq, Show)
+pub enum Fit { Cover, Contain }
+
+priv const BLACK: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 }
+
+priv fn shadow_color(s: Shadow) -> Rgba fails { BackdropError } {
+    let .Some(color) = parse_color(s.color) else { fail unsupported(s.color, "not a shadow colour") }
+    color
+}
+
+/// Opaque black over everything: what a frame shows through a translucent background.
+priv fn clear_canvas(c: Canvas, full: Rect) needs { CoreGraphics } fails { BackdropError } {
+    fill_path(c, rect_path(full), solid(BLACK))?
+}
+
+/// The window's shadow, and its shape in black underneath where the window will be drawn.
+priv fn draw_window_shadow(c: Canvas, shadow: Option<Shadow>, window: Rect, radius: f64) needs { CoreGraphics } fails { BackdropError } {
+    let .Some(s) = shadow else { return }
+    cast_shadow(c, window_path(window, radius), s.blur, s.offset_y, shadow_color(s)?)?
+}
+
+priv fn full_rect(width: u32, height: u32) -> Rect {
+    Rect { x: 0.0, y: 0.0, w: width.to_f64(), h: height.to_f64() }
+}
+
+/// A CSS background and the window's shadow on it, as `width * height * 4` bytes of opaque RGBA8.
+/// Fails with `UnsupportedCss`, before drawing, on CSS it cannot draw exactly.
+pub fn render_backdrop_css(css: str, width: u32, height: u32, shadow: Option<Shadow>, window: Rect, border_radius: f64)
+    -> Vec<u8> needs { CoreGraphics } fails { BackdropError } {
+    let full = full_rect(width, height)
+    let layers = parse_background(css, full.w, full.h)?
+    let c = open_canvas(width, height)?
+    defer close_canvas(move c)
+    clear_canvas(c, full)?
+    for layer in layers {
+        let paint = match layer {
+            .Fill(color) => solid(color)
+            .Linear { x0, y0, x1, y1, stops } => linear_paint(x0, y0, x1, y1, stops)
+            .Radial { cx, cy, rx, ry, stops } => radial_paint(cx, cy, cx, cy, rx, ry, stops)
+        }
+        fill_path(c, rect_path(full), paint)?
+    }
+    draw_window_shadow(c, shadow, window, border_radius)?
+    read_canvas(c)?
+}
+
+/// An image file covering or fitting the frame over black, and the window's shadow on it.
+/// Reads whatever ImageIO does: PNG, JPEG, WebP, HEIC and more.
+pub fn render_backdrop_image(path: str, fit: Fit, width: u32, height: u32, shadow: Option<Shadow>, window: Rect, border_radius: f64)
+    -> Vec<u8> needs { CoreGraphics } fails { BackdropError } {
+    let c = open_canvas(width, height)?
+    defer close_canvas(move c)
+    clear_canvas(c, full_rect(width, height))?
+    paint_image(c, path, fit)?
+    draw_window_shadow(c, shadow, window, border_radius)?
+    read_canvas(c)?
+}

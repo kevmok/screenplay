@@ -1,0 +1,564 @@
+namespace blood_backdrops
+
+/// Why a backdrop or a device could not be drawn.
+@derive(Show, Eq)
+pub enum BackdropError {
+    /// CSS this package does not draw. The caller can rasterise it another way and pass the image.
+    UnsupportedCss { css: str, reason: str }
+    /// A size of zero, or a pixel buffer that does not match its size.
+    BadSize { message: str }
+    ImageUnreadable { path: str }
+    FontUnreadable { path: str }
+    /// CoreGraphics refused an operation.
+    Native { operation: str, status: i32 }
+}
+
+/// An sRGB colour, not premultiplied.
+@derive(Copy, Eq, Show)
+pub struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8 = 255
+}
+
+@derive(Copy, Eq, Show)
+pub struct Stop {
+    pub pos: f64
+    pub color: Rgba
+}
+
+/// One background layer with its geometry worked out for a canvas size, in px.
+@derive(Eq, Show)
+pub enum Layer {
+    Fill(Rgba)
+    Linear { x0: f64, y0: f64, x1: f64, y1: f64, stops: Vec<Stop> }
+    /// An ellipse around (cx, cy) whose edge, `rx` and `ry` away, is position 1.
+    Radial { cx: f64, cy: f64, rx: f64, ry: f64, stops: Vec<Stop> }
+}
+
+@derive(Copy)
+priv struct RawStop {
+    color: Rgba
+    pos: Option<f64>
+}
+
+priv const PI: f64 = 3.141592653589793
+priv const SQRT2: f64 = 1.4142135623730951
+
+priv fn unsupported(css: str, reason: str) -> BackdropError {
+    .UnsupportedCss { css: css.clone(), reason: reason.clone() }
+}
+
+/// Splits on commas that are not inside parentheses, trimming each part and dropping an empty last one.
+pub fn split_top(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '(' { depth += 1 }
+        if c == ')' { depth -= 1 }
+        if c == ',' && depth == 0 {
+            out.push(s[start..i].trim())
+            start = i + 1
+        }
+    }
+    let last = s[start..].trim()
+    if !last.is_empty() { out.push(last) }
+    out
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if is_space(s.byte(i)) {
+            if i > start { out.push(s[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    if start < s.len() { out.push(s[start..].clone()) }
+    out
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// A plain decimal: a sign, digits and at most one point. CSS exponents are not read.
+priv fn number(s: str) -> Option<f64> {
+    let sign: f64 = 1.0
+    let value: f64 = 0.0
+    let scale: f64 = 0.0
+    let digits: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i == 0 && (c == '-' || c == '+') {
+            if c == '-' { sign = -1.0 }
+        } else if c == '.' && scale == 0.0 {
+            scale = 1.0
+        } else if c >= '0' && c <= '9' {
+            value = value * 10.0 + (c - '0').to_f64()
+            scale *= 10.0
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if digits == 0 || !value.is_finite() || !scale.is_finite() { return .None }
+    .Some(sign * value / (if scale == 0.0 { 1.0 } else { scale }))
+}
+
+/// `s` as a number with this suffix.
+priv fn number_with(s: str, suffix: str) -> Option<f64> {
+    if s.ends_with(suffix) { number(s[..s.len() - suffix.len()]) } else { .None }
+}
+
+priv fn degrees(s: str) -> Option<f64> {
+    if number_with(s, "deg") is .Some(v) { return .Some(v) }
+    if number_with(s, "turn") is .Some(v) { return .Some(v * 360.0) }
+    if number_with(s, "grad") is .Some(v) { return .Some(v * 0.9) }
+    if number_with(s, "rad") is .Some(v) { return .Some(v * 180.0 / PI) }
+    .None
+}
+
+priv fn hue(s: str) -> Option<f64> {
+    if degrees(s) is .Some(v) { .Some(v) } else { number(s) }
+}
+
+priv fn channel(v: f64) -> u8 { (v + 0.5).floor().to_u8() }
+
+priv fn hex(digits: str) -> Option<Rgba> {
+    let v: [u8; 8] = [15; 8]
+    let n = digits.len()
+    if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+    for i in 0..n {
+        let c = digits.byte(i)
+        v[i] = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else { return .None }
+    }
+    if n <= 4 {
+        .Some(Rgba { r: v[0] * 17, g: v[1] * 17, b: v[2] * 17, a: v[3] * 17 })
+    } else {
+        .Some(Rgba { r: v[0] * 16 + v[1], g: v[2] * 16 + v[3], b: v[4] * 16 + v[5], a: v[6] * 16 + v[7] })
+    }
+}
+
+/// The arguments of `rgb()` or `hsl()`, from either the comma or the space-and-slash syntax.
+priv fn color_args(s: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = if s.contains(",") {
+        split_top(s)
+    } else {
+        let spaced = words(s.replace("/", " / "))
+        if spaced.len() == 5 && spaced[3] == "/" {
+            [spaced[0].clone(), spaced[1].clone(), spaced[2].clone(), spaced[4].clone()]
+        } else if spaced.len() == 3 {
+            spaced
+        } else {
+            return .None
+        }
+    }
+    if parts.len() == 3 || parts.len() == 4 { .Some(parts) } else { .None }
+}
+
+/// A number, or a percentage of `whole`.
+priv fn amount(s: str, whole: f64) -> Option<f64> {
+    if number_with(s, "%") is .Some(v) { return .Some(v / 100.0 * whole) }
+    number(s)
+}
+
+priv fn hsl_channel(h: f64, s: f64, l: f64, n: f64) -> u8 {
+    let k = (n + h / 30.0).rem_euclid(12.0)
+    let a = s * l.min(1.0 - l)
+    channel(255.0 * (l - a * (k - 3.0).min(9.0 - k).min(1.0).max(-1.0)))
+}
+
+priv fn color_function(name: str, inner: str) -> Option<Rgba> {
+    let .Some(args) = color_args(inner) else { return .None }
+    let alpha: u8 = 255
+    if args.len() == 4 {
+        let .Some(a) = amount(args[3], 1.0) else { return .None }
+        alpha = channel(a.clamp(0.0, 1.0) * 255.0)
+    }
+    if name == "rgb" || name == "rgba" {
+        let .Some(r) = amount(args[0], 255.0) else { return .None }
+        let .Some(g) = amount(args[1], 255.0) else { return .None }
+        let .Some(b) = amount(args[2], 255.0) else { return .None }
+        return .Some(Rgba { r: channel(r), g: channel(g), b: channel(b), a: alpha })
+    }
+    if name != "hsl" && name != "hsla" { return .None }
+    let .Some(h) = hue(args[0]) else { return .None }
+    let .Some(s) = number_with(args[1], "%") else { return .None }
+    let .Some(l) = number_with(args[2], "%") else { return .None }
+    let sat = (s / 100.0).clamp(0.0, 1.0)
+    let light = (l / 100.0).clamp(0.0, 1.0)
+    .Some(Rgba {
+        r: hsl_channel(h, sat, light, 0.0)
+        g: hsl_channel(h, sat, light, 8.0)
+        b: hsl_channel(h, sat, light, 4.0)
+        a: alpha
+    })
+}
+
+/// A colour: a name, `#rgb[a]`, `#rrggbb[aa]`, `rgb[a]()` or `hsl[a]()`. `.None` for anything else.
+pub fn parse_color(css: str) -> Option<Rgba> {
+    let s = lower(css.trim())
+    if s.starts_with("#") { return hex(s[1..]) }
+    if s == "transparent" { return .Some(Rgba { r: 0, g: 0, b: 0, a: 0 }) }
+    if s.ends_with(")") {
+        let open = s.find("(") ?? { return .None }
+        return color_function(s[..open], s[open + 1..s.len() - 1])
+    }
+    if named_color(s) is .Some(v) { .Some(rgb(v)) } else { .None }
+}
+
+/// The opaque colour 0xrrggbb.
+priv fn rgb(v: u32) -> Rgba { Rgba { r: (v >> 16).to_u8(), g: (v >> 8).to_u8(), b: v.to_u8() } }
+
+/// `#fff 20%` -> a colour and 0.2. Positions in px, double positions and bare hints are refused.
+priv fn parse_stop(s: str) -> RawStop fails { BackdropError } {
+    let color = s.trim_view().clone()
+    let pos: Option<f64> = .None
+    let cut = color.len()
+    while cut > 0 && !is_space(color.byte(cut - 1)) { cut -= 1 }
+    if cut > 0 {
+        if number_with(color[cut..], "%") is .Some(v) {
+            pos = .Some(v / 100.0)
+            color = color[..cut].trim()
+        }
+    }
+    let .Some(rgba) = parse_color(color) else { fail unsupported(s, "not a colour with an optional % position") }
+    RawStop { color: rgba, pos }
+}
+
+/// Fills in missing positions the way CSS does: ends at 0 and 1, gaps spread evenly, never going back.
+priv fn resolve_stops(raw: Vec<RawStop>) -> Vec<Stop> {
+    let n = raw.len()
+    let pos: Vec<Option<f64>> = [s.pos for s in raw]
+    if pos[0].is_none() { pos[0] = .Some(0.0) }
+    if pos[n - 1].is_none() { pos[n - 1] = .Some(1.0) }
+    let out: Vec<f64> = [pos[0] ?? 0.0]
+    for i in 1..n {
+        let before = out[i - 1]
+        if pos[i] is .Some(p) {
+            out.push(p.max(before))
+            continue
+        }
+        let j = i
+        while pos[j].is_none() { j += 1 }
+        let next = pos[j] ?? 1.0
+        for k in i..j {
+            pos[k] = .Some(before + (next - before) * (k - i + 1).to_f64() / (j - i + 1).to_f64())
+        }
+        out.push((pos[i] ?? before).max(before))
+    }
+    [Stop { pos: out[i].clamp(0.0, 1.0), color: raw[i].color } for i in 0..n]
+}
+
+priv fn parse_stops(css: str, args: [str]) -> Vec<Stop> fails { BackdropError } {
+    if args.len() < 2 { fail unsupported(css, "a gradient needs two colours") }
+    let raw: Vec<RawStop> = []
+    for arg in args { raw.push(parse_stop(arg)?) }
+    resolve_stops(raw)
+}
+
+/// A gradient direction in CSS degrees: 0 is up, 90 is right. A corner keyword depends on the box:
+/// its 50% line runs through the other two corners, so on a wide box "to top right" is under 45.
+priv fn angle_of(s: str, w: f64, h: f64) -> Option<f64> {
+    if degrees(s) is .Some(v) { return .Some(v) }
+    let parts = words(s)
+    if parts.len() < 2 || parts[0] != "to" { return .None }
+    let top = false
+    let right = false
+    let bottom = false
+    let left = false
+    for part in parts[1..] {
+        match part {
+            "top" => { top = true }
+            "right" => { right = true }
+            "bottom" => { bottom = true }
+            "left" => { left = true }
+            _ => { return .None }
+        }
+    }
+    if parts.len() > 3 || (top && bottom) || (left && right) { return .None }
+    if parts.len() == 2 {
+        return .Some(if top { 0.0 } else if right { 90.0 } else if bottom { 180.0 } else { 270.0 })
+    }
+    let corner = h.atan2(w) * 180.0 / PI
+    if top && right { .Some(corner) }
+    else if bottom && right { .Some(180.0 - corner) }
+    else if bottom && left { .Some(180.0 + corner) }
+    else if top && left { .Some(360.0 - corner) }
+    else { .None }
+}
+
+priv fn linear(css: str, args: [str], w: f64, h: f64) -> Layer fails { BackdropError } {
+    if args.len() == 0 { fail unsupported(css, "a gradient needs two colours") }
+    let direction = angle_of(args[0], w, h)
+    let stops = parse_stops(css, if direction.is_some() { args[1..] } else { args })?
+    // The gradient line passes through the centre, long enough that the corners get the end colours.
+    let a = (direction ?? 180.0) * PI / 180.0
+    let len = (w * a.sin()).abs() + (h * a.cos()).abs()
+    let dx = a.sin() * len / 2.0
+    let dy = - a.cos() * len / 2.0
+    .Linear { x0: w / 2.0 - dx, y0: h / 2.0 - dy, x1: w / 2.0 + dx, y1: h / 2.0 + dy, stops }
+}
+
+/// One coordinate of a position, as a fraction. `start` and `end` are its axis' keywords.
+priv fn coordinate(s: str, start: str, end: str) -> Option<f64> {
+    if s == start { return .Some(0.0) }
+    if s == "center" { return .Some(0.5) }
+    if s == end { return .Some(1.0) }
+    if number_with(s, "%") is .Some(v) { .Some(v / 100.0) } else { .None }
+}
+
+/// What follows "at": one or two keywords or percentages, as fractions of the box.
+priv fn position(parts: [str]) -> Option<(f64, f64)> {
+    if parts.len() == 1 {
+        if coordinate(parts[0], "left", "right") is .Some(x) { return .Some((x, 0.5)) }
+        if coordinate(parts[0], "top", "bottom") is .Some(y) { return .Some((0.5, y)) }
+    }
+    if parts.len() != 2 { return .None }
+    // Two keywords may come in either order.
+    let swapped = parts[0] == "top" || parts[0] == "bottom" || parts[1] == "left" || parts[1] == "right"
+    if swapped && (parts[0].ends_with("%") || parts[1].ends_with("%")) { return .None }
+    let at_x = if swapped { parts[1].clone() } else { parts[0].clone() }
+    let at_y = if swapped { parts[0].clone() } else { parts[1].clone() }
+    let .Some(x) = coordinate(at_x, "left", "right") else { return .None }
+    let .Some(y) = coordinate(at_y, "top", "bottom") else { return .None }
+    .Some((x, y))
+}
+
+priv fn radial(css: str, args: [str], w: f64, h: f64) -> Layer fails { BackdropError } {
+    if args.len() == 0 { fail unsupported(css, "a gradient needs two colours") }
+    let shape = words(args[0])
+    let head = if shape.len() > 0 { shape[0].clone() } else { "" }
+    let shaped = head == "circle" || head == "ellipse" || head == "at"
+        || head.starts_with("closest-") || head.starts_with("farthest-")
+    let circle = false
+    let closest = false
+    let at: (f64, f64) = (0.5, 0.5)
+    if shaped {
+        for i in 0..shape.len() {
+            match shape[i] {
+                "circle" => { circle = true }
+                "ellipse" | "farthest-corner" => {}
+                "closest-side" => { closest = true }
+                "at" => {
+                    let .Some(p) = position(shape[i + 1..]) else { fail unsupported(css, "the gradient's position") }
+                    at = p
+                    break
+                }
+                _ => { fail unsupported(css, "the gradient's size or shape: ${shape[i]}") }
+            }
+        }
+    }
+    let stops = parse_stops(css, if shaped { args[1..] } else { args })?
+    let cx = at.0 * w
+    let cy = at.1 * h
+    if closest {
+        let rx = cx.abs().min((w - cx).abs())
+        let ry = cy.abs().min((h - cy).abs())
+        let r = rx.min(ry)
+        // A gradient with no size is its last colour everywhere.
+        if r <= 0.0 { return .Fill(stops[stops.len() - 1].color) }
+        return .Radial { cx, cy, rx: if circle { r } else { rx }, ry: if circle { r } else { ry }, stops }
+    }
+    // farthest-corner, the CSS default. An ellipse keeps the proportions of farthest-side.
+    let rx = cx.max(w - cx)
+    let ry = cy.max(h - cy)
+    let r = rx.hypot(ry)
+    .Radial { cx, cy, rx: if circle { r } else { rx * SQRT2 }, ry: if circle { r } else { ry * SQRT2 }, stops }
+}
+
+/// The arguments of a layer that is this function, given with its opening parenthesis.
+priv fn gradient_args(layer: str, open: str) -> Option<Vec<str>> {
+    if layer.starts_with(open) && layer.ends_with(")") { .Some(split_top(layer[open.len()..layer.len() - 1])) } else { .None }
+}
+
+/// The layers of a CSS background for a `width` x `height` box, bottom first: the reverse of how CSS
+/// lists them. An empty string has no layers.
+pub fn parse_background(css: str, width: f64, height: f64) -> Vec<Layer> fails { BackdropError } {
+    let out: Vec<Layer> = []
+    let parts = split_top(css.trim_view())
+    for i in 0..parts.len() {
+        let part = parts[parts.len() - 1 - i].clone()
+        if gradient_args(part, "linear-gradient(") is .Some(args) {
+            out.push(linear(part, args, width, height)?)
+            continue
+        }
+        if gradient_args(part, "radial-gradient(") is .Some(args) {
+            out.push(radial(part, args, width, height)?)
+            continue
+        }
+        let .Some(color) = parse_color(part) else { fail unsupported(part, "not a colour, linear-gradient or radial-gradient") }
+        out.push(.Fill(color))
+    }
+    out
+}
+
+/// The CSS named colours as 0xrrggbb.
+priv fn named_color(name: str) -> Option<u32> {
+    let rgb: u32 = match name {
+        "aliceblue" => 0xf0f8ff
+        "antiquewhite" => 0xfaebd7
+        "aqua" => 0x00ffff
+        "aquamarine" => 0x7fffd4
+        "azure" => 0xf0ffff
+        "beige" => 0xf5f5dc
+        "bisque" => 0xffe4c4
+        "black" => 0x000000
+        "blanchedalmond" => 0xffebcd
+        "blue" => 0x0000ff
+        "blueviolet" => 0x8a2be2
+        "brown" => 0xa52a2a
+        "burlywood" => 0xdeb887
+        "cadetblue" => 0x5f9ea0
+        "chartreuse" => 0x7fff00
+        "chocolate" => 0xd2691e
+        "coral" => 0xff7f50
+        "cornflowerblue" => 0x6495ed
+        "cornsilk" => 0xfff8dc
+        "crimson" => 0xdc143c
+        "cyan" => 0x00ffff
+        "darkblue" => 0x00008b
+        "darkcyan" => 0x008b8b
+        "darkgoldenrod" => 0xb8860b
+        "darkgray" => 0xa9a9a9
+        "darkgreen" => 0x006400
+        "darkgrey" => 0xa9a9a9
+        "darkkhaki" => 0xbdb76b
+        "darkmagenta" => 0x8b008b
+        "darkolivegreen" => 0x556b2f
+        "darkorange" => 0xff8c00
+        "darkorchid" => 0x9932cc
+        "darkred" => 0x8b0000
+        "darksalmon" => 0xe9967a
+        "darkseagreen" => 0x8fbc8f
+        "darkslateblue" => 0x483d8b
+        "darkslategray" => 0x2f4f4f
+        "darkslategrey" => 0x2f4f4f
+        "darkturquoise" => 0x00ced1
+        "darkviolet" => 0x9400d3
+        "deeppink" => 0xff1493
+        "deepskyblue" => 0x00bfff
+        "dimgray" => 0x696969
+        "dimgrey" => 0x696969
+        "dodgerblue" => 0x1e90ff
+        "firebrick" => 0xb22222
+        "floralwhite" => 0xfffaf0
+        "forestgreen" => 0x228b22
+        "fuchsia" => 0xff00ff
+        "gainsboro" => 0xdcdcdc
+        "ghostwhite" => 0xf8f8ff
+        "gold" => 0xffd700
+        "goldenrod" => 0xdaa520
+        "gray" => 0x808080
+        "green" => 0x008000
+        "greenyellow" => 0xadff2f
+        "grey" => 0x808080
+        "honeydew" => 0xf0fff0
+        "hotpink" => 0xff69b4
+        "indianred" => 0xcd5c5c
+        "indigo" => 0x4b0082
+        "ivory" => 0xfffff0
+        "khaki" => 0xf0e68c
+        "lavender" => 0xe6e6fa
+        "lavenderblush" => 0xfff0f5
+        "lawngreen" => 0x7cfc00
+        "lemonchiffon" => 0xfffacd
+        "lightblue" => 0xadd8e6
+        "lightcoral" => 0xf08080
+        "lightcyan" => 0xe0ffff
+        "lightgoldenrodyellow" => 0xfafad2
+        "lightgray" => 0xd3d3d3
+        "lightgreen" => 0x90ee90
+        "lightgrey" => 0xd3d3d3
+        "lightpink" => 0xffb6c1
+        "lightsalmon" => 0xffa07a
+        "lightseagreen" => 0x20b2aa
+        "lightskyblue" => 0x87cefa
+        "lightslategray" => 0x778899
+        "lightslategrey" => 0x778899
+        "lightsteelblue" => 0xb0c4de
+        "lightyellow" => 0xffffe0
+        "lime" => 0x00ff00
+        "limegreen" => 0x32cd32
+        "linen" => 0xfaf0e6
+        "magenta" => 0xff00ff
+        "maroon" => 0x800000
+        "mediumaquamarine" => 0x66cdaa
+        "mediumblue" => 0x0000cd
+        "mediumorchid" => 0xba55d3
+        "mediumpurple" => 0x9370db
+        "mediumseagreen" => 0x3cb371
+        "mediumslateblue" => 0x7b68ee
+        "mediumspringgreen" => 0x00fa9a
+        "mediumturquoise" => 0x48d1cc
+        "mediumvioletred" => 0xc71585
+        "midnightblue" => 0x191970
+        "mintcream" => 0xf5fffa
+        "mistyrose" => 0xffe4e1
+        "moccasin" => 0xffe4b5
+        "navajowhite" => 0xffdead
+        "navy" => 0x000080
+        "oldlace" => 0xfdf5e6
+        "olive" => 0x808000
+        "olivedrab" => 0x6b8e23
+        "orange" => 0xffa500
+        "orangered" => 0xff4500
+        "orchid" => 0xda70d6
+        "palegoldenrod" => 0xeee8aa
+        "palegreen" => 0x98fb98
+        "paleturquoise" => 0xafeeee
+        "palevioletred" => 0xdb7093
+        "papayawhip" => 0xffefd5
+        "peachpuff" => 0xffdab9
+        "peru" => 0xcd853f
+        "pink" => 0xffc0cb
+        "plum" => 0xdda0dd
+        "powderblue" => 0xb0e0e6
+        "purple" => 0x800080
+        "rebeccapurple" => 0x663399
+        "red" => 0xff0000
+        "rosybrown" => 0xbc8f8f
+        "royalblue" => 0x4169e1
+        "saddlebrown" => 0x8b4513
+        "salmon" => 0xfa8072
+        "sandybrown" => 0xf4a460
+        "seagreen" => 0x2e8b57
+        "seashell" => 0xfff5ee
+        "sienna" => 0xa0522d
+        "silver" => 0xc0c0c0
+        "skyblue" => 0x87ceeb
+        "slateblue" => 0x6a5acd
+        "slategray" => 0x708090
+        "slategrey" => 0x708090
+        "snow" => 0xfffafa
+        "springgreen" => 0x00ff7f
+        "steelblue" => 0x4682b4
+        "tan" => 0xd2b48c
+        "teal" => 0x008080
+        "thistle" => 0xd8bfd8
+        "tomato" => 0xff6347
+        "turquoise" => 0x40e0d0
+        "violet" => 0xee82ee
+        "wheat" => 0xf5deb3
+        "white" => 0xffffff
+        "whitesmoke" => 0xf5f5f5
+        "yellow" => 0xffff00
+        "yellowgreen" => 0x9acd32
+        _ => { return .None }
+    }
+    .Some(rgb)
+}
