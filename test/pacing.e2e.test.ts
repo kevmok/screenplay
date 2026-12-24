@@ -44,8 +44,8 @@ describe("a recording", () => {
       stepNames,
     );
     const { motion, zoom } = cfg;
-    // Three counts 300 ms apart, two of them equal.
-    assert.ok(ms(run, "ready") >= 900, `ready took ${ms(run, "ready")}`);
+    // Two matching samples after two 100 ms intervals, allowing for timer precision.
+    assert.ok(ms(run, "ready") >= 180, `ready took ${ms(run, "ready")}`);
     assert.ok(ms(run, "move") >= motion.minMoveDuration);
     assert.ok(ms(run, "click") >= motion.clickHold + 150);
     assert.ok(at(run, "click", "mouseup#1") - at(run, "click", "mousedown#1") >= motion.clickHold);
@@ -94,6 +94,6 @@ describe("a rehearsal", () => {
     // Text goes in as one insert.
     assert.equal(keys(run, "type"), 1);
     assert.ok(ms(run, "waitFor deployed") >= 1000);
-    assert.ok(ms(run, "ready") >= 900, "settling is not pacing, so a rehearsal waits for it too");
+    assert.ok(ms(run, "ready") >= 180, "settling is not pacing, so a rehearsal waits for it too");
   });
 });

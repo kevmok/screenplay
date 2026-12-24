@@ -88,6 +88,7 @@ describe.skipIf(!hasChromium)("loading spans", () => {
     const scenario = defineScenario(
       {
         name: "loads",
+        capture: { pacing: "realtime" },
         viewport: { width: 640, height: 400, deviceScaleFactor: 1 },
         zoom: { auto: false },
         dryRun: { contactSheet: false },
@@ -211,6 +212,8 @@ describe.skipIf(!hasChromium)("loading spans on a page with a clock of its own",
         await s.startRecording();
         await s.click({ role: "button", name: "Load" });
         await s.waitFor({ text: "Loaded" });
+        await s.click({ role: "button", name: "Sync" });
+        await s.wait(1200);
         await s.stopRecording();
         stamps = await s.page.evaluate(
           () => (window as unknown as { stamps: typeof stamps }).stamps,
@@ -221,6 +224,19 @@ describe.skipIf(!hasChromium)("loading spans on a page with a clock of its own",
       record(scenario, { outDir: join(dir, "take"), session: false }),
     ));
   }, 60_000);
+
+  test("fast pacing catches aria-busy starting 300 ms into a wait after a click", () => {
+    const busy = manifest.events.find(
+      (e): e is Loading => e.type === "loading" && e.what === "aria-busy",
+    );
+    const up = manifest.events.filter((e) => e.type === "mouseup").at(-1)!;
+    assert.ok(busy, "the delayed panel was never seen");
+    assert.ok(
+      busy.t >= up.t + 240 && busy.t < up.t + 500,
+      `panel became busy after ${busy.t - up.t} ms`,
+    );
+    assert.ok(busy.end > busy.t);
+  });
 
   test("the span is on the take's clock, not the page's", () => {
     const spinner = manifest.events.find((e): e is Loading => e.type === "loading")!;

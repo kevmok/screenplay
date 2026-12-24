@@ -499,7 +499,7 @@ const startTake = Effect.fnUntraced(function* (
   framesDir: string,
   chapters: ChapterRecorder,
   log: (s: string) => void,
-  recordTab?: RecordTab,
+  recordTab?: RecordTab | "isolated",
 ) {
   const capture: TakeCapture = target.native
     ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
@@ -517,7 +517,11 @@ const startTake = Effect.fnUntraced(function* (
             log,
             cleanPlan(takeConfig)?.clock,
           )
-        : yield* screencast(target.page, framesDir, takeConfig.capture);
+        : yield* screencast(target.page, framesDir, takeConfig.capture, {
+            writing: recordTab !== "isolated",
+          });
+  // Isolated tabs install their inherited redactions before setup and startRecording.
+  if (recordTab === "isolated" && target.session) capture.setWriting(false);
 
   // Everything is noted with its moment. Whether the viewer saw it is told once the take is over.
   const steps: TakeStep[] = [];
@@ -633,7 +637,8 @@ const startTake = Effect.fnUntraced(function* (
     capture.clock,
   );
   hooks.chapter = chapters.hook(session, () => capture.now(), log);
-  if (recordTab) hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
+  if (typeof recordTab === "function")
+    hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
 
   const take: Take = { session, steps, loadingAtStart, loading, pageProblems, chapters };
   return { take, capture };
@@ -720,8 +725,8 @@ const shootTake = Effect.fnUntraced(function* (
                   dir,
                   chapters,
                   log,
+                  "isolated",
                 );
-                capture.setWriting(false);
                 yield* runScenarioCode(() => run(take.session, () => capture.now()));
                 const { events } = ending(take, capture.now());
                 const frames = yield* capture.stop;

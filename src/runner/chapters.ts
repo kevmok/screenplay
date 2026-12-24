@@ -168,6 +168,39 @@ function endCursor(manifestPath: string): Point | undefined {
   }
 }
 
+/** Move only the opening and the start of the first glide. Its target and all presses stay put. */
+function alignOpeningCursor(events: RecordedEvent[], at: Point): Point | undefined {
+  const start = events.findIndex((e) => e.type === "recording" && e.state === "start");
+  if (start < 0) return;
+  const opening = events[start + 1];
+  if (opening?.type !== "mouse") return;
+  const dx = at.x - opening.x;
+  const dy = at.y - opening.y;
+  opening.x = at.x;
+  opening.y = at.y;
+  const glide: Extract<RecordedEvent, { type: "mouse" }>[] = [];
+  for (let i = start + 2; i < events.length; i++) {
+    const event = events[i];
+    if (event.type === "mousedown" || event.type === "mouseup") {
+      if (!glide.length) return;
+      break;
+    }
+    if (event.type === "step" && glide.length) break;
+    if (event.type === "mouse") glide.push(event);
+  }
+  // A chapter without any movement passes its corrected opening to the next tab.
+  if (!glide.length) return at;
+  if (glide.length < 2) return;
+  const end = glide[glide.length - 1].t;
+  const duration = end - glide[0].t;
+  if (duration <= 0) return;
+  for (const sample of glide) {
+    const weight = (end - sample.t) / duration;
+    sample.x += dx * weight;
+    sample.y += dy * weight;
+  }
+}
+
 /** An event moved to a chapter's clock. */
 const shifted = (e: RecordedEvent, by: number): RecordedEvent =>
   e.type === "idle" || e.type === "loading"
@@ -362,16 +395,21 @@ export class ChapterRecorder {
         // Keep the last chapter on the original tab. A dependent chapter or arbitrary
         // scenario code after the batch can continue from exactly where it ended.
         let end = i + 1;
-        if (specs[i].setup) while (end < specs.length && specs[end].setup && end - i < 4) end++;
+        const redactions = session.snapshotRedactions();
+        if (redactions && specs[i].setup)
+          while (end < specs.length && specs[end].setup && end - i < 4) end++;
         const group = specs.slice(i, end).map((spec) => ({ spec, run: this.register(spec) }));
         const done = await Promise.allSettled(
           group.map(async ({ spec, run }, j) => {
-            if (j === group.length - 1 || run.mode === "skip")
-              return this.execute(run, spec, session, now, log);
+            if (!redactions || j === group.length - 1 || run.mode === "skip")
+              return this.execute(run, spec, session, now, log, j > 0);
             run.isolated = true;
             try {
               run.source = await recordTab(run.index, (tab, clock) =>
-                this.tab.run(tab, () => this.execute(run, spec, tab, clock, log)),
+                this.tab.run(tab, async () => {
+                  await tab.installRedactions(redactions);
+                  await this.execute(run, spec, tab, clock, log, j > 0);
+                }),
               );
             } catch (cause) {
               run.failure ??= new StepError({
@@ -383,6 +421,19 @@ export class ChapterRecorder {
           }),
         );
         for (const result of done) if (result.status === "rejected") throw result.reason;
+        // The preceding tab may have finished last. Only now are its coordinates known.
+        for (const { run } of group.slice(1)) {
+          if (run.mode !== "record" || run.eventsFrom === undefined) continue;
+          const at = this.runs[run.index - 2]?.cursor ?? this.endOfChapterBefore(run.index);
+          if (!at) continue;
+          const events = run.isolated ? run.source?.events : session.events;
+          if (!events) continue;
+          const parked = alignOpeningCursor(events.slice(run.eventsFrom, run.eventsTo), at);
+          if (parked) {
+            run.cursor = parked;
+            if (!run.isolated) await session.placeCursor(parked);
+          }
+        }
         i = end;
       }
     };
@@ -394,6 +445,7 @@ export class ChapterRecorder {
     session: Session,
     now: () => number,
     log: (s: string) => void,
+    deferCursor = false,
   ) {
     if (this.closed) return;
     const { index } = run;
@@ -424,7 +476,7 @@ export class ChapterRecorder {
         ? `${title}, off camera: the chapter after it starts where it ends`
         : title,
     );
-    const previousFast = run.mode === "replay" ? session.setFast(true) : undefined;
+    const previousReplay = run.mode === "replay" ? session.setReplay(true) : undefined;
     try {
       if (spec.setup) {
         try {
@@ -439,7 +491,7 @@ export class ChapterRecorder {
       }
       if (run.mode === "record") {
         // The cursor starts where the chapter before left it, so the cut between them doesn't jump.
-        const at = before?.cursor ?? this.endOfChapterBefore(index);
+        const at = deferCursor ? undefined : (before?.cursor ?? this.endOfChapterBefore(index));
         const here = session.cursorPosition;
         if (at && Math.hypot(at.x - here.x, at.y - here.y) > 0.5) await session.placeCursor(at);
         await session.startRecording();
@@ -453,7 +505,7 @@ export class ChapterRecorder {
           : new StepError({ step: label(index, spec.name), message: messageOf(cause), cause });
       if (!this.closed) log(failedLine(index, spec.name, run.failure).split("\n")[0]);
     } finally {
-      if (previousFast !== undefined) session.setFast(previousFast);
+      if (previousReplay !== undefined) session.setReplay(previousReplay);
       await session.endChapter();
       run.end = now();
       run.eventsTo = session.events.length;

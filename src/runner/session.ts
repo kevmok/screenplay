@@ -232,6 +232,8 @@ export interface SessionMode {
    * the reverse). Used by the live session, where an agent is waiting on each step.
    */
   fast?: boolean;
+  /** Run off camera without pacing, preserving keyboard events and other page input. */
+  replay?: boolean;
   /**
    * An agent is rehearsing live: a step that would only warn in a recording (typing into
    * something that is not a text field) fails, so it never reaches the exported scenario.
@@ -362,6 +364,18 @@ interface Followed {
   lastRects?: Rect[];
 }
 
+interface RedactionSnapshot {
+  configArmed: boolean;
+  sequence: number;
+  rules: Array<
+    {
+      event: Extract<RecordedEvent, { type: "redact" }>;
+      label: string;
+      fromConfig?: boolean;
+    } & ({ rule: PageRule } | { rect: Rect })
+  >;
+}
+
 /**
  * The scripting surface handed to scenarios. Every method both drives the real browser
  * and appends to the event log that the compositor later uses for cursor and camera.
@@ -393,6 +407,7 @@ export class Session {
   private readonly wallNow: () => number;
   private readonly timeline?: TimelineClock;
   private navigationAt = 0;
+  private lastActionMutated = false;
   /** The app's context menu that is open now, as the viewer sees it drawn. */
   private openMenu: OpenMenu | null = null;
   private rendererMenu: { id: number; signature: string; items: MenuItemInfo[] } | null = null;
@@ -488,19 +503,28 @@ export class Session {
     return this.timeline?.now() ?? this.clock();
   }
 
-  /** Off-camera replay skips all pacing. Return the previous setting for restoration. */
   setFast(fast: boolean) {
     const previous = !!this.mode.fast;
     this.mode = { ...this.mode, fast };
     return previous;
   }
 
+  setReplay(replay: boolean) {
+    const previous = !!this.mode.replay;
+    this.mode = { ...this.mode, replay };
+    return previous;
+  }
+
+  private get skipsPacing() {
+    return this.mode.fast || this.mode.replay;
+  }
+
   private get fastTimeline() {
-    return !this.mode.fast && this.timeline?.pacing === "fast" ? this.timeline : undefined;
+    return !this.skipsPacing && this.timeline?.pacing === "fast" ? this.timeline : undefined;
   }
 
   private waitVideo(ms: number, opts: WaitQuietOptions = {}) {
-    if (this.mode.fast) return Effect.void;
+    if (this.skipsPacing) return Effect.void;
     const timeline = this.fastTimeline;
     if (!timeline) return pause(ms);
     // A freshly navigated document may still be awaiting its first screencast frame.
@@ -510,12 +534,22 @@ export class Session {
       ...opts,
       minRealMs: Math.max(pending, opts.minRealMs ?? 0),
       probeLastFrame: this.mode.probeLastFrame,
+      beforeAdvance: this.followed.size ? this.flushTracked(timeline) : undefined,
     });
   }
 
-  private settle(ms: number) {
-    return this.waitVideo(ms, { quietMs: 80, minRealMs: 25 });
+  private clickHold(hold?: number) {
+    return hold === undefined ? this.waitVideo(this.config.motion.clickHold) : pause(hold);
   }
+
+  private readonly stretch = Effect.fnUntraced(
+    { self: this },
+    function* (timeline: TimelineClock, start: number, duration: number) {
+      if (this.now() - start >= duration) return;
+      if (this.followed.size) yield* this.flushTracked(timeline);
+      timeline.stretch(this.now() - start, duration);
+    },
+  );
 
   private fromWall(wall: number) {
     return this.timeline?.toTake(wall) ?? wall - (this.wallNow() - this.now());
@@ -525,6 +559,12 @@ export class Session {
   private readonly step = Effect.fnUntraced(
     { self: this },
     function* (name: string, detail?: string) {
+      this.lastActionMutated =
+        !OVERLAY_STEPS.has(name) &&
+        name !== "zoom" &&
+        name !== "zoomOut" &&
+        name !== "ready" &&
+        name !== "chapter";
       if (!OVERLAY_STEPS.has(name)) {
         yield* this.followSpotlight();
         yield* this.handFollowed();
@@ -732,7 +772,7 @@ export class Session {
         yield* asStep(runNativeVerb(native, "menu", step, undefined, { path: want }), step);
         const picked = want.map(displayLabel);
         this.log({ type: "menuPick", t: this.now(), labels: picked });
-        if (!this.mode.fast) yield* pause(200);
+        if (!this.skipsPacing) yield* pause(200);
         yield* this.step("menu", picked.join(" › "));
         return;
       }
@@ -773,7 +813,7 @@ export class Session {
         for (const [i, point] of points.entries()) {
           if (i > 0) yield* this.moveToPoint({ x: panels[i].x + 14, y: this.cursor.y }, opts);
           yield* this.moveToPoint(point, opts);
-          if (i < points.length - 1 && !this.mode.fast) yield* pause(250);
+          if (i < points.length - 1 && !this.skipsPacing) yield* pause(250);
         }
         yield* this.shownClick();
         const clicked = yield* app.click({ popup: menu.id, path: found.path });
@@ -830,7 +870,7 @@ export class Session {
           labels: picked,
         });
       }
-      if (!this.mode.fast) yield* pause(200);
+      if (!this.skipsPacing) yield* pause(200);
       yield* this.step("menu", picked.join(" › "));
     },
   );
@@ -865,6 +905,8 @@ export class Session {
       });
     }
     yield* this.armConfigRedactions();
+    if (this.followed.size && this.fastTimeline) yield* this.flushTracked(this.fastTimeline);
+    this.lastActionMutated = false;
     this.recordingState = "recording";
     yield* this.recordingChange("start");
     this.log({ type: "recording", t: this.now(), state: "start" });
@@ -1063,6 +1105,7 @@ export class Session {
     return Effect.ensuring(
       wait,
       Effect.sync(() => {
+        this.lastActionMutated = false;
         this.log({ type: "idle", t, end: this.now(), reason: reason(), edit });
         this.hooks.onWaited?.();
       }),
@@ -1319,7 +1362,7 @@ export class Session {
           .pipe(
             Effect.mapError((e) => new StepError({ step: "ready", message: e.message, cause: e })),
           );
-        if (opts.settle) yield* this.waitVideo(opts.settle);
+        if (opts.settle) yield* this.waitVideo(opts.settle, { quietMs: 0 });
         yield* this.step("ready", `${inv.nodes.length}`);
         return;
       }
@@ -1362,7 +1405,7 @@ export class Session {
             prev = count;
           }
         }
-        if (opts.settle) yield* this.waitVideo(opts.settle);
+        if (opts.settle) yield* this.waitVideo(opts.settle, { quietMs: 0 });
       });
       yield* this.idle(t, () => `ready (${prev} interactive elements)`, opts.edit, settle);
       yield* this.step("ready", `${prev}`);
@@ -1451,8 +1494,11 @@ export class Session {
   }
 
   readonly waitEffect = Effect.fn("Session.wait")({ self: this }, function* (ms: number) {
-    if (this.mode.fast) return;
-    yield* this.waitVideo(ms);
+    // Click handlers often schedule their first request on a short debounce timer.
+    const quietMs = this.lastActionMutated ? 360 : 0;
+    this.lastActionMutated = false;
+    if (this.skipsPacing) return;
+    yield* this.waitVideo(ms, { quietMs });
     this.hooks.onWaited?.();
   });
 
@@ -1726,7 +1772,7 @@ export class Session {
       if (dist < 0.5) return;
       const m = this.config.motion;
       const moveReal = !this.mode.native;
-      if (this.mode.fast) {
+      if (this.skipsPacing) {
         if (moveReal) yield* tryPage(() => this.page.mouse.move(to.x, to.y));
         this.cursor = to;
         this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
@@ -1750,12 +1796,12 @@ export class Session {
           // Let the hover frame land near the end of the glide. On a new document
           // still awaiting its first paint, keep that opening frame at the start.
           if (this.navigationAt <= timeline.lastFrameWallMs())
-            timeline.stretch(this.now() - start, duration - 40);
+            yield* this.stretch(timeline, start, duration - 40);
           yield* tryPage(() => this.page.mouse.move(to.x, to.y));
           const remaining = duration - (this.now() - start);
           if (remaining > 0) yield* pause(Math.min(remaining, 40));
         }
-        timeline.stretch(this.now() - start, duration);
+        yield* this.stretch(timeline, start, duration);
         this.cursor = to;
         this.log({ type: "mouse", t: this.now(), x: to.x, y: to.y });
         return;
@@ -1828,7 +1874,7 @@ export class Session {
             button: "left",
           });
           yield* runNativeVerb(native, "press", step, resolved.target);
-          yield* this.settle(opts.hold ?? this.config.motion.clickHold);
+          yield* this.clickHold(opts.hold);
           this.pressed = false;
           this.log({
             type: "mouseup",
@@ -1837,9 +1883,9 @@ export class Session {
             y: this.cursor.y,
             button: "left",
           });
-          if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
+          if (count > 1 && i < count - 1 && !this.skipsPacing) yield* pause(80);
         }
-        yield* this.settle(opts.settle ?? 150);
+        yield* this.waitVideo(opts.settle ?? 150);
         yield* this.step("click", describe(target));
         return;
       }
@@ -1852,15 +1898,15 @@ export class Session {
         yield* tryPage(() => this.page.mouse.down({ button, clickCount: i + 1 }));
         this.pressed = true;
         this.log({ type: "mousedown", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
-        yield* this.settle(opts.hold ?? this.config.motion.clickHold);
+        yield* this.clickHold(opts.hold);
         yield* tryPage(() => this.page.mouse.up({ button, clickCount: i + 1 }));
         this.pressed = false;
         this.log({ type: "mouseup", t: this.now(), x: this.cursor.x, y: this.cursor.y, button });
-        if (count > 1 && i < count - 1 && !this.mode.fast) yield* pause(80);
+        if (count > 1 && i < count - 1 && !this.skipsPacing) yield* pause(80);
       }
       // An app's native menu opens in the main process, a moment after the page asks for it.
       if (button === "right") yield* this.awaitPopup();
-      yield* this.settle(opts.settle ?? 150);
+      yield* this.waitVideo(opts.settle ?? 150);
       yield* this.step(button === "right" ? "right-click" : "click", describe(target));
     },
     (effect, ...[target]) => asStep(effect, `click ${describe(target)}`),
@@ -1903,7 +1949,7 @@ export class Session {
         y: this.cursor.y,
         button: "left",
       });
-      if (!this.mode.fast) yield* pause(120);
+      if (!this.skipsPacing) yield* pause(120);
       yield* this.moveToPointFor(to, opts);
       yield* tryPage(() => this.page.mouse.up());
       this.pressed = false;
@@ -1941,7 +1987,7 @@ export class Session {
       y: this.cursor.y,
       button: "left",
     });
-    yield* this.settle(this.config.motion.clickHold);
+    yield* this.waitVideo(this.config.motion.clickHold);
     this.log({
       type: "mouseup",
       t: this.now(),
@@ -1962,7 +2008,7 @@ export class Session {
       y: this.cursor.y,
       button: "left",
     });
-    yield* this.settle(this.config.motion.clickHold);
+    yield* this.waitVideo(this.config.motion.clickHold);
     yield* tryPage(() => this.page.mouse.up());
     this.pressed = false;
     this.log({
@@ -2055,7 +2101,7 @@ export class Session {
         yield* this.moveToPoint({ x: r.x + r.width / 2, y: r.y + r.height / 2 }, opts);
         yield* this.pressHere();
       }
-      yield* this.settle(150);
+      yield* this.waitVideo(150);
       yield* this.step("select", `${what} = ${describeOption(option)}`);
     },
     (effect, ...[target]) => asStep(effect, `select ${describe(target)}`),
@@ -2143,7 +2189,7 @@ export class Session {
         const [opened] = yield* Effect.all([chooser, this.pressHere()], { concurrency: 2 });
         yield* tryPage(() => opened.setFiles(paths));
       }
-      yield* this.settle(150);
+      yield* this.waitVideo(150);
       yield* this.step("upload", `${what} <- ${paths.map((p) => basename(p)).join(", ")}`);
     },
     (effect, ...[target]) => asStep(effect, `upload ${describe(target)}`),
@@ -2186,9 +2232,10 @@ export class Session {
     { self: this },
     function* (start: number, delay: number, live?: boolean) {
       const timeline = this.fastTimeline;
+      if (this.skipsPacing) return;
       if (!timeline || live) return yield* pause(delay);
       yield* pause(Math.min(12, delay));
-      timeline.stretch(this.now() - start, delay);
+      yield* this.stretch(timeline, start, delay);
     },
   );
 
@@ -2253,7 +2300,7 @@ export class Session {
             yield* this.keyDelay(start, delay, opts.live);
           }
         }
-        yield* this.settle(opts.settle ?? 200);
+        yield* this.waitVideo(opts.settle ?? 200);
         yield* this.step(
           "type",
           hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text,
@@ -2290,7 +2337,7 @@ export class Session {
         show: hidden ? false : opts.showKeys,
       };
       const keyboard = this.page.keyboard;
-      if (opts.instant || this.mode.fast) {
+      if (opts.instant || (this.mode.fast && !this.mode.replay)) {
         yield* tryPage(() => keyboard.insertText(text));
         this.log({ type: "key", t: this.now(), key: "insertText", ...at });
       } else {
@@ -2316,7 +2363,7 @@ export class Session {
           yield* this.keyDelay(start, delay, opts.live);
         }
       }
-      yield* this.settle(opts.settle ?? 200);
+      yield* this.waitVideo(opts.settle ?? 200);
       yield* this.step("type", hidden ? "•••" : text.length > 40 ? text.slice(0, 40) + "…" : text);
     },
     (effect, ...[target]) => asStep(effect, `type ${describe(target)}`),
@@ -2363,7 +2410,7 @@ export class Session {
         source: "press",
         show: hidden ? false : opts.showKeys,
       });
-      yield* this.settle(opts.settle ?? 150);
+      yield* this.waitVideo(opts.settle ?? 150);
       yield* this.step("press", shown);
     },
   );
@@ -2411,7 +2458,7 @@ export class Session {
           opts,
         );
         yield* runNativeVerb(native, "setValue", step, resolved.target, { value });
-        yield* this.settle(150);
+        yield* this.waitVideo(150);
         yield* this.step("setValue", this.typingHidden ? "•••" : String(value).slice(0, 40));
         return;
       }
@@ -2419,7 +2466,7 @@ export class Session {
       const loc = yield* this.toLocator(target);
       yield* this.moveToPointFor(loc, opts);
       yield* tryPage(() => loc.fill(String(value)));
-      yield* this.settle(150);
+      yield* this.waitVideo(150);
       yield* this.step("setValue", this.typingHidden ? "•••" : String(value).slice(0, 40));
     },
     (effect, ...[target]) => asStep(effect, `setValue ${describe(target)}`),
@@ -2470,7 +2517,7 @@ export class Session {
           source: "press",
           show: opts.showKeys,
         });
-        yield* this.settle(opts.settle ?? 150);
+        yield* this.waitVideo(opts.settle ?? 150);
         yield* this.step("selectAll", describe(target));
         return;
       }
@@ -2518,14 +2565,14 @@ export class Session {
           opts,
         );
         yield* runNativeVerb(native, "setRange", step, resolved.target, { value });
-        yield* this.settle(150);
+        yield* this.waitVideo(150);
         yield* this.step("setRange", `${describe(target)} -> ${value}`);
         return;
       }
       const loc = yield* this.toLocator(target);
       yield* this.moveToPointFor(loc, opts);
       yield* tryPage(() => loc.fill(String(value)));
-      yield* this.settle(150);
+      yield* this.waitVideo(150);
       yield* this.step("setRange", `${describe(target)} -> ${value}`);
     },
     (effect, ...[target]) => asStep(effect, `setRange ${describe(target)}`),
@@ -2569,14 +2616,14 @@ export class Session {
           opts,
         );
         yield* runNativeVerb(native, verb, step, resolved.target);
-        yield* this.settle(150);
+        yield* this.waitVideo(150);
         yield* this.step(verb, describe(target));
         return;
       }
       const loc = yield* this.toLocator(target);
       yield* this.moveToPointFor(loc, opts);
       yield* tryPage(() => loc.press(verb === "increment" ? "ArrowUp" : "ArrowDown"));
-      yield* this.settle(150);
+      yield* this.waitVideo(150);
       yield* this.step(verb, describe(target));
     },
     (effect, ...[verb, target]) => asStep(effect, `${verb} ${describe(target)}`),
@@ -2641,12 +2688,12 @@ export class Session {
         const t0 = this.now();
         yield* runNativeVerb(native, "scroll", step, target, { dx, dy });
         this.log({ type: "scroll", t: t0, dx, dy });
-        yield* this.settle(150);
+        yield* this.waitVideo(150);
         yield* this.step("scroll", `${dx},${dy}`);
         return;
       }
       yield* this.closeMenu();
-      const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
+      const duration = this.skipsPacing ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
       const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
       const t0 = this.now();
       const within = opts.within ? yield* this.toLocator(opts.within) : null;
@@ -2655,7 +2702,7 @@ export class Session {
         this.page.evaluate(animateScroll, { el: handle, dx, dy, duration, table }),
       );
       this.log({ type: "scroll", t: t0, dx, dy });
-      if (!this.mode.fast) yield* pause(100);
+      if (!this.skipsPacing) yield* pause(100);
       yield* this.step("scroll", `${dx},${dy}`);
     },
     (effect, ...[opts]) => asStep(effect, `scroll ${opts?.dx ?? 0},${opts?.dy ?? 0}`),
@@ -2693,14 +2740,14 @@ export class Session {
         const t0 = this.now();
         yield* runNativeVerb(native, "scroll", step, resolved.target, { toVisible: true });
         this.log({ type: "scroll", t: t0, dx: 0, dy: 0 });
-        yield* this.settle(150);
+        yield* this.waitVideo(150);
         yield* this.step("scrollTo", describe(target));
         return;
       }
       yield* this.closeMenu();
       const loc = yield* this.toLocator(target);
       yield* waitOnTarget(() => loc.waitFor({ state: "attached" }));
-      const duration = this.mode.fast ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
+      const duration = this.skipsPacing ? 0 : (opts.duration ?? this.config.motion.scrollDuration);
       const table = easingTable(resolveEasing(opts.easing ?? "smooth"));
       const t0 = this.now();
       const dy = yield* tryPage(() =>
@@ -2712,7 +2759,7 @@ export class Session {
         }),
       );
       this.log({ type: "scroll", t: t0, dx: 0, dy });
-      if (!this.mode.fast) yield* pause(100);
+      if (!this.skipsPacing) yield* pause(100);
       yield* this.step("scrollTo", describe(target));
     },
     (effect, ...[target]) => asStep(effect, `scrollTo ${describe(target)}`),
@@ -2910,6 +2957,56 @@ export class Session {
   /** How far the page's clock is ahead of this process's: `clean.clock` gives a page a clock of its own. */
   private pageSkew = 0;
 
+  /** A locator without a page rule is bound to this tab. Keep that batch serial. */
+  snapshotRedactions(): RedactionSnapshot | null {
+    const rules: RedactionSnapshot["rules"] = [];
+    for (const { kind, id, label, fromConfig, rule, rect } of this.followed.values()) {
+      if (kind !== "redact") continue;
+      const event = this.events.find((e) => e.type === "redact" && e.id === id);
+      if (event?.type !== "redact") return null;
+      if (rule) rules.push({ event, label, fromConfig, rule });
+      else if (rect) rules.push({ event, label, fromConfig, rect });
+      else return null;
+    }
+    return { configArmed: this.configArmed, sequence: this.followSeq.redact, rules };
+  }
+
+  /** Install on a fresh tab before setup can navigate to sensitive content. */
+  async installRedactions(snapshot: RedactionSnapshot) {
+    this.configArmed = snapshot.configArmed;
+    this.followSeq.redact = snapshot.sequence;
+    const dynamic: string[] = [];
+    for (const item of snapshot.rules) {
+      const { event, label, fromConfig } = item;
+      const { id } = event;
+      this.log({ ...event, t: 0 });
+      const followed: Followed = { id, kind: "redact", label, fromConfig };
+      if ("rect" in item) {
+        followed.rect = item.rect;
+        this.log({ type: "track", t: 0, id, rects: [item.rect] });
+      } else {
+        followed.rule = item.rule;
+        if (item.rule.css) followed.locator = this.page.locator(`css=${item.rule.css}`);
+        dynamic.push(id);
+      }
+      this.followed.set(id, followed);
+    }
+    if (!dynamic.length) return;
+    await this.runtime.runPromise(
+      Effect.gen({ self: this }, function* () {
+        yield* this.retrack();
+        yield* this.handFollowed();
+        const tracked = yield* measure(this.page);
+        if (dynamic.some((id) => !tracked[id])) {
+          return yield* new BrowserError({
+            message: "Could not install chapter redactions on the new tab.",
+          });
+        }
+        this.logTracked(this.now(), tracked);
+      }),
+    );
+  }
+
   /** Ask the page (or native poller) to follow the rules as they are now. Every change goes to the log. */
   private readonly retrack = Effect.fnUntraced({ self: this }, function* () {
     const native = this.mode.native;
@@ -2959,6 +3056,27 @@ export class Session {
       this.page.on("domcontentloaded", () => void this.runtime.runFork(reload));
     }
   });
+
+  /** Cover the current frame even if its rAF report is still in flight at the jump. */
+  private readonly flushTracked = Effect.fnUntraced(
+    { self: this },
+    function* (timeline: TimelineClock) {
+      if (!this.loadListener) return;
+      yield* this.handFollowed();
+      const tracked = yield* measureNow(this.page);
+      const wall = timeline.lastFrameWallMs();
+      const now = this.now();
+      const frame = wall ? Math.min(now, Math.round(timeline.toTake(wall))) : now;
+      // Cover both a held frame and a paint in flight. Never backdate a disappearance.
+      if (frame < now) {
+        for (const [id, rects] of Object.entries(tracked)) {
+          if (rects.length && this.followed.has(id))
+            this.log({ type: "track", t: frame, id, rects });
+        }
+      }
+      this.logTracked(now, tracked);
+    },
+  );
 
   /** The page's report of where followed elements are, at session time `t`. */
   private logTracked(t: number, tracked: Tracked) {
