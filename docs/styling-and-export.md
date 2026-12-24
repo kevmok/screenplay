@@ -81,6 +81,8 @@ npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"paddin
 
 ## Interactive Metal preview editor
 
+![Interactive Metal preview editor showing live GPU canvas, Look, Cam & Trim, and Overlays tabs, and timeline scrubber](media/preview-editor.png)
+
 On Apple silicon Macs, open any take (or omit the path for the built-in demo) in the native Metal editor:
 
 ```bash

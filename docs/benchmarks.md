@@ -4,6 +4,8 @@ On Apple silicon Macs, screenplay uses `screenplay-gpu` by default. This native 
 
 ![Benchmark comparison of Blood Metal and VideoToolbox against Skia on Apple M5 Pro](media/bench-chart.png)
 
+![Real-time 4K60 render race comparing screenplay-gpu and Skia on Apple M5 Pro](media/speed-race.gif)
+
 ## Why Blood
 
 Most screen-recording tools render frames on the CPU with Skia or Chromium, convert pixels to YUV in software, and pipe raw video to FFmpeg. That pipeline saturates memory bandwidth on 4K takes and stalls during 16-sample motion blur.

@@ -4,6 +4,8 @@ screenplay records Electron apps and native macOS or Windows desktop apps while 
 
 ## Electron apps
 
+![Visual Studio Code recorded hidden in the background with native context menus, Command Palette zoom, and app menu picks](media/desktop-apps.gif)
+
 screenplay starts the app binary with `--inspect-brk` and injects a main-process hook before app code runs. Every window stays hidden and paints off screen over CDP. The app never steals focus or shows on your display.
 
 ```ts

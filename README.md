@@ -19,6 +19,8 @@ Video rendering used to be the slowest step in screenplay. On Apple silicon Macs
 
 ![Benchmark comparison of Blood Metal and VideoToolbox against Skia on Apple M5 Pro](docs/media/bench-chart.png)
 
+![Real-time 4K60 render race comparing screenplay-gpu and Skia on Apple M5 Pro](docs/media/speed-race.gif)
+
 Why Blood matters here:
 
 - **One-pass Metal compositing.** Blood drives Metal shaders directly. The GPU draws the backdrop, rounded window, 3D tilt, redactions, and 16-sample motion blur in one pass.
@@ -103,6 +105,10 @@ Read [docs/rehearsing.md](docs/rehearsing.md) for numbered views, code-mode scri
 - **Electron apps.** screenplay starts apps like VS Code with hidden windows and records native context menus while you keep working.
 - **Native desktop apps.** On macOS and Windows, `screenplay-native` operates an open window through OS accessibility APIs and captures it in the background without stealing focus.
 
+![Visual Studio Code recorded hidden in the background with native context menus, Command Palette zoom, and app menu picks](docs/media/desktop-apps.gif)
+
+<sub>Visual Studio Code recorded completely off screen with Electron hooks, compositor-drawn native context menus, and 3D tilt.</sub>
+
 Read [docs/desktop-apps.md](docs/desktop-apps.md) for Electron and native desktop setup, permissions, and limits.
 
 ### Studio styling and real clips
@@ -118,6 +124,10 @@ Read [docs/desktop-apps.md](docs/desktop-apps.md) for Electron and native deskto
 ![Aurora preset, 3D perspective tilt, dark macOS window, corner logo watermark, and circular PiP overlay rendered on Metal](docs/media/showcase.gif)
 
 <sub>Live motion: the hero take restyled with the `aurora` preset, 3D tilt, dark macOS chrome, corner logo, and circular picture-in-picture video.</sub>
+
+![Interactive Metal preview editor showing live GPU canvas, Look, Cam & Trim, and Overlays tabs, and timeline scrubber](docs/media/preview-editor.png)
+
+<sub>`npx screenplay preview`: native Blood and Metal editor with 0.12 ms GPU scrubbing, zoom keyframes, captions, trim, and one-click VideoToolbox export.</sub>
 
 | Spotlights, captions, and cards ([`spotlight.ts`](examples/spotlight.ts))                       | Time-lapse and trimmed waits ([`long-wait.ts`](examples/long-wait.ts))                   |
 | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
