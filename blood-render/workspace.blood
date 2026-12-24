@@ -7,6 +7,7 @@ Workspace {
         "blood_metal",
         "blood_overlays",
         "blood_backdrops",
+        "blood_preview_ui",
         "screenplay_gpu",
     ]
 }

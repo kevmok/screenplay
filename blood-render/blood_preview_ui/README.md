@@ -47,16 +47,16 @@ blood_preview_ui /path/to/take-dir --bench
 
 ## Layout
 
-| File | Purpose |
-|---|---|
-| `package.blood` | Blood manifest referencing sibling `.Path` packages (`blood_metal`, `blood_backdrops`, `blood_overlays`, `blood_encode`) and Blood packages (`ui`, `ui.app`, `image`, `color`, `motion`, `timeline`) |
-| `src/manifest.blood` | `screenplay` v1 `manifest.json` parser (including `shadow` and `renderConfig`), lossless `merge_render_config_json` / `save_look_to_take`, `load_take`, and `demo_take()` |
-| `src/timeline_math.blood` | Theme CSS presets, `pkg/motion` camera zoom interpolation, composition-space camera/coordinate projection, cursor/ripple/caption evaluators, `pkg/timeline` timebase conversion, formatters |
-| `src/state.blood` | Pure GPU-free `AppState`, `Msg`, and `update` state machine |
-| `src/gpu_stage.blood` | `PreviewPipeline` (`MetalRenderer` + `SpriteCache` + cached `blood_backdrops` bake), `render_preview_rgba`, `export_take_mp4`, and `run_benchmark` |
-| `src/view.blood` | Dark studio desktop UI over `ui.View<Msg>`, `ui.kit`, and `ui.canvas` |
-| `src/main.blood` | `run_preview`, `run_bench`, `main`, `--smoke`/`--bench`, and `ui.app.Runner` outer loop |
-| `src/preview_ui_tests.blood` | Unit tests covering manifest parsing, `MemFs` load & Save Look JSON merge, camera/cursor math, GPU Metal render, state machine, and headless UI draw |
+| File                         | Purpose                                                                                                                                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package.blood`              | Blood manifest referencing sibling `.Path` packages (`blood_metal`, `blood_backdrops`, `blood_overlays`, `blood_encode`) and Blood packages (`ui`, `ui.app`, `image`, `color`, `motion`, `timeline`) |
+| `src/manifest.blood`         | `screenplay` v1 `manifest.json` parser (including `shadow` and `renderConfig`), lossless `merge_render_config_json` / `save_look_to_take`, `load_take`, and `demo_take()`                            |
+| `src/timeline_math.blood`    | Theme CSS presets, `pkg/motion` camera zoom interpolation, composition-space camera/coordinate projection, cursor/ripple/caption evaluators, `pkg/timeline` timebase conversion, formatters          |
+| `src/state.blood`            | Pure GPU-free `AppState`, `Msg`, and `update` state machine                                                                                                                                          |
+| `src/gpu_stage.blood`        | `PreviewPipeline` (`MetalRenderer` + `SpriteCache` + cached `blood_backdrops` bake), `render_preview_rgba`, `export_take_mp4`, and `run_benchmark`                                                   |
+| `src/view.blood`             | Dark studio desktop UI over `ui.View<Msg>`, `ui.kit`, and `ui.canvas`                                                                                                                                |
+| `src/main.blood`             | `run_preview`, `run_bench`, `main`, `--smoke`/`--bench`, and `ui.app.Runner` outer loop                                                                                                              |
+| `src/preview_ui_tests.blood` | Unit tests covering manifest parsing, `MemFs` load & Save Look JSON merge, camera/cursor math, GPU Metal render, state machine, and headless UI draw                                                 |
 
 ## Benchmark (Apple Silicon, 960x540 Demo Take)
 
