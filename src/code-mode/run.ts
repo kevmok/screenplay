@@ -438,7 +438,7 @@ export const runCode = Effect.fn("CodeMode.runCode")(function* (
               return Deferred.succeed(pong, m.sleeping);
             case "End":
               over = true;
-              if (m.clean !== false) port?.markReusable();
+              if (m.clean !== false && !m.tainted) port?.markReusable();
               return Deferred.succeed(done, ended(m));
           }
         },
@@ -791,11 +791,56 @@ const REGEX_PREV_KEYWORDS = new Set([
   "new",
   "else",
   "do",
+  "instanceof",
+  "export",
+  "default",
+  "extends",
 ]);
 
+const STMT_HEADER_KEYWORDS = new Set(["if", "while", "for", "with"]);
+const BLOCK_PREV_KEYWORDS = new Set(["else", "do", "try", "finally", "catch", "static"]);
+const EXPR_PREFIX_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "new",
+  "instanceof",
+  "export",
+  "default",
+  "extends",
+  "const",
+  "let",
+  "var",
+]);
+
+type BraceKind = "block" | "object" | "class" | "template";
+
 interface JsToken {
-  readonly kind: "ident" | "punct" | "other";
+  readonly kind:
+    | "ident"
+    | "private"
+    | "string"
+    | "template_no_sub"
+    | "template_head"
+    | "template_middle"
+    | "template_tail"
+    | "number"
+    | "regex"
+    | "punct";
   readonly value: string;
+  /** Decoded string content for `"string"` and `"template_no_sub"` tokens. */
+  readonly strValue?: string;
+  /** True on `)` closing `if (...)`, `while (...)`, `for (...)`, `for await (...)`, or `with (...)`. */
+  readonly closesStmtHeader?: boolean;
+  /** Structural kind on `{`, `${`, and `}` tokens. */
+  readonly braceKind?: BraceKind;
   readonly line: number;
   readonly col: number;
 }
@@ -804,9 +849,89 @@ const isIdentStart = (ch: string) =>
   (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_" || ch === "$";
 const isIdentPart = (ch: string) => isIdentStart(ch) || (ch >= "0" && ch <= "9");
 
+/** Decode JS string / template escape sequences into the runtime property key string. */
+function decodeJsString(raw: string, isTemplate = false): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\" && i + 1 < raw.length) {
+      i++;
+      const esc = raw[i];
+      if (esc === "\r") {
+        if (raw[i + 1] === "\n") i++;
+        continue;
+      }
+      if (esc === "\n" || esc === "\u2028" || esc === "\u2029") continue;
+      switch (esc) {
+        case "n":
+          out += "\n";
+          break;
+        case "r":
+          out += "\r";
+          break;
+        case "t":
+          out += "\t";
+          break;
+        case "b":
+          out += "\b";
+          break;
+        case "f":
+          out += "\f";
+          break;
+        case "v":
+          out += "\v";
+          break;
+        case "0":
+          out += "\0";
+          break;
+        case "x": {
+          const hex = raw.slice(i + 1, i + 3);
+          if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+            out += String.fromCharCode(Number.parseInt(hex, 16));
+            i += 2;
+          } else out += "x";
+          break;
+        }
+        case "u": {
+          if (raw[i + 1] === "{") {
+            const close = raw.indexOf("}", i + 2);
+            const hex = close > i + 2 ? raw.slice(i + 2, close) : "";
+            if (/^[0-9a-fA-F]+$/.test(hex)) {
+              const cp = Number.parseInt(hex, 16);
+              if (cp <= 0x10ffff) {
+                out += String.fromCodePoint(cp);
+                i = close;
+                break;
+              }
+            }
+          } else {
+            const hex = raw.slice(i + 1, i + 5);
+            if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+              out += String.fromCharCode(Number.parseInt(hex, 16));
+              i += 4;
+              break;
+            }
+          }
+          out += "u";
+          break;
+        }
+        default:
+          out += esc;
+      }
+    } else if (isTemplate && ch === "\r") {
+      if (raw[i + 1] === "\n") i++;
+      out += "\n";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /**
- * Lightweight JS tokenizer for already-transformed ES2022 code. Skips comments, strings,
- * template literal text (while lexing `${...}` expressions), and regex literals accurately.
+ * Lightweight JS tokenizer for already-transformed ES2022 code. Tracks statement-header parens
+ * (`if`/`while`/`for`/`with`), brace kinds (`block`/`object`/`class`/`template`), comments,
+ * decoded string/template literals, `${...}` expressions, private identifiers, and regex literals.
  */
 function tokenizeJs(src: string): JsToken[] {
   const tokens: JsToken[] = [];
@@ -814,9 +939,12 @@ function tokenizeJs(src: string): JsToken[] {
   let i = 0;
   let line = 1;
   let col = 1;
-  /** Brace depth of each nested `${ ... }` inside template literals. */
-  const templateBraceDepths: number[] = [];
-  let braceDepth = 0;
+  const braceStack: BraceKind[] = [];
+  const parenStack: boolean[] = [];
+  let bracketDepth = 0;
+  const ternaryStack: number[] = [0];
+  let lastColonWasTernary = false;
+  const classHeaderDepths: Array<{ brace: number; paren: number; bracket: number }> = [];
 
   const advance = () => {
     const ch = src[i++];
@@ -829,32 +957,123 @@ function tokenizeJs(src: string): JsToken[] {
     return ch;
   };
 
-  const scanTemplateTail = () => {
-    const startLine = line;
-    const startCol = col;
+  const peekNextNonWs = (from: number): string => {
+    let j = from;
+    while (j < len) {
+      const c = src[j];
+      if (c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v") {
+        j++;
+        continue;
+      }
+      return c;
+    }
+    return "";
+  };
+
+  const scanTemplatePart = (isHead: boolean, startLine: number, startCol: number) => {
+    const contentStart = i;
     while (i < len) {
       const ch = advance();
       if (ch === "\\") {
         if (i < len) advance();
       } else if (ch === "`") {
-        tokens.push({ kind: "other", value: "`", line: startLine, col: startCol });
+        const raw = src.slice(contentStart, i - 1);
+        if (isHead) {
+          tokens.push({
+            kind: "template_no_sub",
+            value: `\`${raw}\``,
+            strValue: decodeJsString(raw, true),
+            line: startLine,
+            col: startCol,
+          });
+        } else {
+          tokens.push({ kind: "template_tail", value: "`", line: startLine, col: startCol });
+        }
         return;
       } else if (ch === "$" && src[i] === "{") {
+        const exprLine = line;
+        const exprCol = col - 1;
         advance();
-        braceDepth++;
-        templateBraceDepths.push(braceDepth);
-        tokens.push({ kind: "punct", value: "${", line: startLine, col: startCol });
+        tokens.push({
+          kind: isHead ? "template_head" : "template_middle",
+          value: isHead ? "`" : "}",
+          line: startLine,
+          col: startCol,
+        });
+        braceStack.push("template");
+        ternaryStack.push(0);
+        tokens.push({
+          kind: "punct",
+          value: "${",
+          braceKind: "template",
+          line: exprLine,
+          col: exprCol,
+        });
         return;
       }
     }
   };
 
-  const canStartRegex = (): boolean => {
+  const classifyOpenBrace = (startLine: number): BraceKind => {
+    const topClass = classHeaderDepths.at(-1);
+    if (
+      topClass &&
+      topClass.brace === braceStack.length &&
+      topClass.paren === parenStack.length &&
+      topClass.bracket === bracketDepth
+    ) {
+      classHeaderDepths.pop();
+      return "class";
+    }
     const prev = tokens.at(-1);
+    const prevPrev = tokens.at(-2);
+    const enclosing: BraceKind = braceStack.at(-1) ?? "block";
+    if (!prev) return "block";
+    if (prev.kind === "punct") {
+      if (prev.value === ")" || prev.value === "=>" || prev.value === ";" || prev.value === "}") {
+        return "block";
+      }
+      if (prev.value === "{") return enclosing === "block" ? "block" : "object";
+      if (prev.value === ":")
+        return enclosing === "object" || lastColonWasTernary ? "object" : "block";
+      return "object";
+    }
+    if (prev.kind === "ident") {
+      const isProp = prevPrev?.value === "." || prevPrev?.value === "?.";
+      if (!isProp && BLOCK_PREV_KEYWORDS.has(prev.value)) return "block";
+      if (
+        !isProp &&
+        (prev.value === "return" || prev.value === "throw" || prev.value === "yield")
+      ) {
+        return startLine > prev.line ? "block" : "object";
+      }
+      if (!isProp && EXPR_PREFIX_KEYWORDS.has(prev.value)) return "object";
+      if (enclosing === "block" && startLine > prev.line) return "block";
+      return "object";
+    }
+    if (enclosing === "block" && startLine > prev.line) return "block";
+    return "object";
+  };
+
+  const canStartRegex = (startLine: number): boolean => {
+    const prev = tokens.at(-1);
+    const prevPrev = tokens.at(-2);
     if (!prev) return true;
-    if (prev.kind === "ident") return REGEX_PREV_KEYWORDS.has(prev.value);
-    if (prev.kind === "other") return false;
-    return prev.value !== ")" && prev.value !== "]" && prev.value !== "++" && prev.value !== "--";
+    if (prev.kind === "ident") {
+      if (prevPrev?.value === "." || prevPrev?.value === "?.") return false;
+      return REGEX_PREV_KEYWORDS.has(prev.value);
+    }
+    if (prev.kind === "punct") {
+      if (prev.value === ")") return prev.closesStmtHeader === true;
+      if (prev.value === "]") return false;
+      if (prev.value === "++" || prev.value === "--") return startLine > prev.line;
+      if (prev.value === "}") {
+        if (prev.braceKind === "block" || prev.braceKind === "class") return true;
+        return startLine > prev.line;
+      }
+      return true;
+    }
+    return false;
   };
 
   while (i < len) {
@@ -883,23 +1102,31 @@ function tokenizeJs(src: string): JsToken[] {
     // Strings
     if (ch === '"' || ch === "'") {
       const quote = advance();
+      const contentStart = i;
       while (i < len) {
         const c = advance();
         if (c === "\\") {
           if (i < len) advance();
         } else if (c === quote) break;
       }
-      tokens.push({ kind: "other", value: quote, line: startLine, col: startCol });
+      const raw = src.slice(contentStart, i - 1);
+      tokens.push({
+        kind: "string",
+        value: quote,
+        strValue: decodeJsString(raw, false),
+        line: startLine,
+        col: startCol,
+      });
       continue;
     }
     // Template literal start
     if (ch === "`") {
       advance();
-      scanTemplateTail();
+      scanTemplatePart(true, startLine, startCol);
       continue;
     }
     // Regex literal vs division
-    if (ch === "/" && canStartRegex()) {
+    if (ch === "/" && canStartRegex(startLine)) {
       advance();
       let inClass = false;
       while (i < len) {
@@ -917,43 +1144,135 @@ function tokenizeJs(src: string): JsToken[] {
           break;
         }
       }
-      tokens.push({ kind: "other", value: "/", line: startLine, col: startCol });
+      tokens.push({ kind: "regex", value: "/", line: startLine, col: startCol });
       continue;
     }
     // Numbers
     if ((ch >= "0" && ch <= "9") || (ch === "." && src[i + 1] >= "0" && src[i + 1] <= "9")) {
       while (i < len && (isIdentPart(src[i]) || src[i] === ".")) advance();
-      tokens.push({ kind: "other", value: "0", line: startLine, col: startCol });
+      tokens.push({ kind: "number", value: "0", line: startLine, col: startCol });
       continue;
     }
-    // Identifiers
+    // Private identifiers (#field / #method)
+    if (ch === "#" && isIdentStart(src[i + 1] ?? "")) {
+      const start = i;
+      advance();
+      while (i < len && isIdentPart(src[i])) advance();
+      tokens.push({
+        kind: "private",
+        value: src.slice(start, i),
+        line: startLine,
+        col: startCol,
+      });
+      continue;
+    }
+    // Identifiers & keywords
     if (isIdentStart(ch)) {
       const start = i;
       while (i < len && isIdentPart(src[i])) advance();
-      tokens.push({ kind: "ident", value: src.slice(start, i), line: startLine, col: startCol });
+      const value = src.slice(start, i);
+      const prev = tokens.at(-1);
+      const isProp = prev?.value === "." || prev?.value === "?.";
+      if (value === "class" && !isProp) {
+        const nextCh = peekNextNonWs(i);
+        if (
+          nextCh !== ":" &&
+          nextCh !== "(" &&
+          nextCh !== "=" &&
+          nextCh !== ";" &&
+          nextCh !== "," &&
+          nextCh !== "}"
+        ) {
+          classHeaderDepths.push({
+            brace: braceStack.length,
+            paren: parenStack.length,
+            bracket: bracketDepth,
+          });
+        }
+      }
+      tokens.push({ kind: "ident", value, line: startLine, col: startCol });
+      continue;
+    }
+    // Parens
+    if (ch === "(") {
+      advance();
+      const prev = tokens.at(-1);
+      const prevPrev = tokens.at(-2);
+      const enclosing: BraceKind = braceStack.at(-1) ?? "block";
+      const isProp = prevPrev?.value === "." || prevPrev?.value === "?.";
+      const isStmtHeader =
+        enclosing === "block" &&
+        prev?.kind === "ident" &&
+        ((STMT_HEADER_KEYWORDS.has(prev.value) && !isProp) ||
+          (prev.value === "await" &&
+            prevPrev?.kind === "ident" &&
+            prevPrev.value === "for" &&
+            tokens.at(-3)?.value !== "." &&
+            tokens.at(-3)?.value !== "?."));
+      parenStack.push(isStmtHeader);
+      ternaryStack.push(0);
+      tokens.push({ kind: "punct", value: "(", line: startLine, col: startCol });
+      continue;
+    }
+    if (ch === ")") {
+      advance();
+      const closesStmtHeader = parenStack.pop() ?? false;
+      if (ternaryStack.length > 1) ternaryStack.pop();
+      tokens.push({
+        kind: "punct",
+        value: ")",
+        closesStmtHeader,
+        line: startLine,
+        col: startCol,
+      });
+      continue;
+    }
+    // Brackets
+    if (ch === "[") {
+      advance();
+      bracketDepth++;
+      ternaryStack.push(0);
+      tokens.push({ kind: "punct", value: "[", line: startLine, col: startCol });
+      continue;
+    }
+    if (ch === "]") {
+      advance();
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      if (ternaryStack.length > 1) ternaryStack.pop();
+      tokens.push({ kind: "punct", value: "]", line: startLine, col: startCol });
       continue;
     }
     // Braces (including template `${...}` closing)
     if (ch === "{") {
       advance();
-      braceDepth++;
-      tokens.push({ kind: "punct", value: "{", line: startLine, col: startCol });
+      const kind = classifyOpenBrace(startLine);
+      braceStack.push(kind);
+      ternaryStack.push(0);
+      tokens.push({ kind: "punct", value: "{", braceKind: kind, line: startLine, col: startCol });
       continue;
     }
     if (ch === "}") {
       advance();
-      if (templateBraceDepths.at(-1) === braceDepth) {
-        templateBraceDepths.pop();
-        braceDepth--;
-        tokens.push({ kind: "punct", value: "}", line: startLine, col: startCol });
-        scanTemplateTail();
-      } else {
-        braceDepth = Math.max(0, braceDepth - 1);
-        tokens.push({ kind: "punct", value: "}", line: startLine, col: startCol });
-      }
+      const closedKind: BraceKind = braceStack.pop() ?? "block";
+      if (ternaryStack.length > 1) ternaryStack.pop();
+      tokens.push({
+        kind: "punct",
+        value: "}",
+        braceKind: closedKind,
+        line: startLine,
+        col: startCol,
+      });
+      if (closedKind === "template") scanTemplatePart(false, line, col);
       continue;
     }
-    // Multi-char punctuators we care about
+    // Multi-char punctuators
+    if (ch === "." && src[i + 1] === "." && src[i + 2] === ".") {
+      advance();
+      advance();
+      advance();
+      tokens.push({ kind: "punct", value: "...", line: startLine, col: startCol });
+      continue;
+    }
     const two = src.slice(i, i + 2);
     if (two === "?." && !(src[i + 2] >= "0" && src[i + 2] <= "9")) {
       advance();
@@ -961,13 +1280,23 @@ function tokenizeJs(src: string): JsToken[] {
       tokens.push({ kind: "punct", value: "?.", line: startLine, col: startCol });
       continue;
     }
-    if (two === "=>" || two === "++" || two === "--") {
+    if (two === "??" || two === "=>" || two === "++" || two === "--") {
       advance();
       advance();
       tokens.push({ kind: "punct", value: two, line: startLine, col: startCol });
       continue;
     }
     advance();
+    if (ch === "?") {
+      ternaryStack[ternaryStack.length - 1]++;
+    } else if (ch === ":") {
+      if (ternaryStack[ternaryStack.length - 1] > 0) {
+        ternaryStack[ternaryStack.length - 1]--;
+        lastColonWasTernary = true;
+      } else {
+        lastColonWasTernary = false;
+      }
+    }
     tokens.push({ kind: "punct", value: ch, line: startLine, col: startCol });
   }
   return tokens;
@@ -977,7 +1306,7 @@ const isOwner = (name: string): name is Owner => name === "s" || name === "journ
 
 /**
  * Extract bound `s`/`journal` names from a binding pattern (`s`, `{ a: s }`, `[s]`, `...s`),
- * starting at `start` and stopping at `end` (or when the binding finishes at `=` / `,` / `in` / `of` / `;` / `)`).
+ * starting at `start` and stopping at `end` (or when the binding finishes).
  */
 function collectBindingOwners(
   tokens: ReadonlyArray<JsToken>,
@@ -997,12 +1326,8 @@ function collectBindingOwners(
     if (t.value === "{") {
       i++;
       while (i < end && tokens[i].value !== "}") {
-        if (
-          tokens[i].value === "." &&
-          tokens[i + 1]?.value === "." &&
-          tokens[i + 2]?.value === "."
-        ) {
-          i += 3;
+        if (tokens[i].value === "...") {
+          i++;
           parsePattern();
         } else if (tokens[i].value === "[") {
           // Computed property key: skip `[expr]` then expect `: pattern`
@@ -1043,13 +1368,7 @@ function collectBindingOwners(
           i++;
           continue;
         }
-        if (
-          tokens[i].value === "." &&
-          tokens[i + 1]?.value === "." &&
-          tokens[i + 2]?.value === "."
-        ) {
-          i += 3;
-        }
+        if (tokens[i].value === "...") i++;
         parsePattern();
         if (tokens[i]?.value === "=") {
           i++;
@@ -1105,19 +1424,31 @@ function matchClose(tokens: ReadonlyArray<JsToken>, openIdx: number): number {
   return -1;
 }
 
-/** Collect any `s` / `journal` parameter names from a `(...)` parameter list. */
+/**
+ * Collect any `s` / `journal` parameter names from a `(...)` parameter list, along with the token
+ * index where each parameter's binding completes (so default initializers of later parameters see
+ * earlier parameters, while earlier defaults still check the outer scope).
+ */
 function collectParamOwners(
   tokens: ReadonlyArray<JsToken>,
   openParen: number,
   closeParen: number,
-): Set<Owner> {
-  const out = new Set<Owner>();
+): {
+  readonly all: Set<Owner>;
+  readonly perParam: ReadonlyArray<{ readonly at: number; readonly owners: Set<Owner> }>;
+} {
+  const all = new Set<Owner>();
+  const perParam: Array<{ readonly at: number; readonly owners: Set<Owner> }> = [];
   let i = openParen + 1;
   while (i < closeParen) {
-    if (tokens[i].value === "." && tokens[i + 1]?.value === "." && tokens[i + 2]?.value === ".") {
-      i += 3;
+    if (tokens[i].value === "...") i++;
+    const paramOwners = new Set<Owner>();
+    const nextIdx = collectBindingOwners(tokens, i, closeParen, paramOwners);
+    if (paramOwners.size) {
+      for (const o of paramOwners) all.add(o);
+      perParam.push({ at: nextIdx, owners: paramOwners });
     }
-    i = collectBindingOwners(tokens, i, closeParen, out);
+    i = nextIdx;
     // Skip default value `= expr` up to next `,` at depth 0
     if (tokens[i]?.value === "=") {
       i++;
@@ -1137,15 +1468,16 @@ function collectParamOwners(
       }
     }
     if (tokens[i]?.value === ",") i++;
-    else if (i < closeParen) i++;
+    else if (i === nextIdx && i < closeParen) i++;
   }
-  return out;
+  return { all, perParam };
 }
 
 /**
- * Every `s.<name>` and `journal.<name>` the script uses that the API does not have.
- * Runs synchronously over the already-transformed ES2022 JS from `compile()` with `SourceMap`
- * line mapping and lexical scope tracking, avoiding a second `esbuild.build()` pass.
+ * Every `s.<name>`, `s["<name>"]`, `journal.<name>`, and `journal["<name>"]` the script uses
+ * that the API does not have. Runs synchronously over the already-transformed ES2022 JS from
+ * `compile()` with `SourceMap` line mapping and lexical scope tracking, avoiding a second
+ * `esbuild.build()` pass.
  */
 export function unknownMembers(
   compiledCode: string,
@@ -1159,19 +1491,38 @@ export function unknownMembers(
 
   interface Scope {
     readonly shadowed: Set<Owner>;
-    readonly kind: "block" | "stmt" | "expr";
+    readonly kind: "block" | "stmt" | "expr" | "params" | "for-header";
+    readonly isFunctionScope: boolean;
     readonly braceDepth: number;
     readonly parenDepth: number;
     readonly bracketDepth: number;
+    readonly closeIdx?: number;
   }
 
+  type PendingActivation =
+    | {
+        readonly kind: "body";
+        readonly owners: Set<Owner>;
+        readonly mode: "block" | "stmt" | "expr";
+        readonly isFunctionScope: boolean;
+      }
+    | { readonly kind: "add-to-top"; readonly owners: Set<Owner> }
+    | { readonly kind: "add-to-fn"; readonly owners: Set<Owner> };
+
   const scopes: Scope[] = [
-    { shadowed: new Set(), kind: "block", braceDepth: 0, parenDepth: 0, bracketDepth: 0 },
+    {
+      shadowed: new Set(),
+      kind: "block",
+      isFunctionScope: true,
+      braceDepth: 0,
+      parenDepth: 0,
+      bracketDepth: 0,
+    },
   ];
-  /** Bindings waiting to attach to the next `{` (or single statement/expression) body. */
-  const pendingBodyBindings: Array<{ owners: Set<Owner>; mode: "block" | "stmt" | "expr" }> = [];
-  /** Map from token index of `)` or `{` where pending bindings activate. */
-  const activateAt = new Map<number, { owners: Set<Owner>; mode: "stmt" | "expr" }>();
+  const activateAt = new Map<number, PendingActivation[]>();
+  const paramListOpens = new Map<number, number>();
+  const forHeaderOpens = new Map<number, number>();
+  const openBraceKinds: BraceKind[] = [];
 
   let braceDepth = 0;
   let parenDepth = 0;
@@ -1179,14 +1530,114 @@ export function unknownMembers(
 
   const isShadowed = (owner: Owner) => scopes.some((sc) => sc.shadowed.has(owner));
 
-  const pushScope = (owners: Set<Owner>, kind: Scope["kind"], targetBrace = braceDepth) => {
+  const schedule = (idx: number, act: PendingActivation) => {
+    const list = activateAt.get(idx);
+    if (list) list.push(act);
+    else activateAt.set(idx, [act]);
+  };
+
+  const pushScope = (
+    owners: Set<Owner>,
+    kind: Scope["kind"],
+    isFunctionScope: boolean,
+    targetBrace = braceDepth,
+    closeIdx?: number,
+  ) => {
     scopes.push({
       shadowed: new Set(owners),
       kind,
+      isFunctionScope,
       braceDepth: targetBrace,
       parenDepth,
       bracketDepth,
+      closeIdx,
     });
+  };
+
+  const addOwnersToEnclosingFn = (owners: Set<Owner>) => {
+    for (let k = scopes.length - 1; k >= 0; k--) {
+      if (scopes[k].isFunctionScope) {
+        for (const o of owners) scopes[k].shadowed.add(o);
+        return;
+      }
+    }
+    for (const o of owners) scopes[0].shadowed.add(o);
+  };
+
+  const registerParamList = (
+    openParen: number,
+    closeParen: number,
+    bodyStart: number,
+    bodyMode: "block" | "expr",
+    isFunctionScope: boolean,
+    extraBodyOwners?: Set<Owner>,
+  ) => {
+    if (paramListOpens.has(openParen)) return;
+    paramListOpens.set(openParen, closeParen);
+    const { all, perParam } = collectParamOwners(tokens, openParen, closeParen);
+    for (const entry of perParam) {
+      schedule(entry.at, { kind: "add-to-top", owners: entry.owners });
+    }
+    const bodyOwners = new Set<Owner>(all);
+    if (extraBodyOwners) for (const o of extraBodyOwners) bodyOwners.add(o);
+    if (bodyOwners.size || isFunctionScope) {
+      schedule(bodyStart, {
+        kind: "body",
+        owners: bodyOwners,
+        mode: bodyMode,
+        isFunctionScope,
+      });
+    }
+  };
+
+  const isStatementPosition = (idx: number): boolean => {
+    const prev = idx > 0 ? tokens[idx - 1] : undefined;
+    if (!prev) return true;
+    if (prev.kind === "punct") {
+      return (
+        prev.value === ";" ||
+        prev.value === "}" ||
+        (prev.value === "{" && prev.braceKind === "block") ||
+        (prev.value === ")" && prev.closesStmtHeader === true) ||
+        prev.value === ":"
+      );
+    }
+    if (prev.kind === "ident") {
+      if (prev.value === "export" || prev.value === "default" || prev.value === "else") return true;
+      if (prev.value === "async") return isStatementPosition(idx - 1);
+    }
+    return false;
+  };
+
+  const reportUnknown = (owner: Owner, member: string, locToken: JsToken) => {
+    if (KNOWN_MEMBERS[owner].has(member)) return;
+    const origin = sourceMap.findOrigin(locToken.line, locToken.col);
+    const line = ("lineNumber" in origin ? origin.lineNumber : locToken.line) - 1;
+    if (line >= 1 && line <= sourceLines.length) {
+      const u: Unknown = {
+        of: owner,
+        name: member,
+        line,
+        text: sourceLines[line - 1].trim(),
+      };
+      found.set(`${u.of}.${u.name}:${u.line}`, u);
+    }
+  };
+
+  const popStmtScopesAtCurrentDepth = () => {
+    while (scopes.length > 1) {
+      const top = scopes.at(-1)!;
+      if (
+        top.kind === "stmt" &&
+        braceDepth === top.braceDepth &&
+        parenDepth === top.parenDepth &&
+        bracketDepth === top.bracketDepth
+      ) {
+        scopes.pop();
+        continue;
+      }
+      break;
+    }
   };
 
   for (let i = 0; i < tokens.length; i++) {
@@ -1194,18 +1645,7 @@ export function unknownMembers(
     const prev = i > 0 ? tokens[i - 1] : undefined;
     const next = i + 1 < tokens.length ? tokens[i + 1] : undefined;
 
-    // Activate any single-statement or expression-arrow scope starting at this token.
-    const act = activateAt.get(i);
-    if (act) {
-      activateAt.delete(i);
-      if (tok.value === "{") {
-        pendingBodyBindings.push({ owners: act.owners, mode: "block" });
-      } else {
-        pushScope(act.owners, act.mode);
-      }
-    }
-
-    // Close expression-arrow scopes on delimiter at matching depth.
+    // Close expression-arrow scopes on delimiter at matching depth before activating new scopes.
     while (scopes.length > 1) {
       const top = scopes.at(-1)!;
       if (
@@ -1225,11 +1665,32 @@ export function unknownMembers(
       break;
     }
 
+    // Apply any bindings scheduled to activate at this token.
+    let braceOwners: Set<Owner> | undefined;
+    let braceIsFn = false;
+    const acts = activateAt.get(i);
+    if (acts) {
+      activateAt.delete(i);
+      for (const act of acts) {
+        if (act.kind === "add-to-top") {
+          for (const o of act.owners) scopes.at(-1)!.shadowed.add(o);
+        } else if (act.kind === "add-to-fn") {
+          addOwnersToEnclosingFn(act.owners);
+        } else if (tok.value === "{") {
+          braceOwners ??= new Set();
+          for (const o of act.owners) braceOwners.add(o);
+          if (act.isFunctionScope) braceIsFn = true;
+        } else {
+          pushScope(act.owners, act.mode === "block" ? "stmt" : act.mode, act.isFunctionScope);
+        }
+      }
+    }
+
     // Track delimiters & block scopes.
     if (tok.value === "{" || tok.value === "${") {
       braceDepth++;
-      const pending = pendingBodyBindings.pop();
-      pushScope(pending ? pending.owners : new Set(), "block", braceDepth);
+      openBraceKinds.push(tok.braceKind ?? "block");
+      pushScope(braceOwners ?? new Set(), "block", braceIsFn, braceDepth);
       continue;
     }
     if (tok.value === "}") {
@@ -1237,21 +1698,61 @@ export function unknownMembers(
         scopes.pop();
       }
       braceDepth = Math.max(0, braceDepth - 1);
+      openBraceKinds.pop();
+      // A single-statement loop body whose statement ended with a block (e.g. `for (const s of xs) if (ok) { ... }`)
+      if (
+        tok.braceKind === "block" &&
+        next?.value !== "else" &&
+        next?.value !== "catch" &&
+        next?.value !== "finally" &&
+        next?.value !== "while"
+      ) {
+        popStmtScopesAtCurrentDepth();
+      }
       continue;
     }
     if (tok.value === "(") {
-      // Detect parenthesized arrow parameters `(...) =>`
       const close = matchClose(tokens, i);
-      if (close > i && tokens[close + 1]?.value === "=>") {
-        const owners = collectParamOwners(tokens, i, close);
-        if (owners.size) {
-          activateAt.set(close + 2, { owners, mode: "expr" });
+      const enclosingBrace = openBraceKinds.at(-1) ?? "block";
+      if (close > i) {
+        if (tokens[close + 1]?.value === "=>") {
+          // Parenthesized arrow parameters: `(params) => body`
+          registerParamList(i, close, close + 2, "expr", true);
+        } else if (
+          !paramListOpens.has(i) &&
+          !forHeaderOpens.has(i) &&
+          tokens[close + 1]?.value === "{" &&
+          (enclosingBrace === "object" || enclosingBrace === "class")
+        ) {
+          // Object method shorthand / getter / setter / class method / constructor: `m(params) { ... }`
+          registerParamList(i, close, close + 1, "block", true);
         }
       }
       parenDepth++;
+      const paramClose = paramListOpens.get(i);
+      if (paramClose !== undefined) {
+        pushScope(new Set(), "params", false, braceDepth, paramClose);
+      } else {
+        const forClose = forHeaderOpens.get(i);
+        if (forClose !== undefined) {
+          pushScope(new Set(), "for-header", false, braceDepth, forClose);
+        }
+      }
       continue;
     }
     if (tok.value === ")") {
+      const top = scopes.at(-1);
+      if (top && top.closeIdx === i) {
+        scopes.pop();
+        if (top.kind === "for-header" && top.shadowed.size > 0) {
+          schedule(i + 1, {
+            kind: "body",
+            owners: top.shadowed,
+            mode: "stmt",
+            isFunctionScope: false,
+          });
+        }
+      }
       parenDepth = Math.max(0, parenDepth - 1);
       continue;
     }
@@ -1264,135 +1765,133 @@ export function unknownMembers(
       continue;
     }
     if (tok.value === ";") {
-      while (
-        scopes.length > 1 &&
-        scopes.at(-1)!.kind === "stmt" &&
-        braceDepth === scopes.at(-1)!.braceDepth &&
-        parenDepth === scopes.at(-1)!.parenDepth &&
-        bracketDepth === scopes.at(-1)!.bracketDepth
-      ) {
-        scopes.pop();
-      }
+      popStmtScopesAtCurrentDepth();
       continue;
     }
 
-    // Single-identifier arrow parameter: `s => ...`
+    // Single-identifier arrow parameter: `s => ...` or `async s => ...`
     if (tok.kind === "ident" && isOwner(tok.value) && next?.value === "=>") {
-      activateAt.set(i + 2, { owners: new Set([tok.value]), mode: "expr" });
+      schedule(i + 2, {
+        kind: "body",
+        owners: new Set([tok.value]),
+        mode: "expr",
+        isFunctionScope: true,
+      });
       continue;
     }
 
-    // `for (const/let/var ...)` header
-    if (tok.kind === "ident" && tok.value === "for") {
+    // `for [await] ( ... )` header
+    if (
+      tok.kind === "ident" &&
+      tok.value === "for" &&
+      prev?.value !== "." &&
+      prev?.value !== "?."
+    ) {
       let openIdx = i + 1;
       if (tokens[openIdx]?.value === "await") openIdx++;
       if (tokens[openIdx]?.value === "(") {
         const closeIdx = matchClose(tokens, openIdx);
-        if (closeIdx > openIdx) {
-          const owners = new Set<Owner>();
-          for (let j = openIdx + 1; j < closeIdx; j++) {
-            const v = tokens[j].value;
-            if (tokens[j].kind === "ident" && (v === "const" || v === "let" || v === "var")) {
-              j = collectBindingOwners(tokens, j + 1, closeIdx, owners) - 1;
-              while (j + 1 < closeIdx && tokens[j + 1].value === ",") {
-                j = collectBindingOwners(tokens, j + 2, closeIdx, owners) - 1;
-              }
-            }
-          }
-          if (owners.size) {
-            activateAt.set(closeIdx + 1, { owners, mode: "stmt" });
-            // Also shadow inside the header itself (e.g. `for (let s = 0; s < 3; s++)`).
-            const headerScope: Scope = {
-              shadowed: owners,
-              kind: "block",
-              braceDepth,
-              parenDepth: parenDepth + 1,
-              bracketDepth,
-            };
-            // Pop header scope after `closeIdx` by scanning inside header normally:
-            // simpler — activate inside header by adding to `activateAt` at `openIdx + 1`?
-            // Even cleaner: push header owners onto `scopes` only while inside header; we handle
-            // `for (const s of ...)` where RHS shouldn't shadow `s` before loop body anyway.
-            void headerScope;
-          }
-          // Skip advancing past `const`/`let`/`var` inside the `for(...)` header so it doesn't leak to outer block!
-          // We still inspect tokens inside the header for unknown member accesses (e.g. `for (const x of s.bad())`).
-          for (let j = openIdx + 1; j < closeIdx; j++) {
-            const ht = tokens[j];
-            const hPrev = j > 0 ? tokens[j - 1] : undefined;
-            const hNext = j + 1 < closeIdx ? tokens[j + 1] : undefined;
-            const hProp = j + 2 < closeIdx ? tokens[j + 2] : undefined;
-            if (
-              ht.kind === "ident" &&
-              isOwner(ht.value) &&
-              hPrev?.value !== "." &&
-              hPrev?.value !== "?." &&
-              !isShadowed(ht.value) &&
-              !owners.has(ht.value) &&
-              (hNext?.value === "." || hNext?.value === "?.") &&
-              hProp?.kind === "ident" &&
-              !KNOWN_MEMBERS[ht.value].has(hProp.value)
-            ) {
-              const origin = sourceMap.findOrigin(hProp.line, hProp.col);
-              const line = ("lineNumber" in origin ? origin.lineNumber : hProp.line) - 1;
-              if (line >= 1 && line <= sourceLines.length) {
-                const u: Unknown = {
-                  of: ht.value,
-                  name: hProp.value,
-                  line,
-                  text: sourceLines[line - 1].trim(),
-                };
-                found.set(`${u.of}.${u.name}:${u.line}`, u);
-              }
-            }
-          }
-          i = closeIdx;
-          continue;
-        }
+        if (closeIdx > openIdx) forHeaderOpens.set(openIdx, closeIdx);
       }
+      continue;
     }
 
-    // `function [name](params) { ... }`
-    if (tok.kind === "ident" && tok.value === "function") {
+    // `function [*] [name](params) { ... }`
+    if (
+      tok.kind === "ident" &&
+      tok.value === "function" &&
+      prev?.value !== "." &&
+      prev?.value !== "?."
+    ) {
       let cursor = i + 1;
       if (tokens[cursor]?.value === "*") cursor++;
+      let extraBodyOwners: Set<Owner> | undefined;
       if (tokens[cursor]?.kind === "ident") {
-        if (isOwner(tokens[cursor].value))
-          scopes.at(-1)!.shadowed.add(tokens[cursor].value as Owner);
+        const fnName = tokens[cursor].value;
+        if (isOwner(fnName)) {
+          if (isStatementPosition(i)) scopes.at(-1)!.shadowed.add(fnName);
+          else extraBodyOwners = new Set([fnName]);
+        }
         cursor++;
       }
       if (tokens[cursor]?.value === "(") {
         const close = matchClose(tokens, cursor);
         if (close > cursor) {
-          const owners = collectParamOwners(tokens, cursor, close);
-          if (owners.size) pendingBodyBindings.push({ owners, mode: "block" });
+          registerParamList(cursor, close, close + 1, "block", true, extraBodyOwners);
         }
       }
       continue;
     }
 
-    // `catch (s) { ... }`
-    if (tok.kind === "ident" && tok.value === "catch" && next?.value === "(") {
-      const close = matchClose(tokens, i + 1);
-      if (close > i + 1) {
-        const owners = collectParamOwners(tokens, i + 1, close);
-        if (owners.size) pendingBodyBindings.push({ owners, mode: "block" });
+    // `class [name] [extends ...] { ... }`
+    if (
+      tok.kind === "ident" &&
+      tok.value === "class" &&
+      prev?.value !== "." &&
+      prev?.value !== "?." &&
+      next?.kind === "ident" &&
+      next.value !== "extends" &&
+      isOwner(next.value)
+    ) {
+      const className = next.value;
+      if (isStatementPosition(i)) {
+        scopes.at(-1)!.shadowed.add(className);
+      } else {
+        // Class expression name is bound only inside its body `{ ... }`.
+        let p = 0;
+        let b = 0;
+        for (let j = i + 2; j < tokens.length; j++) {
+          const v = tokens[j].value;
+          if (v === "(") p++;
+          else if (v === ")") p = Math.max(0, p - 1);
+          else if (v === "[") b++;
+          else if (v === "]") b = Math.max(0, b - 1);
+          else if (v === "{" && p === 0 && b === 0) {
+            schedule(j, {
+              kind: "body",
+              owners: new Set([className]),
+              mode: "block",
+              isFunctionScope: false,
+            });
+            break;
+          }
+        }
       }
       continue;
     }
 
-    // `const` / `let` / `var` in current scope (including multi-declarators like `const a = 1, s = {}`)
+    // `catch (param) { ... }`
+    if (
+      tok.kind === "ident" &&
+      tok.value === "catch" &&
+      prev?.value !== "." &&
+      prev?.value !== "?." &&
+      next?.value === "("
+    ) {
+      const close = matchClose(tokens, i + 1);
+      if (close > i + 1) {
+        registerParamList(i + 1, close, close + 1, "block", false);
+      }
+      continue;
+    }
+
+    // `const` / `let` / `var` declarations (including multi-declarators like `const a = s.clik(), s = {}`)
     if (
       tok.kind === "ident" &&
       (tok.value === "const" || tok.value === "let" || tok.value === "var") &&
       prev?.value !== "." &&
       prev?.value !== "?."
     ) {
-      const owners = new Set<Owner>();
+      const isVar = tok.value === "var";
       let cursor = i + 1;
       while (cursor < tokens.length) {
-        cursor = collectBindingOwners(tokens, cursor, tokens.length, owners);
-        // Skip initializer `= expr` up to `,` or `;` at depth 0
+        const owners = new Set<Owner>();
+        const bindEnd = collectBindingOwners(tokens, cursor, tokens.length, owners);
+        if (owners.size) {
+          schedule(bindEnd, { kind: isVar ? "add-to-fn" : "add-to-top", owners });
+        }
+        cursor = bindEnd;
+        // Skip initializer `= expr` up to `,`, `;`, `)`, or `}` at depth 0
         if (tokens[cursor]?.value === "=") {
           cursor++;
           let p = 0;
@@ -1400,7 +1899,8 @@ export function unknownMembers(
           let c = 0;
           while (cursor < tokens.length) {
             const v = tokens[cursor].value;
-            if (p === 0 && b === 0 && c === 0 && (v === "," || v === ";" || v === "}")) break;
+            if (p === 0 && b === 0 && c === 0 && (v === "," || v === ";" || v === "}" || v === ")"))
+              break;
             if (v === "(") p++;
             else if (v === ")") p = Math.max(0, p - 1);
             else if (v === "[") b++;
@@ -1416,31 +1916,45 @@ export function unknownMembers(
         }
         break;
       }
-      for (const o of owners) scopes.at(-1)!.shadowed.add(o);
       continue;
     }
 
-    // Check `s.<prop>` / `s?.<prop>` and `journal.<prop>` / `journal?.<prop>`
+    // Check member access on unshadowed `s` / `journal`:
+    //   - Dot / optional dot: `s.prop`, `s?.prop`
+    //   - Static computed string / no-sub template: `s["prop"]`, `s['prop']`, ``s[`prop`]``, `s?.["prop"]`
     if (
       tok.kind === "ident" &&
       isOwner(tok.value) &&
       prev?.value !== "." &&
       prev?.value !== "?." &&
-      !isShadowed(tok.value) &&
-      (next?.value === "." || next?.value === "?.")
+      !isShadowed(tok.value)
     ) {
-      const prop = tokens[i + 2];
-      if (prop?.kind === "ident" && !KNOWN_MEMBERS[tok.value].has(prop.value)) {
-        const origin = sourceMap.findOrigin(prop.line, prop.col);
-        const line = ("lineNumber" in origin ? origin.lineNumber : prop.line) - 1;
-        if (line >= 1 && line <= sourceLines.length) {
-          const u: Unknown = {
-            of: tok.value,
-            name: prop.value,
-            line,
-            text: sourceLines[line - 1].trim(),
-          };
-          found.set(`${u.of}.${u.name}:${u.line}`, u);
+      if (next?.value === "." || next?.value === "?.") {
+        const afterDot = tokens[i + 2];
+        if (afterDot?.kind === "ident") {
+          reportUnknown(tok.value, afterDot.value, afterDot);
+        } else if (next.value === "?." && afterDot?.value === "[") {
+          const keyTok = tokens[i + 3];
+          const closeBracket = tokens[i + 4];
+          if (
+            keyTok &&
+            (keyTok.kind === "string" || keyTok.kind === "template_no_sub") &&
+            keyTok.strValue !== undefined &&
+            closeBracket?.value === "]"
+          ) {
+            reportUnknown(tok.value, keyTok.strValue, keyTok);
+          }
+        }
+      } else if (next?.value === "[") {
+        const keyTok = tokens[i + 2];
+        const closeBracket = tokens[i + 3];
+        if (
+          keyTok &&
+          (keyTok.kind === "string" || keyTok.kind === "template_no_sub") &&
+          keyTok.strValue !== undefined &&
+          closeBracket?.value === "]"
+        ) {
+          reportUnknown(tok.value, keyTok.strValue, keyTok);
         }
       }
     }

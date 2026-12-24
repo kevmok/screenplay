@@ -166,24 +166,66 @@ const SavedCookies = Schema.Array(
 const LOST_LOGIN = "a login kept in a session cookie is gone, so log in again if the app asks";
 
 /**
- * Lightweight page-side revision counter (`window.__spDomRev`). Increments on any DOM mutation,
- * form input/change, scroll, or SPA route change so the daemon can skip redundant full `observe()`
- * walks when nothing on the page changed between commands or `s.find()` calls.
+ * Lightweight page-side revision counter (`window.__spDomRev`). Increments on any DOM mutation
+ * (including inside open shadow roots and newly added/attached shadow roots), CSS transitions and
+ * animations, resize, visibility changes, form input/change, scroll, or SPA route change so the
+ * daemon can skip redundant full `observe()` walks when nothing on the page changed between
+ * commands or `s.find()` calls.
  */
-const DOM_REV_SCRIPT = `(() => {
+export const DOM_REV_SCRIPT = `(() => {
   if (typeof window === "undefined" || typeof window.__spDomRev === "number") return;
   let rev = 0;
   Object.defineProperty(window, "__spDomRev", { get: () => rev, configurable: true });
   const bump = () => { rev++; };
+  const watched = new WeakSet();
+  const obsOpts = {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    characterData: true,
+  };
+  const scan = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.shadowRoot) watchRoot(node.shadowRoot);
+    if (typeof node.querySelectorAll === "function") {
+      const all = node.querySelectorAll("*");
+      for (let i = 0; i < all.length; i++) {
+        const sr = all[i].shadowRoot;
+        if (sr) watchRoot(sr);
+      }
+    }
+  };
+  const watchRoot = (root) => {
+    if (!root || watched.has(root)) return;
+    watched.add(root);
+    const mo = new MutationObserver((records) => {
+      bump();
+      for (let i = 0; i < records.length; i++) {
+        const added = records[i].addedNodes;
+        if (!added) continue;
+        for (let j = 0; j < added.length; j++) scan(added[j]);
+      }
+    });
+    mo.observe(root, obsOpts);
+    scan(root);
+  };
+  if (typeof Element !== "undefined" && Element.prototype && typeof Element.prototype.attachShadow === "function") {
+    const origAttachShadow = Element.prototype.attachShadow;
+    try {
+      Element.prototype.attachShadow = function (init) {
+        const sr = origAttachShadow.call(this, init);
+        if (sr) {
+          bump();
+          watchRoot(sr);
+        }
+        return sr;
+      };
+    } catch {}
+  }
   const start = () => {
     const root = document.documentElement || document;
     if (!root) return;
-    new MutationObserver(bump).observe(root, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      characterData: true,
-    });
+    watchRoot(root);
   };
   if (document.documentElement) start();
   else document.addEventListener("DOMContentLoaded", start, { once: true });
@@ -192,7 +234,19 @@ const DOM_REV_SCRIPT = `(() => {
   window.addEventListener("scroll", bump, true);
   window.addEventListener("hashchange", bump, true);
   window.addEventListener("popstate", bump, true);
+  window.addEventListener("transitionend", bump, true);
+  window.addEventListener("animationend", bump, true);
+  window.addEventListener("animationstart", bump, true);
+  window.addEventListener("resize", bump, true);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", bump, true);
+  }
 })();`;
+
+/** Maximum lifetime of a cached page observation before a fresh walk is forced. */
+export const OBS_CACHE_TTL_MS = 500;
+/** Tighter cache lifetime used before resolving an actionable element target in `doCommand`. */
+export const DO_OBS_CACHE_TTL_MS = 200;
 
 /**
  * The session's browser, its one page, and the config it was launched with. `warnings` are the
@@ -728,8 +782,8 @@ export const makeCommandsLive = (
       const started = Date.now();
       /** The last view the agent was shown. Its numbers are what `screenplay do click 12` means. */
       let lastView: Observation | null = null;
-      /** Cached observation for `page`, valid while URL and `window.__spDomRev` stay unchanged. */
-      let cachedObs: { obs: Observation; url: string; rev: number } | null = null;
+      /** Cached observation for `page`, valid within TTL while URL and `window.__spDomRev` stay unchanged. */
+      let cachedObs: { obs: Observation; url: string; rev: number; at: number } | null = null;
       const invalidateObsCache = () => {
         cachedObs = null;
       };
@@ -776,7 +830,12 @@ export const makeCommandsLive = (
         if (p === page) {
           cachedObs =
             snap.domRev >= 0
-              ? { obs: snap.observation, url: snap.observation.url, rev: snap.domRev }
+              ? {
+                  obs: snap.observation,
+                  url: snap.observation.url,
+                  rev: snap.domRev,
+                  at: Date.now(),
+                }
               : null;
         }
         return { obs: snap.observation, rev: snap.domRev };
@@ -784,12 +843,22 @@ export const makeCommandsLive = (
 
       const lookCached = Effect.fnUntraced(function* (
         p: Page,
-      ): Effect.fn.Return<{ obs: Observation; rev: number }, BrowserError> {
-        if (!native && p === page && cachedObs && cachedObs.rev >= 0 && p.url() === cachedObs.url) {
+        maxAgeMs = OBS_CACHE_TTL_MS,
+      ): Effect.fn.Return<{ obs: Observation; rev: number; fromCache: boolean }, BrowserError> {
+        if (
+          !native &&
+          p === page &&
+          cachedObs &&
+          cachedObs.rev >= 0 &&
+          Date.now() - cachedObs.at <= maxAgeMs &&
+          p.url() === cachedObs.url
+        ) {
           const rev = yield* readDomRev(p);
-          if (rev >= 0 && rev === cachedObs.rev) return { obs: cachedObs.obs, rev };
+          if (rev >= 0 && rev === cachedObs.rev)
+            return { obs: cachedObs.obs, rev, fromCache: true };
         }
-        return yield* lookFresh(p);
+        const fresh = yield* lookFresh(p);
+        return { ...fresh, fromCache: false };
       });
 
       const look = (p: Page) => Effect.map(lookFresh(p), (r) => r.obs);
@@ -1296,9 +1365,19 @@ export const makeCommandsLive = (
             lines: ["The page crashed earlier. Run `screenplay session stop` and start again."],
           } satisfies Reply;
         if (req.verb === "end") return endGroup();
-        const notes: string[] = [];
-        const { obs: before } = yield* lookCached(page);
-        const step = yield* buildStep(req, before, notes);
+        let notes: string[] = [];
+        const initial = yield* lookCached(page, DO_OBS_CACHE_TTL_MS);
+        let before = initial.obs;
+        const step = yield* buildStep(req, before, notes).pipe(
+          Effect.catchTag("StepError", (err) => {
+            if (!initial.fromCache) return Effect.fail(err);
+            notes = [];
+            return Effect.flatMap(lookFresh(page), (fresh) => {
+              before = fresh.obs;
+              return buildStep(req, before, notes);
+            });
+          }),
+        );
         const code = stepToCode(step);
         const entry: JournalEntry = {
           id: (journal.at(-1)?.id ?? 0) + 1,
@@ -1348,7 +1427,9 @@ export const makeCommandsLive = (
           const until = Date.now() + 900;
           let pollRev = afterRev;
           let pollUrl = after.url;
+          let observedLastTick = false;
           while (Date.now() < until && unchanged()) {
+            observedLastTick = false;
             yield* Effect.sleep(100);
             if (!native && pollRev >= 0) {
               const currentUrl = page.url();
@@ -1360,6 +1441,14 @@ export const makeCommandsLive = (
             const polled = yield* lookFresh(page);
             after = polled.obs;
             afterRev = polled.rev;
+            observedLastTick = true;
+          }
+          // Always perform a final fresh observation before declaring an action unchanged, so
+          // CSS-only or closed-shadow changes are never missed solely based on __spDomRev.
+          if (unchanged() && !observedLastTick) {
+            const finalLook = yield* lookFresh(page);
+            after = finalLook.obs;
+            afterRev = finalLook.rev;
           }
           if (!unchanged()) {
             settled = yield* settle();

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import vm from "node:vm";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
@@ -23,7 +24,10 @@ import { CommandQueue, layerHttp, layerServe, serverPort } from "../src/protocol
 import { exportScenario, replaceStepsBlock, stepsBlock, stepToCode } from "../src/runner/live.js";
 import {
   DaemonBrowser,
+  DO_OBS_CACHE_TTL_MS,
+  DOM_REV_SCRIPT,
   makeCommandsLive,
+  OBS_CACHE_TTL_MS,
   PageHealth,
   SessionFile,
 } from "../src/runner/session-daemon.js";
@@ -447,7 +451,33 @@ describe("SessionDaemon turbo view, settle, and observation cache", () => {
     let snapshotCalls = 0;
     let quietCalls = 0;
     let viewWriteCalls = 0;
+    let elements = [
+      {
+        handle: "@e1",
+        tag: "button",
+        role: "button",
+        name: "Ping",
+        nameFrom: "text",
+        disabled: false,
+        x: 100,
+        y: 100,
+        width: 80,
+        height: 32,
+        region: "main",
+      },
+    ];
+    let headings = ["App"];
+    let body = "App Ping";
+    let onPress: (() => void) | undefined;
     const listeners = new Map<string, Array<(...args: any[]) => void>>();
+
+    const emptyLocator = {
+      count: async () => 0,
+      nth: () => ({
+        boundingBox: async () => null,
+        evaluate: async () => null,
+      }),
+    };
 
     const mockPage = {
       url: () => "http://app.test/",
@@ -459,7 +489,20 @@ describe("SessionDaemon turbo view, settle, and observation cache", () => {
         listeners.set(event, list);
       },
       waitForLoadState: async () => undefined,
-      keyboard: { press: async () => undefined },
+      keyboard: {
+        press: async () => {
+          onPress?.();
+        },
+      },
+      mouse: {
+        move: async () => undefined,
+        down: async () => undefined,
+        up: async () => undefined,
+        click: async () => undefined,
+      },
+      getByRole: () => emptyLocator,
+      getByText: () => emptyLocator,
+      locator: () => emptyLocator,
       evaluate: async (fn: unknown, arg?: unknown) => {
         const src = String(fn);
         if (src.includes("MutationObserver") && src.includes("getAnimations")) {
@@ -477,28 +520,14 @@ describe("SessionDaemon turbo view, settle, and observation cache", () => {
               title: "App",
               viewport: { width: 1280, height: 720 },
               scrollHeight: 720,
-              elements: [
-                {
-                  handle: "@e1",
-                  tag: "button",
-                  role: "button",
-                  name: "Ping",
-                  nameFrom: "text",
-                  disabled: false,
-                  x: 100,
-                  y: 100,
-                  width: 80,
-                  height: 32,
-                  region: "main",
-                },
-              ],
+              elements: elements.map((el) => ({ ...el })),
               ambiguous: [],
               truncated: false,
             },
             gist: {
-              headings: ["App"],
+              headings: [...headings],
               alerts: [],
-              body: "App Ping",
+              body,
               focus: "",
               values: "",
             },
@@ -559,6 +588,14 @@ describe("SessionDaemon turbo view, settle, and observation cache", () => {
       daemonLayer,
       cleanup: () => rmSync(stateDir, { recursive: true, force: true }),
       bumpRev: () => ++domRev,
+      setPageState: (next: { elements?: typeof elements; headings?: string[]; body?: string }) => {
+        if (next.elements) elements = next.elements;
+        if (next.headings) headings = next.headings;
+        if (next.body !== undefined) body = next.body;
+      },
+      setOnPress: (fn: (() => void) | undefined) => {
+        onPress = fn;
+      },
       counts: () => ({ snapshotCalls, quietCalls, viewWriteCalls }),
     };
   };
@@ -618,8 +655,232 @@ describe("SessionDaemon turbo view, settle, and observation cache", () => {
         assert.isBelow(elapsed, 2000, "unchanged poll should be capped at ~900ms, not 3000ms");
         assert.strictEqual(h.counts().quietCalls, 1);
         assert.strictEqual(h.counts().viewWriteCalls, 1);
-        // Only 1 fresh snapshot for `after`; the unchanged poll ticks checked __spDomRev instead of re-observing!
+        // 1 fresh snapshot for `after` + 1 mandatory final fresh look before declaring unchanged
+        // (intermediate poll ticks still skipped full observe() while __spDomRev stayed flat).
+        assert.strictEqual(h.counts().snapshotCalls, 5);
+      }).pipe(Effect.provide(h.daemonLayer), Effect.scoped);
+    },
+  );
+
+  it("DOM_REV_SCRIPT observes existing/added/attached shadow roots and CSS/layout/visibility events", () => {
+    interface MockNode {
+      shadowRoot?: MockNode | null;
+      children: MockNode[];
+      querySelectorAll: (sel: string) => MockNode[];
+      attachShadow?: (init: { mode: string }) => MockNode;
+    }
+    const makeNode = (children: MockNode[] = [], shadowRoot: MockNode | null = null): MockNode => {
+      const node: MockNode = {
+        shadowRoot,
+        children,
+        querySelectorAll: () => {
+          const out: MockNode[] = [];
+          const walk = (list: MockNode[]) => {
+            for (const c of list) {
+              out.push(c);
+              walk(c.children);
+            }
+          };
+          walk(node.children);
+          return out;
+        },
+      };
+      return node;
+    };
+
+    const observers = new Map<
+      MockNode,
+      Array<(records: Array<{ addedNodes: MockNode[] }>) => void>
+    >();
+    class MockMutationObserver {
+      private readonly cb: (records: Array<{ addedNodes: MockNode[] }>) => void;
+      constructor(cb: (records: Array<{ addedNodes: MockNode[] }>) => void) {
+        this.cb = cb;
+      }
+      observe(target: MockNode) {
+        const list = observers.get(target) ?? [];
+        list.push(this.cb);
+        observers.set(target, list);
+      }
+    }
+    const triggerMutation = (target: MockNode, addedNodes: MockNode[] = []) => {
+      for (const cb of observers.get(target) ?? []) cb([{ addedNodes }]);
+    };
+
+    const windowListeners = new Map<string, Array<() => void>>();
+    const documentListeners = new Map<string, Array<() => void>>();
+    const dispatch = (map: Map<string, Array<() => void>>, event: string) => {
+      for (const fn of map.get(event) ?? []) fn();
+    };
+
+    const nestedShadow = makeNode();
+    const innerHost = makeNode([], nestedShadow);
+    const existingShadow = makeNode([innerHost]);
+    const existingHost = makeNode([], existingShadow);
+    const docEl = makeNode([existingHost]);
+
+    class MockElement {
+      shadowRoot: MockNode | null = null;
+      attachShadow() {
+        const sr = makeNode();
+        this.shadowRoot = sr;
+        return sr;
+      }
+    }
+
+    const sandbox: Record<string, unknown> = {
+      MutationObserver: MockMutationObserver,
+      Element: MockElement,
+      document: {
+        documentElement: docEl,
+        addEventListener: (ev: string, fn: () => void) => {
+          const list = documentListeners.get(ev) ?? [];
+          list.push(fn);
+          documentListeners.set(ev, list);
+        },
+      },
+      window: {
+        addEventListener: (ev: string, fn: () => void) => {
+          const list = windowListeners.get(ev) ?? [];
+          list.push(fn);
+          windowListeners.set(ev, list);
+        },
+      },
+    };
+    vm.runInNewContext(DOM_REV_SCRIPT, sandbox);
+    const win = sandbox.window as { __spDomRev: number };
+    assert.strictEqual(win.__spDomRev, 0);
+
+    // Mutation inside an existing open shadow root and its nested shadow root bumps __spDomRev.
+    triggerMutation(existingShadow);
+    assert.strictEqual(win.__spDomRev, 1);
+    triggerMutation(nestedShadow);
+    assert.strictEqual(win.__spDomRev, 2);
+
+    // Dynamically added node with an open shadow root gets watched automatically.
+    const lateShadow = makeNode();
+    const lateHost = makeNode([], lateShadow);
+    triggerMutation(docEl, [lateHost]);
+    assert.strictEqual(win.__spDomRev, 3);
+    triggerMutation(lateShadow);
+    assert.strictEqual(win.__spDomRev, 4);
+
+    // Calling Element.prototype.attachShadow() bumps __spDomRev and watches the new shadow root.
+    const dynEl = new MockElement();
+    const attached = dynEl.attachShadow();
+    assert.strictEqual(win.__spDomRev, 5);
+    triggerMutation(attached);
+    assert.strictEqual(win.__spDomRev, 6);
+
+    // CSS transition/animation, resize, and visibilitychange all bump __spDomRev.
+    for (const ev of ["transitionend", "animationend", "animationstart", "resize"]) {
+      const before = win.__spDomRev;
+      dispatch(windowListeners, ev);
+      assert.strictEqual(win.__spDomRev, before + 1, `${ev} should bump __spDomRev`);
+    }
+    const beforeVis = win.__spDomRev;
+    dispatch(documentListeners, "visibilitychange");
+    assert.strictEqual(win.__spDomRev, beforeVis + 1, "visibilitychange should bump __spDomRev");
+  });
+
+  it.live(
+    "expires cachedObs after TTL, refreshes doCommand on stale/missing target, and runs final fresh look on unchanged press",
+    () => {
+      const h = makeDaemonHarness();
+      return Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => h.cleanup()));
+        const controlPort = yield* serverPort;
+        const client = yield* makeSessionClient(controlPort);
+
+        // 1. Look caches within OBS_CACHE_TTL_MS, then expires after TTL even if __spDomRev never changes.
+        yield* client.Look({ view: false });
+        yield* client.Look({ view: false });
+        assert.strictEqual(h.counts().snapshotCalls, 1);
+
+        yield* Effect.sleep(OBS_CACHE_TTL_MS + 40);
+        yield* client.Look({ view: false });
+        assert.strictEqual(h.counts().snapshotCalls, 2, "expired cachedObs must force fresh walk");
+
+        // 2. doCommand refreshes cachedObs if older than DO_OBS_CACHE_TTL_MS (200ms), even within 500ms.
+        yield* Effect.sleep(DO_OBS_CACHE_TTL_MS + 40);
+        const staleDo = yield* client.Do({
+          verb: "press",
+          args: ["Enter"],
+          view: false,
+          settle: false,
+        });
+        assert.isTrue(staleDo.ok);
+        // 1 refresh for `before` (>200ms) + 1 fresh walk for `after` = +2 snapshots (total 4).
         assert.strictEqual(h.counts().snapshotCalls, 4);
+
+        // 3. doCommand immediately refreshes if target is missing from cachedObs (e.g. silent shadow reveal).
+        h.setPageState({
+          elements: [
+            {
+              handle: "@e1",
+              tag: "button",
+              role: "button",
+              name: "Ping",
+              nameFrom: "text",
+              disabled: false,
+              x: 100,
+              y: 100,
+              width: 80,
+              height: 32,
+              region: "main",
+            },
+            {
+              handle: "@e2",
+              tag: "button",
+              role: "button",
+              name: "ShadowSave",
+              nameFrom: "text",
+              disabled: false,
+              x: 240,
+              y: 100,
+              width: 90,
+              height: 32,
+              region: "main",
+            },
+          ],
+          body: "App Ping ShadowSave",
+        });
+        const foundAfterRefresh = yield* client.Do({
+          verb: "click",
+          args: ["ShadowSave"],
+          view: false,
+          settle: false,
+        });
+        assert.isTrue(
+          foundAfterRefresh.ok,
+          `expected click to refresh and find ShadowSave: ${foundAfterRefresh.lines.join("\n")}`,
+        );
+        // Missed in cachedObs -> refreshed `before` (5) -> fresh `after` (6).
+        assert.strictEqual(h.counts().snapshotCalls, 6);
+
+        // 4. Unchanged-press polling loop ALWAYS runs a final fresh look before declaring "no visible change",
+        //    catching a silent CSS/closed-shadow change that never bumped __spDomRev!
+        h.setOnPress(() => {
+          setTimeout(() => {
+            // Mutate visible page state WITHOUT bumping __spDomRev!
+            h.setPageState({
+              headings: ["App", "Transition Done"],
+              body: "App Ping ShadowSave Transition Done",
+            });
+          }, 150);
+        });
+        const silentReveal = yield* client.Do({
+          verb: "press",
+          args: ["Enter"],
+          view: false,
+        });
+        assert.isTrue(silentReveal.ok);
+        assert.notInclude(
+          silentReveal.lines.join("\n"),
+          "no visible change",
+          "final fresh look must detect silent change without __spDomRev bump",
+        );
+        assert.include(silentReveal.lines.join("\n"), "Transition Done");
       }).pipe(Effect.provide(h.daemonLayer), Effect.scoped);
     },
   );
