@@ -92,13 +92,41 @@ const collectGist = (): Omit<PageGist, "dialog"> => {
   return { headings, alerts, body: text(document.body, 400), focus, values };
 };
 
-/** Read the page: top-layer interactive elements plus the gist, with a state fingerprint. */
-export async function observe(page: Page, opts: { max?: number } = {}): Promise<Observation> {
-  const inv = (await page.evaluate(collectInventory, {
+interface PageSnapshot {
+  inv: InventoryPage;
+  gist: Omit<PageGist, "dialog">;
+  domRev: number;
+}
+
+let pageSnapshotFn: ((opts: { max: number; scroll: boolean }) => PageSnapshot) | undefined;
+
+/**
+ * Single-round-trip page evaluator combining `collectInventory`, `collectGist`, and the
+ * optional `window.__spDomRev` mutation counter so `observe` only crosses CDP once.
+ */
+const getPageSnapshotFn = () => {
+  pageSnapshotFn ??= new Function(
+    "opts",
+    `const inv = (${collectInventory.toString()})(opts);
+const gist = (${collectGist.toString()})();
+const domRev = typeof window !== "undefined" && typeof window.__spDomRev === "number" ? window.__spDomRev : -1;
+return { inv, gist, domRev };`,
+  ) as NonNullable<typeof pageSnapshotFn>;
+  return pageSnapshotFn;
+};
+
+/**
+ * Read the page in a single `page.evaluate()` round-trip, returning both the observation and
+ * the atomic `window.__spDomRev` revision observed at the same instant (-1 if not installed).
+ */
+export async function observeWithRev(
+  page: Page,
+  opts: { max?: number } = {},
+): Promise<{ observation: Observation; domRev: number }> {
+  const { inv, gist, domRev } = await page.evaluate(getPageSnapshotFn(), {
     max: opts.max ?? 250,
     scroll: false,
-  })) as InventoryPage;
-  const gist = await page.evaluate(collectGist);
+  });
   const dialog = inv.dialog ?? null;
   // What is behind an open dialog cannot be reached, so the view leaves it out. The inventory
   // tells it apart by the page itself (in the dialog, or on top of it), not by where boxes fall:
@@ -120,7 +148,15 @@ export async function observe(page: Page, opts: { max?: number } = {}): Promise<
     )
     .digest("hex")
     .slice(0, 12);
-  return { ...gist, dialog, url, title: inv.title, elements, behind, fingerprint };
+  return {
+    observation: { ...gist, dialog, url, title: inv.title, elements, behind, fingerprint },
+    domRev: typeof domRev === "number" ? domRev : -1,
+  };
+}
+
+/** Read the page: top-layer interactive elements plus the gist, with a state fingerprint. */
+export async function observe(page: Page, opts: { max?: number } = {}): Promise<Observation> {
+  return (await observeWithRev(page, opts)).observation;
 }
 
 /** Build an `Observation` from a pre-collected `InventoryPage` (used by native desktop apps). */

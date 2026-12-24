@@ -127,7 +127,7 @@ const WaitTarget = kind(
 );
 const Caption = kind("string | null", Schema.NullOr(Schema.String));
 
-const Pick = named("Which", options({ role: Str, nth: Num }));
+const Pick = named("Which", options({ role: Str, nth: Num, settle: Bool }));
 const Within = named("Within", options({ region: Name, within: Element }));
 
 interface Param {
@@ -246,9 +246,11 @@ const aimed = (
   verb: string,
   t: string | number | PageElement | ScenarioTarget,
   rest: Array<string | number>,
-  o?: { role?: string; nth?: number },
+  o?: { role?: string; nth?: number; settle?: boolean },
 ): Request => {
-  if (typeof t !== "object") return step(verb, [t, ...rest], { role: o?.role, nth: o?.nth });
+  const settleExtra = o?.settle !== undefined ? { settle: o.settle } : {};
+  if (typeof t !== "object")
+    return step(verb, [t, ...rest], { role: o?.role, nth: o?.nth, ...settleExtra });
   const element = isElement(t);
   if (o?.role !== undefined || o?.nth !== undefined)
     throw new Misuse(
@@ -256,10 +258,10 @@ const aimed = (
     );
   if (!element) {
     const { target, reads } = scenarioTarget(methodOf(verb), t);
-    return step(verb, [reads, ...rest], { target });
+    return step(verb, [reads, ...rest], { target, ...settleExtra });
   }
   const ref: ElementRef = { role: t.role, name: t.name, x: t.box.x, y: t.box.y };
-  return step(verb, [`${t.role}:${t.name}`, ...rest], { element: ref });
+  return step(verb, [`${t.role}:${t.name}`, ...rest], { element: ref, ...settleExtra });
 };
 
 /** A look for data: no screenshot, since only the script reads it. */
@@ -379,7 +381,7 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
   },
   {
     name: "click",
-    doc: "Click an element.",
+    doc: "Click an element. Pass { settle: false } to skip post-click DOM settle and unchanged-click polling.",
     params: [p("target", Target), p("opts", Pick, true)],
     request: (t, o) => aimed("click", t, [], o),
   },
@@ -389,14 +391,18 @@ export const VERBS: ReadonlyArray<Verb> = table("s", [
     params: [p("target", TargetOrNull), p("text", Str), p("opts", Pick, true)],
     request: (t, text, o) =>
       t === null
-        ? step("type", [text], { role: o?.role, nth: o?.nth })
+        ? step("type", [text], {
+            role: o?.role,
+            nth: o?.nth,
+            ...(o?.settle !== undefined ? { settle: o.settle } : {}),
+          })
         : aimed("type", t, [text], o),
   },
   {
     name: "press",
-    doc: 'Press a key or chord: "Enter", "Control+K".',
-    params: [p("key", Str)],
-    request: (key) => step("press", [key]),
+    doc: 'Press a key or chord: "Enter", "Control+K". Pass { settle: false } to skip post-key DOM settle and unchanged-press polling.',
+    params: [p("key", Str), p("opts", options({ settle: Bool }), true)],
+    request: (key, o) => step("press", [key], o?.settle !== undefined ? { settle: o.settle } : {}),
   },
   {
     name: "hover",
@@ -703,7 +709,7 @@ export const JOURNAL: ReadonlyArray<Verb> = table("journal", [
   },
   {
     name: "export",
-    doc: "Replay the kept steps in a fresh tab to prove them (a failed replay throws), then write the scenario. In an existing file only the steps block is replaced, unless force. from: a scenario whose config and login to inherit.",
+    doc: "Write the scenario from the kept steps. Replays them in a fresh tab by default to prove them (a failed replay throws); pass { verify: false } for fast 1-pass export with zero replay overhead. In an existing file only the steps block is replaced, unless force. from: a scenario whose config and login to inherit.",
     params: [
       p("file", Str, true),
       p("opts", options({ name: Str, verify: Bool, from: Str, force: Bool }), true),
@@ -817,7 +823,7 @@ export function apiInterface(): string {
     ...elementInterface(),
     "/** The page as s.look() returns it. `text` is the numbered view; printing the Look prints it. */",
     "interface Look { url: string; title: string; dialog?: string; elements: PageElement[]; text: string }",
-    "/** role and nth pick among plain-word matches. */",
+    "/** role and nth pick among plain-word matches. settle: false skips waiting for DOM settle after the step. */",
     Pick.declares,
     "/** region: only that region of the view. within: only the elements inside this one (the buttons of a row). */",
     Within.declares,

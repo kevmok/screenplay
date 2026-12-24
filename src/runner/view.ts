@@ -1,8 +1,8 @@
 /**
  * The view: a screenshot of the session page with every numbered element boxed and labelled,
- * so an agent can look once and act by number. The labels are drawn in a throwaway tab over
- * a plain screenshot. The app's own page is never touched, so its DOM, focus and observers
- * see nothing.
+ * so an agent can look once and act by number. The labels are drawn directly on a Skia canvas
+ * over a plain screenshot, so no throwaway tab is spawned and the app's own page is never
+ * touched (its DOM, focus and observers see nothing).
  */
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,47 +30,9 @@ const PALETTE = [
   "#4d7c0f",
 ];
 
-/** The labelled screenshot page for an observation. */
-function viewHtml(
-  obs: Observation,
-  raw: Buffer,
-  vp: { width: number; height: number },
-): { html: string; height: number } {
-  const k = VIEW_WIDTH / vp.width;
-  const H = Math.round(vp.height * k);
-  const regions = [...new Set(obs.elements.map((e) => e.region ?? "page"))];
-  const marks = obs.elements
-    .filter((e) => e.label && !e.offscreen && e.width > 0 && e.height > 0)
-    .map((e) => {
-      const color = PALETTE[regions.indexOf(e.region ?? "page") % PALETTE.length];
-      const x = Math.max(0, e.x * k),
-        y = Math.max(0, e.y * k),
-        w = e.width * k,
-        h = e.height * k;
-      // The badge sits just outside the box so it never hides the element's own text:
-      // above it, else to its left, else inside the corner as a last resort.
-      const bw = 7 * String(e.label).length + 6;
-      const [bx, by, pos] =
-        y >= 15 ? [x, y - 15, "top"] : x >= bw + 1 ? [x - bw - 1, y, "left"] : [x, y, "in"];
-      return (
-        `<div style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;border:1.5px solid ${color}${e.covered ? ";border-style:dashed" : ""}" class="b"></div>` +
-        `<div style="left:${bx}px;top:${by}px;background:${color}" class="n ${pos}">${e.label}</div>`
-      );
-    })
-    .join("");
-  const html = `<!doctype html><html><head><style>
-      html,body{margin:0;background:#000}
-      .v{position:relative;width:${VIEW_WIDTH}px;height:${H}px;overflow:hidden}
-      .v img{width:100%;height:100%;display:block}
-      .b{position:absolute;box-sizing:border-box;border-radius:3px}
-      .n{position:absolute;color:#fff;font:700 11px/15px ui-monospace,Menlo,Consolas,monospace;padding:0 3px;border-radius:3px;opacity:.92}
-      </style></head><body><div class="v"><img src="data:image/jpeg;base64,${raw.toString("base64")}">${marks}</div></body></html>`;
-  return { html, height: H };
-}
-
 /**
- * The same labelled screenshot drawn on a canvas, for an app's session: an Electron app's DevTools
- * can't open the throwaway tab the labels are drawn in otherwise.
+ * The labelled screenshot drawn on a Skia canvas over the raw page JPEG: fast (~15-30ms)
+ * and spawns zero throwaway Chromium tabs, working identically for web, Electron, and native apps.
  */
 const drawOnCanvas = Effect.fnUntraced(function* (
   obs: Observation,
@@ -172,12 +134,12 @@ export class Views extends Context.Service<
             rmSync(join(dir, f), { force: true });
         };
         const write = Effect.fnUntraced(function* (
-          context: BrowserContext,
+          _context: BrowserContext,
           page: Page,
           obs: Observation,
           name: string,
           redact: RedactRect[] = [],
-          onCanvas = false,
+          _onCanvas = true,
         ) {
           // An app's window has no emulated viewport: it is the window's own size.
           const vp =
@@ -205,28 +167,7 @@ export class Views extends Context.Service<
             raw = redactJpeg(native, raw, redact, vp.width);
           }
           const file = join(dir, `${String(++seq).padStart(3, "0")}-${name}.jpg`);
-          if (onCanvas) {
-            yield* drawOnCanvas(obs, raw, vp, file);
-            prune();
-            return file;
-          }
-          const { html, height } = viewHtml(obs, raw, vp);
-          yield* Effect.acquireUseRelease(
-            browserCall(() => context.newPage()),
-            (tab) =>
-              Effect.gen(function* () {
-                yield* browserCall(() => tab.setViewportSize({ width: VIEW_WIDTH, height }));
-                yield* browserCall(() => tab.setContent(html, { waitUntil: "load" }));
-                yield* browserCall(() =>
-                  tab.screenshot({ path: file, type: "jpeg", quality: 75, scale: "css" }),
-                );
-              }),
-            (tab) =>
-              browserCall(() => tab.close()).pipe(
-                // A throwaway tab that will not close went with its browser; there is nothing left to tidy.
-                Effect.catchTag("BrowserError", () => Effect.void),
-              ),
-          );
+          yield* drawOnCanvas(obs, raw, vp, file);
           prune();
           return file;
         });
