@@ -6,6 +6,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { Effect, type Scope } from "effect";
 import { BrowserError, CaptureError, ConfigError, messageOf } from "../errors.js";
+import { createTimelineClock } from "../runner/clock.js";
 import { framesOnDisk, type TakeCapture } from "../runner/capture.js";
 import type { AppConfig, CaptureConfig, FrameIndexEntry, Rect } from "../types.js";
 import { findNativeBinary, isElectronBinaryPath } from "./binary.js";
@@ -325,6 +326,12 @@ export const nativeCapture = Effect.fnUntraced(function* (
     width: started.width,
     height: started.height,
   };
+  const timeline = createTimelineClock(started.origin, cfg.pacing);
+  const pauses: { start: number; end: number }[] = [];
+  const mapped = (frames: FrameIndexEntry[]) =>
+    frames
+      .filter((f) => !pauses.some((p) => f.t >= p.start && f.t < p.end))
+      .map((f) => ({ ...f, t: timeline.mapRelative(Math.max(0, f.t)) }));
   let stopped: FrameIndexEntry[] | null = null;
   let dropped = 0;
 
@@ -335,9 +342,9 @@ export const nativeCapture = Effect.fnUntraced(function* (
         frameSize = res.frameSize;
         dropped = res.dropped;
         // Convert absolute epoch ms timestamps to ms relative to capture origin.
-        const entries: FrameIndexEntry[] = res.frames
-          .map((f) => ({ t: Math.max(0, f.t - started.origin), file: f.file }))
-          .sort((a, b) => a.t - b.t);
+        const entries = mapped(
+          res.frames.map((f) => ({ t: Math.max(0, f.t - started.origin), file: f.file })),
+        ).sort((a, b) => a.t - b.t);
         stopped = entries;
         return entries;
       }),
@@ -358,12 +365,18 @@ export const nativeCapture = Effect.fnUntraced(function* (
     get frameSize() {
       return frameSize;
     },
-    now: () => Date.now() - started.origin,
+    timeline,
+    now: timeline.now,
     notes: () =>
       dropped > 0 ? [`Native capture dropped ${dropped} frame${dropped === 1 ? "" : "s"}.`] : [],
-    // Pauses are trimmed by the compositor from `{ type: "recording", state: "pause"|"resume" }` events.
-    setWriting: () => {},
-    written: framesOnDisk(framesDir, "jpeg").pipe(Effect.map((r) => r.frames)),
+    setWriting(on: boolean) {
+      const last = pauses.at(-1);
+      const t = Date.now() - started.origin;
+      if (last?.end === Infinity) {
+        if (on) last.end = t;
+      } else if (!on) pauses.push({ start: t, end: Infinity });
+    },
+    written: framesOnDisk(framesDir, "jpeg").pipe(Effect.map((r) => mapped(r.frames))),
     stop,
   } satisfies TakeCapture;
 });

@@ -10,7 +10,7 @@
  * group of its own, so its helpers are killed with it, and a synchronous exit handler has to be able
  * to kill it however screenplay exits.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -239,28 +239,45 @@ export const parseWin32Processes = (text: string): ProcessEntry[] =>
  * through PowerShell, which needs no admin (wmic is gone from Windows 11 24H2). Empty when the
  * listing fails, so nothing is killed on a guess.
  */
+const processListing = (platform: NodeJS.Platform) =>
+  platform === "win32"
+    ? {
+        file: "powershell.exe",
+        args: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc() } }",
+        ],
+        timeout: 15000,
+        parse: parseWin32Processes,
+      }
+    : { file: "ps", args: ["-A", "-o", "pid=,ppid=,lstart="], timeout: 3000, parse: parsePs };
+
+// The synchronous form is also used by the process exit handler, where nothing async can run.
 export const listProcesses = (platform: NodeJS.Platform = process.platform): ProcessEntry[] => {
-  if (platform === "win32") {
-    const ps = spawnSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc() } }",
-      ],
-      { encoding: "utf8", timeout: 15_000, windowsHide: true },
-    );
-    return ps.status === 0 ? parseWin32Processes(ps.stdout) : [];
-  }
-  const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid=,lstart="], {
+  const { file, args, timeout, parse } = processListing(platform);
+  const ps = spawnSync(file, args, {
     encoding: "utf8",
-    timeout: 3000,
-    // The start time in one format, whatever the person's locale.
+    timeout,
+    windowsHide: true,
     env: { ...process.env, LC_ALL: "C" },
   });
-  return ps.status === 0 ? parsePs(ps.stdout) : [];
+  return ps.status === 0 ? parse(ps.stdout) : [];
 };
+
+const listProcessesAsync = Effect.callback<ProcessEntry[]>((resume) => {
+  const { file, args, timeout, parse } = processListing(process.platform);
+  const ps = execFile(
+    file,
+    args,
+    { encoding: "utf8", timeout, windowsHide: true, env: { ...process.env, LC_ALL: "C" } },
+    (error, stdout) => resume(Effect.succeed(error ? [] : parse(stdout))),
+  );
+  return Effect.sync(() => {
+    if (ps.exitCode === null) ps.kill();
+  });
+});
 
 /**
  * `pid` and every process under it, found by parent. Taken while `pid` runs: once a parent has
@@ -997,8 +1014,8 @@ const checkSize = Effect.fnUntraced(function* (
  */
 const quit = (inspector: Inspector, child: ChildProcess, tree: { seen?: ProcessEntry[] }) =>
   !exited(child) && inspector.open()
-    ? Effect.sync(() => {
-        if (signalable(child.pid)) tree.seen = treeOf(child.pid, listProcesses());
+    ? Effect.gen(function* () {
+        if (signalable(child.pid)) tree.seen = treeOf(child.pid, yield* listProcessesAsync);
       }).pipe(
         Effect.andThen(
           inspector.evaluate("globalThis.__screenplay && globalThis.__screenplay.quit()", 1000),
@@ -1022,14 +1039,24 @@ const reap = (
     const pid = child.pid;
     if (!signalable(pid)) return;
     const t0 = Date.now();
-    yield* Effect.gen(function* () {
-      while (!exited(child)) yield* Effect.sleep(50);
-    }).pipe(Effect.timeoutOption(3_000));
+    if (!exited(child))
+      yield* Effect.callback<void>((resume) => {
+        const done = () => resume(Effect.void);
+        child.once("exit", done);
+        child.once("close", done);
+        return Effect.sync(() => {
+          child.off("exit", done);
+          child.off("close", done);
+        });
+      }).pipe(Effect.timeoutOption(3_000));
     const quitIn = exited(child);
     // Still running, the app heads its tree, so taskkill /T and its process group reach it all.
     if (!quitIn) killTree(pid);
     // Its helpers that outlived it, or left its process group, as listed before it quit.
-    const left = tree.seen ? killSurvivors(tree.seen, listProcesses()) : [];
+    const left =
+      tree.seen && (!quitIn || tree.seen.some((p) => p.pid !== pid))
+        ? killSurvivors(tree.seen, yield* listProcessesAsync)
+        : [];
     log(
       `${name} ${quitIn ? "quit" : "did not quit within 3s and was killed"}${left.length ? `; killed ${left.length} of its processes left running` : ""} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
     );

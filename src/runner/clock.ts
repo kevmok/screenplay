@@ -36,6 +36,8 @@ export interface WaitQuietOptions {
   quietMs?: number;
   /** Optional wall-clock cap so an endlessly animating page (e.g. CSS spinner) still bounds wait. */
   maxRealMs?: number;
+  /** Allow an input whose paint is still pending to produce its first frame. */
+  minRealMs?: number;
   /** Optional async probe for out-of-process captures (e.g. session daemon CaptureActivity RPC). */
   probeLastFrame?: () => Promise<number>;
 }
@@ -158,25 +160,23 @@ export function createTimelineClock(
             )
           : Effect.sync(() => lastFrame);
 
-      // Immediate quiet check for pure compositor beats (quietMs === 0) or already-settled pages.
-      const initialLast = yield* readLastFrame();
-      const sinceInitial = initialLast > 0 ? startWall - initialLast : Number.POSITIVE_INFINITY;
-      const initialThreshold = quietMs === 0 ? 100 : quietMs;
-      if (sinceInitial >= initialThreshold) {
+      const settleWindow = quietMs === 0 ? 100 : quietMs;
+      const minimum = Math.min(maxReal, opts.minRealMs ?? 0);
+      if (
+        !opts.probeLastFrame &&
+        !minimum &&
+        (!lastFrame || startWall - lastFrame >= settleWindow)
+      ) {
         advanceVirtual(totalMs);
         return;
       }
-
-      const settleWindow = quietMs === 0 ? 100 : quietMs;
       while (true) {
-        const elapsed = nowWall() - startWall;
-        if (elapsed >= maxReal) break;
-        const step = Math.min(QUIET_POLL_MS, maxReal - elapsed);
-        yield* Effect.sleep(step);
         const latest = yield* readLastFrame();
         const cur = nowWall();
-        const sinceFrame = latest > 0 ? cur - latest : Number.POSITIVE_INFINITY;
-        if (sinceFrame >= settleWindow) break;
+        const elapsed = cur - startWall;
+        if (elapsed >= maxReal) break;
+        if (elapsed >= minimum && (!latest || cur - latest >= settleWindow)) break;
+        yield* Effect.sleep(Math.min(QUIET_POLL_MS, maxReal - elapsed));
       }
 
       const realElapsed = nowWall() - startWall;
