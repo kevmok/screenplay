@@ -329,7 +329,37 @@ export const LogoConfig = Schema.Struct({
 });
 export interface LogoConfig extends Types.DeepMutable<typeof LogoConfig.Type> {}
 
+const NonNegative = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+const Pip = Schema.Struct({
+  path: Schema.NonEmptyString,
+  /** Default "bottom-right". */
+  position: Schema.optional(
+    Schema.Literals(["bottom-right", "bottom-left", "top-right", "top-left"]),
+  ),
+  /** Side in composition pixels, capped at 45% of the shorter output side. Default 200. */
+  size: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Default "circle". A squircle has rounded corners with a radius of 24% of the side. */
+  shape: Schema.optional(Schema.Literals(["circle", "squircle"])),
+  /** Inset from both edges in composition pixels. Default 28. */
+  margin: Schema.optional(NonNegative),
+  /** Stroke width in composition pixels. Default 3. Set to 0 for no border. */
+  border: Schema.optional(NonNegative),
+  /** CSS colour of the stroke. Default "rgba(255,255,255,0.88)". */
+  borderColor: Schema.optional(Schema.String),
+  /** Draw a soft drop shadow. Default true. */
+  shadow: Schema.optional(Schema.Boolean),
+  /** Seconds to skip at the start of the clip, including its audio. Default 0. */
+  startAt: Schema.optional(NonNegative),
+  /** Audio gain for MP4 and WebM. Default 1. Set to 0 to mute. */
+  volume: Schema.optional(NonNegative),
+});
+
 export const FrameConfig = Schema.Struct({
+  /**
+   * Picture-in-picture video, as a path or a clip with a custom look. Plays from the start of
+   * the output, including time behind title cards, and disappears when the clip ends.
+   */
+  pip: Schema.optional(Schema.Union([Schema.NonEmptyString, Pip])),
   /** Padding around the browser content, in output pixels. Default 96. */
   padding: Schema.Finite,
   /** CSS color, gradient, preset name (`midnight`, `aurora`, ...), or `{ image: "path" }`. Default a soft gradient. */

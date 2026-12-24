@@ -53,7 +53,7 @@ export function sameSourceFiles(
 /**
  * The plan with each run of equal frames drawn once. Frames are equal when every field of their
  * instructions is, once source files with the same bytes are named as one: so a frame with a
- * ripple, a key or caption fading, a spotlight or card moving, or motion blur, differs from its
+ * new pipFile, a ripple, a key or caption fading, a spotlight or card moving, or motion blur, differs from its
  * neighbours and is drawn.
  */
 export function collapseRepeats(

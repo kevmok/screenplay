@@ -116,6 +116,14 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
             }
         }
     }
+    if setup.pip is .Some(pip) {
+        if pip.size == 0 || pip.size.to_u64() > std.num.min(setup.width, setup.height) {
+            invalid("setup.pip.size", "must be positive and fit the output")?
+        }
+        if pip.border < 0.0 || pip.border > pip.size.to_f64() / 2.0 {
+            invalid("setup.pip.border", "must be between zero and half the clip size")?
+        }
+    }
     if !plan.encoder.writes(plan.format) {
         invalid("encoder", "${plan.encoder} does not write ${plan.format}")?
     }
@@ -135,7 +143,7 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
         invalid("frames", "is empty")?
     }
     for i in 0..plan.frames.len() {
-        check_instruction(plan.frames[i].instruction, "frames[$i].instruction")?
+        check_instruction(plan.frames[i].instruction, "frames[$i].instruction", setup.pip.is_some())?
     }
     plan.verify_timing()?
 }
@@ -151,9 +159,13 @@ pub fn Encoder.writes(encoder: Encoder, format: Format) -> bool {
     }
 }
 
-priv fn check_instruction(f: Instruction, at: str) fails { PlanError } {
+priv fn check_instruction(f: Instruction, at: str, has_pip: bool) fails { PlanError } {
     if f.file.is_empty() {
         invalid("$at.file", "is empty")?
+    }
+    if f.pip_file is .Some(file) {
+        if !has_pip { invalid("$at.pipFile", "needs setup.pip")? }
+        if file.is_empty() { invalid("$at.pipFile", "is empty")? }
     }
     if !(f.cam.scale > 0.0) {
         invalid("$at.cam.scale", "is ${f.cam.scale}, and must be above 0")?
@@ -177,6 +189,6 @@ priv fn check_instruction(f: Instruction, at: str) fails { PlanError } {
         if under.fade.is_some() {
             invalid("$at.fade.from", "is a crossfade itself")?
         }
-        check_instruction(under, "$at.fade.from")?
+        check_instruction(under, "$at.fade.from", has_pip)?
     }
 }

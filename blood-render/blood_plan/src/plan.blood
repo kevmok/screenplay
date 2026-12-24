@@ -245,6 +245,23 @@ pub struct ProgressBar {
     pub segments: Vec<ProgressSegment>
 }
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum PipShape { Circle, Squircle }
+
+/// Picture-in-picture box in output pixels. The border straddles its edge.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Pip {
+    pub x: f64
+    pub y: f64
+    pub size: u32
+    pub shape: PipShape
+    pub border: f64
+    pub border_color: str
+    pub shadow: bool
+}
+
 /// Everything about the look that is the same for every frame: `CompositorSetup`.
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
@@ -258,6 +275,7 @@ pub struct Setup {
     pub ui_base: f64
     pub shadow: Shadow
     @std.Json(omit_empty: true) pub device: Option<Device>
+    @std.Json(omit_empty: true) pub pip: Option<Pip>
     pub cursor: CursorLook
     pub keys: KeysLook
     pub captions: CaptionsLook
@@ -439,6 +457,8 @@ pub struct Fade { pub from: Underlay, pub alpha: f64 }
 pub struct Instruction {
     /// The source frame, from the plan's `frames_dir`.
     pub file: str
+    /// Absolute path of the square overlay frame, absent when the clip has ended.
+    @std.Json(omit_empty: true) pub pip_file: Option<str>
     pub cam: Camera
     pub cursor: Option<Cursor>
     pub ripples: Vec<Ripple>

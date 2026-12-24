@@ -1,4 +1,6 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
+import type { Image, SKRSContext2D } from "@napi-rs/canvas";
+import type { ResolvedPip } from "../config.js";
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
 import { drawDevice, type DeviceSetup } from "./device.js";
 import { drawMenus, type MenuDraw } from "./menus.js";
@@ -53,6 +55,11 @@ export interface CompositorSetup {
   shadow: { blur: number; offsetY: number; color: string } | false;
   /** A phone or tablet around the page, instead of the window. `content` is then the page on its screen. */
   device?: DeviceSetup | null;
+  /** Picture-in-picture geometry stays fixed in output pixels as the camera moves. */
+  pip?: Pick<ResolvedPip, "size" | "shape" | "border" | "borderColor" | "shadow"> & {
+    x: number;
+    y: number;
+  };
   cursor: { size: number; style: "arrow" | "dot" | "touch"; color: string; clickScale: boolean };
   keys: { fontSize: number; position: "bottom" | "top"; offset: number };
   captions: { fontSize: number; position: "bottom" | "top"; offset: number; maxWidth: number };
@@ -81,6 +88,8 @@ export interface CursorDraw {
 
 export interface FrameInstruction {
   file: string;
+  /** Absolute path of the square picture-in-picture frame while the clip is playing. */
+  pipFile?: string;
   cam: { px: number; py: number; scale: number; tilt?: Tilt };
   cursor: CursorDraw | null;
   ripples: { x: number; y: number; p: number }[];
@@ -125,6 +134,7 @@ export interface DrawEnv {
   setup: CompositorSetup;
   /** The source frame, decoded. */
   img: any;
+  loadPip?: (file: string) => Image;
   /** The background, already rasterised at output size. */
   bg: any;
   /** Preloaded corner logo image, when `setup.logo` is set. */
@@ -183,6 +193,33 @@ function warpPlane(
       out[at++] = 255;
     }
   }
+}
+
+function drawPip(ctx: SKRSContext2D, pip: NonNullable<CompositorSetup["pip"]>, image: Image) {
+  const { x, y, size, shape, border, borderColor, shadow } = pip;
+  ctx.save();
+  ctx.beginPath();
+  if (shape === "circle") ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+  else ctx.roundRect(x, y, size, size, size * 0.24);
+  if (shadow) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.28)";
+    ctx.shadowBlur = size * 0.1;
+    ctx.shadowOffsetY = size * 0.035;
+    ctx.fillStyle = "#000";
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.clip();
+  ctx.drawImage(image, x, y, size, size);
+  ctx.restore();
+  if (border > 0) {
+    ctx.lineWidth = border;
+    ctx.strokeStyle = borderColor;
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 export function drawComposite(env: DrawEnv, f: FrameInstruction) {
@@ -781,6 +818,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);
     // Cursor on top, unclipped, so it can sit on the frame edge. Blurred frames drew theirs per sample.
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
+    if (cfg.pip && f.pipFile && env.loadPip) drawPip(ctx, cfg.pip, env.loadPip(f.pipFile));
     const capTop = drawCaption();
     if (f.hud) drawHud(capTop);
     drawLogo();

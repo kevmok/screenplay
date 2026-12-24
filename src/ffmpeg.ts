@@ -74,6 +74,8 @@ export class Ffmpeg extends Context.Service<
     run<E = never, R = never>(
       args: ReadonlyArray<string>,
       input?: Stream.Stream<Uint8Array, E, R>,
+      /** The latest chunk plus a short tail so a stream description can span chunks. */
+      onStderr?: (text: string) => void,
     ): Effect.Effect<void, FfmpegError | E, R>;
   }
 >()("screenplay/ffmpeg/Ffmpeg") {
@@ -84,6 +86,7 @@ export class Ffmpeg extends Context.Service<
       const run = <E = never, R = never>(
         args: ReadonlyArray<string>,
         input?: Stream.Stream<Uint8Array, E, R>,
+        onStderr?: (text: string) => void,
       ) =>
         Effect.gen(function* () {
           const bin = yield* findFfmpeg;
@@ -106,7 +109,11 @@ export class Ffmpeg extends Context.Service<
             Stream.decodeText(),
             Stream.runFold(
               () => "",
-              (acc, s) => (acc + s).slice(-STDERR_TAIL),
+              (acc, s) => {
+                const text = acc + s;
+                onStderr?.(text);
+                return text.slice(-STDERR_TAIL);
+              },
             ),
             Effect.forkScoped,
           );

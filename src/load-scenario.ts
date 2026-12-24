@@ -7,7 +7,7 @@ import type { Scenario } from "./scenario.js";
 import { ConfigError, ScenarioLoadError, messageOf } from "./errors.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { packageRoot } from "./paths.js";
-import { withLogoFrom, withThemeFontFrom } from "./config.js";
+import { mapPipPath, withLogoFrom, withThemeFontFrom } from "./config.js";
 
 /**
  * Import a .ts/.js scenario file and return its default (or `scenario`) export, with its config
@@ -41,7 +41,7 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
       message: `${file} must export a scenario created with defineScenario().`,
     });
   const scenario = sc as unknown as Scenario;
-  // The scenario's theme font and logo are found from its own folder, wherever screenplay runs.
+  // The scenario's theme font, logo, and picture-in-picture clip live relative to its own folder.
   const config = withLogoFrom(
     withThemeFontFrom(
       yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`),
@@ -49,6 +49,8 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
     ),
     dirname(abs),
   );
+  if (config.frame?.pip)
+    config.frame.pip = mapPipPath(config.frame.pip, (path) => resolve(dirname(abs), path));
   return { ...scenario, config, file: abs };
 });
 

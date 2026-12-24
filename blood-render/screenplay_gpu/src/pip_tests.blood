@@ -1,0 +1,19 @@
+namespace screenplay_gpu
+
+test "picture-in-picture masks stay premultiplied with a fractional border on white video" {
+    for shape in [blood_plan.PipShape.Circle, blood_plan.PipShape.Squircle] {
+        let layer = pip_layer(blood_plan.Pip {
+            x: 0.0, y: 0.0, size: 81, shape, border: 2.5, border_color: "white", shadow: true
+        })?
+        let center = layer.side / 2
+        let top = layer.pad * layer.side + center
+        let bottom = (layer.pad + 83) * layer.side + center
+        assert layer.mask[center * layer.side + center] == 255
+        assert layer.mask[0] == 0 && layer.base[3] == 0
+        assert layer.mask[top] == 0 && layer.base[top * 4] == 255
+        assert layer.mask[bottom] == 0 && layer.base[bottom * 4 + 3] > 0
+        for i in 0..layer.mask.len() {
+            assert layer.base[4 * i].to_u32() + layer.mask[i].to_u32() <= layer.base[4 * i + 3].to_u32()
+        }
+    }
+}

@@ -6,10 +6,12 @@ priv const DEVICE_SLOT: u32 = 1
 priv const CARD_SLOT: u32 = 2
 priv const LOGO_SLOT: u32 = 3
 priv const PROGRESS_SLOT: u32 = 4
+// Slot 5 (PIP_SLOT in pip.blood) holds picture-in-picture.
 priv const CACHE_BASE: u32 = 6
 
 priv struct Layers {
     cache: blood_overlays.SpriteCache
+    pip: PipLayer = PipLayer {}
     device: Option<blood_backdrops.DeviceSpec> = .None
     body: Vec<u8> = []
     page: Vec<u8> = []

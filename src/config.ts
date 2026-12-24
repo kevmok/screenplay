@@ -165,6 +165,30 @@ export function resolveTilt(tilt: ScenarioConfig["frame"]["tilt"]) {
   };
 }
 
+type Pip = NonNullable<ScenarioConfig["frame"]["pip"]>;
+export type ResolvedPip = Required<Exclude<Pip, string>>;
+
+/** The same clip settings for a bare path and an object with only a path. */
+export function resolvePip(pip: Pip): ResolvedPip {
+  const p = typeof pip === "string" ? { path: pip } : pip;
+  return {
+    path: p.path,
+    position: p.position ?? "bottom-right",
+    size: p.size ?? 200,
+    shape: p.shape ?? "circle",
+    margin: p.margin ?? 28,
+    border: p.border ?? 3,
+    borderColor: p.borderColor ?? "rgba(255,255,255,0.88)",
+    shadow: p.shadow ?? true,
+    startAt: p.startAt ?? 0,
+    volume: p.volume ?? 1,
+  };
+}
+
+/** Resolve a clip path while preserving the settings the user actually supplied. */
+export function mapPipPath(pip: Pip, path: (file: string) => string): Pip {
+  return typeof pip === "string" ? path(pip) : { ...pip, path: path(pip.path) };
+}
 /** A voiceover setting, filled out, or null when it is off. */
 export function resolveVoiceover(
   v: ScenarioConfig["voiceover"],

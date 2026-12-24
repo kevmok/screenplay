@@ -79,6 +79,7 @@ import {
 import {
   deepMerge,
   defaultConfig,
+  mapPipPath,
   resolveClickSfx,
   resolveConfig,
   resolveCursorSize,
@@ -86,6 +87,7 @@ import {
   resolveCursorStyle,
   resolveDevice,
   resolveLogo,
+  resolvePip,
   resolveProgressBar,
   resolveTilt,
   resolveVoiceover,
@@ -134,6 +136,7 @@ import {
 } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
 import { addTilt } from "./tilt.js";
+import { pipLayout, pipPath, preparePip } from "./pip.js";
 import { menusAt, planMenus, withMenuPicks } from "./menus.js";
 import { nativeCanvas } from "./canvas.js";
 import {
@@ -269,8 +272,8 @@ export interface RenderPlan {
   instructions: FrameInstruction[];
   /** Output length in ms, title cards included. */
   outDuration: number;
-  /** Sound cues, in output ms. A voiceover line has `speech`, its length in ms, which the music ducks under. */
-  sounds: { at: number; file: string; volume: number; speech?: number }[];
+  /** Sound cues in output ms. `speech` is a voiceover's length in ms. `startAt` skips seconds of an input clip. */
+  sounds: { at: number; file: string; volume: number; speech?: number; startAt?: number }[];
   /** Synthesized click/keystroke SFX events in output ms, present only when enabled. */
   sfx?: SfxEvent[];
   /** The loading spans the look plays faster. */
@@ -611,6 +614,7 @@ export function planRender(
     device,
     borderRadius: fill ? 0 : cfg.frame.borderRadius,
     uiBase,
+    ...(cfg.frame.pip ? { pip: pipLayout(resolvePip(cfg.frame.pip), W, H, uiBase) } : {}),
     // A device draws its own shadow, around its body.
     shadow: fill || device ? false : cfg.frame.shadow,
     cursor: {
@@ -1234,6 +1238,18 @@ export const render = Effect.fn("render.render")(function* (
         const segDir = join(root, `draw-${g}`);
         mkdirSync(segDir, { recursive: true });
         const background = yield* nativeBackground(cfg, segDir);
+        if (cfg.frame.pip && plan.setup.pip) {
+          const sound = yield* preparePip({
+            pip: resolvePip(cfg.frame.pip),
+            size: plan.setup.pip.size,
+            output: cfg.output,
+            duration: plan.outDuration,
+            instructions: plan.instructions,
+            dir,
+            segDir,
+          });
+          if (sound) plan.sounds.push(sound);
+        }
         // A chaptered plan names each frame by its chapter's folder.
         const framesDir = chaptered ? dir : join(dir, "frames");
         if (gpu) {
@@ -1360,11 +1376,12 @@ export const render = Effect.fn("render.render")(function* (
   // Remember this look, so a later render without overrides still looks like this one. A
   // preset's settings belong to its file and are never part of it. A draft is for trying a look,
   // so it keeps none.
-  const look = deepMerge<UserScenarioConfig>(saved ?? {}, lookOf(opts.config));
+  const changes = lookOf(opts.config, dir);
+  const look = deepMerge<UserScenarioConfig>(saved ?? {}, changes);
   // `edits: []` has done its job of replacing the saved edits.
   if (look.edits?.length === 0) delete look.edits;
   if (opts.draft) {
-    if (opts.config && Object.keys(lookOf(opts.config)).length)
+    if (opts.config && Object.keys(changes).length)
       log("A draft does not save the look: render without --draft to keep it");
   } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     const lookFile = chaptered?.takePath ?? manifestPath;
@@ -1969,6 +1986,7 @@ const mixAudio = Effect.fnUntraced(function* (
           n++;
         }
         for (const s of plan.sounds) {
+          if (s.startAt !== undefined) inputs.push("-ss", String(s.startAt), "-t", dur.toFixed(3));
           inputs.push("-i", yield* find(s.file));
           const ms = Math.round(s.at);
           chains.push(`[${n}:a]volume=${s.volume},adelay=${ms}|${ms}[s${n}]`);
@@ -2049,7 +2067,7 @@ const LOOK_KEYS = [
   "voiceover",
 ] as const;
 
-function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
+function lookOf(config: UserScenarioConfig | undefined, dir: string): UserScenarioConfig {
   const picked: Record<string, unknown> = {};
   for (const key of LOOK_KEYS) {
     const section = config?.[key];
@@ -2073,8 +2091,10 @@ function lookOf(config: UserScenarioConfig | undefined): UserScenarioConfig {
     if (Object.keys(rest).length) look.redact = rest;
     else delete look.redact;
   }
-  // A relative image is found from wherever render runs; saved absolute, a later render from elsewhere still finds it.
+  // Save absolute paths so a later render from another folder can find these files.
   const bg = look.frame?.background;
+  const pip = look.frame?.pip;
+  if (pip) look.frame = { ...look.frame, pip: mapPipPath(pip, (file) => pipPath(file, dir)) };
   if (typeof bg === "object" && bg.image && !isAbsolute(bg.image))
     look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
   if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music))

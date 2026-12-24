@@ -1,0 +1,104 @@
+namespace screenplay_gpu
+
+priv const PIP_SLOT: u32 = 5
+
+// The premultiplied border, black shadow and final alpha are fixed. Only the
+// masked RGB contribution of the camera changes from one frame to the next.
+priv struct PipLayer {
+    pad: u64 = 0
+    side: u64 = 0
+    base: Vec<u8> = []
+    mask: Vec<u8> = []
+    last_path: str = ""
+}
+
+// Signed distance from the rounded box. A circle is the case with no flat sides.
+priv fn pip_distance(x: f64, y: f64, flat: f64, radius: f64) -> f64 {
+    let dx = x.abs() - flat
+    let dy = y.abs() - flat
+    let u = std.num.max(dx, 0.0)
+    let v = std.num.max(dy, 0.0)
+    (u * u + v * v).sqrt() + std.num.min(std.num.max(dx, dy), 0.0) - radius
+}
+
+priv fn coverage(distance: f64) -> f64 { std.num.clamp(0.5 - distance, 0.0, 1.0) }
+
+priv fn pip_layer(p: blood_plan.Pip) -> PipLayer fails { RenderError } {
+    let size = p.size.to_f64()
+    let half = size / 2.0
+    let radius = if p.shape is .Circle { half } else { size * 0.24 }
+    let flat = half - radius
+    let stroke = p.border / 2.0
+    let color = if stroke > 0.0 { rgba(p.border_color)? } else { blood_backdrops.Rgba { r: 0, g: 0, b: 0, a: 0 } }
+    let pad = std.num.max(stroke, if p.shadow { size * 0.20 } else { 0.0 }).ceil().to_u64()
+    let side = p.size.to_u64() + 2 * pad
+    let base = Vec.zeroed_u8(side * side * 4)
+    let mask = Vec.zeroed_u8(side * side)
+    for y in 0..side {
+        let dy = y.to_f64() + 0.5 - pad.to_f64() - half
+        for x in 0..side {
+            let dx = x.to_f64() + 0.5 - pad.to_f64() - half
+            let d = pip_distance(dx, dy, flat, radius)
+            let clip = coverage(d)
+            let ring = (coverage(d - stroke) - coverage(d + stroke)) * color.a.to_f64() / 255.0
+            let under = 0.0
+            if p.shadow {
+                // Match Skia's black caster and shadow, offset by 3.5% with blur 10% of the side.
+                let offset = pip_distance(dx, dy - size * 0.035, flat, radius)
+                let falloff = 1.0 / (1.0 + std.f64.exp(offset * 1.7 / (size * 0.05)))
+                under = clip + (1.0 - clip) * 0.28 * falloff
+            }
+            let at = y * side + x
+            let video = clip * (1.0 - ring)
+            let alpha = ring + video + (1.0 - ring) * (1.0 - clip) * under
+            // Quantize the ink first so a half-covered white stroke cannot round to 256.
+            let opacity = (255.0 * alpha).round().to_u8()
+            let ink = (255.0 * ring).round().to_u8()
+            mask[at] = std.num.min((255.0 * video).round().to_u8(), opacity - ink)
+            base[4 * at] = (color.r.to_f64() * ring).round().to_u8()
+            base[4 * at + 1] = (color.g.to_f64() * ring).round().to_u8()
+            base[4 * at + 2] = (color.b.to_f64() * ring).round().to_u8()
+            base[4 * at + 3] = opacity
+        }
+    }
+    PipLayer { pad, side, base, mask }
+}
+
+priv fn pip_pixels(layer: PipLayer, file: str, size: u32)
+    -> Vec<u8> needs { blood_backdrops.CoreGraphics } fails { blood_backdrops.BackdropError } {
+    // Decode with ImageIO, outside the two page textures reserved for a chapter dissolve.
+    let box = blood_backdrops.Rect { x: 0.0, y: 0.0, w: size.to_f64(), h: size.to_f64() }
+    let src = blood_backdrops.render_backdrop_image(file, .Cover, size, size, .None, box, 0.0)?
+    let out = layer.base.clone()
+    let n = size.to_u64()
+    for y in 0..n {
+        let row = (y + layer.pad) * layer.side + layer.pad
+        for x in 0..n {
+            let weight = layer.mask[row + x].to_u32()
+            if weight == 0 { continue }
+            let from = 4 * (y * n + x)
+            let to = 4 * (row + x)
+            for c in 0..3 {
+                let value = (src[from + c].to_u32() * weight + 127) / 255
+                out[to + c] += value.to_u8()
+            }
+        }
+    }
+    out
+}
+
+priv fn add_pip(mut r: blood_metal.MetalRenderer, mut layer: PipLayer, p: blood_plan.Pip, file: str,
+    mut picture: blood_metal.Frame) needs { blood_metal.Metal, blood_backdrops.CoreGraphics }
+    fails { blood_metal.MetalError, blood_backdrops.BackdropError, RenderError } {
+    if layer.side == 0 { layer = pip_layer(p)? }
+    let side = layer.side.to_u32()
+    if layer.last_path != file {
+        r.upload_sprite_rgba(PIP_SLOT, pip_pixels(layer, file, p.size)?, side, side)?
+        layer.last_path = file.clone()
+    }
+    let area = blood_metal.Rect {
+        x: p.x.to_f32() - layer.pad.to_f32(), y: p.y.to_f32() - layer.pad.to_f32(),
+        w: side.to_f32(), h: side.to_f32()
+    }
+    picture.sprites.push(blood_metal.Sprite { stage: blood_metal.OUTPUT, slot_id: PIP_SLOT, rect: area, alpha: 1.0 })
+}

@@ -156,11 +156,19 @@ function start(
     logo.src = readFileSync(init.setup.logo.path);
   }
 
+  let pip: { file: string; image: Image } | undefined;
   const env: DrawEnv = {
     ctx,
     canvas,
     setup: init.setup,
     img: null,
+    loadPip(file) {
+      if (pip?.file === file) return pip.image;
+      const image = new Image();
+      image.src = readFileSync(file);
+      pip = { file, image };
+      return image;
+    },
     bg,
     ...(logo ? { logo } : {}),
     makeCanvas: (w, h) => createCanvas(w, h),

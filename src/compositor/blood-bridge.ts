@@ -165,6 +165,7 @@ function normalizeSetup(setup: CompositorSetup): CompositorSetup {
   return {
     ...setup,
     shadow: shadow(setup.shadow),
+    ...(setup.pip ? { pip: { ...setup.pip, borderColor: color(setup.pip.borderColor) } } : {}),
     device: setup.device && { ...setup.device, shadow: shadow(setup.device.shadow) },
     cursor: { ...setup.cursor, color: color(setup.cursor.color) },
     callouts: setup.callouts && { ...setup.callouts, color: color(setup.callouts.color) },
@@ -191,6 +192,7 @@ function cannotNormalizeColors(cfg: ScenarioConfig): boolean {
       ? resolveBackgroundPreset(cfg.frame.background)
       : undefined,
     typeof cfg.frame.shadow === "object" ? cfg.frame.shadow.color : undefined,
+    typeof cfg.frame.pip === "object" ? cfg.frame.pip.borderColor : undefined,
     cfg.cursor.color,
     cfg.theme.surface,
     cfg.theme.text,
