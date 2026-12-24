@@ -28,7 +28,7 @@ priv fn spawn(program: str, move args: Vec<str>) -> std.sys.IoChild needs { std.
     let cmd = std.sys.command(program)
     cmd.args = move args
     let options = std.sys.SpawnOptions.piped()
-    options.stdout = .Inherit
+    options.stdout = .Null
     options.stderr = .Inherit
     std.sys.spawn_io(cmd, options)?
 }

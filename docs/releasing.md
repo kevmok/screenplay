@@ -17,8 +17,8 @@ The demo-video skill's own `VERSION` is separate from screenplay's, because setu
 Pushing the tag runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
 1. **validate** checks that the tag is `v` plus package.json's version and that CHANGELOG.md has a `## <version>` section, then runs `bun run validate:ci`, the checks CI runs.
-2. **build-native** builds and tests `screenplay-native` in Rust on `macos-latest` (`darwin-arm64`) and `windows-latest` (`win32-x64`), cross-compiles `darwin-x64` (`x86_64-apple-darwin`, without running Intel tests) on `macos-latest`, ad-hoc signs the macOS binaries, smoke-tests the native host binaries, and stages the three `@screenplay-video/native-*` packages with `scripts/native-packages.mjs`.
-3. **publish-native** restores `0755` executable permissions after artifact download, verifies the packed tarball modes, and publishes `@screenplay-video/native-darwin-arm64`, `@screenplay-video/native-darwin-x64`, and `@screenplay-video/native-win32-x64` to npm with trusted publishing (`--access public`).
+2. **build-native** builds and tests `screenplay-native` in Rust on `macos-latest` (`darwin-arm64`) and `windows-latest` (`win32-x64`), cross-compiles `darwin-x64` (`x86_64-apple-darwin`, without running Intel tests) on `macos-latest`, and builds `screenplay-gpu` in Blood (`v0.0.21`, pinned by commit and archive SHA-256) on `macos-latest` (`darwin-arm64`) as a non-blocking step. It ad-hoc signs the macOS binaries, smoke-tests the native host binaries (including `screenplay-gpu --version` and `screenplay-gpu preview --smoke`), and stages the three `@screenplay-video/native-*` packages with `scripts/native-packages.mjs` — keeping the 4-package layout by bundling `bin/screenplay-gpu` alongside `bin/screenplay-native` inside `@screenplay-video/native-darwin-arm64`.
+3. **publish-native** restores `0755` executable permissions on both `bin/screenplay-native` and optional `bin/screenplay-gpu` after artifact download, verifies the packed tarball modes, and publishes `@screenplay-video/native-darwin-arm64`, `@screenplay-video/native-darwin-x64`, and `@screenplay-video/native-win32-x64` to npm with trusted publishing (`--access public`).
 4. **publish** injects those three packages into `package.json`'s `optionalDependencies` pinned to the exact release version and runs `npm publish` with npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm takes the run's OIDC token in place of an npm token, so no token is stored in the repository and no passkey prompt comes up, and the package gets a provenance statement. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. A version already on npm is skipped, so the run can be retried.
 5. **github-release** makes the GitHub release, named after the version, with the CHANGELOG section as its notes.
 6. **readme-media** records the README's media again (see below).
@@ -29,11 +29,11 @@ A failed job can be re-run from the Actions tab. To publish by hand instead, `np
 
 ### 1. Create the `@screenplay-video` npm organization
 
-The prebuilt `screenplay-native` binaries ship as three optional platform packages under the `@screenplay-video` scope:
+The prebuilt `screenplay-native` binaries (plus `screenplay-gpu` on Apple Silicon) ship as three optional platform packages under the `@screenplay-video` scope:
 
-- `@screenplay-video/native-darwin-arm64`
-- `@screenplay-video/native-darwin-x64`
-- `@screenplay-video/native-win32-x64`
+- `@screenplay-video/native-darwin-arm64` (`bin/screenplay-native` and `bin/screenplay-gpu`)
+- `@screenplay-video/native-darwin-x64` (`bin/screenplay-native`)
+- `@screenplay-video/native-win32-x64` (`bin/screenplay-native.exe`)
 
 On npmjs.com:
 

@@ -15,7 +15,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { Effect, Exit, Layer } from "effect";
+import { Effect, Exit, Fiber, Layer } from "effect";
 import {
   type BloodDone,
   bloodRenderer,
@@ -155,6 +155,7 @@ describe("buildRenderPlanV1", () => {
     expect(encoder({ output: small })).toBe("mp4 videotoolbox");
     expect(encoder({ output: small }, "linux")).toBe("mp4 x264");
     expect(encoder({ output: { ...small, lossless: true } })).toBe("mp4 x264");
+    expect(encoder({ output: { ...small, maxBytes: "1MB" } })).toBe("mp4 x264");
     expect(encoder({ output: { ...small, format: "gif" } })).toBe("gif blood_gif");
     expect(encoder({ output: { ...small, format: "gif", gif: { encoder: "gifski" } } })).toBe(
       "gif gifski",
@@ -368,7 +369,6 @@ describe("resolveGpuBinary", () => {
     ).toEqual({
       path: FAKE_GPU,
       source: "package",
-      packageName: "@screenplay-video/native-darwin-arm64",
     });
     expect(asked).toEqual(["@screenplay-video/native-darwin-arm64/bin/screenplay-gpu"]);
     expect(resolveGpuBinary({ ...mac, env: {}, root, resolveModule: none })).toEqual({
@@ -383,7 +383,7 @@ describe("resolveGpuBinary", () => {
     expect(error(mac)).toHaveProperty("error", expect.stringContaining("not installed"));
     expect(error({ platform: "linux", arch: "x64" })).toHaveProperty(
       "error",
-      expect.stringContaining("linux/x64"),
+      expect.stringContaining("linux-x64"),
     );
   });
 });
@@ -404,9 +404,21 @@ describe("SCREENPLAY_RENDERER", () => {
     };
   };
 
-  it("leaves Skia the default, whatever else is set", () => {
-    for (const renderer of [undefined, "", "skia"])
-      expect(choose(renderer, FAKE_GPU)).toEqual({ lines: [], gpu: null, error: undefined });
+  it("defaults to auto: uses Blood when supported and falls back silently to Skia otherwise", () => {
+    for (const renderer of [undefined, "", "auto"]) {
+      expect(choose(renderer, FAKE_GPU)).toEqual({ lines: [], gpu: FAKE_GPU, error: undefined });
+      expect(choose(renderer, FAKE_GPU, [cfg({ format: "webm" })])).toEqual({
+        lines: [],
+        gpu: null,
+        error: undefined,
+      });
+      expect(choose(renderer, join(root, "gone"))).toEqual({
+        lines: [],
+        gpu: null,
+        error: undefined,
+      });
+    }
+    expect(choose("skia", FAKE_GPU)).toEqual({ lines: [], gpu: null, error: undefined });
   });
 
   it("blood falls back to Skia, saying why, for a format or a machine without it", () => {
@@ -433,13 +445,24 @@ describe("SCREENPLAY_RENDERER", () => {
     expect(choose("bloood", FAKE_GPU).error).toContain('SCREENPLAY_RENDERER is "bloood"');
   });
 
-  it("counts settings the plan has no key for as unsupported", () => {
+  it("counts settings Blood does not render directly as unsupported", () => {
     const gif = (gif: NonNullable<UserScenarioConfig["output"]>["gif"]) =>
       unsupportedByBlood(cfg({ format: "gif", gif }));
     expect(gif({})).toBe(undefined);
     expect(gif({ loop: false })).toContain("loop");
     expect(gif({ colors: 64 })).toContain("64");
     expect(unsupportedByBlood(cfg({ fps: 0.5 }))).toContain("0.5");
+    expect(unsupportedByBlood(cfg({ lossless: true }))).toContain("lossless");
+    expect(
+      unsupportedByBlood(
+        resolveConfig({
+          output: small,
+          frame: { background: "oklch(0.6 0.15 240)" },
+        }),
+      ),
+    ).toContain("CSS colour");
+    const tiny = input([], { output: { width: 320, height: 180, fps: 30 } });
+    expect(unsupportedByBlood(tiny.cfg, tiny.setup)).toContain("padding");
   });
 });
 
@@ -508,6 +531,27 @@ describe("runBloodRender", () => {
     );
     expect(left).toEqual([]);
   });
+
+  it("stops the child and removes the plan when interrupted", async () => {
+    const slow = join(root, "slow-gpu.sh");
+    writeFileSync(
+      slow,
+      '#!/bin/sh\necho \'{"event":"progress","frame":1,"total":15}\'\nsleep 30\n',
+    );
+    chmodSync(slow, 0o755);
+    const dir = join(scratch(), "interrupted");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const plan = buildRenderPlanV1(
+          input([], { output: small }, { outputPath: join(root, "interrupted.mp4") }),
+        );
+        const fiber = yield* runBloodRender(slow, plan, dir).pipe(Effect.forkChild);
+        yield* Effect.sleep("150 millis");
+        yield* Fiber.interrupt(fiber);
+      }).pipe(Effect.provide(Spawner)),
+    );
+    expect(existsSync(join(dir, "render-plan.json"))).toBe(false);
+  });
 });
 
 describe("a render with SCREENPLAY_RENDERER=blood", () => {
@@ -529,7 +573,10 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
       ],
       {
         duration: 1000,
-        config: { output: { width: 320, height: 180, fps: 30 }, frame: { background: "#203040" } },
+        config: {
+          output: { width: 320, height: 180, fps: 30 },
+          frame: { background: "#203040", padding: 10 },
+        },
       },
     );
     const jpeg = createCanvas(192, 108).toBuffer("image/jpeg");

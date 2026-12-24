@@ -181,9 +181,11 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
 
 priv fn bitrate(plan: blood_plan.RenderPlan) -> u64 {
     let .Some(limit) = plan.max_bytes else { return 0 }
-    let rate = limit.to_f64() * 8.0 * plan.fps / plan.total_frames().to_f64()
+    let seconds = plan.total_frames().to_f64() / plan.fps
+    // Leave 4% for the container and spread the VBV buffer over length + 1 s, matching outputs.ts.
+    let rate = limit.to_f64() * 8.0 * 0.96 / (seconds + 1.0)
     if rate >= std.u64.MAX.to_f64() { return std.u64.MAX }
-    std.num.max(8, rate.to_u64())
+    std.num.max(50000, rate.floor().to_u64())
 }
 
 @derive(Copy)
@@ -307,7 +309,9 @@ priv fn pipe(plan: blood_plan.RenderPlan) -> blood_encode.PipeSink
     }
     let program = std.sys.Env.var("FFMPEG_PATH") ?? std.sys.Env.var("SCREENPLAY_FFMPEG_PATH") ?? "ffmpeg"
     let args: Vec<str> = ["-c:v", "libx264", "-preset", if plan.draft { "ultrafast" } else { "medium" },
-        "-crf", if plan.lossless { "0" } else { "${plan.crf}" }, "-movflags", "+faststart"]
+        "-crf", if plan.lossless { "0" } else { "${plan.crf}" }, "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-movflags", "+faststart"]
     if plan.fps != fps.to_f64() {
         // PipeSink's raw input rate is integral. Restore the plan clock without dropping frames.
         args.push("-vf")

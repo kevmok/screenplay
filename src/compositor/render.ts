@@ -63,7 +63,9 @@ import {
   encodeWebp,
   formatBytes,
   formatOfFile,
+  imageDrawing,
   isImage,
+  nextImageAttempt,
   sizeLimit,
   videoEncoder,
   type OutputFormat,
@@ -210,8 +212,8 @@ export interface RenderResult {
   /** Frames drawn, over every output. Outputs that look the same share theirs. */
   frames: number;
   /**
-   * Which renderer drew the frames: Skia, or with SCREENPLAY_RENDERER set, the experimental
-   * `screenplay-gpu`, when it drew every output.
+   * Which renderer drew the frames: `screenplay-gpu` ("blood", default on macOS Apple Silicon), or
+   * Skia ("native") when forced or when a look falls back to it.
    */
   renderer: "native" | "blood";
   /** Every file written, in the order asked for. */
@@ -1093,10 +1095,11 @@ export const render = Effect.fn("render.render")(function* (
   const workersOf = (cfg: ScenarioConfig) =>
     clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
   // The screenplay-gpu to draw each look with, or null for Skia.
-  const gpus = yield* Effect.forEach(plans, ({ group }) =>
+  const gpus = yield* Effect.forEach(plans, ({ group, plan }) =>
     bloodRenderer(
       group.map((t) => t.cfg),
       log,
+      plan.setup,
     ),
   );
   // As many workers as the busiest look can use.
@@ -1132,6 +1135,7 @@ export const render = Effect.fn("render.render")(function* (
               t,
               gpu,
               plan,
+              planOf,
               { framesDir, background },
               join(segDir, `out-${i}`),
               dir,
@@ -1404,6 +1408,7 @@ const bloodTarget = Effect.fnUntraced(function* (
   t: Target,
   gpu: string,
   plan: RenderPlan,
+  planOf: (cfg: ScenarioConfig) => RenderPlan,
   look: Pick<NativeLook, "framesDir" | "background">,
   segDir: string,
   dir: string,
@@ -1416,38 +1421,91 @@ const bloodTarget = Effect.fnUntraced(function* (
   Ffmpeg | ChildProcessSpawner.ChildProcessSpawner
 > {
   const { cfg, file } = t;
-  const { width, height, fps, format } = cfg.output;
+  const { width, height, format } = cfg.output;
   mkdirSync(segDir, { recursive: true });
   mkdirSync(dirname(file), { recursive: true });
+  const isGif = format === "gif";
   const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
   const withAudio = hasAudio && !isImage(format);
   const picture = withAudio ? join(segDir, `picture.${format}`) : file;
   const theme = cfg.theme.font;
-  const v1 = yield* Effect.try({
-    try: () =>
-      buildRenderPlanV1({
-        ...look,
-        cfg,
-        setup: plan.setup,
-        instructions: plan.instructions,
-        outputPath: picture,
-        fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
-        draft: t.draft,
-        withAudio,
-      }),
-    catch: (cause) =>
-      new RenderError({ message: `Could not read the take's frames: ${messageOf(cause)}`, cause }),
-  });
-  const drawn = yield* runBloodRender(gpu, v1, segDir, onFrame);
-  if (profile) addStats(profile, drawStatsOf(drawn));
-  if (withAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
-  else if (hasAudio && !t.voiced)
-    log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
-  const bytes = statSync(file).size;
-  return {
-    output: { file, preset: t.spec.preset, format, width, height, fps, bytes },
-    warning: overLimit(file, bytes, cfg),
-  };
+  const limit = sizeLimit(cfg);
+  let curCfg = cfg;
+  let curPlan = plan;
+  for (let attempt = 1; ; attempt++) {
+    const curW = curCfg.output.width;
+    const curH = curCfg.output.height;
+    const curFps = curCfg.output.fps;
+    const v1 = yield* Effect.try({
+      try: () =>
+        buildRenderPlanV1({
+          ...look,
+          cfg: curCfg,
+          setup: curPlan.setup,
+          instructions: curPlan.instructions,
+          outputPath: picture,
+          fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
+          draft: t.draft,
+          withAudio,
+        }),
+      catch: (cause) =>
+        new RenderError({
+          message: `Could not read the take's frames: ${messageOf(cause)}`,
+          cause,
+        }),
+    });
+    const drawn = yield* runBloodRender(gpu, v1, segDir, attempt === 1 ? onFrame : undefined);
+    if (profile) addStats(profile, drawStatsOf(drawn));
+    if (withAudio) yield* mixAudio(picture, file, curPlan, curCfg, dir, log);
+    else if (attempt === 1 && hasAudio && !t.voiced)
+      log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
+    const bytes = statSync(file).size;
+    const roundedFps = isGif ? Math.round(curFps * 100) / 100 : curFps;
+    if (!isGif || limit === undefined || bytes <= limit) {
+      return {
+        output: {
+          file,
+          preset: t.spec.preset,
+          format,
+          width: curW,
+          height: curH,
+          fps: roundedFps,
+          bytes,
+        },
+        warning: overLimit(file, bytes, curCfg),
+      };
+    }
+    const next = nextImageAttempt(
+      width,
+      height,
+      { width: curW, height: curH },
+      curFps,
+      limit,
+      bytes,
+      attempt,
+    );
+    if (!next) {
+      return {
+        output: {
+          file,
+          preset: t.spec.preset,
+          format,
+          width: curW,
+          height: curH,
+          fps: roundedFps,
+          bytes,
+        },
+        warning: `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit, at ${curW}x${curH} and ${roundedFps} fps, the smallest tried. Trim the take, or render an MP4.`,
+      };
+    }
+    log(
+      `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit: trying ${next.width}x${next.height} at ${next.fps.toFixed(1)} fps`,
+    );
+    // Keep at most 2 decimal places so blood_plan's exact decimal Timebase stays within u64 range.
+    const nextFps = Math.round(next.fps * 100) / 100;
+    curCfg = imageDrawing(cfg, { size: Math.max(next.width, next.height), fps: nextFps });
+    curPlan = planOf(curCfg);
+  }
 });
 
 /**

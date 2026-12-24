@@ -26,7 +26,9 @@ priv const PLAN: str = r##"{
 
 test "rate cap and GIF delays use the held duration" {
     let plan = blood_plan.parse(PLAN)?
-    assert bitrate(plan) == 80000
+    assert bitrate(plan) == 50000
+    plan.max_bytes = .Some(30000)
+    assert bitrate(plan) == 177230
     assert delay_cs(plan.frames[0].duration_ns) == 20
     assert delay_cs(1000000) == 2
     assert delay_cs(24999999) == 2

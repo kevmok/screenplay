@@ -1,25 +1,27 @@
 /**
- * The bridge to `screenplay-gpu`, the Blood renderer in blood-render/. The plan stays in
+ * The bridge to `screenplay-gpu`, the Blood GPU renderer in blood-render/. The plan stays in
  * TypeScript: a render works out every frame as it does for Skia, writes it all to one JSON file,
  * and `screenplay-gpu render <plan.json>` draws and encodes it, reporting on stdout as JSON lines.
  *
- * It is opt-in, by SCREENPLAY_RENDERER, and Skia stays the default. blood-render/blood_plan reads
- * the same contract; its README has the rules both sides keep.
+ * On macOS Apple Silicon `screenplay-gpu` is the default (`SCREENPLAY_RENDERER=auto`), falling back
+ * silently to Skia when a look uses a format or feature only Skia handles or when the binary is not
+ * present. blood-render/blood_plan reads the same contract; its README has the rules both sides keep.
  */
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Effect, Fiber, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { messageOf, RenderError } from "../errors.js";
-import { platformPackagesFor, type ResolvedNativeBinary } from "../native/binary.js";
-import { packageRoot } from "../paths.js";
+import { findFfmpeg } from "../ffmpeg.js";
+import { resolveGpuBinary } from "../gpu-binary.js";
 import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
 import { sizeLimit } from "./outputs.js";
 import { collapseRepeats } from "./repeats.js";
+
+export { resolveGpuBinary };
 
 /** A picture drawn once and shown for `repeat` output frames. */
 export interface PlannedFrame {
@@ -108,81 +110,64 @@ export const drawStatsOf = (done: BloodDone): DrawStats => ({
   drawn: done.drawn,
 });
 
-/**
- * Find `screenplay-gpu`: SCREENPLAY_GPU_BINARY, then the one shipped next to `screenplay-native` in
- * the macOS arm64 package, then a build in this repository.
- */
-export function resolveGpuBinary(
-  opts: {
-    platform?: NodeJS.Platform;
-    arch?: string;
-    env?: NodeJS.ProcessEnv;
-    resolveModule?: (id: string) => string;
-    /** The folder a local build is looked for in. */
-    root?: string;
-  } = {},
-): ResolvedNativeBinary | { error: string } {
-  const { platform = process.platform, arch = process.arch, env = process.env } = opts;
-  const override = env.SCREENPLAY_GPU_BINARY?.trim();
-  if (override) {
-    const path = resolve(override);
-    return existsSync(path)
-      ? { path, source: "env" }
-      : { error: `SCREENPLAY_GPU_BINARY points to ${path}, which does not exist.` };
-  }
-  if (platform !== "darwin" || arch !== "arm64")
-    return {
-      error: `screenplay-gpu runs on macOS on Apple silicon; this machine runs ${platform}/${arch}. Set SCREENPLAY_GPU_BINARY to use a build of your own.`,
-    };
-  const resolveModule = opts.resolveModule ?? createRequire(import.meta.url).resolve;
-  for (const { packageName } of platformPackagesFor(platform, arch)) {
-    try {
-      const path = resolveModule(`${packageName}/bin/screenplay-gpu`);
-      if (existsSync(path)) return { path, source: "package", packageName };
-    } catch {
-      // The optional package is not installed, or is from before it shipped this binary.
-    }
-  }
-  const target = join(opts.root ?? packageRoot, "blood-render", "target");
-  for (const dir of ["release", "debug", "."]) {
-    const path = join(target, dir, "screenplay-gpu");
-    if (existsSync(path)) return { path, source: "local" };
-  }
-  return {
-    error: `screenplay-gpu is not installed, and there is no build of it in ${target}. Set SCREENPLAY_GPU_BINARY to one.`,
-  };
+/** CSS Color 4 functions blood_backdrops does not parse natively. */
+const UNSUPPORTED_CSS_COLOR = /\b(?:oklch|oklab|lab|lch|hwb|color|color-mix|light-dark)\s*\(/i;
+
+function hasUnsupportedCssColor(cfg: ScenarioConfig): boolean {
+  const candidates: Array<string | undefined> = [
+    typeof cfg.frame.background === "string" ? cfg.frame.background : undefined,
+    typeof cfg.frame.shadow === "object" ? cfg.frame.shadow.color : undefined,
+    cfg.cursor.color,
+    cfg.theme.surface,
+    cfg.theme.text,
+    cfg.theme.accent,
+    typeof cfg.callouts === "object" ? cfg.callouts.color : undefined,
+  ];
+  return candidates.some((s) => s !== undefined && UNSUPPORTED_CSS_COLOR.test(s));
 }
 
 /** Why Blood can't write this output as Skia would, or undefined when it can. */
-export function unsupportedByBlood(cfg: ScenarioConfig): string | undefined {
-  const { format, fps, gif } = cfg.output;
+export function unsupportedByBlood(
+  cfg: ScenarioConfig,
+  setup?: CompositorSetup,
+): string | undefined {
+  const { format, fps, gif, lossless, width, height } = cfg.output;
   if (format !== "mp4" && format !== "gif") return `it writes no ${format}, only mp4 and gif`;
+  if (lossless) return "lossless writes through ffmpeg directly";
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
+  if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
   // The plan has no key for these, so the file would silently not have them.
   if (format === "gif" && !gif.loop) return "its GIFs always loop, and output.gif.loop is false";
   if (format === "gif" && gif.encoder === "ffmpeg" && gif.colors !== 256)
     return `its GIFs have 256 colours, and output.gif.colors is ${gif.colors}`;
+  if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))
+    return "the padding leaves no room for the page";
+  if (hasUnsupportedCssColor(cfg)) return "it does not parse that CSS colour function yet";
   return undefined;
 }
 
 /**
  * The `screenplay-gpu` to render `outputs` with, or null for Skia. SCREENPLAY_RENDERER chooses:
  *
- * - unset or `skia`: Skia.
+ * - unset or `auto` (default): Blood where available and supported, falling back silently to Skia.
+ * - `skia`: Skia.
  * - `blood`: Blood where it can, and Skia where it can't, with a line in the log that says why.
  * - `blood-only`: Blood, or the render fails saying why, so a benchmark never times Skia by mistake.
  */
 export const bloodRenderer = Effect.fnUntraced(function* (
   outputs: ReadonlyArray<ScenarioConfig>,
   log: (m: string) => void,
+  setup?: CompositorSetup,
 ): Effect.fn.Return<string | null, RenderError> {
-  const asked = process.env.SCREENPLAY_RENDERER?.trim() || "skia";
+  const asked = process.env.SCREENPLAY_RENDERER?.trim() || "auto";
   if (asked === "skia") return null;
-  if (asked !== "blood" && asked !== "blood-only")
+  if (asked !== "auto" && asked !== "blood" && asked !== "blood-only")
     return yield* new RenderError({
-      message: `SCREENPLAY_RENDERER is "${asked}". Use "skia" (the default), "blood", or "blood-only" to fail rather than fall back to Skia.`,
+      message: `SCREENPLAY_RENDERER is "${asked}". Use "auto" (the default), "skia", "blood", or "blood-only" to fail rather than fall back to Skia.`,
     });
-  const unsupported = outputs.map(unsupportedByBlood).find((why) => why !== undefined);
+  const unsupported = outputs
+    .map((cfg) => unsupportedByBlood(cfg, setup))
+    .find((why) => why !== undefined);
   const binary =
     unsupported === undefined
       ? resolveGpuBinary()
@@ -192,7 +177,7 @@ export const bloodRenderer = Effect.fnUntraced(function* (
     return yield* new RenderError({
       message: `SCREENPLAY_RENDERER is "blood-only". ${binary.error}`,
     });
-  log(`! ${binary.error} Drawing with Skia instead.`);
+  if (asked === "blood") log(`! ${binary.error} Drawing with Skia instead.`);
   return null;
 });
 
@@ -251,8 +236,8 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
       ? gif.encoder === "gifski"
         ? "gifski"
         : "blood_gif"
-      : // The hardware encoder has no lossless mode, and is only on a Mac.
-        lossless || (input.platform ?? process.platform) !== "darwin"
+      : // The hardware encoder has no lossless mode, does not enforce strict VBV caps, and is macOS-only.
+        lossless || limit !== undefined || (input.platform ?? process.platform) !== "darwin"
         ? "x264"
         : "videotoolbox",
     fps,
@@ -299,6 +284,10 @@ export const runBloodRender = Effect.fn("blood.render")(function* (
         }),
         () => Effect.sync(() => rmSync(planFile, { force: true })),
       );
+      const ffmpeg =
+        plan.encoder === "x264"
+          ? yield* findFfmpeg.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
       const handle = yield* spawner
         .spawn(
           ChildProcess.make(binary, ["render", planFile], {
@@ -306,6 +295,7 @@ export const runBloodRender = Effect.fn("blood.render")(function* (
             stdout: "pipe",
             stderr: "pipe",
             forceKillAfter: "3 seconds",
+            ...(ffmpeg ? { extendEnv: true, env: { FFMPEG_PATH: ffmpeg } } : {}),
           }),
         )
         .pipe(

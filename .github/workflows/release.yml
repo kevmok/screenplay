@@ -97,10 +97,10 @@ jobs:
         timeout-minutes: 10
         shell: bash
         env:
-          BLOOD_VERSION: 0.0.19
-          # The commit v0.0.19 tags, and the SHA-256 of its blood-0.0.19-macos-arm64.tar.gz.
-          BLOOD_COMMIT: 2d107f137191b2c89b36998034017627a48fbf34
-          BLOOD_ARCHIVE_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+          BLOOD_VERSION: 0.0.21
+          # The commit v0.0.21 tags, and the SHA-256 of its blood-0.0.21-macos-arm64.tar.gz.
+          BLOOD_COMMIT: 37743b769c9addf5c6ed0357caede6d6e8979992
+          BLOOD_ARCHIVE_SHA256: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
         run: |
           installer="$RUNNER_TEMP/blood-install.sh"
           curl -fsSL --proto '=https' --retry 3 -o "$installer" \

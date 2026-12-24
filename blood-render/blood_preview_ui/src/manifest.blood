@@ -287,7 +287,8 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
 
     let frames: Vec<FrameEntry> = []
     let fr_arr_opt = root.opt_field("frames") catch { std.json.Bad { .. } => .None }
-    if fr_arr_opt is .Some(arr) {
+    if fr_arr_opt is .Some(arr_val) {
+        let arr = arr_val
         while (try { arr.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(elem) {
             let t = elem.f64_or("t", 0.0) catch { std.json.Bad { .. } => 0.0 }
             let file = elem.str_or("file", "") catch { std.json.Bad { .. } => fail .Parse { detail: "invalid frame.file in manifest" } }
@@ -313,7 +314,8 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
     let captions: Vec<CaptionSpan> = []
 
     let ev_arr_opt = root.opt_field("events") catch { std.json.Bad { .. } => .None }
-    if ev_arr_opt is .Some(ev_arr) {
+    if ev_arr_opt is .Some(ev_arr_val) {
+        let ev_arr = ev_arr_val
         while (try { ev_arr.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(ev) {
             let ty = ev.str_or("type", "") catch { std.json.Bad { .. } => fail .Parse { detail: "invalid event.type in manifest" } }
             let t = ev.f64_or("t", 0.0) catch { std.json.Bad { .. } => 0.0 }
@@ -539,7 +541,8 @@ priv fn emit_look_frame_fields(mut out: std.bytes.Bytes, mut first: bool, look: 
 priv fn emit_merged_frame_object(mut out: std.bytes.Bytes, existing: Option<std.json.Cursor>, look: LookSettings) fails { LoadError } {
     out.push_byte('{')
     let first = true
-    if existing is .Some(fc) {
+    if existing is .Some(fc_val) {
+        let fc = fc_val
         let kind = fc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig.frame must be an object" } }
         if kind is .Object {
             while (try { fc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.frame field" } }) is .Some(field) {
@@ -565,7 +568,8 @@ priv fn emit_merged_render_config(mut out: std.bytes.Bytes, existing: Option<std
     out.push_byte('{')
     let first = true
     let saw_frame = false
-    if existing is .Some(rc) {
+    if existing is .Some(rc_val) {
+        let rc = rc_val
         let kind = rc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig must be an object" } }
         if kind is .Object {
             while (try { rc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig field" } }) is .Some(field) {

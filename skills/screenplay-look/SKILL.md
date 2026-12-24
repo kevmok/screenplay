@@ -44,6 +44,7 @@ What is this render for?
 - **A draft keeps the video's timing**: every zoom, caption, card and cut starts and ends when it does in the video, so check an edit's timing on a draft.
 - **A draft is one MP4.** It takes one `-o` (an `.mp4`) or one `--preset` at most. `--draft --preset vertical` drafts the vertical cut at 540x960, the quickest way to see what a crop cuts off. For a GIF, draft its look as an MP4, then render the GIF once, because its colours and size show only in the GIF.
 - **`record --draft`** (`screenplay_record {file, draft: true}`) renders a draft instead of the video. Use it only when the look will change after the take, because a settled look still needs the full render on top.
+- **Interactive GPU preview (macOS Apple Silicon):** `npx screenplay preview <take>` opens the take in the native Metal preview window to scrub frames, tweak the look, save changes directly to `manifest.json`, and export an MP4. On Apple Silicon, `screenplay render` also uses `screenplay-gpu` by default for MP4 and GIF outputs, falling back automatically to Skia for WebM, WebP, lossless, or unsupported options (`SCREENPLAY_RENDERER=skia|blood|blood-only|auto`).
 
 ## Which file
 

@@ -258,6 +258,31 @@ interface Attempt {
   filters: string;
 }
 
+/** Next size and frame rate for a GIF or WebP over `limit`, or undefined once at the smallest settings tried. */
+export function nextImageAttempt(
+  baseWidth: number,
+  baseHeight: number,
+  size: { width: number; height: number },
+  fps: number,
+  limit: number,
+  bytes: number,
+  attempt: number,
+): { width: number; height: number; fps: number } | undefined {
+  const delay = Math.round(100 / fps);
+  const side = Math.max(size.width, size.height);
+  if (attempt === GIF_ATTEMPTS || (delay >= GIF_MAX_DELAY && side <= GIF_MIN_SIDE))
+    return undefined;
+  // Aim 8% under, so the next try lands under the limit rather than just over it.
+  const cut = (limit / bytes) * 0.92;
+  const nextDelay = Math.min(GIF_MAX_DELAY, Math.max(delay + 1, Math.ceil(delay / Math.sqrt(cut))));
+  const nextSize = gifSize(
+    baseWidth,
+    baseHeight,
+    Math.max(GIF_MIN_SIDE, Math.floor(side * Math.sqrt(Math.sqrt(cut)))),
+  );
+  return { ...nextSize, fps: 100 / nextDelay };
+}
+
 /**
  * Writes the frames, drawn as RGBA at the image's size, to a lossless RGB file, then makes the
  * file from it with `encode` and keeps it under its size limit. Over the limit, it is made again
@@ -292,22 +317,15 @@ const encodeFitted = Effect.fnUntraced(function* <E, R, E2, R2>(
     const bytes = statSync(file).size;
     const result = { ...size, fps: Math.round(fps * 100) / 100, bytes };
     if (limit === undefined || bytes <= limit) return result;
-    const delay = Math.round(100 / fps);
-    const side = Math.max(size.width, size.height);
-    if (attempt === GIF_ATTEMPTS || (delay >= GIF_MAX_DELAY && side <= GIF_MIN_SIDE)) {
+    const next = nextImageAttempt(W, H, size, fps, limit, bytes, attempt);
+    if (!next) {
       return {
         ...result,
         warning: `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit, at ${size.width}x${size.height} and ${result.fps} fps, the smallest tried. Trim the take, or render an MP4.`,
       };
     }
-    // Aim 8% under, so the next try lands under the limit rather than just over it.
-    const cut = (limit / bytes) * 0.92;
-    const nextDelay = Math.min(
-      GIF_MAX_DELAY,
-      Math.max(delay + 1, Math.ceil(delay / Math.sqrt(cut))),
-    );
-    size = gifSize(W, H, Math.max(GIF_MIN_SIDE, Math.floor(side * Math.sqrt(Math.sqrt(cut)))));
-    fps = 100 / nextDelay;
+    size = { width: next.width, height: next.height };
+    fps = next.fps;
     log(
       `${file} is ${formatBytes(bytes)}, over its ${formatBytes(limit)} limit: trying ${size.width}x${size.height} at ${fps.toFixed(1)} fps`,
     );

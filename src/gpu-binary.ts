@@ -63,8 +63,11 @@ export function resolveGpuBinary(
     }
   }
 
-  const local = join(opts.root ?? packageRoot, "blood-render", "target", "screenplay-gpu");
-  if (existsSync(local)) return { path: local, source: "local" };
+  const target = join(opts.root ?? packageRoot, "blood-render", "target");
+  for (const dir of [".", "release", "debug"]) {
+    const local = join(target, dir, "screenplay-gpu");
+    if (existsSync(local)) return { path: local, source: "local" };
+  }
 
   const build =
     "in a repo checkout with blood-render/, run `cd blood-render && blood build screenplay_gpu.main -o target/screenplay-gpu`, or set SCREENPLAY_GPU_BINARY to a build of it";

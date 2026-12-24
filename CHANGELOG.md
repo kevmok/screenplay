@@ -4,16 +4,17 @@
 
 ### Added
 
-- **An opt-in hook for a GPU renderer (experimental).** `SCREENPLAY_RENDERER=blood` hands a render's plan to a `screenplay-gpu` binary, which does not ship yet: `SCREENPLAY_GPU_BINARY` names one. Where it can't draw an output, the render says so and uses Skia, and `blood-only` fails instead. Skia stays the default. The contract is in `blood-render/blood_plan`.
+- **Native Metal GPU renderer & hardware VideoToolbox encoder (`screenplay-gpu`, default on macOS Apple Silicon).** Built in Blood (`v0.0.21`) under `blood-render/` as a unified 9-package workspace (`blood_plan`, `blood_metal`, `blood_backdrops`, `blood_overlays`, `blood_yuv`, `blood_encode`, `blood_gif`, `blood_preview_ui`, `screenplay_gpu`) and shipped alongside `screenplay-native` inside `@screenplay-video/native-darwin-arm64` (preserving the 4-package npm layout). Performs single-pass 1–16× Metal motion blur, GPU redactions, CoreGraphics CSS/device backdrops, CoreText text/chrome overlays, parallel 8-thread GCD JPEG prefetching, zero-copy `IOSurface` NV12 → VideoToolbox H.264/HEVC encoding, and pure-Blood SIMD animated GIF89a encoding (`blood_gif`) — delivering up to 1.88× faster end-to-end 1080p60 shadowed-zoom MP4 renders and 1.80× faster (33% smaller) GIF exports than optimized Skia, with ≥ 0.99 SSIM visual parity across all 7 look categories. Automatically falls back silently to Skia on other platforms or for WebM, WebP, lossless masters, `gif.loop: false`, custom GIF palette counts, or CSS Color 4 functions; `SCREENPLAY_RENDERER=auto|blood|blood-only|skia` and `SCREENPLAY_GPU_BINARY` override selection.
+- **Interactive native GPU look preview (`screenplay preview [take]`).** Launches the `screenplay-gpu` Metal preview window with real-time timeline scrubbing (~0.15 ms GPU p50), live look editing (backdrop presets, padding, radius, shadow, chrome, motion blur), lossless **Save Look** back to `manifest.json`, one-click VideoToolbox **Export MP4**, plus `--smoke` and `--bench` flags.
 
 ### Changed
 
-- **Faster shadowed renders.** The compositor now caches the background and window shadow as one layer and clips out the solid window interior under the camera, cutting `examples/hero.ts` draw time by ~54% and full MP4 wall time by ~22% with visually identical output (62.7 dB PSNR / 0.9995 SSIM).
+- **Faster Skia shadowed renders.** The Skia compositor now caches the background and window shadow as one layer and clips out the solid window interior under the camera, cutting `examples/hero.ts` draw time by ~54% and full MP4 wall time by ~22% with visually identical output (62.7 dB PSNR / 0.9995 SSIM) on every platform that uses Skia.
 - **Single-shot native stills & batched Windows UIA reads.** `screenplay-native` adds a dedicated `screenshot` command (ScreenCaptureKit on macOS, WGC on Windows) so `captureNativeStill` no longer starts a 120 ms video capture session (macOS still latency 200.5 → 66.4 ms, falling back gracefully on older helpers), batches Windows UIA tree read-back, and reuses Windows capture buffers.
 
 ### Fixed
 
-- **Executable permissions on published macOS native binaries.** The release workflow now smoke-tests staged host binaries, restores `0755` permissions after `actions/download-artifact`, and verifies packed tarball modes before publishing `@screenplay-video/native-*`.
+- **Executable permissions on published macOS native binaries.** The release workflow now smoke-tests staged host binaries (`screenplay-native` and `screenplay-gpu`), restores `0755` permissions after `actions/download-artifact`, and verifies packed tarball modes before publishing `@screenplay-video/native-*`.
 
 ## 0.5.0
 
