@@ -87,6 +87,7 @@ import {
   resolveDevice,
   resolveLogo,
   resolveProgressBar,
+  resolveTilt,
   resolveVoiceover,
   resolveWindow,
   withLogoFrom,
@@ -132,6 +133,7 @@ import {
   type BusyGrid,
 } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
+import { addTilt } from "./tilt.js";
 import { menusAt, planMenus, withMenuPicks } from "./menus.js";
 import { nativeCanvas } from "./canvas.js";
 import {
@@ -582,6 +584,8 @@ export function planRender(
     });
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
+  const tilt = !device && resolveTilt(cfg.frame.tilt);
+  if (tilt) addTilt(instructions, cuts, cfg.output, tilt);
 
   const sounds: RenderPlan["sounds"] = events
     .filter((e): e is Extract<RecordedEvent, { type: "sound" }> => e.type === "sound")

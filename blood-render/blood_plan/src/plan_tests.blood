@@ -59,6 +59,28 @@ test "every exported plan is the same plan after a round trip" {
     }
 }
 
+test "optional tilt round trips on cameras and shutter samples and requires a valid distance" {
+    let plan = parse(EVERYTHING)?
+    let tilt = Tilt { rx: 0.05, ry: -0.03, perspective: 1400.0 }
+    let cam = plan.frames[0].instruction.cam
+    assert cam.tilt.is_none()
+    let tilted = cam
+    tilted.tilt = .Some(tilt)
+    let mid = cam.lerp(tilted, 0.5)
+    assert mid.tilt == .Some(Tilt { rx: 0.025, ry: -0.015, perspective: 1400.0 })
+    plan.frames[0].instruction.cam = tilted
+    plan.frames[0].instruction.blur.push(BlurSample {
+        px: mid.px, py: mid.py, scale: mid.scale, cursor: .None, tilt: mid.tilt
+    })
+    assert parse(plan.to_json_text())? == plan
+    let bad = Tilt { rx: 0.1, ry: 0.0, perspective: 0.0 }
+    plan.frames[0].instruction.cam.tilt = .Some(bad)
+    assert code_of(plan.to_json_text()) == "plan_invalid"
+    plan.frames[0].instruction.cam = cam
+    plan.frames[0].instruction.blur[0].tilt = .Some(bad)
+    assert code_of(plan.to_json_text()) == "plan_invalid"
+}
+
 test "every overlay arrives with its values" {
     let plan = parse(EVERYTHING)?
     let redacted: u64 = 0

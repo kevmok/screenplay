@@ -24,6 +24,17 @@ priv fn cursor(setup: blood_plan.Setup, ui_scale: f64, cur: Option<blood_plan.Cu
     }
 }
 
+priv fn camera(px: f64, py: f64, scale: f64, tilt: Option<blood_plan.Tilt>, cur: blood_metal.Cursor)
+    -> blood_metal.Camera {
+    let cam = blood_metal.Camera { px: px.to_f32(), py: py.to_f32(), scale: scale.to_f32(), cursor: cur }
+    if tilt is .Some(t) {
+        cam.rx = t.rx.to_f32()
+        cam.ry = t.ry.to_f32()
+        cam.inv_persp = (1.0 / t.perspective).to_f32()
+    }
+    cam
+}
+
 priv fn frame(setup: blood_plan.Setup, f: blood_plan.Instruction, move path: str, src: blood_metal.SourceInfo)
     -> blood_metal.Frame fails { RenderError } {
     let content = setup.content
@@ -50,16 +61,12 @@ priv fn frame(setup: blood_plan.Setup, f: blood_plan.Instruction, move path: str
         let n = std.num.min(f.blur.len(), 16)
         for i in 0..n {
             let sample = f.blur[i * (f.blur.len() - 1) / (n - 1)]
-            out.cameras.push(blood_metal.Camera {
-                px: sample.px.to_f32(), py: sample.py.to_f32(), scale: sample.scale.to_f32(),
-                cursor: cursor(setup, f.ui_scale, sample.cursor)?
-            })
+            let c = cursor(setup, f.ui_scale, sample.cursor)?
+            out.cameras.push(camera(sample.px, sample.py, sample.scale, sample.tilt, c))
         }
     } else {
         let c = cursor(setup, f.ui_scale, f.cursor)?
-        out.cameras.push(blood_metal.Camera {
-            px: f.cam.px.to_f32(), py: f.cam.py.to_f32(), scale: f.cam.scale.to_f32(), cursor: c
-        })
+        out.cameras.push(camera(f.cam.px, f.cam.py, f.cam.scale, f.cam.tilt, c))
         if f.cursor is .Some(cur) && cur.visible {
             for point in cur.trail {
                 let ghost = c

@@ -5,6 +5,7 @@
 import { statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { Effect, Stream } from "effect";
+import { resolveTilt } from "../config.js";
 import type { ScenarioConfig, ByteSize } from "../types.js";
 import type { FfmpegError, RenderError } from "../errors.js";
 import { Ffmpeg } from "../ffmpeg.js";
@@ -163,6 +164,7 @@ export const imageDrawing = (
   const size = gifSize(W, H, side);
   const k = size.height / H;
   const { frame } = cfg;
+  const tilt = resolveTilt(frame.tilt);
   return {
     ...cfg,
     output: { ...cfg.output, ...size, fps },
@@ -170,6 +172,7 @@ export const imageDrawing = (
       ...frame,
       padding: frame.padding * k,
       borderRadius: frame.borderRadius * k,
+      ...(tilt && { tilt: { ...tilt, perspective: Math.max(200, tilt.perspective * k) } }),
       shadow: frame.shadow && {
         ...frame.shadow,
         blur: frame.shadow.blur * k,

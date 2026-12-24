@@ -36,6 +36,7 @@ export const defaultConfig: ScenarioConfig = {
     shadow: { blur: 60, offsetY: 24, color: "rgba(0,0,0,0.45)" },
     window: false,
     device: false,
+    tilt: false,
     fit: "contain",
   },
   cursor: {
@@ -152,6 +153,16 @@ export function resolveWindow(w: ScenarioConfig["frame"]["window"]): WindowConfi
   if (!w || w === "native") return null;
   const base: WindowConfig = { style: "macos", dark: false, url: true };
   return typeof w === "string" ? { ...base, style: w } : { ...base, ...w };
+}
+
+/** Maximum rotation in degrees and distance from the view plane in output pixels. */
+export function resolveTilt(tilt: ScenarioConfig["frame"]["tilt"]) {
+  if (!tilt) return null;
+  const options = tilt === true ? {} : tilt;
+  return {
+    maxDeg: Math.min(20, Math.max(0, options.maxDeg ?? 5)),
+    perspective: Math.max(200, options.perspective ?? 1400),
+  };
 }
 
 /** A voiceover setting, filled out, or null when it is off. */

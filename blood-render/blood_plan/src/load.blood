@@ -158,9 +158,15 @@ priv fn check_instruction(f: Instruction, at: str) fails { PlanError } {
     if !(f.cam.scale > 0.0) {
         invalid("$at.cam.scale", "is ${f.cam.scale}, and must be above 0")?
     }
+    if f.cam.tilt is .Some(t) && !(t.perspective >= 200.0) {
+        invalid("$at.cam.tilt.perspective", "must be at least 200 pixels")?
+    }
     for sample in f.blur {
         if !(sample.scale > 0.0) {
             invalid("$at.blur", "has a scale of ${sample.scale}, and each must be above 0")?
+        }
+        if sample.tilt is .Some(t) && !(t.perspective >= 200.0) {
+            invalid("$at.blur", "has a tilt perspective below 200 pixels")?
         }
     }
     if f.progress is .Some(p) && !(p >= 0.0 && p <= 1.0) {

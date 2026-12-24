@@ -32,5 +32,20 @@ pub fn Camera.lerp(a: Camera, b: Camera, t: f64) -> Camera {
         px: a.px + (b.px - a.px) * t
         py: a.py + (b.py - a.py) * t
         scale: std.f64.exp(a.scale.ln() + (b.scale.ln() - a.scale.ln()) * t)
+        tilt: between_tilts(a.tilt, b.tilt, t)
     }
+}
+
+// A flat endpoint has no distance of its own. Keep the other endpoint's lens.
+priv fn between_tilts(a: Option<Tilt>, b: Option<Tilt>, t: f64) -> Option<Tilt> {
+    if a.is_none() && b.is_none() { return .None }
+    let flat = Tilt { rx: 0.0, ry: 0.0, perspective: 0.0 }
+    let from = a ?? flat
+    let to = b ?? flat
+    let rx = from.rx + (to.rx - from.rx) * t
+    let ry = from.ry + (to.ry - from.ry) * t
+    if rx == 0.0 && ry == 0.0 { return .None }
+    let perspective = if a.is_none() { to.perspective } else if b.is_none() { from.perspective }
+        else { from.perspective + (to.perspective - from.perspective) * t }
+    .Some(Tilt { rx, ry, perspective })
 }

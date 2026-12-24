@@ -347,6 +347,19 @@ export const FrameConfig = Schema.Struct({
   /** Drop shadow behind the content. `false` disables. */
   shadow: FrameShadow,
   /**
+   * Tilt the page with zooms and pans. Fixed device frames stay flat. Default false.
+   * `true` uses up to 5 degrees and a perspective distance of 1400 output pixels.
+   */
+  tilt: Schema.optional(
+    Schema.Union([
+      Schema.Boolean,
+      Schema.Struct({
+        maxDeg: Schema.optional(Schema.Finite),
+        perspective: Schema.optional(Schema.Finite),
+      }),
+    ]),
+  ),
+  /**
    * Draw the page inside a browser window with a title bar. `"macos"` or `"minimal"` for the
    * defaults, an object to tune it, `"native"` to keep a native desktop app's own title bar
    * (corners masked, shadow and background added, no synthetic bar), or `false` for the bare page.

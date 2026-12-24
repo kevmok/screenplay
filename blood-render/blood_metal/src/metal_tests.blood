@@ -80,6 +80,40 @@ test "camera integrates sixteen sharp samples in a single scene pass" {
     }
 }
 
+test "perspective converges under yaw and pitch and is byte identical at zero rotation" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.upload_source_rgba("white", [255, 255, 255, 255], 1, 1)?
+        let square = Rect { x: 12.0, y: 12.0, w: 40.0, h: 40.0 }
+        let f = Frame { scene: Scene { window: square, content: square }, source: "white" }
+        let flat = buffer(64 * 64 * 4)
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut flat)?
+        f.cameras.push(Camera { px: 32.0, py: 32.0, inv_persp: 0.025 })
+        r.render_to_rgba(f, mut pixels)?
+        assert flat == pixels
+
+        // At x = +/-12.5 from centre the projected half-height is
+        // 20 * (1 + x*tan(0.3)/40), or 18.07 on the left and 21.93 on the right.
+        f.cameras[0].ry = 0.3
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 19, 13) < 25 && red(pixels, 19, 14) > 230
+        assert red(pixels, 44, 9) < 25 && red(pixels, 44, 10) > 230
+        assert red(pixels, 19, 50) < 25 && red(pixels, 44, 53) > 230
+        // The left edge projects to x = 15.35, so this pixel has about 65% coverage.
+        assert red(pixels, 15, 32) > 160 && red(pixels, 15, 32) < 172
+
+        // Pitch about X moves the top toward the eye. Width decreases down the page.
+        f.cameras[0].ry = 0.0
+        f.cameras[0].rx = 0.3
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 9, 19) < 25 && red(pixels, 10, 19) > 230
+        assert red(pixels, 13, 44) < 25 && red(pixels, 14, 44) > 230
+        assert red(pixels, 53, 19) > 230 && red(pixels, 50, 44) < 25
+    }
+}
+
 test "spotlight dims outside the rounded opening" {
     provide { Metal } {
         let r = MetalRenderer.new(64, 64)?

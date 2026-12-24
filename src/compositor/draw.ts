@@ -4,6 +4,7 @@ import { drawDevice, type DeviceSetup } from "./device.js";
 import { drawMenus, type MenuDraw } from "./menus.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
 import type { LabelLook } from "./theme.js";
+import type { Tilt } from "./tilt.js";
 
 export interface Box {
   x: number;
@@ -80,7 +81,7 @@ export interface CursorDraw {
 
 export interface FrameInstruction {
   file: string;
-  cam: { px: number; py: number; scale: number };
+  cam: { px: number; py: number; scale: number; tilt?: Tilt };
   cursor: CursorDraw | null;
   ripples: { x: number; y: number; p: number }[];
   uiScale: number;
@@ -109,7 +110,7 @@ export interface FrameInstruction {
   /** A title card over the frame: alpha 1 hides the composition entirely. */
   card?: { title: string; subtitle?: string; alpha: number } | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
-  blur?: { px: number; py: number; scale: number; cursor: CursorDraw | null }[];
+  blur?: (FrameInstruction["cam"] & { cursor: CursorDraw | null })[];
   /** A crossfade from another frame, drawn whole under this one: alpha 0 shows only `from`. */
   fade?: { from: FrameInstruction; alpha: number };
   /** Video progress 0..1 when `chapters.progressBar` is enabled. Omitted otherwise. */
@@ -132,6 +133,56 @@ export interface DrawEnv {
   makePath: (d?: string) => any;
   /** Lazily built, cached between frames. */
   cache: Record<string, any>;
+}
+
+interface Plane extends Box {
+  pixels: Uint8Array;
+  scale: number;
+}
+
+/** Inverse of Ry * Rx and perspective, as in composite_fs. Sample at pixel centres. */
+function warpPlane(
+  plane: Plane,
+  cam: FrameInstruction["cam"],
+  { rx, ry, perspective }: Tilt,
+  out: Uint8ClampedArray,
+  W: number,
+  H: number,
+) {
+  const { pixels, w, h, scale } = plane;
+  const sx = Math.sin(rx),
+    cx = Math.cos(rx);
+  const sy = Math.sin(ry),
+    cy = Math.cos(ry);
+  const dx = (cx * sy) / perspective,
+    dy = -sx / perspective;
+  const k = scale / cam.scale;
+  const ox = cam.px * scale + plane.x - 0.5;
+  const oy = cam.py * scale + plane.y - 0.5;
+  let at = 0;
+  for (let j = 0; j < H; j++) {
+    const y = j + 0.5 - H / 2;
+    const d = cx * cy + dy * y;
+    for (let i = 0; i < W; i++) {
+      const x = i + 0.5 - W / 2;
+      const t = k / Math.max(1e-6, d + dx * x);
+      const u = Math.max(0, Math.min(w - 1, ox + (cx * x - sx * sy * y) * t));
+      const v = Math.max(0, Math.min(h - 1, oy + cy * y * t));
+      const x0 = Math.floor(u),
+        y0 = Math.floor(v);
+      const fx = u - x0,
+        fy = v - y0;
+      const a = (y0 * w + x0) * 4,
+        b = a + (x0 + 1 < w ? 4 : 0);
+      const stride = y0 + 1 < h ? w * 4 : 0;
+      for (let c = 0; c < 3; c++) {
+        const top = pixels[a + c] * (1 - fx) + pixels[b + c] * fx;
+        const bottom = pixels[a + stride + c] * (1 - fx) + pixels[b + stride + c] * fx;
+        out[at++] = top * (1 - fy) + bottom * fy;
+      }
+      out[at++] = 255;
+    }
+  }
 }
 
 export function drawComposite(env: DrawEnv, f: FrameInstruction) {
@@ -225,7 +276,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.restore();
   };
 
-  const drawBar = () => {
+  const drawBar = (ctx: any) => {
     const bar = cfg.bar!;
     const bh = bar.height;
     const r = cfg.borderRadius;
@@ -302,12 +353,12 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   // the seam between the title bar and the page lets the background through. Only a JPEG frame is
   // sure to have no transparency; a PNG may, and the background shows through it.
   const solid = env.cache.backdrop ? Wn : img && /\.jpe?g$/i.test(f.file) ? C : null;
-  const drawBackdrop = (cam: { px: number; py: number; scale: number }, toView: () => void) => {
+  const drawBackdrop = (ctx: any, cam: FrameInstruction["cam"], toView: () => void) => {
     const layer = env.cache.backdrop ?? env.bg;
     if (!layer) return;
     const s = cam.scale;
     ctx.save();
-    if (solid && s >= 1) {
+    if (solid && s >= 1 && ctx === env.ctx) {
       // Clear of the window's rounded corners, and of the pixels at an edge that scaling mixes.
       const edge = 2,
         corner = cfg.borderRadius + edge;
@@ -331,12 +382,11 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
 
   // The camera-space composition: background, shadow, window, page, redaction, spotlight. The
   // camera's view fills the output, or with a device only the screen's page box, so the body stays still.
-  const drawScene = (cam: { px: number; py: number; scale: number }) => {
+  const drawPlane = (ctx: any, cam: FrameInstruction["cam"], V: Box) => {
     const s = cam.scale;
-    const V = cfg.device ? cfg.device.page : { x: 0, y: 0, w: W, h: H };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, cfg.device ? W : V.w, cfg.device ? H : V.h);
     const toView = () =>
       ctx.setTransform(s, 0, 0, s, V.x + V.w / 2 - cam.px * s, V.y + V.h / 2 - cam.py * s);
     const drawPage = () => {
@@ -371,25 +421,54 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       drawDevice(env, f, cfg.device, () => {
         toView();
         drawPage();
-        drawSpotlight();
+        drawSpotlight(ctx);
         if (f.menus?.length) drawMenus(ctx, f.menus, cfg.font);
       });
       return;
     }
-    drawBackdrop(cam, toView);
+    drawBackdrop(ctx, cam, toView);
     toView();
     ctx.save();
     roundRect(ctx, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
     ctx.clip();
-    if (cfg.bar) drawBar();
+    if (cfg.bar) drawBar(ctx);
     drawPage();
     ctx.restore();
-    drawSpotlight();
+    drawSpotlight(ctx);
     if (f.menus?.length) drawMenus(ctx, f.menus, cfg.font);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   };
 
-  const drawSpotlight = () => {
+  // The tilted plane is independent of the camera. Rasterise it once per frame, at source
+  // density where possible, so every shutter sample has the full scene beyond its flat crop.
+  let plane: Plane | undefined;
+  const drawScene = (cam: FrameInstruction["cam"]) => {
+    if (!cam.tilt || (!cam.tilt.rx && !cam.tilt.ry) || cfg.device) {
+      drawPlane(ctx, cam, cfg.device ? cfg.device.page : { x: 0, y: 0, w: W, h: H });
+      return;
+    }
+    if (!plane) {
+      // Bound scratch storage per worker even for a large capture or a narrow page.
+      const scale = Math.max(1, Math.min(img ? img.width / C.w : 1, Math.sqrt(12e6 / (W * H))));
+      // Align the page to the texel grid. A fractional inset would filter text twice.
+      const x = Math.floor(C.x * scale) - C.x * scale;
+      const y = Math.floor(C.y * scale) - C.y * scale;
+      const w = Math.floor(W * scale + x),
+        h = Math.floor(H * scale + y);
+      let canvas = env.cache.plane;
+      if (canvas?.width !== w || canvas?.height !== h) {
+        canvas = env.cache.plane = env.makeCanvas(w, h);
+      }
+      const centre = { px: (w / 2 - x) / scale, py: (h / 2 - y) / scale, scale };
+      drawPlane(canvas.getContext("2d"), centre, { x: 0, y: 0, w, h });
+      plane = { pixels: canvas.data(), x, y, w, h, scale };
+    }
+    const output = (env.cache.warp ??= ctx.createImageData(W, H));
+    warpPlane(plane, cam, cam.tilt, output.data, W, H);
+    ctx.putImageData(output, 0, 0);
+  };
+
+  const drawSpotlight = (ctx: any) => {
     const sp = f.spotlight;
     if (sp && sp.alpha > 0.001) {
       const pad = 10 * cfg.uiBase,

@@ -268,10 +268,20 @@ pub struct Setup {
     @std.Json(omit_empty: true) pub progress_bar: Option<ProgressBar>
 }
 
-/// The camera: the composition point at the centre of the view, and its magnification.
+/// Pitch and yaw about the output centre in radians, and projection distance in pixels.
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(deny_unknown_fields: true)
-pub struct Camera { pub px: f64, pub py: f64, pub scale: f64 }
+pub struct Tilt { pub rx: f64, pub ry: f64, pub perspective: f64 }
+
+/// The composition point at the centre of the view, its magnification and optional tilt.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Camera {
+    pub px: f64
+    pub py: f64
+    pub scale: f64
+    @std.Json(omit_empty: true) pub tilt: Option<Tilt> = .None
+}
 
 /// The cursor in output px. `trail` holds earlier positions within the shutter.
 @derive(Eq, Show, std.Json)
@@ -387,7 +397,13 @@ pub struct Card {
 /// One camera and cursor position within the shutter, for motion blur.
 @derive(Eq, Show, std.Json)
 @std.Json(deny_unknown_fields: true)
-pub struct BlurSample { pub px: f64, pub py: f64, pub scale: f64, pub cursor: Option<Cursor> }
+pub struct BlurSample {
+    pub px: f64
+    pub py: f64
+    pub scale: f64
+    pub cursor: Option<Cursor>
+    @std.Json(omit_empty: true) pub tilt: Option<Tilt> = .None
+}
 
 /// The frame a crossfade comes from: a whole instruction, on the heap since it sits inside one.
 @derive(Eq, Show)

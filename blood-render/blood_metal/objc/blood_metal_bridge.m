@@ -10,7 +10,7 @@
 #define BM_RECORDS \
     typedef struct { float x, y, w, h; } BMRect; \
     typedef struct { float x, y, size, alpha; uint style, color; } Cursor; \
-    typedef struct { float px, py, scale; Cursor cursor; } Camera; \
+    typedef struct { float px, py, scale; Cursor cursor; float rx, ry, invPersp; } Camera; \
     typedef struct { float x, y, radius, thickness, alpha; uint color; } Ripple; \
     typedef struct { uint stage, slot; BMRect rect; float alpha; } Sprite; \
     typedef struct { BMRect rect; uint style; float amount; } Redaction; \
@@ -36,6 +36,7 @@ typedef struct {
 static NSString *const shaders = @"#include <metal_stdlib>\nusing namespace metal;\n"
 MSL(BM_RECORDS)
 STRINGIFY(
+    constant bool hasTilt [[function_constant(0)]];
     constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
     constexpr sampler nearestClamp(filter::nearest, address::clamp_to_edge);
 
@@ -45,16 +46,24 @@ STRINGIFY(
     bool inside(float2 p, BMRect r) {
         return all(p >= origin(r)) && all(p < origin(r) + extent(r));
     }
-    float rounded(float2 p, BMRect r, float radius, float scale) {
+    float rounded(float2 p, BMRect r, float radius, float scale, bool tilted, float2x2 jacobian) {
         float2 h = extent(r) * 0.5;
         float rad = clamp(radius, 0.f, min(h.x, h.y));
         float2 edge = h - abs(p - origin(r) - h);
         float d = min(edge.x, edge.y);
+        float2 normal = edge.x < edge.y ? float2(1,0) : float2(0,1);
         // draw.ts uses quadratic Beziers. In coordinates measured inward from
         // the corner, x = r*t*t and y = r*(1-t)*(1-t). Normalize by the gradient.
         if (rad > 0 && max(edge.x, edge.y) < rad) {
             float t = clamp((edge.x - edge.y) / rad, -1.f, 1.f);
             d = (edge.x + edge.y - 0.5f * rad * (1 + t*t)) * rsqrt(2.f * (1 + t*t));
+            normal = normalize(float2(1-t, 1+t));
+        }
+        if (hasTilt && tilted) {
+            // Distance along the local normal is measured in composition pixels.
+            // Convert its gradient to screen pixels with the inverse map's Jacobian.
+            normal = copysign(normal, p - origin(r) - h);
+            scale = 1.f / length(normal * jacobian);
         }
         return saturate(0.5 + d * scale);
     }
@@ -151,15 +160,36 @@ STRINGIFY(
         float4 sum = 0;
         for (uint i = 0; i < u.samples; ++i) {
             Camera cam = u.cameras[i];
-            float2 q = (p - center) / cam.scale + float2(cam.px, cam.py);
+            bool tilted = hasTilt && cam.invPersp > 0 && (cam.rx != 0 || cam.ry != 0);
+            bool hit = true;
+            float2x2 jacobian = float2x2(0.f);
+            float2 offset = p - center;
+            if (tilted) {
+                // Intersect the eye ray (offset, D) with the plane rotated by Ry * Rx.
+                // Its normal is (sy*cx, -sx, cy*cx). Undo the rotation in that plane.
+                float cx, cy;
+                float sx = sincos(cam.rx, cx), sy = sincos(cam.ry, cy);
+                float2 slope = float2(sy*cx, -sx) * cam.invPersp;
+                float denom = cx*cy + dot(slope, offset);
+                hit = denom > 0; // Beyond the horizon the ray only sees the backdrop.
+                float inv = 1.f / max(1e-6f, denom);
+                float2x2 basis(float2(cx, 0), float2(-sx*sy, cy));
+                offset = (basis * offset) * inv;
+                jacobian = (basis - float2x2(offset*slope.x, offset*slope.y)) * (inv / cam.scale);
+            }
+            float2 q = offset / cam.scale + float2(cam.px, cam.py);
             float4 layer = bg.sample(linearClamp, (s.fixedPage ? p : q)/dims);
-            if (visible && u.hasSource) {
-                float coverage = s.fixedPage ? 1.f : rounded(q, s.window, s.radius, cam.scale);
+            if (visible && hit && u.hasSource) {
+                float coverage = s.fixedPage ? 1.f : rounded(q, s.window, s.radius, cam.scale, tilted, jacobian);
+                // The SDF alone sets coverage. Even a partially covered pixel whose
+                // centre missed the window needs colour from inside its edge.
+                float2 ink = tilted ? clamp(q, origin(s.window),
+                    origin(s.window) + extent(s.window) - 0.001f) : q;
                 float4 window = color(s.color);
                 for (uint j = 0; j < u.ends[0]; ++j)
-                    window = stamp(window, q, u.sprite[j], sprites[j]);
-                if (coverage > 0 && (s.fixedPage || inside(q, s.content))) {
-                    float2 st = uv(q, s.content);
+                    window = stamp(window, ink, u.sprite[j], sprites[j]);
+                if (coverage > 0 && (s.fixedPage || inside(ink, s.content))) {
+                    float2 st = uv(ink, s.content);
                     float2 pixel = st * float2(src.get_width(), src.get_height());
                     float4 page = src.sample(linearClamp, st);
                     for (uint j = 0; j < u.patches; ++j) {
@@ -175,7 +205,7 @@ STRINGIFY(
                 layer = over(layer, window * coverage);
             }
             if (visible && s.spotAlpha > 0) {
-                float dim = 0.55 * saturate(s.spotAlpha) * (1 - rounded(q,s.spot,s.spotRadius,cam.scale));
+                float dim = 0.55 * saturate(s.spotAlpha) * (1 - rounded(q,s.spot,s.spotRadius,cam.scale,tilted,jacobian));
                 layer = over(layer, float4(0,0,0,dim));
             }
             if (visible) {
@@ -274,7 +304,7 @@ static size_t textureBytes(Texture t) {
 @public
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLRenderPipelineState> rgbaPipeline, bgraPipeline;
+    id<MTLRenderPipelineState> rgbaPipeline[2], bgraPipeline[2];
     Compute reduce, blur, i420, nv12;
     Texture target, background, patch[16], temp[16];
     Uniforms uniforms;
@@ -333,14 +363,24 @@ static BOOL dimensions(size_t w, size_t h) {
     }
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [lib newFunctionWithName:@"fullscreen"];
-    d.fragmentFunction = [lib newFunctionWithName:@"composite_fs"];
-    d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-    rgbaPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
-    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-    bgraPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
-    if (!rgbaPipeline || !bgraPipeline) {
-        NSLog(@"blood_metal pipeline: %@", error);
-        return nil;
+    // Specialize the flat pipeline so even the per-sample tilt check compiles away.
+    for (int i = 0; i < 2; ++i) {
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        bool tilted = i != 0;
+        [constants setConstantValue:&tilted type:MTLDataTypeBool atIndex:0];
+        d.fragmentFunction = [lib newFunctionWithName:@"composite_fs" constantValues:constants error:&error];
+        if (!d.fragmentFunction) {
+            NSLog(@"blood_metal composite: %@", error);
+            return nil;
+        }
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        rgbaPipeline[i] = [device newRenderPipelineStateWithDescriptor:d error:&error];
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        bgraPipeline[i] = [device newRenderPipelineStateWithDescriptor:d error:&error];
+        if (!rgbaPipeline[i] || !bgraPipeline[i]) {
+            NSLog(@"blood_metal pipeline: %@", error);
+            return nil;
+        }
     }
     reduce = compute(device,lib,@"redact_kernel");
     blur = compute(device,lib,@"box_blur");
@@ -797,7 +837,7 @@ static int redact(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Redactio
     return OK;
 }
 
-static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Texture dest) {
+static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Texture dest, bool tilted) {
     Uniforms *u = &r->uniforms;
     Texture fade = u->fadeAlpha < 1 ? r->sprites[@(u->fadeSlot)] : r->background;
     if (!fade) return Missing;
@@ -807,7 +847,7 @@ static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Textu
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> e = [cmd renderCommandEncoderWithDescriptor:pass];
     if (!e) return ResourceFailed;
-    [e setRenderPipelineState:dest.pixelFormat == MTLPixelFormatBGRA8Unorm ? r->bgraPipeline : r->rgbaPipeline];
+    [e setRenderPipelineState:dest.pixelFormat == MTLPixelFormatBGRA8Unorm ? r->bgraPipeline[tilted] : r->rgbaPipeline[tilted]];
     // The queue orders GPU accesses to target and patch textures. CPU uniforms
     // must instead be copied into each command before the next frame changes them.
     _Static_assert(sizeof(Uniforms) < 4096, "Metal inline uniform limit");
@@ -963,10 +1003,13 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
         u->rings = ringCount;
         u->ghosts = ghosts;
         u->quads = quads;
-        u->cameras[0] = (Camera){w*0.5f,h*0.5f,1,{0}};
+        u->cameras[0] = (Camera){.px=w*0.5f, .py=h*0.5f, .scale=1};
+        bool tilted = false;
         for (uint i=0; i<samples; ++i) {
             Camera c = cameras[i];
             if (!(c.scale > 0) || !isfinite(c.scale) || !isfinite(c.px) || !isfinite(c.py)) return Invalid;
+            if (!isfinite(c.rx) || !isfinite(c.ry) || !isfinite(c.invPersp)) return Invalid;
+            tilted |= c.invPersp > 0 && (c.rx != 0 || c.ry != 0);
             u->cameras[i] = c;
         }
         if (ringCount) memcpy(u->ripple,rings,ringCount*sizeof(Ripple));
@@ -986,7 +1029,7 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
             int status = redact(r,cmd,src,reds[i],i);
             if (status) return status;
         }
-        int status = composite(r,cmd,src,dest);
+        int status = composite(r,cmd,src,dest,tilted && !scene->fixedPage);
         if (status) return status;
         CVMetalTextureRef planes[2] = {NULL,NULL};
         if (mode == NV12 && !wrapPlanes(r,external,planes)) status = Invalid;
