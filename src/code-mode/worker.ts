@@ -83,6 +83,8 @@ export type FromScript =
       readonly unsaved?: string;
       /** False when the run ended via an uncaughtException, so the pool recycles this thread. */
       readonly clean?: boolean;
+      /** True when the script mutated any exposed host constructor or prototype, so the pool recycles this thread. */
+      readonly tainted?: boolean;
     };
 
 export type ToScript =
@@ -197,9 +199,156 @@ const isCodeModeWorker =
   workerData !== null &&
   (workerData as { readonly screenplayCodeModeWorker?: unknown }).screenplayCodeModeWorker === true;
 
+interface ObjectSnapshot {
+  readonly target: object;
+  readonly proto: object | null;
+  readonly extensible: boolean;
+  readonly descriptors: ReadonlyMap<string | symbol, PropertyDescriptor>;
+}
+
+/**
+ * Snapshot own property descriptors, prototype link, and extensibility of every exposed host
+ * constructor, prototype, method function, and reachable core intrinsic. Checked at the end of
+ * each run so any prototype pollution (e.g. `URL.prototype.evil = 1`) taints and recycles the
+ * warm worker instead of leaking into the next run.
+ */
+function createHostIntegrityCheck(): () => boolean {
+  const seen = new Set<object>();
+  const addChain = (obj: unknown, includeMethodObjects = false) => {
+    let cur: unknown = obj;
+    while (isObject(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      if (includeMethodObjects) {
+        for (const key of Reflect.ownKeys(cur)) {
+          const desc = Reflect.getOwnPropertyDescriptor(cur, key);
+          if (!desc) continue;
+          if (typeof desc.value === "function") seen.add(desc.value);
+          if (typeof desc.get === "function") seen.add(desc.get);
+          if (typeof desc.set === "function") seen.add(desc.set);
+        }
+      }
+      cur = Reflect.getPrototypeOf(cur);
+    }
+  };
+
+  const exposedRoots: unknown[] = [
+    URL,
+    URL.prototype,
+    URLSearchParams,
+    URLSearchParams.prototype,
+    Object.getPrototypeOf(new URLSearchParams().entries()),
+    TextEncoder,
+    TextEncoder.prototype,
+    TextDecoder,
+    TextDecoder.prototype,
+    structuredClone,
+    atob,
+    btoa,
+    Console,
+    Console.prototype,
+  ];
+  for (const root of exposedRoots) addChain(root, true);
+
+  const webAndCoreRoots: unknown[] = [
+    Object,
+    Object.prototype,
+    Function,
+    Function.prototype,
+    Array,
+    Array.prototype,
+    Promise,
+    Promise.prototype,
+    Error,
+    Error.prototype,
+    TypeError,
+    TypeError.prototype,
+    Uint8Array,
+    Uint8Array.prototype,
+    ArrayBuffer,
+    ArrayBuffer.prototype,
+    Date,
+    Date.prototype,
+    Map,
+    Map.prototype,
+    Set,
+    Set.prototype,
+    globalThis.AbortController,
+    globalThis.AbortController?.prototype,
+    globalThis.AbortSignal,
+    globalThis.AbortSignal?.prototype,
+    globalThis.Blob,
+    globalThis.Blob?.prototype,
+    globalThis.File,
+    globalThis.File?.prototype,
+    globalThis.FormData,
+    globalThis.FormData?.prototype,
+    globalThis.Headers,
+    globalThis.Headers?.prototype,
+    globalThis.Request,
+    globalThis.Request?.prototype,
+    globalThis.Response,
+    globalThis.Response?.prototype,
+    globalThis.Event,
+    globalThis.Event?.prototype,
+    globalThis.EventTarget,
+    globalThis.EventTarget?.prototype,
+    globalThis.DOMException,
+    globalThis.DOMException?.prototype,
+    globalThis.ReadableStream,
+    globalThis.ReadableStream?.prototype,
+    globalThis.WritableStream,
+    globalThis.WritableStream?.prototype,
+    globalThis.TransformStream,
+    globalThis.TransformStream?.prototype,
+  ];
+  for (const root of webAndCoreRoots) addChain(root, false);
+
+  const snapshots: ObjectSnapshot[] = [];
+  for (const target of seen) {
+    const descriptors = new Map<string | symbol, PropertyDescriptor>();
+    for (const key of Reflect.ownKeys(target)) {
+      const desc = Reflect.getOwnPropertyDescriptor(target, key);
+      if (desc) descriptors.set(key, desc);
+    }
+    snapshots.push({
+      target,
+      proto: Reflect.getPrototypeOf(target),
+      extensible: Reflect.isExtensible(target),
+      descriptors,
+    });
+  }
+
+  return () => {
+    for (const snap of snapshots) {
+      if (Reflect.getPrototypeOf(snap.target) !== snap.proto) return true;
+      if (Reflect.isExtensible(snap.target) !== snap.extensible) return true;
+      const keys = Reflect.ownKeys(snap.target);
+      if (keys.length !== snap.descriptors.size) return true;
+      for (const key of keys) {
+        const orig = snap.descriptors.get(key);
+        if (!orig) return true;
+        const cur = Reflect.getOwnPropertyDescriptor(snap.target, key);
+        if (
+          !cur ||
+          !Object.is(cur.value, orig.value) ||
+          cur.get !== orig.get ||
+          cur.set !== orig.set ||
+          cur.writable !== orig.writable ||
+          cur.enumerable !== orig.enumerable ||
+          cur.configurable !== orig.configurable
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+}
+
 if (isCodeModeWorker && parentPort) {
   const port = parentPort;
   const post = (m: WorkerToMain) => port.postMessage(m);
+  const isHostStateTainted = createHostIntegrityCheck();
   let activeRun: ActiveRun | null = null;
 
   process.on("unhandledRejection", (reason, promise) => {
@@ -268,12 +417,14 @@ if (isCodeModeWorker && parentPort) {
       const reasons = [...new Set(unhandled.values())];
       const returned =
         "value" in result && result.value !== undefined ? printable(result.value) : {};
+      const tainted = isHostStateTainted();
       const endMsg = {
         _tag: "End",
         ...returned,
         failure: "error" in result ? failureOf(result.error) : undefined,
         unawaited: reasons.map(failureOf),
-        clean,
+        clean: clean && !tainted,
+        ...(tainted ? { tainted: true as const } : {}),
       } as const;
       // A copy of state goes back; one that holds a function cannot travel, and the last run's stays.
       let cloned: { readonly state: unknown } | { readonly unsaved: string };

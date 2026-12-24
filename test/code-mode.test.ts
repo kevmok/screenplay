@@ -4,14 +4,17 @@ import { Deferred, Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import * as Worker from "effect/workers/Worker";
 import {
+  checkUnknownMembers,
   compact,
   DEFAULT_TIMEOUT_MS,
+  drainWorkerPool,
   MAX_TIMEOUT_MS,
   Rehearsal,
   REPLY_CAP,
   runBudget,
   runCode,
   TRUNCATED,
+  workerPoolStats,
 } from "../src/code-mode/run.js";
 import { VERBS, type Request } from "../src/code-mode/api.js";
 import type { CommandReply } from "../src/runner/session-store.js";
@@ -918,6 +921,224 @@ describe("before anything runs", () => {
         far.lines[0],
         "✗ line 1 uses journal.frobnicate, which journal does not have: it has entries, drop, keep, setup, clear, export.",
       );
+    }),
+  );
+
+  it("handles object/class methods, regex after control-flow parens, default params, destructuring, and static computed access", async () => {
+    // 1. Object method shorthand parameters shadow `s`
+    assert.deepStrictEqual(
+      await checkUnknownMembers(
+        [
+          "const util = {",
+          "  fmt(s: string) { return s.trim(); },",
+          "  async fmtAsync(s: string) { return s.trim(); },",
+          "  *gen(s: string) { yield s.trim(); },",
+          "  set val(s: string) { this._v = s.trim(); },",
+          '  ["comp"](s: string) { return s.trim(); },',
+          "};",
+        ].join("\n"),
+      ),
+      [],
+    );
+
+    // 2. Regex literals after `)` of if/while/for/with and after block/return/=>
+    assert.deepStrictEqual(
+      await checkUnknownMembers(
+        [
+          'if (true) /s.unknown/.test("abc");',
+          'while (false) /s.unknown/.test("abc");',
+          "for (const x of []) /s.unknown/.test(x);",
+          'if (true) {} /s.unknown/.test("abc");',
+          'const fn = () => /s.unknown/.test("abc");',
+          'function g() { return /s.unknown/.test("abc"); }',
+        ].join("\n"),
+      ),
+      [],
+    );
+    // Division after expression parens is still division, so `s.clik` is caught.
+    assert.deepStrictEqual(await checkUnknownMembers("const x = (10 + 2) / s.clik();"), [
+      { of: "s", name: "clik", line: 1, text: "const x = (10 + 2) / s.clik();" },
+    ]);
+
+    // 3. Default parameter initializers with `{}` do not steal function body scope
+    assert.deepStrictEqual(
+      await checkUnknownMembers(
+        [
+          "function f(s = {}) { return s.hello; }",
+          "function f2(s = { a: 1 }, x = s.hello) { return x; }",
+          "function f3({ s = {} } = {}) { return s.hello; }",
+          "try {} catch ({ s }) { console.log(s.message); }",
+        ].join("\n"),
+      ),
+      [],
+    );
+    // Outer `s` used in an earlier default before `s` is bound is still checked.
+    assert.deepStrictEqual(
+      await checkUnknownMembers("function f(x = s.clik(), s = {}) { return s.hello; }"),
+      [
+        {
+          of: "s",
+          name: "clik",
+          line: 1,
+          text: "function f(x = s.clik(), s = {}) { return s.hello; }",
+        },
+      ],
+    );
+
+    // 4. Static computed string / template-literal access & optional chaining
+    assert.deepStrictEqual(
+      await checkUnknownMembers(
+        [
+          'await s["clik"]();',
+          "await s['clik']();",
+          "await s[`clik`]();",
+          'await s?.["clik"]();',
+          "await s?.clik();",
+          'await journal["dorp"]([1]);',
+          "await journal?.['dorp']([1]);",
+          "await journal?.[`dorp`]([1]);",
+        ].join("\n"),
+      ),
+      [
+        { of: "s", name: "clik", line: 1, text: 'await s["clik"]();' },
+        { of: "s", name: "clik", line: 2, text: "await s['clik']();" },
+        { of: "s", name: "clik", line: 3, text: "await s[`clik`]();" },
+        { of: "s", name: "clik", line: 4, text: 'await s?.["clik"]();' },
+        { of: "s", name: "clik", line: 5, text: "await s?.clik();" },
+        { of: "journal", name: "dorp", line: 6, text: 'await journal["dorp"]([1]);' },
+        { of: "journal", name: "dorp", line: 7, text: "await journal?.['dorp']([1]);" },
+        { of: "journal", name: "dorp", line: 8, text: "await journal?.[`dorp`]([1]);" },
+      ],
+    );
+    // Known computed members, dynamic keys, property access on other objects, and shadowed `s` pass.
+    assert.deepStrictEqual(
+      await checkUnknownMembers(
+        [
+          'await s["click"]("ok");',
+          "await s['click']('ok');",
+          "await s[`click`]('ok');",
+          "const k = 'click'; await s[k]('ok');",
+          "await s[`cl${k}`]('ok');",
+          'const obj = { s: { clik: () => 1 } }; obj.s["clik"]();',
+          'const u = { fmt(s: string) { return s["trim"](); } };',
+        ].join("\n"),
+      ),
+      [],
+    );
+
+    // 5. Class methods, destructuring params, rest params, async arrows, and nested loop bodies
+    assert.deepStrictEqual(
+      await checkUnknownMembers(
+        [
+          "class C {",
+          "  constructor(s: string) { console.log(s.trim()); }",
+          "  m(s: string) { return s.foo; }",
+          "  static async *g(s = {}) { yield s.bar; }",
+          "  #priv(s: string) { return s.baz; }",
+          "  other() { return s.clik(); }",
+          "}",
+          "const a = ({ s }: any) => s.foo;",
+          "const b = ([s]: any[]) => s.bar;",
+          "const c = (...s: any[]) => s.length;",
+          "const d = async (s: any) => s.baz;",
+          "for (const s of [{ ok: true, x: 1 }]) if (s.ok) { console.log(s.x); }",
+          'await s.clik("after");',
+        ].join("\n"),
+      ),
+      [
+        { of: "s", name: "clik", line: 6, text: "other() { return s.clik(); }" },
+        { of: "s", name: "clik", line: 13, text: 'await s.clik("after");' },
+      ],
+    );
+  });
+
+  it.effect(
+    "runCode refuses static computed typos and executes valid shadowed shorthand methods",
+    () =>
+      Effect.gen(function* () {
+        const { sent, layer } = journaled();
+        const bad = yield* runCode('await s["clik"]("a");').pipe(Effect.provide(layer));
+        assert.isFalse(bad.ok);
+        assert.include(
+          bad.lines,
+          "✗ line 1 uses s.clik, which s does not have: did you mean s.click?",
+        );
+        assert.strictEqual(sent.length, 0);
+
+        const good = yield* runCode(
+          'const util = { fmt(s: string) { return s.trim(); } };\nif (true) /s.unknown/.test("abc");\nfunction f(s = { hello: "hi" }) { return s.hello; }\nreturn `${util.fmt(" ok ")}:${f()}`;',
+        ).pipe(Effect.provide(layer));
+        assert.isTrue(good.ok, good.lines.join("\n"));
+        assert.strictEqual(good.report.returned, "ok:hi");
+      }),
+  );
+});
+
+describe("warm worker host prototype isolation", () => {
+  it.live("recycles a warm worker when a script mutates exposed host prototypes", () =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() => drainWorkerPool());
+      const { layer } = journaled();
+
+      // Clean run warms the pool.
+      const warm = yield* runCode(
+        'return new URL("https://a.test").hostname + ":" + new TextDecoder().decode(new TextEncoder().encode("ok"));',
+      ).pipe(Effect.provide(layer));
+      assert.isTrue(warm.ok);
+      assert.strictEqual(warm.report.returned, "a.test:ok");
+      assert.strictEqual(workerPoolStats().idle, 1);
+
+      // Run 1 mutates URL.prototype and finishes cleanly — worker must be tainted & terminated.
+      const beforeMutate = workerPoolStats();
+      const pollute = yield* runCode(
+        '(URL.prototype as any).evil = 1;\nreturn (new URL("https://a.test") as any).evil;',
+      ).pipe(Effect.provide(layer));
+      assert.isTrue(pollute.ok, pollute.lines.join("\n"));
+      assert.strictEqual(pollute.report.returned, 1);
+      assert.strictEqual(workerPoolStats().reused, beforeMutate.reused + 1);
+      assert.strictEqual(workerPoolStats().idle, 0, "tainted worker must not return to idle pool");
+
+      // Run 2 runs in a fresh worker and must NOT see `evil` on URL.prototype.
+      const next = yield* runCode(
+        'return (new URL("https://a.test") as any).evil ?? "clean";',
+      ).pipe(Effect.provide(layer));
+      assert.isTrue(next.ok);
+      assert.strictEqual(next.report.returned, "clean");
+      assert.strictEqual(workerPoolStats().spawned, beforeMutate.spawned + 1);
+      assert.strictEqual(workerPoolStats().idle, 1);
+
+      // Also verify URLSearchParams.prototype, TextEncoder.prototype, TextDecoder.prototype, and host Object.prototype.
+      const mutations = [
+        {
+          mutate: "(URLSearchParams.prototype as any).evil = 1;",
+          check: 'return (new URLSearchParams() as any).evil ?? "clean";',
+        },
+        {
+          mutate: "(TextEncoder.prototype as any).evil = 1;",
+          check: 'return (new TextEncoder() as any).evil ?? "clean";',
+        },
+        {
+          mutate: "(TextDecoder.prototype as any).evil = 1;",
+          check: 'return (new TextDecoder() as any).evil ?? "clean";',
+        },
+        {
+          mutate:
+            'Object.defineProperty(URL.prototype, "hiddenEvil", { value: 1, enumerable: false });',
+          check: 'return (new URL("https://a.test") as any).hiddenEvil ?? "clean";',
+        },
+        {
+          mutate: "(Object.getPrototypeOf(structuredClone({})) as any).evil = 1;",
+          check: 'return (structuredClone({}) as any).evil ?? "clean";',
+        },
+      ];
+      for (const m of mutations) {
+        const r1 = yield* runCode(m.mutate).pipe(Effect.provide(layer));
+        assert.isTrue(r1.ok);
+        assert.strictEqual(workerPoolStats().idle, 0, `expected taint for: ${m.mutate}`);
+        const r2 = yield* runCode(m.check).pipe(Effect.provide(layer));
+        assert.isTrue(r2.ok);
+        assert.strictEqual(r2.report.returned, "clean", `leak detected for: ${m.mutate}`);
+      }
     }),
   );
 });
