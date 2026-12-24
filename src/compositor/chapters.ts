@@ -373,6 +373,7 @@ export function planChapters(
 
   const instructions: FrameInstruction[] = [];
   const sounds: RenderPlan["sounds"] = [];
+  const sfx: NonNullable<RenderPlan["sfx"]> = [];
   // Each on its own chapter's clock: the render only counts them, for its log.
   const loading: RenderPlan["loading"] = [];
   const chapterStarts: ChapteredPlan["chapterStarts"] = [];
@@ -405,6 +406,7 @@ export function planChapters(
     if (transition === "cut") glideCursor(before, frames, fps);
     const offset = (instructions.length * 1000) / fps;
     for (const s of plan.sounds) sounds.push({ ...s, at: s.at + offset });
+    for (const s of plan.sfx ?? []) sfx.push({ ...s, at: s.at + offset });
     loading.push(...plan.loading);
     instructions.push(...frames);
   }
@@ -413,6 +415,7 @@ export function planChapters(
     instructions,
     outDuration: (instructions.length * 1000) / fps,
     sounds,
+    ...(sfx.length ? { sfx } : {}),
     loading,
     chapterStarts,
   };

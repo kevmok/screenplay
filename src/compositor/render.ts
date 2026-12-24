@@ -81,8 +81,10 @@ import {
 import {
   deepMerge,
   defaultConfig,
+  resolveClickSfx,
   resolveConfig,
   resolveCursorSize,
+  resolveKeySfx,
   resolveCursorStyle,
   resolveDevice,
   resolveVoiceover,
@@ -156,6 +158,7 @@ import {
   type SpeechPlan,
   type VoiceClips,
 } from "./voiceover.js";
+import { planSfxEvents, writeSfxWav, type SfxEvent } from "./sfx.js";
 import type { ChildProcessSpawner } from "effect/process";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -263,6 +266,8 @@ export interface RenderPlan {
   outDuration: number;
   /** Sound cues, in output ms. A voiceover line has `speech`, its length in ms, which the music ducks under. */
   sounds: { at: number; file: string; volume: number; speech?: number }[];
+  /** Synthesized click/keystroke SFX events in output ms, present only when enabled. */
+  sfx?: SfxEvent[];
   /** The loading spans the look plays faster. */
   loading: LoadingSpeedUp[];
 }
@@ -562,6 +567,7 @@ export function planRender(
       volume: vo!.volume,
       speech: line.end - line.start,
     });
+  const sfx = planSfxEvents(events, ranges, introMs, outDuration, cfg);
 
   const setup: CompositorSetup = {
     width: W,
@@ -590,7 +596,7 @@ export function planRender(
     font: overlayFont(cfg.theme.font),
     ...labelLook(cfg.theme, H),
   };
-  return { setup, instructions, outDuration, sounds, loading };
+  return { setup, instructions, outDuration, sounds, loading, ...(sfx.length ? { sfx } : {}) };
 }
 
 /** Centre of a window of size `vis` kept inside [lo, lo + size]. A window larger than the bounds centres on them. */
@@ -1366,7 +1372,11 @@ const encodeTarget = Effect.fnUntraced(function* (
     "-i",
     "-",
   ];
-  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
+  const hasSfx = !!(
+    plan.sfx?.length &&
+    (resolveClickSfx(cfg.audio.clicks) || resolveKeySfx(cfg.audio.keys))
+  );
+  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music || hasSfx;
   const base = { file, preset: t.spec.preset, format };
   if (isImage(format)) {
     const image =
@@ -1403,7 +1413,7 @@ const encodeTarget = Effect.fnUntraced(function* (
     ],
     frames,
   );
-  if (hasAudio) yield* mixAudio(picture, file, plan, cfg, dir, log);
+  if (hasAudio) yield* mixAudio(picture, file, plan, cfg, dir, log, segDir);
   const bytes = statSync(file).size;
   return {
     output: { ...base, width: W, height: H, fps, bytes },
@@ -1443,7 +1453,11 @@ const bloodTarget = Effect.fnUntraced(function* (
   mkdirSync(segDir, { recursive: true });
   mkdirSync(dirname(file), { recursive: true });
   const isGif = format === "gif";
-  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music;
+  const hasSfx = !!(
+    plan.sfx?.length &&
+    (resolveClickSfx(cfg.audio.clicks) || resolveKeySfx(cfg.audio.keys))
+  );
+  const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music || hasSfx;
   const withAudio = hasAudio && !isImage(format);
   const picture = withAudio ? join(segDir, `picture.${format}`) : file;
   const theme = cfg.theme.font;
@@ -1474,7 +1488,7 @@ const bloodTarget = Effect.fnUntraced(function* (
     });
     const drawn = yield* runBloodRender(gpu, v1, segDir, attempt === 1 ? onFrame : undefined);
     if (profile) addStats(profile, drawStatsOf(drawn));
-    if (withAudio) yield* mixAudio(picture, file, curPlan, curCfg, dir, log);
+    if (withAudio) yield* mixAudio(picture, file, curPlan, curCfg, dir, log, segDir);
     else if (attempt === 1 && hasAudio && !t.voiced)
       log(`A GIF has no sound, so ${basename(file)} leaves the music and sound cues out`);
     const bytes = statSync(file).size;
@@ -1851,7 +1865,7 @@ export const nativeFrames = (
     ),
   );
 
-/** Lay the music bed and sound cues under the video. The picture is copied, not re-encoded. */
+/** Lay the music bed, sound cues, and synthesized SFX under the video. The picture is copied, not re-encoded. */
 const mixAudio = Effect.fnUntraced(function* (
   video: string,
   outFile: string,
@@ -1859,64 +1873,102 @@ const mixAudio = Effect.fnUntraced(function* (
   cfg: ScenarioConfig,
   dir: string,
   log: (m: string) => void,
+  segDir: string,
 ): Effect.fn.Return<void, RenderError | FfmpegError, Ffmpeg> {
-  const dur = plan.outDuration / 1000;
-  const inputs: string[] = ["-i", video];
-  const chains: string[] = [];
-  const labels: string[] = [];
-  let n = 1;
-  const find = (file: string) => {
-    for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)])
-      if (existsSync(p)) return Effect.succeed(p);
-    return Effect.fail(
-      new RenderError({ message: `Sound file not found: ${file}`, recording: dir }),
-    );
-  };
-  if (cfg.audio.music) {
-    inputs.push("-stream_loop", "-1", "-i", yield* find(cfg.audio.music));
-    const fo = Math.min(cfg.audio.fadeOut / 1000, dur / 2);
-    // Under a voiceover the music ducks while each line speaks.
-    const speech = plan.sounds.flatMap((s) => (s.speech ? [{ at: s.at, ms: s.speech }] : []));
-    chains.push(
-      `[${n}:a]atrim=0:${dur.toFixed(3)},${duckedVolume(cfg.audio.musicVolume, speech)},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`,
-    );
-    labels.push("[m]");
-    n++;
-  }
-  for (const s of plan.sounds) {
-    inputs.push("-i", yield* find(s.file));
-    const ms = Math.round(s.at);
-    chains.push(`[${n}:a]volume=${s.volume},adelay=${ms}|${ms}[s${n}]`);
-    labels.push(`[s${n}]`);
-    n++;
-  }
-  const mix =
-    labels.length > 1
-      ? `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest[a]`
-      : `${labels[0]}anull[a]`;
-  const isWebm = cfg.output.format === "webm";
-  yield* (yield* Ffmpeg).run([
-    ...inputs,
-    "-filter_complex",
-    [...chains, mix].join(";"),
-    "-map",
-    "0:v",
-    "-map",
-    "[a]",
-    "-c:v",
-    "copy",
-    "-c:a",
-    isWebm ? "libopus" : "aac",
-    "-b:a",
-    "192k",
-    "-t",
-    dur.toFixed(3),
-    ...(isWebm ? [] : ["-movflags", "+faststart"]),
-    outFile,
-  ]);
-  const lines = plan.sounds.filter((s) => s.speech).length;
-  log(
-    `Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video${lines ? `, ${lines} of them voiceover lines${cfg.audio.music ? ", with the music ducked under them" : ""}` : ""}`,
+  const clickSfx = resolveClickSfx(cfg.audio.clicks);
+  const keySfx = resolveKeySfx(cfg.audio.keys);
+  const hasSfx = !!(plan.sfx?.length && (clickSfx || keySfx));
+  const acquireSfx = hasSfx
+    ? Effect.try({
+        try: () =>
+          writeSfxWav(join(segDir, "sfx.wav"), plan.sfx!, plan.outDuration, {
+            clicks: clickSfx,
+            keys: keySfx,
+          }),
+        catch: (cause) =>
+          new RenderError({
+            message: `Could not synthesize sound effects: ${messageOf(cause)}`,
+            recording: dir,
+            cause,
+          }),
+      })
+    : Effect.undefined;
+  yield* Effect.acquireUseRelease(
+    acquireSfx,
+    (sfxFile) =>
+      Effect.gen(function* () {
+        const dur = plan.outDuration / 1000;
+        const inputs: string[] = ["-i", video];
+        const chains: string[] = [];
+        const labels: string[] = [];
+        let n = 1;
+        const find = (file: string) => {
+          for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)])
+            if (existsSync(p)) return Effect.succeed(p);
+          return Effect.fail(
+            new RenderError({ message: `Sound file not found: ${file}`, recording: dir }),
+          );
+        };
+        if (cfg.audio.music) {
+          inputs.push("-stream_loop", "-1", "-i", yield* find(cfg.audio.music));
+          const fo = Math.min(cfg.audio.fadeOut / 1000, dur / 2);
+          // Under a voiceover the music ducks while each line speaks.
+          const speech = plan.sounds.flatMap((s) => (s.speech ? [{ at: s.at, ms: s.speech }] : []));
+          chains.push(
+            `[${n}:a]atrim=0:${dur.toFixed(3)},${duckedVolume(cfg.audio.musicVolume, speech)},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`,
+          );
+          labels.push("[m]");
+          n++;
+        }
+        for (const s of plan.sounds) {
+          inputs.push("-i", yield* find(s.file));
+          const ms = Math.round(s.at);
+          chains.push(`[${n}:a]volume=${s.volume},adelay=${ms}|${ms}[s${n}]`);
+          labels.push(`[s${n}]`);
+          n++;
+        }
+        if (sfxFile) {
+          inputs.push("-i", sfxFile);
+          chains.push(`[${n}:a]anull[sfx]`);
+          labels.push("[sfx]");
+          n++;
+        }
+        const mix =
+          labels.length > 1
+            ? `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest[a]`
+            : `${labels[0]}anull[a]`;
+        const isWebm = cfg.output.format === "webm";
+        yield* (yield* Ffmpeg).run([
+          ...inputs,
+          "-filter_complex",
+          [...chains, mix].join(";"),
+          "-map",
+          "0:v",
+          "-map",
+          "[a]",
+          "-c:v",
+          "copy",
+          "-c:a",
+          isWebm ? "libopus" : "aac",
+          "-b:a",
+          "192k",
+          "-t",
+          dur.toFixed(3),
+          ...(isWebm ? [] : ["-movflags", "+faststart"]),
+          outFile,
+        ]);
+        const lines = plan.sounds.filter((s) => s.speech).length;
+        const sfxNote = sfxFile
+          ? ` (${plan.sfx!.length} synthesized sound effect${plan.sfx!.length > 1 ? "s" : ""})`
+          : "";
+        log(
+          `Mixed ${labels.length} audio track${labels.length > 1 ? "s" : ""} under the video${lines ? `, ${lines} of them voiceover lines${cfg.audio.music ? ", with the music ducked under them" : ""}` : ""}${sfxNote}`,
+        );
+      }),
+    (sfxFile) =>
+      Effect.sync(() => {
+        if (sfxFile) rmSync(sfxFile, { force: true });
+      }),
   );
 });
 

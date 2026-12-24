@@ -159,6 +159,32 @@ export function resolveVoiceover(
   return { volume: 1, captions: true, ...(v === true ? {} : v) };
 }
 
+export interface ResolvedClickSfx {
+  volume: number;
+  style: "subtle" | "crisp";
+}
+
+export interface ResolvedKeySfx {
+  volume: number;
+  style: "soft" | "mechanical";
+}
+
+/** Synthesized click SFX settings, filled out, or null when off. */
+export function resolveClickSfx(c: ScenarioConfig["audio"]["clicks"]): ResolvedClickSfx | null {
+  if (!c) return null;
+  const obj = c === true ? {} : c;
+  const style = obj.style ?? "subtle";
+  return { style, volume: obj.volume ?? (style === "crisp" ? 0.45 : 0.35) };
+}
+
+/** Synthesized keystroke SFX settings, filled out, or null when off. */
+export function resolveKeySfx(k: ScenarioConfig["audio"]["keys"]): ResolvedKeySfx | null {
+  if (!k) return null;
+  const obj = k === true ? {} : k;
+  const style = obj.style ?? "soft";
+  return { style, volume: obj.volume ?? (style === "mechanical" ? 0.32 : 0.22) };
+}
+
 /** A device frame setting, filled out. `fit: "fill"` draws none, as it draws no window. */
 export function resolveDevice(frame: ScenarioConfig["frame"]): DeviceConfig | null {
   const d = frame.device;

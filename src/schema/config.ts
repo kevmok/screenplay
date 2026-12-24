@@ -435,6 +435,26 @@ export const AudioConfig = Schema.Struct({
   fadeIn: Schema.Finite,
   /** Fade the music out over the last this many ms. Default 1800. */
   fadeOut: Schema.Finite,
+  /** Synthesize tactile click sound effects on mouse clicks. Default false. */
+  clicks: Schema.optional(
+    Schema.Union([
+      Schema.Boolean,
+      Schema.Struct({
+        volume: Schema.optional(Schema.Finite),
+        style: Schema.optional(Schema.Literals(["subtle", "crisp"])),
+      }),
+    ]),
+  ),
+  /** Synthesize tactile keystroke sound effects on key presses and typing. Default false. */
+  keys: Schema.optional(
+    Schema.Union([
+      Schema.Boolean,
+      Schema.Struct({
+        volume: Schema.optional(Schema.Finite),
+        style: Schema.optional(Schema.Literals(["soft", "mechanical"])),
+      }),
+    ]),
+  ),
 });
 export interface AudioConfig extends Types.DeepMutable<typeof AudioConfig.Type> {}
 
