@@ -11,7 +11,7 @@ import { manifest } from "./helpers.js";
  * in automatically from 3.4 s (600 ms ahead) until 5.5 s (1.5 s after it).
  */
 const take = (config: UserScenarioConfig = {}) => {
-  const cfg = resolveConfig(config);
+  const cfg = resolveConfig({ zoom: { auto: true, autoScale: 1.6, autoHold: 1500 } }, config);
   const m = manifest(
     [
       { type: "mouse", t: 0, x: 200, y: 200 },
@@ -23,7 +23,7 @@ const take = (config: UserScenarioConfig = {}) => {
         easing: "smooth",
         source: "manual",
       },
-      { type: "zoomOut", t: 2500, duration: 700, easing: "smooth", source: "manual" },
+      { type: "zoomOut", t: 2500, duration: 500, easing: "smooth", source: "manual" },
       { type: "mousedown", t: 4000, x: 1500, y: 300, button: "left" },
       { type: "mouseup", t: 4090, x: 1500, y: 300, button: "left" },
     ],

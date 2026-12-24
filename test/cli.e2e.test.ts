@@ -1,12 +1,13 @@
 import { beforeAll, describe, test } from "vitest";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { CLI } from "./e2e.js";
+import { manifest } from "./helpers.js";
 
 /**
  * The CLI as an agent calls it. No session is found in the empty session file, and
@@ -46,7 +47,27 @@ const usage = (r: Run, error: string, command: string) =>
 describe("the CLI's arguments", () => {
   let r: Record<string, Run>;
   beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "screenplay-cli-zoom-"));
+    const take = manifest([
+      { type: "caption", t: 0, text: "Search" },
+      { type: "mousedown", t: 1000, x: 650, y: 400, button: "left" },
+    ]);
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(take));
+    writeFileSync(
+      join(dir, "layout.jsonl"),
+      [
+        JSON.stringify({ layout: 1, viewport: take.viewport }),
+        JSON.stringify({
+          t: 0,
+          why: "start",
+          gone: [],
+          set: [["textbox", "Search", 1, 200, 350, 1536, 100]],
+        }),
+      ].join("\n"),
+    );
     r = await runAll({
+      // Subtitle output exercises the real render plan without an encoder or captured pixels.
+      autoZoom: ["render", "--auto-zoom", dir, "-o", join(dir, "out.vtt")],
       unknownFlag: ["do", "click", "Retry", "--frobnicate", ...missing],
       misspeltFlag: ["do", "click", "--rol", "button", ...missing],
       misspeltCommand: ["recrod", "demo.ts"],
@@ -71,6 +92,7 @@ describe("the CLI's arguments", () => {
       bareSession: ["session"],
       draftWithPreset: [
         "record",
+        "--auto-zoom",
         "test/fixtures/endless-take.ts",
         "--draft",
         "--preset",
@@ -78,9 +100,17 @@ describe("the CLI's arguments", () => {
         "--no-session",
       ],
     });
+    return () => rmSync(dir, { recursive: true, force: true });
   }, 60_000);
 
-  test("record --draft refuses a preset before it records anything", () => {
+  test("render --auto-zoom reads the layout and reports the fitted zoom", () => {
+    assert.equal(r.autoZoom.code, 0, r.autoZoom.stderr);
+    const { zooms } = JSON.parse(r.autoZoom.stdout);
+    assert.equal(zooms[0].kind, "auto");
+    assert.equal(zooms[0].scale, 1.2);
+  });
+
+  test("record accepts --auto-zoom and refuses a draft with a preset before recording", () => {
     assert.equal(r.draftWithPreset.code, 1);
     assert.equal(r.draftWithPreset.stdout, "");
     assert.match(r.draftWithPreset.stderr, /A draft is one file, so --draft takes no --preset/);

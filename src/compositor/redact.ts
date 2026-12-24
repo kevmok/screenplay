@@ -11,6 +11,7 @@ import type {
   RedactStyle,
   ScenarioConfig,
 } from "../types.js";
+import type { LayoutLog } from "../layout-log.js";
 import { sourceAt } from "./edits.js";
 
 /** One box to hide, in page CSS px. */
@@ -77,11 +78,15 @@ export interface RedactPlan {
  * edited take a box's seconds land elsewhere: a zoom added before a time-lapse moves in real time,
  * so the lapse plays later.
  */
-export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig): RedactPlan {
+export function planRedactions(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+  layout: LayoutLog | null = null,
+): RedactPlan {
   const look = redactLook(cfg);
   if (!look) return { at: () => [], count: 0 };
   const rules = rulesOf(manifest.events);
-  const boxes = boxesOf(manifest, cfg, look.boxes);
+  const boxes = boxesOf(manifest, cfg, look.boxes, layout);
   const of = (r: Rect, style = look.style, amount = look.amount): RedactRect => ({
     x: r.x - PAD,
     y: r.y - PAD,
@@ -116,21 +121,27 @@ export function planRedactions(manifest: RecordingManifest, cfg: ScenarioConfig)
 export function typingHidden(
   manifest: RecordingManifest,
   cfg: ScenarioConfig,
+  layout: LayoutLog | null = null,
 ): (t: number) => boolean {
   const spans = [...rulesOf(manifest.events).values()].map((r) => ({
     from: r.start,
     until: r.end,
   }));
-  spans.push(...boxesOf(manifest, cfg, redactLook(cfg)?.boxes ?? []));
+  spans.push(...boxesOf(manifest, cfg, redactLook(cfg)?.boxes ?? [], layout));
   return (t) => spans.some((s) => t >= s.from && t <= s.until);
 }
 
 /** The look's boxes, timed on the take's clock. */
-function boxesOf(manifest: RecordingManifest, cfg: ScenarioConfig, boxes: RedactBox[]) {
+function boxesOf(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+  boxes: RedactBox[],
+  layout: LayoutLog | null,
+) {
   return boxes.map((b) => ({
     rect: b.box,
-    from: b.from === undefined ? -Infinity : sourceAt(manifest, cfg, b.from),
-    until: b.until === undefined ? Infinity : sourceAt(manifest, cfg, b.until),
+    from: b.from === undefined ? -Infinity : sourceAt(manifest, cfg, b.from, layout),
+    until: b.until === undefined ? Infinity : sourceAt(manifest, cfg, b.until, layout),
   }));
 }
 

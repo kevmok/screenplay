@@ -72,7 +72,8 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
     return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
   const { manifest } = source ?? (yield* readManifest(manifestPath));
   const cfg = source?.cfg ?? resolveConfig(manifest.config, manifest.renderConfig);
-  const length = videoLength(manifest, cfg);
+  const layout = source ? source.layout : yield* readLayoutLog(dir);
+  const length = videoLength(manifest, cfg, layout);
   if (opts.at > length)
     return yield* new RenderError({
       message: `--at ${opts.at} is past the end of the video at ${length} s.`,
@@ -80,8 +81,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
     });
 
   const { width: vw, height: vh } = manifest.viewport;
-  const tSrc = sourceAt(manifest, cfg, opts.at);
-  const layout = source ? source.layout : yield* readLayoutLog(dir);
+  const tSrc = sourceAt(manifest, cfg, opts.at, layout);
   const result = applyEdits(manifest, cfg, layout);
   if ("error" in result)
     return yield* new RenderError({
@@ -90,7 +90,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
     });
   const edited: Edited = result;
   const { zooms, captions, spotlights, timeline } = edited;
-  const cam = makeCameraEvaluator(planZooms(edited.manifest, cfg).keys, vw, vh)(tSrc);
+  const cam = makeCameraEvaluator(planZooms(edited.manifest, cfg, layout).keys, vw, vh)(tSrc);
   const zoomedIn = cam.scale > 1.01;
   // The zoom on screen, through its move back out; the later one while one zoom hands over to the next.
   const out = cfg.zoom.duration / 1000;
@@ -136,7 +136,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
   ctx.drawImage(img, 0, 0, vw, vh);
   // The image lands in the take's folder and gets passed on, so it hides what the video hides.
   const k = img.width / vw;
-  for (const r of planRedactions(manifest, cfg).at(frame.t, tSrc)) {
+  for (const r of planRedactions(manifest, cfg, layout).at(frame.t, tSrc)) {
     const src = clip(
       { x: r.x * k, y: r.y * k, w: r.width * k, h: r.height * k },
       img.width,

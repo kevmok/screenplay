@@ -97,6 +97,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   width?: number;
   height?: number;
   fps?: number;
+  autoZoom?: boolean;
   encoder?: OutputConfig["encoder"];
   viewport?: Partial<ViewportConfig> & { width: number; height: number };
   dpr?: number;
@@ -113,6 +114,7 @@ const parseOverrides = Effect.fnUntraced(function* (o: {
   if (o.height) c.output.height = o.height;
   if (o.fps) c.output.fps = o.fps;
   if (o.encoder) c.output.encoder = o.encoder;
+  if (o.autoZoom) c.zoom = { ...c.zoom, auto: true };
   if (o.viewport) Object.assign(c.viewport, o.viewport);
   if (o.dpr) c.viewport.deviceScaleFactor = o.dpr;
   if (o.chromium) c.browser.executablePath = o.chromium;
@@ -244,6 +246,8 @@ const shared = {
   profile: value("profile", "dir", "persistent Chromium user data dir"),
 };
 
+const autoZoomFlag = on("auto-zoom", "zoom automatically onto clicks and typing targets");
+
 /** `--encoder`, for the commands that write a video. */
 const encoderFlag = Flag.Literals("encoder", ["auto", "videotoolbox", "x264"]).pipe(
   Flag.withMetavar("name"),
@@ -351,6 +355,7 @@ const record = command(
     scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
     ...shared,
     encoder: encoderFlag,
+    autoZoom: autoZoomFlag,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
     draft: on(
@@ -1107,6 +1112,7 @@ const render = command(
     ),
     ...shared,
     encoder: encoderFlag,
+    autoZoom: autoZoomFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(

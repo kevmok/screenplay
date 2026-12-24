@@ -195,7 +195,12 @@ describe("a voiceover plans", () => {
     const m = manifest([mouse(0, 100), caption(500, "Zoom in"), mouse(520, 300), ...click], {
       duration: 3000,
     });
-    const plan = planRender(m, look(), null, clips({ "Zoom in": 1000 }));
+    const plan = planRender(
+      m,
+      look({ zoom: { auto: true, autoScale: 1.6 } }),
+      null,
+      clips({ "Zoom in": 1000 }),
+    );
     assert.deepEqual(speechOf(plan), [{ at: 200, ms: 1000 }]);
     assert.equal(plan.outDuration, 3000 + 1000 + SPEECH_GAP - 320);
     const held = plan.instructions.slice(2, 11);

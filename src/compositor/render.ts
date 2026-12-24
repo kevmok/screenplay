@@ -344,7 +344,7 @@ export function planRender(
   const { width: W, height: H, fps } = cfg.output;
   const vw = manifest.viewport.width,
     vh = manifest.viewport.height;
-  const cameraKeys = planCamera(manifest, cfg);
+  const cameraKeys = planCamera(manifest, cfg, layoutLog);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
   const timeline = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
   const { loading } = timeline;
@@ -376,14 +376,14 @@ export function planRender(
   // Typing stays off the overlay while the take or a box redacted anything, the boxes timed as planRedactions times them.
   // A pick from an app's menu bar is a label among the key overlay's pills.
   const keyToasts = withMenuPicks(
-    planKeyToasts(manifest.events, cfg, typingHidden(unedited.manifest, unedited.cfg)),
+    planKeyToasts(manifest.events, cfg, typingHidden(unedited.manifest, unedited.cfg, layoutLog)),
     events,
   );
   const menuSpans = planMenus(events);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
-  const redactions = planRedactions(unedited.manifest, unedited.cfg);
+  const redactions = planRedactions(unedited.manifest, unedited.cfg, layoutLog);
   const callouts = planCallouts(events, cfg);
   // Off, the callouts are planned away; the look still sizes them, for a chaptered plan's setup.
   const calloutLook = cfg.callouts || (defaultConfig.callouts as CalloutsConfig);
@@ -438,7 +438,7 @@ export function planRender(
     cuts.push(cut);
     const visW = view.w / s,
       visH = view.h / s;
-    // Filling, the crop pans after the cursor, except while a manual zoom frames its target.
+    // Filling, the crop pans after the cursor, except while a zoom frames its target.
     if ((cam.follow && cam.scale > 1.01 && cfg.zoom.followCursor) || (fill && !cam.framed)) {
       const cx = target.x + followOffset.x,
         cy = target.y + followOffset.y;
@@ -963,7 +963,8 @@ export const render = Effect.fn("render.render")(function* (
   const all = [...targets, ...subtitleTargets];
   const layoutLog =
     !chaptered &&
-    (all.some((t) => t.cfg.edits?.length) || manifest.events.some((e) => e.type === "callout"))
+    (all.some((t) => t.cfg.edits?.length || t.cfg.zoom.auto) ||
+      manifest.events.some((e) => e.type === "callout" || e.type === "autoZoomOn"))
       ? yield* readLayoutLog(dir)
       : null;
   const edits: Edited[] = [];

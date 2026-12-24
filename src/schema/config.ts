@@ -487,11 +487,27 @@ export const CursorConfig = Schema.Struct({
 export interface CursorConfig extends Types.DeepMutable<typeof CursorConfig.Type> {}
 
 export const ZoomConfig = Schema.Struct({
-  /** Zoom automatically toward clicks and typing targets. Default true. */
-  auto: Schema.Boolean,
-  /** Scale used by automatic zooms. Default 1.6. */
+  /** Zoom onto clicks and typing. Set true for the defaults, or tune individual settings. Default false. */
+  auto: Schema.optional(
+    Schema.Union([
+      Schema.Boolean,
+      Schema.Struct({
+        /** Desired magnification, capped by maxScale and the space the target needs. */
+        scale: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+        /** Seconds to hold after the last action. Defaults to autoHold in seconds (1.4). */
+        dwell: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+        /** Space on each side of the focused element in CSS pixels. Default 32, less on phones. */
+        padding: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+        onClicks: Schema.optional(Schema.Boolean),
+        onTyping: Schema.optional(Schema.Boolean),
+        /** Keep the zoom if another action follows within this many seconds of the hold. Default 0.8. */
+        minGap: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+      }),
+    ]),
+  ),
+  /** Scale used by automatic zooms. Default 1.55. */
   autoScale: Schema.Finite,
-  /** How long an automatic zoom stays after the last interaction before easing out, in ms. Default 1500. */
+  /** How long an automatic zoom stays after the last interaction before easing out, in ms. Default 1400. */
   autoHold: Schema.Finite,
   /** How far ahead of a click the automatic zoom starts, in ms, so the camera is already in when the click lands. Default 600. */
   autoLead: Schema.Finite,

@@ -65,8 +65,12 @@ export interface Reference {
   body: number;
 }
 
-export function reference(manifest: RecordingManifest, cfg: ScenarioConfig): Reference {
-  const { keys, zooms } = planZooms(manifest, cfg);
+export function reference(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+  layout: LayoutLog | null = null,
+): Reference {
+  const { keys, zooms } = planZooms(manifest, cfg, layout);
   const { ranges, outDuration, loading } = buildTimeline(manifest, cfg, cameraBusyWindows(keys));
   return { zooms, ranges, loading, intro: introLength(cfg), body: outDuration };
 }
@@ -163,7 +167,7 @@ export class EditContext {
     readonly cfg: ScenarioConfig,
     readonly layout: LayoutLog | null,
   ) {
-    this.ref = reference(manifest, cfg);
+    this.ref = reference(manifest, cfg, layout);
     this.steps = takeSteps(manifest, this.ref);
     this.vw = manifest.viewport.width;
     this.vh = manifest.viewport.height;

@@ -62,6 +62,7 @@ test("a cut never lands inside a zoom", () => {
 });
 
 test("auto zoom starts ahead of a click", () => {
+  const cfg = resolveConfig({ zoom: { auto: true } });
   const m = manifest([
     { type: "mousedown", t: 2000, x: 300, y: 300, button: "left" },
     { type: "mouseup", t: 2090, x: 300, y: 300, button: "left" },

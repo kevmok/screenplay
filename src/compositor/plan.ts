@@ -8,6 +8,8 @@ import type {
   ScenarioConfig,
   WaitEdit,
 } from "../types.js";
+import type { LayoutLog } from "../layout-log.js";
+import { planAutoZoom } from "./auto-zoom.js";
 import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
@@ -507,7 +509,7 @@ export interface CameraKeyframe {
   duration: number;
   easing: Easing;
   follow: boolean;
-  /** A manual zoom: it frames a target, which the camera keeps in view. */
+  /** Keep the fitted target in view, even in a fill crop. */
   framed?: boolean;
 }
 
@@ -536,185 +538,73 @@ export interface ZoomSpan {
  * Auto zooms start slightly before the interaction, which is only possible because we
  * do this in post.
  */
-export function planCamera(manifest: RecordingManifest, cfg: ScenarioConfig): CameraKeyframe[] {
-  return planZooms(manifest, cfg).keys;
+export function planCamera(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+  layout: LayoutLog | null = null,
+): CameraKeyframe[] {
+  return planZooms(manifest, cfg, layout).keys;
 }
 
 /** {@link planCamera}, with the zooms the keyframes make. */
 export function planZooms(
   manifest: RecordingManifest,
   cfg: ScenarioConfig,
+  layout: LayoutLog | null = null,
 ): { keys: CameraKeyframe[]; zooms: ZoomSpan[] } {
-  const { width: vw, height: vh } = manifest.viewport;
-  const z = cfg.zoom;
+  const { width, height } = manifest.viewport;
   const keys: CameraKeyframe[] = [];
   const zooms: ZoomSpan[] = [];
-  // The zoom on screen, until the camera moves out or another zoom takes over.
-  let open = null as ZoomSpan | null;
-  const end = (t: number) => {
-    if (open) open.end = t;
-    open = null;
-  };
   const events = [...manifest.events].sort((a, b) => a.t - b.t);
 
-  let autoOn = z.auto;
-  let manualActive = false;
-  let segmentStart = 0;
-  // Current auto zoom, if any
-  let autoActive: { target: CameraTarget; lastInteraction: number } | null = null;
-  // Ease-out of the last auto zoom, until a newer zoom is planned
-  let pendingOut: CameraKeyframe | null = null;
-  const LEAD = z.autoLead;
-
-  const closeAuto = () => {
-    if (!autoActive) return;
-    pendingOut = {
-      t: autoActive.lastInteraction + z.autoHold,
-      target: FULL(vw, vh),
-      duration: z.duration,
-      easing: z.easing,
-      follow: false,
-    };
-    keys.push(pendingOut);
-    end(pendingOut.t);
-    autoActive = null;
-  };
-  // A zoom starting no later than the pending ease-out replaces it, so the camera moves straight on.
-  const zoomTo = (key: CameraKeyframe, span: Omit<ZoomSpan, "start" | "end" | "target">) => {
-    if (pendingOut && key.t <= pendingOut.t) {
-      keys.splice(keys.indexOf(pendingOut), 1);
-      const last = zooms[zooms.length - 1];
-      if (last && last.end === pendingOut.t) last.end = key.t;
-    }
-    pendingOut = null;
-    keys.push(key);
-    end(key.t);
-    open = { ...span, start: key.t, end: Infinity, target: key.target };
-    zooms.push(open);
-  };
-
+  // Plan explicit moves first, including edits, so even a future zoom can veto an episode.
+  let open: ZoomSpan | undefined;
+  const manual: [number, number][] = [];
   for (const ev of events) {
-    if (ev.type === "autoZoomOn") {
-      autoOn = true;
-      continue;
-    }
-    if (ev.type === "autoZoomOff") {
-      autoOn = false;
-      closeAuto();
-      continue;
-    }
+    if (ev.type !== "zoom" && ev.type !== "zoomOut") continue;
+    if (open) open.end = ev.t;
     if (ev.type === "zoom") {
-      if (autoActive) {
-        // If the auto hold already expired, ease out first; otherwise the manual zoom takes over directly.
-        if (ev.t > autoActive.lastInteraction + z.autoHold) closeAuto();
-        else autoActive = null;
-      }
-      manualActive = true;
-      // A manual zoom framed its target, so it follows the cursor only when it says so.
-      zoomTo(
-        {
-          t: ev.t,
-          target: ev.target,
-          duration: ev.duration,
-          easing: ev.easing,
-          follow: ev.follow ?? false,
-          framed: true,
-        },
-        { kind: "manual", event: ev },
-      );
-      continue;
-    }
-    if (ev.type === "zoomOut") {
-      manualActive = false;
       keys.push({
         t: ev.t,
-        target: FULL(vw, vh),
+        target: ev.target,
+        duration: ev.duration,
+        easing: ev.easing,
+        follow: ev.follow ?? false,
+        framed: true,
+      });
+      open = { kind: "manual", event: ev, start: ev.t, end: manifest.duration, target: ev.target };
+      zooms.push(open);
+    } else {
+      keys.push({
+        t: ev.t,
+        target: FULL(width, height),
         duration: ev.duration,
         easing: ev.easing,
         follow: false,
       });
-      if (open?.kind === "manual") open.endEvent = ev;
-      end(ev.t);
-      continue;
+      if (open) open.endEvent = ev;
+      // Even a standalone zoomOut owns the camera through its transition.
+      manual.push([ev.t, ev.t + ev.duration]);
+      open = undefined;
     }
-    if (ev.type === "recording") {
-      if (ev.state === "start" || ev.state === "resume") {
-        segmentStart = ev.t;
-        // Interactions from setup must not leave the camera zoomed at the first frame.
-        if (autoActive) {
-          keys.push({
-            t: ev.t - 1,
-            target: FULL(vw, vh),
-            duration: 1,
-            easing: "linear",
-            follow: false,
-          });
-          // Over before the recording starts, so never seen, and not a zoom to edit.
-          if (open?.kind === "auto") zooms.pop();
-          open = null;
-          autoActive = null;
-        }
-      } else if (autoActive) {
-        // Don't let an auto zoom straddle a cut; ease out normally if the hold already expired.
-        if (ev.t > autoActive.lastInteraction + z.autoHold) closeAuto();
-        else {
-          keys.push({
-            t: ev.t,
-            target: FULL(vw, vh),
-            duration: 1,
-            easing: "linear",
-            follow: false,
-          });
-          end(ev.t);
-          autoActive = null;
-        }
-      }
-      continue;
-    }
-    const isInteraction =
-      ev.type === "mousedown" ||
-      (ev.type === "key" && ev.x !== undefined && ev.key !== "insertText");
-    if (!isInteraction || !autoOn || manualActive) continue;
-    const p: Point = { x: ev.x!, y: ev.y! };
-    if (autoActive) {
-      // Auto-hold expired? then a fresh zoom.
-      if (ev.t - autoActive.lastInteraction > z.autoHold) {
-        closeAuto();
-      } else {
-        // Re-centre only if the new point is outside the inner 60% of the current view.
-        const view = { w: vw / autoActive.target.scale, h: vh / autoActive.target.scale };
-        const dx = Math.abs(p.x - autoActive.target.cx),
-          dy = Math.abs(p.y - autoActive.target.cy);
-        if (dx > view.w * 0.3 || dy > view.h * 0.3) {
-          autoActive.target = { cx: p.x, cy: p.y, scale: z.autoScale };
-          keys.push({
-            t: ev.t - LEAD / 2,
-            target: autoActive.target,
-            duration: z.duration * 0.8,
-            easing: z.easing,
-            follow: z.followCursor,
-          });
-        }
-        autoActive.lastInteraction = ev.t;
-        if (open?.kind === "auto") open.last = ev.t;
-        continue;
-      }
-    }
-    autoActive = { target: { cx: p.x, cy: p.y, scale: z.autoScale }, lastInteraction: ev.t };
-    zoomTo(
-      {
-        t: Math.max(segmentStart, ev.t - LEAD),
-        target: autoActive.target,
-        duration: z.duration,
-        easing: z.easing,
-        follow: z.followCursor,
-      },
-      { kind: "auto", first: ev.t, last: ev.t },
-    );
   }
-  closeAuto();
-  end(manifest.duration);
-  keys.sort((a, b) => a.t - b.t);
+  if (cfg.zoom.auto || events.some((e) => e.type === "autoZoomOn")) {
+    for (const span of zooms) manual.push([span.start, span.end]);
+    // A dropped interaction must not rescue itself from a trim by scheduling a camera move.
+    const { ranges } = buildTimeline(manifest, cfg, cameraBusyWindows(keys));
+    const auto = planAutoZoom({
+      events,
+      viewport: manifest.viewport,
+      zoom: cfg.zoom,
+      layout,
+      ranges,
+      manual,
+    });
+    keys.push(...auto.keys);
+    zooms.push(...auto.zooms);
+    keys.sort((a, b) => a.t - b.t);
+    zooms.sort((a, b) => a.start - b.start);
+  }
   return { keys, zooms };
 }
 

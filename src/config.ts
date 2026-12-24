@@ -44,9 +44,9 @@ export const defaultConfig: ScenarioConfig = {
     color: "#ffffff",
   },
   zoom: {
-    auto: true,
-    autoScale: 1.6,
-    autoHold: 1500,
+    auto: false,
+    autoScale: 1.55,
+    autoHold: 1400,
     autoLead: 600,
     duration: 700,
     easing: "smooth",

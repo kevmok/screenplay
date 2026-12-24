@@ -116,6 +116,19 @@ describe("frameNs", () => {
 });
 
 describe("buildRenderPlanV1", () => {
+  it("exports the same automatic camera moves and motion blur the compositor planned", () => {
+    const take = input([{ type: "mousedown", button: "left", t: 700, x: 750, y: 400 }], {
+      output: small,
+      zoom: { auto: true },
+    });
+    const frames = buildRenderPlanV1(take).frames.flatMap((f) =>
+      Array.from({ length: f.repeat }, () => f.instruction),
+    );
+    expect(frames.map((f) => f.cam)).toEqual(take.instructions.map((f) => f.cam));
+    expect(frames.at(-1)?.cam.scale).toBe(1.55);
+    expect(frames.some((f) => f.blur)).toBe(true);
+  });
+
   it("collapses runs of the same frame, and their times meet exactly", () => {
     const f = (i: number) => `f${String(i).padStart(6, "0")}.jpg`;
     const plan = buildRenderPlanV1({
@@ -249,6 +262,15 @@ describe("the plans blood_plan is tested with", () => {
     ...buildRenderPlanV1(
       input(
         [
+          // Pin the original camera move so this exporter fixture is independent of auto-zoom defaults.
+          {
+            type: "zoom",
+            source: "manual",
+            t: 0,
+            target: { cx: 100, cy: 300, scale: 1.6 },
+            duration: 700,
+            easing: "smooth",
+          },
           { type: "mouse", t: 100, x: 100, y: 300 },
           { type: "mousedown", t: 300, x: 100, y: 300, button: "left" },
           { type: "mouseup", t: 380, x: 100, y: 300, button: "left" },

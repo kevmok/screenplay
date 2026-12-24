@@ -19,7 +19,7 @@ import type {
 } from "../types.js";
 import type { LayoutLog } from "../layout-log.js";
 import { clamp, fitScale } from "../motion.js";
-import type { ZoomSpan } from "./plan.js";
+import { planZooms, type ZoomSpan } from "./plan.js";
 import {
   checkOverlaps,
   EditContext,
@@ -231,7 +231,19 @@ function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLo
     ...manifest.events.filter((ev) => !dropped(ev)).map(replaced),
     ...changes.flatMap((c) => c.add),
   ];
-  return { manifest: { ...manifest, events }, ...lists };
+  const edited = { ...manifest, events };
+  // Preserve the original numbers, but don't report an episode displaced by a manual edit as active.
+  if (
+    edits.some((e) => e.kind === "zoom") &&
+    lists.zooms.some((z) => z.kind === "auto" && !z.removed)
+  ) {
+    const active = new Set(planZooms(edited, cfg, layout).zooms.map((z) => z.first));
+    for (const info of lists.zooms) {
+      if (info.kind === "auto" && info.zoom && !active.has(ctx.ref.zooms[info.zoom - 1].first))
+        info.removed = true;
+    }
+  }
+  return { manifest: edited, ...lists };
 }
 
 /** The manifest with `cfg.edits` made, or why an edit can't be made. */
@@ -257,7 +269,7 @@ export function listZooms(
 ): ZoomInfo[] {
   const edited = applyEdits(manifest, cfg, layout);
   return "error" in edited
-    ? (applyEdits(manifest, { ...cfg, edits: [] }) as Edited).zooms
+    ? (applyEdits(manifest, { ...cfg, edits: [] }, layout) as Edited).zooms
     : edited.zooms;
 }
 
@@ -281,14 +293,19 @@ export function sourceAt(
   manifest: RecordingManifest,
   cfg: ScenarioConfig,
   seconds: number,
+  layout: LayoutLog | null = null,
 ): number {
-  const ctx = new EditContext(manifest, cfg, null);
+  const ctx = new EditContext(manifest, cfg, layout);
   return ctx.toSource(Math.min(seconds, ctx.end), "");
 }
 
 /** How long the video is without edits, in seconds. */
-export function videoLength(manifest: RecordingManifest, cfg: ScenarioConfig): number {
-  const ctx = new EditContext(manifest, cfg, null);
+export function videoLength(
+  manifest: RecordingManifest,
+  cfg: ScenarioConfig,
+  layout: LayoutLog | null = null,
+): number {
+  const ctx = new EditContext(manifest, cfg, layout);
   return round(ctx.end + (cfg.cards.outro ? (cfg.cards.outro.duration ?? 2400) : 0) / 1000);
 }
 
