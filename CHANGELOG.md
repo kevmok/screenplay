@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- **Fast capture by default (`capture.pacing: "fast"`).** Recording advances a shared virtual timeline clock during synthetic beats—pure camera/overlay transitions (`zoom`, `zoomOut`, `spotlight`, `callout`), synthetic 120 Hz Bezier cursor moves with a single destination pointer move for `:hover`, fast typing stretched to human WPM cadence, and quiet waits—while detecting ambient infinite CSS animations (such as pulsing status dots) and staying real-time whenever a watched loading indicator is active or an explicit `click({ hold })` is requested. Set `capture.pacing: "realtime"` to opt back into wall-clock sleeps. Measured on fresh Chromium runs, `spotlight.ts` captures **3.44× faster** (11.0 s to 3.2 s) and `secrets.ts` **2.01× faster** (16.2 s to 8.1 s) with identical output video durations.
+- **Parallel chapter recording (`s.chapters([...])`).** Independent chapters with their own `setup` now record concurrently across up to four isolated browser tabs (`chapters.parallel: true` by default), inheriting active scenario redactions and resolving opening cursor continuity deterministically.
+- **Post-capture temporal edits (`cut`, `freeze`, `speed`).** Trim dead stretches (`{ cut: true, at, until }`), hold a moment still (`{ freeze: true, at, hold }`), or retime spans (`{ speed: 4, at, until, ramp }`, supporting slow motion `< 1` and speed-ups `> 1`) at render time without re-recording. Captions, subtitles, motion-blur splice detection, and `screenplay preview` playback/export all follow the edited timeline.
+- **Instant visual QA (`screenplay preview-sheet`).** Renders 6–12 key timestamps directly into a tiled JPEG in ~50–65 ms in-process (~1 s CLI) with no video encode or FFmpeg decode, supporting unsaved look and edit overrides.
+- **Full MCP studio toolset (`src/mcp.ts`).** Added `screenplay_preview_sheet`, `screenplay_edits` (patch/replace/remove/clear overlays and temporal edits with instant preview), `screenplay_frame` (with redacted element metadata masked), and `screenplay_render` directly to the default MCP toolset, plus 1-pass `screenplay_record({ fromSession: true, draft?, render? })` that exports without redundant verification and records on the warm session browser.
+- **Content-addressed incremental render cache (`<take>/.render-cache/`).** Caches Chromium-rasterized complex CSS backgrounds, keyframe sheets, per-chapter MP4 segments (`transition: "cut"`), and single-take GOP chunks with isolated atomic output publishing and SHA-256 asset fingerprinting. Localized caption, zoom, timing, or single-chapter edits re-render only dirty segments and stream-copy concatenate the rest (~241 ms for a single-caption edit, 3 ms on an exact cache hit).
+
+### Changed
+
+- **Turbo rehearsal daemon and code mode.** Web session views now render numbered badges on Skia canvas instead of spawning throwaway Chromium tabs (cutting per-step view overhead from 200–600 ms to ~15–30 ms). `screenplay_run` skips intermediate view captures, forwards `screenshot: false`, reuses a warm `NodeWorker` pool with host-prototype integrity checks, and replaces the duplicate `esbuild.build` lint pass with a scope-aware JS checker. `isSessionAlive()` pings `GET /health` instead of opening a Playwright CDP WebSocket, and `observe()` runs in a single `page.evaluate` with shadow-DOM/CSS/TTL-aware caching.
+- **Faster `s.ready()`, resolver retries, capture writes, and Electron teardown.** `s.ready()` drops the 5 s `networkidle` stall for 2×100 ms DOM stability; `resolver.ts` defers full near-miss DOM inventories until final timeout instead of every 200 ms poll; `frameWriter` writes at concurrency 8; session captures honor `setWriting(on)` via RPC; off-camera selective chapter replay skips pacing sleeps while preserving real `keyboard.type`/`Enter` events; and Electron teardown awaits child exit events instead of polling.
+- **In-process keyframe sheets and faster Blood GPU / Preview Studio.** Keyframe sheets are now emitted during render instead of spawning FFmpeg to decode finished videos. `screenplay-gpu` adds direct AAC audio muxing inside `AVAssetWriter`, zero-PNG `AVAssetReader` PiP with Metal masking and per-submission CoreVideo retention, GPU `Sprite.alpha` fades (fixing CoreText `SpriteCache` thrashing), GPU-cached chapter crossfades, strip-only device tint sampling, GPU SDF `chapters.progressBar` with >64-chapter fallback, lossless MP4 support, and concurrent multi-output dispatch. `screenplay preview` adds zero-copy Metal texture presentation, thumbnail prefetching (4K decode 31.3 ms to 6.55 ms, Peak RSS −35%), full-state frame-collapse equality, live temporal `cut`/`freeze`/`speed` playback/export, and lossless `renderConfig.edits` saving.
+- **Direct 48 kHz WAV voiceovers and parallel example recording.** macOS `say` writes 48 kHz WAV directly without per-line FFmpeg transcodes, and `scripts/record-examples.mjs` batches multi-output renders and runs examples concurrently.
+- **Demo-video skill updated to 0.4.2** for fast capture, temporal edits, and `preview-sheet`.
+
+### Fixed
+
+- Fixed `gifski` repeated frames re-converting RGBA to I420 on CPU for every repeat, and eliminated speculative LZ4 disk writes on the first attempt of capped GIF/WebP exports.
+- Fixed MCP `screenplay_render` draft saves so `redact: false` can never be persisted to `manifest.json`, and ensured `fromSession` without an explicit `file` always writes a fresh session scenario instead of reusing an earlier session's URL or setup.
+
 ## 0.6.1
 
 ### Added

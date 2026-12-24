@@ -2,6 +2,10 @@
 
 What each version of the demo-video skill changed. `VERSION` holds the current one. Setup stamps it on every toolkit file it copies, so a workspace's `_shared/.toolkit.json` shows the version it came from.
 
+## 0.4.2
+
+- Updated recording and review guidance for screenplay 0.7.0's fast capture by default (`capture.pacing: "fast"`), post-capture temporal edits (`cut`, `freeze`, `speed`), instant `preview-sheet` visual QA, and the default MCP studio tools (`screenplay_preview_sheet`, `screenplay_edits`, `screenplay_frame`, `screenplay_render`, `screenplay_record { fromSession: true }`).
+
 ## 0.4.1
 
 The skill describes the newest screenplay, as the three screenplay skills do, and pins no screenplay version.
