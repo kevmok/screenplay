@@ -881,18 +881,6 @@ pub fn active_click_ripple(clicks: [ClickSpan], t_ms: f64) -> Option<(f64, f64, 
     best
 }
 
-/// Active caption text at `t_ms`, if any.
-pub fn active_caption(captions: [CaptionSpan], t_ms: f64) -> Option<str> {
-    let best: Option<str> = .None
-    for i in 0..captions.len() {
-        let c = captions[i]
-        if t_ms >= c.t_ms && t_ms < c.end_ms {
-            best = .Some(c.text.clone())
-        }
-    }
-    best
-}
-
 /// Converts milliseconds to a discrete frame index using `pkg/timeline`'s exact nanosecond timebase.
 pub fn frame_at_ms(t_ms: f64, fps: u32) -> u64 {
     let clamped_fps: timeline.Fps = timeline.Fps(std.num.clamp<u32>(fps, 1u32, 240u32))

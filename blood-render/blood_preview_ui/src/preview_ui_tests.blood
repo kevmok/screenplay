@@ -83,7 +83,7 @@ test "save_look_to_take adds renderConfig when absent and preserves existing fie
             shadow_offset_y: 16.0,
             shadow_color: "rgba(0,0,0,0.45)"
         }
-        save_look_to_take("/mem/take_new", look)?
+        save_editor_to_take("/mem/take_new", SavePayload { look })?
         let saved = std.sys.Fs.read_text("/mem/take_new/manifest.json")?
         let root = std.json.Cursor.new(std.bytes.of_str(saved))
         assert (root.u64_or("extraField", 0)?) == 42
@@ -112,7 +112,7 @@ test "save_look_to_take merges into existing renderConfig while preserving unrel
             shadow_offset_y: 12.0,
             shadow_color: "rgba(0,0,0,0.4)"
         }
-        save_look_to_take("/mem/take_merge", look)?
+        save_editor_to_take("/mem/take_merge", SavePayload { look })?
         let saved = std.sys.Fs.read_text("/mem/take_merge/manifest.json")?
         let root = std.json.Cursor.new(std.bytes.of_str(saved))
         assert (root.str_or("customTop", "")?) == "keep-me"
@@ -646,7 +646,8 @@ test "caption editor supports add, text edit, preset, position toggle, timing cl
 
     update(mut state, .SetCaptionText { text: "Live Metal edit" }, mut cmds)
     assert state.caption_items[ci].text == "Live Metal edit"
-    assert (active_caption(state.take.captions.view_of(), state.source_time_ms()) ?? "") == "Live Metal edit"
+    let cap_text = if active_caption_with_alpha(state.take.captions.view_of(), state.source_time_ms()) is .Some(pair) { pair.0 } else { "" }
+    assert cap_text == "Live Metal edit"
 
     update(mut state, .ApplyCaptionPreset { index: 2 }, mut cmds)
     assert state.caption_items[ci].text == caption_preset_text(2)

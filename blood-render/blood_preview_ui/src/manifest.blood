@@ -2202,11 +2202,6 @@ pub fn save_editor_to_take(dir: str, payload: SavePayload) needs { std.sys.Fs } 
     }
 }
 
-/// Atomically updates (or adds) `renderConfig.frame` in `<dir>/manifest.json` while preserving all other fields.
-pub fn save_look_to_take(dir: str, look: LookSettings) needs { std.sys.Fs } fails { LoadError } {
-    save_editor_to_take(dir, SavePayload { look: look.clone() })?
-}
-
 /// Built-in synthetic demo take so the app launches and scrubs immediately without a recording path.
 pub fn demo_take() -> Take {
     let frames: Vec<FrameEntry> = []
