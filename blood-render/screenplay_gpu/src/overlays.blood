@@ -1,0 +1,143 @@
+namespace screenplay_gpu
+
+priv fn rgba(css: str) -> blood_backdrops.Rgba fails { RenderError } {
+    let .Some(c) = blood_backdrops.parse_color(css) else {
+        fail RenderError { message: "Unsupported CSS color '$css'" }
+    }
+    c
+}
+
+priv fn cursor_color(css: str) -> u32 fails { RenderError } {
+    let c = rgba(css)?
+    (c.r.to_u32() << 24) | (c.g.to_u32() << 16) | (c.b.to_u32() << 8) | c.a.to_u32()
+}
+
+priv fn ink(css: str) -> blood_overlays.Color fails { RenderError } {
+    let c = rgba(css)?
+    blood_overlays.Color.rgba8(c.r, c.g, c.b, c.a.to_f32() / 255.0)
+}
+
+priv fn label_look(setup: blood_plan.Setup) -> blood_overlays.LabelLook fails { RenderError } {
+    let look = blood_overlays.LabelLook.default()
+    if setup.label is .Some(label) {
+        if label.surface is .Some(bg) { look.surface = .Some(ink(bg)?) }
+        if label.text is .Some(fg) { look.text = .Some(ink(fg)?) }
+        if label.radius is .Some(radius) { look.radius = .Some(radius.to_f32()) }
+    }
+    look
+}
+
+priv fn position(edge: blood_plan.Edge) -> blood_overlays.Position {
+    if edge is .Top { .Top } else { .Bottom }
+}
+
+priv fn add_sprite(mut r: blood_metal.MetalRenderer, mut picture: blood_metal.Frame,
+    sprite: blood_overlays.CacheResult, stage: u32) needs { blood_metal.Metal } fails { blood_metal.MetalError } {
+    if sprite.width == 0 || sprite.height == 0 { return }
+    let slot = CACHE_BASE + sprite.slot_id
+    if sprite.is_new { r.upload_sprite_rgba(slot, sprite.rgba, sprite.width, sprite.height)? }
+    let area = blood_metal.Rect {
+        x: sprite.x, y: sprite.y, w: sprite.width.to_f32(), h: sprite.height.to_f32()
+    }
+    if stage == blood_metal.BAR {
+        area.x += picture.scene.window.x
+        area.y += picture.scene.window.y
+    }
+    picture.sprites.push(blood_metal.Sprite { stage, slot_id: slot, rect: area })
+}
+
+priv fn full_frame(setup: blood_plan.Setup) -> blood_metal.Rect {
+    blood_metal.Rect { w: setup.width.to_f32(), h: setup.height.to_f32() }
+}
+
+priv fn title(mut r: blood_metal.MetalRenderer, mut cache: blood_overlays.SpriteCache, setup: blood_plan.Setup,
+    card: blood_plan.Card, mut picture: blood_metal.Frame)
+    needs { blood_metal.Metal, blood_overlays.CoreTextBridge } fails { blood_metal.MetalError } {
+    let area = full_frame(setup)
+    picture.sprites.push(blood_metal.Sprite {
+        slot_id: CARD_SLOT, rect: area, alpha: if card.alpha >= 0.999 { 1.0 } else { card.alpha.to_f32() }
+    })
+    let text = cache.get_or_render_title_card(blood_overlays.TitleCardSpec {
+        frame_w: area.w, frame_h: area.h, font: setup.font.clone(), title: card.title.clone(),
+        subtitle: card.subtitle.clone(), alpha: card.alpha.to_f32()
+    })
+    add_sprite(mut r, mut picture, text, blood_metal.OUTPUT)?
+}
+
+priv fn menu_spec(menu: blood_plan.Menu, font: str) -> blood_overlays.MenuSpec {
+    let rows: Vec<blood_overlays.MenuRowSpec> = []
+    for row in menu.rows {
+        rows.push(blood_overlays.MenuRowSpec {
+            label: row.label.clone(), enabled: row.enabled, checked: row.checked ?? false,
+            shortcut: row.shortcut.clone(), y: row.y.to_f32(), h: row.h.to_f32(), lit: row.lit,
+            kind: match row.r#type {
+                .Normal => .Normal
+                .Separator => .Separator
+                .Checkbox => .Checkbox
+                .Radio => .Radio
+                .Submenu => .Submenu
+            }
+        })
+    }
+    blood_overlays.MenuSpec {
+        x: menu.x.to_f32(), y: menu.y.to_f32(), w: menu.w.to_f32(), h: menu.h.to_f32(),
+        scale: menu.scale.to_f32(), alpha: menu.alpha.to_f32(), rows, font: font.clone()
+    }
+}
+
+priv fn overlays(mut r: blood_metal.MetalRenderer, mut cache: blood_overlays.SpriteCache,
+    setup: blood_plan.Setup, f: blood_plan.Instruction, mut picture: blood_metal.Frame)
+    needs { blood_metal.Metal, blood_overlays.CoreTextBridge } fails { blood_metal.MetalError, RenderError } {
+    let area = full_frame(setup)
+    if setup.bar is .Some(bar) && setup.device.is_none() {
+        let sprite = cache.get_or_render_browser_bar(blood_overlays.BrowserBarSpec {
+            width: setup.window.w.to_f32(), height: bar.height.to_f32(), dark: bar.dark,
+            style: if bar.style is .Macos { .Macos } else { .Minimal },
+            url: if bar.url { f.url.clone() } else { .None },
+            border_radius: setup.border_radius.to_f32(), font: setup.font.clone()
+        })
+        add_sprite(mut r, mut picture, sprite, blood_metal.BAR)?
+    }
+    for menu in f.menus {
+        let sprite = cache.get_or_render_menu(menu_spec(menu, setup.font))
+        add_sprite(mut r, mut picture, sprite, blood_metal.MENU)?
+    }
+    if setup.device.is_some() {
+        picture.sprites.push(blood_metal.Sprite { slot_id: DEVICE_SLOT, rect: area, stage: blood_metal.DEVICE })
+    }
+    let label = label_look(setup)?
+    if setup.callouts is .Some(look) {
+        for c in f.callouts {
+            let sprite = cache.get_or_render_callout(blood_overlays.CalloutSpec {
+                text: c.text.clone(), font: setup.font.clone(), frame_w: area.w, frame_h: area.h,
+                x: c.x.to_f32(), y: c.y.to_f32(), w: c.w.to_f32(), h: c.h.to_f32(),
+                color: ink(look.color)?, font_size: look.font_size.to_f32(), max_width: look.max_width.to_f32(),
+                shift: c.shift.to_f32(), alpha: c.alpha.to_f32(), label,
+                style: if c.style is .Arrow { .Arrow } else { .Box },
+                side: match c.side { .Top => .Top, .Bottom => .Bottom, .Left => .Left, .Right => .Right }
+            })
+            add_sprite(mut r, mut picture, sprite, blood_metal.CALLOUT)?
+        }
+    }
+    let cap_top: Option<f32> = .None
+    if f.caption is .Some(cap) && cap.alpha > 0.001 && !cap.text.is_empty() {
+        let look = setup.captions
+        let sprite = cache.get_or_render_caption(blood_overlays.CaptionSpec {
+            text: cap.text.clone(), font: setup.font.clone(), frame_w: area.w, frame_h: area.h,
+            font_size: look.font_size.to_f32(), max_width: look.max_width.to_f32(), position: position(look.position),
+            offset: look.offset.to_f32(), alpha: cap.alpha.to_f32(), label
+        })
+        cap_top = sprite.cap_top
+        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT)?
+    }
+    if f.hud is .Some(hud) {
+        let look = setup.keys
+        let sprite = cache.get_or_render_hud(blood_overlays.HudSpec {
+            kind: if hud.kind is .Shortcut { .Shortcut } else { .Text }, groups: hud.groups.clone(),
+            font: setup.font.clone(), frame_w: area.w, frame_h: area.h, font_size: look.font_size.to_f32(),
+            position: position(look.position), offset: look.offset.to_f32(), cap_top, alpha: hud.alpha.to_f32(), label
+        })
+        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT)?
+    }
+    if f.card is .Some(card) && card.alpha > 0.001 { title(mut r, mut cache, setup, card, mut picture)? }
+}

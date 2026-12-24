@@ -1,7 +1,7 @@
 namespace screenplay_gpu
 
 priv fn dispatch(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, blood_metal.Metal, blood_encode.VideoToolbox }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
     fails { std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out("screenplay-gpu 0.1.0\n")?
@@ -30,6 +30,11 @@ priv fn dispatch(args: Vec<str>) -> u8
         blood_metal.MetalError { code } => blood_plan.format_error("metal", "Metal error $code")
         blood_encode.EncodeError { message } => blood_plan.format_error("encode", message)
         std.sys.IoError { kind, path } => blood_plan.format_error("io", "$path: $kind")
+        blood_backdrops.BackdropError.UnsupportedCss { css, reason } => blood_plan.format_error("unsupported_css", "$reason: $css")
+        blood_backdrops.BackdropError.BadSize { message } => blood_plan.format_error("backdrop", message)
+        blood_backdrops.BackdropError.ImageUnreadable { path } => blood_plan.format_error("backdrop", "Cannot read image $path")
+        blood_backdrops.BackdropError.FontUnreadable { path } => blood_plan.format_error("font", "Cannot read font $path")
+        blood_backdrops.BackdropError.Native { operation, status } => blood_plan.format_error("backdrop", "$operation failed ($status)")
         RenderError { message } => blood_plan.format_error("render", message)
     }
     std.sys.Stdio.write_out(event)?
@@ -37,7 +42,7 @@ priv fn dispatch(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox } {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
         dispatch(std.os.args()) catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Stdio.eprintln("Could not write renderer event: $kind")

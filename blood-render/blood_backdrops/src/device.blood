@@ -36,6 +36,8 @@ pub struct DeviceSpec {
     pub padding: f64
     pub shadow: Option<Shadow> = .None
     pub tint: PageTint = PageTint {}
+    /// Render plans already carry the resolved geometry, including fractional edges.
+    pub layout: Option<DeviceLayout> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -134,6 +136,7 @@ priv fn buttons_of(kind: DeviceKind) -> Vec<Button> {
 
 /// The device's geometry in a `width` x `height` output, centred, as large as the padding allows.
 pub fn device_layout(spec: DeviceSpec, width: u32, height: u32) -> DeviceLayout {
+    if spec.layout is .Some(resolved) { return resolved.clone() }
     let p = match spec.kind { .Phone => PHONE, .Tablet => TABLET }
     let phone = spec.kind is .Phone
     let side = spec.page_width > spec.page_height

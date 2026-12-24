@@ -1,0 +1,128 @@
+namespace screenplay_gpu
+
+// Slot zero holds the crossfade. Keep full-frame textures out of the sprite LRU.
+priv const DEVICE_SLOT: u32 = 1
+priv const CARD_SLOT: u32 = 2
+priv const CACHE_BASE: u32 = 3
+
+priv struct Layers {
+    cache: blood_overlays.SpriteCache
+    device: Option<blood_backdrops.DeviceSpec> = .None
+    body: Vec<u8> = []
+    page: Vec<u8> = []
+    last_path: str = ""
+}
+
+priv fn bounds(r: blood_plan.Rect) -> blood_backdrops.Rect {
+    blood_backdrops.Rect { x: r.x, y: r.y, w: r.w, h: r.h }
+}
+
+priv fn shadow(value: blood_plan.Shadow) -> Option<blood_backdrops.Shadow> {
+    let .On(s) = value else { return .None }
+    .Some(blood_backdrops.Shadow { blur: s.blur, offset_y: s.offset_y, color: s.color.clone() })
+}
+
+priv fn device_spec(d: blood_plan.Device) -> blood_backdrops.DeviceSpec {
+    let lens = d.camera
+    let layout = blood_backdrops.DeviceLayout {
+        unit: d.unit, body: bounds(d.body), body_radius: d.body_radius, rim: d.rim,
+        screen: bounds(d.screen), screen_radius: d.screen_radius, page: bounds(d.page),
+        camera: blood_backdrops.Cutout {
+            x: lens.x, y: lens.y, w: lens.w, h: lens.h,
+            shape: match lens.shape { .Hole => .Hole, .Pill => .Pill, .Lens => .Lens }
+        },
+        buttons: [bounds(b) for b in d.buttons],
+        home: if d.home is .Some(home) { .Some(bounds(home)) } else { .None },
+        status: .None, status_font_size: 0.0
+    }
+    let time = ""
+    if d.status is .Some(bar) {
+        layout.status = .Some(bounds(bar.r#box))
+        layout.status_font_size = bar.font_size
+        time = bar.time.clone()
+    }
+    blood_backdrops.DeviceSpec {
+        layout: .Some(move layout), time, page_width: d.page.w, page_height: d.page.h, padding: 0.0,
+        kind: if d.kind is .Phone { .Phone } else { .Tablet },
+        color: if d.color is .Dark { .Dark } else { .Light },
+        shadow: shadow(d.shadow)
+    }
+}
+
+priv fn raster(bg: blood_plan.Background, setup: blood_plan.Setup, caster: Option<blood_backdrops.Shadow>)
+    -> Vec<u8> needs { blood_backdrops.CoreGraphics } fails { blood_backdrops.BackdropError } {
+    let w = setup.width.to_u32()
+    let h = setup.height.to_u32()
+    let win = bounds(setup.window)
+    match bg {
+        .Css(css) => blood_backdrops.render_backdrop_css(css, w, h, caster, win, setup.border_radius)?
+        .Image { path, fit } => {
+            let mode: blood_backdrops.Fit = if fit is .Cover { .Cover } else { .Contain }
+            blood_backdrops.render_backdrop_image(path, mode, w, h, caster, win, setup.border_radius)?
+        }
+    }
+}
+
+priv fn has_cards(plan: blood_plan.RenderPlan) -> bool {
+    for pf in plan.frames {
+        if pf.instruction.card.is_some() { return true }
+        if pf.instruction.fade is .Some(fade) && fade.from.frame.view().card.is_some() { return true }
+    }
+    false
+}
+
+priv fn backdrop(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan)
+    -> Layers needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
+    fails { blood_metal.MetalError, blood_backdrops.BackdropError } {
+    for face in plan.fonts {
+        if !blood_overlays.register_font(face.path, face.family, face.weight) {
+            fail blood_backdrops.BackdropError.FontUnreadable { path: face.path.clone() }
+        }
+        blood_backdrops.register_font(face.path, face.family)?
+    }
+    let s = plan.setup
+    let w = s.width.to_u32()
+    let h = s.height.to_u32()
+    let caster: Option<blood_backdrops.Shadow> = if s.device.is_some() { .None } else { shadow(s.shadow) }
+    let pixels = raster(plan.background, s, caster)?
+    if has_cards(plan) {
+        if caster.is_some() {
+            r.upload_sprite_rgba(CARD_SLOT, raster(plan.background, s, .None)?, w, h)?
+        } else {
+            r.upload_sprite_rgba(CARD_SLOT, pixels, w, h)?
+        }
+    }
+    let layers = Layers { cache: blood_overlays.SpriteCache.new(64) }
+    if s.device is .Some(d) {
+        let spec = device_spec(d)
+        let device = blood_backdrops.render_device_layers(pixels, spec, w, h, s.font)?
+        r.set_backdrop_rgba(device.backdrop_with_body, w, h)?
+        r.upload_sprite_rgba(DEVICE_SLOT, device.foreground_overlay, w, h)?
+        layers.device = .Some(move spec)
+        layers.body = move device.backdrop_with_body
+    } else {
+        r.set_backdrop_rgba(pixels, w, h)?
+    }
+    layers
+}
+
+priv fn update_tint(mut r: blood_metal.MetalRenderer, mut layers: Layers, setup: blood_plan.Setup,
+    path: str, src: blood_metal.SourceInfo)
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics }
+    fails { blood_metal.MetalError, blood_backdrops.BackdropError } {
+    if path == layers.last_path { return }
+    let .Some(spec) = layers.device else { return }
+    let size = src.width.to_u64() * src.height.to_u64() * 4
+    if layers.page.len() != size { layers.page = Vec.filled(size, 0) }
+    r.read_source_rgba(path, mut layers.page)?
+    layers.last_path = path.clone()
+    let w = setup.width.to_u32()
+    let h = setup.height.to_u32()
+    let tint = blood_backdrops.page_tint(layers.page, src.width, src.height, blood_backdrops.device_layout(spec, w, h))?
+    if tint == spec.tint { return }
+    let updated = spec.clone()
+    updated.tint = tint
+    let overlay = blood_backdrops.render_device_overlay(layers.body, updated, w, h, setup.font)?
+    r.upload_sprite_rgba(DEVICE_SLOT, overlay, w, h)?
+    layers.device = .Some(move updated)
+}

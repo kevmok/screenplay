@@ -4,6 +4,8 @@ Package {
     deps: [
         Dep { name: "blood_plan", caps: [.Fs] }
         Dep { name: "blood_metal", allow_ffi: true }
+        Dep { name: "blood_backdrops", allow_ffi: true }
+        Dep { name: "blood_overlays", allow_ffi: true }
         Dep { name: "blood_encode", allow_ffi: true }
         Dep { name: "blood_gif" }
     ]

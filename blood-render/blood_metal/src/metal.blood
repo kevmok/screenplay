@@ -41,8 +41,16 @@ pub struct Ripple {
     pub color: u32 = 0xffffffff
 }
 
+/// Supply sprites in stage order. Bar and menu coordinates are camera-relative.
+pub const BAR: u32 = 0
+pub const MENU: u32 = 1
+pub const DEVICE: u32 = 2
+pub const CALLOUT: u32 = 3
+pub const OUTPUT: u32 = 4
+
 @repr(C) @derive(Copy)
 pub struct Sprite {
+    pub stage: u32 = OUTPUT
     pub slot_id: u32
     pub rect: Rect
     pub alpha: f32 = 1.0
@@ -69,6 +77,8 @@ pub struct Scene {
     pub spotlight: Rect = Rect {}
     pub spotlight_radius: f32 = 12.0
     pub spotlight_alpha: f32 = 0.0
+    /// Lock the backdrop and use the window as an outward-rounded page viewport.
+    pub device: u32 = 0
 }
 
 /// An empty source draws just the backdrop. An empty camera list uses the identity transform.
@@ -115,6 +125,7 @@ pub extern service Metal {
     fn destroy(handle: u64) = "bm_destroy"
     fn load(handle: u64, path: [u8]) -> i32 = "bm_load"
     fn load_info(handle: u64, path: [u8], mut width: u32, mut height: u32, mut decoded: u32) -> i32 = "bm_load_info"
+    fn source_rgba(handle: u64, key: [u8], mut pixels: [u8]) -> i32 = "bm_source_rgba"
     fn upload(handle: u64, key: [u8], kind: u32, slot: u32, rgba: [u8], w: u32, h: u32) -> i32 = "bm_upload"
     fn backdrop(handle: u64, config: [Backdrop]) -> i32 = "bm_backdrop"
     fn render(
@@ -157,6 +168,11 @@ pub fn MetalRenderer.load_source_info(mut r: MetalRenderer, path: str) -> Source
     let decoded: u32 = 0
     checked(Metal.load_info(r.handle, path, mut width, mut height, mut decoded))?
     SourceInfo { width, height, decoded: decoded != 0 }
+}
+
+/// Read the cached ImageIO pixels for page tinting without decoding the file again.
+pub fn MetalRenderer.read_source_rgba(r: MetalRenderer, key: str, mut pixels: [u8]) needs { Metal } fails { MetalError } {
+    checked(Metal.source_rgba(r.handle, key, mut pixels))?
 }
 
 pub fn MetalRenderer.upload_source_rgba(mut r: MetalRenderer, key: str, rgba: [u8], w: u32, h: u32) needs { Metal } fails { MetalError } {

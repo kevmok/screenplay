@@ -26,7 +26,9 @@ provide { blood_metal.Metal } {
 - `load_source_image(path)` decodes the first ImageIO image on a cache miss. File paths and `upload_source_rgba` keys share a 24-entry LRU. Use a new key when a file changes. An empty source renders the backdrop and overlays.
 - Window, content and spotlight rectangles use composition pixels. The spotlight rectangle already includes any padding. A camera places its composition point `(px, py)` at the output center. Zero samples selects identity. Supply up to 16 equally weighted samples with optional output-space cursors.
 - Supply up to 16 redactions in **source image pixels**. The renderer clips each rectangle to the source and rejects empty intersections, unknown styles and excess entries. Blur uses three horizontal and vertical box-filter pairs. Later rectangles win in overlaps. Treat any render error as a failed frame.
-- Ripples (up to 32), trail cursors (up to 32) and sprites (up to 16 draws) use output pixels. Set each trail cursor's alpha explicitly. Multiple camera samples draw their own cursors and skip the trail. Sprite slots persist until overwritten or the renderer closes. A `fade_alpha` below 1 mixes the full-frame sprite in `fade_slot` with the completed composition. At zero only that sprite is visible.
+- With `Scene.device = 1`, the backdrop stays fixed. The camera centers on the page in `window`, whose edges round out to whole pixels. The device overlay supplies the rounded screen corners.
+- Supply up to 16 sprite draws in stage order. `BAR` and `MENU` use composition pixels before and after the spotlight. `DEVICE` covers each sample in output pixels. `CALLOUT` and `OUTPUT` use output pixels after motion blur, before and after the sharp cursor. `OUTPUT` is the default.
+- Ripples (up to 32) and trail cursors (up to 32) use output pixels. Set each trail cursor's alpha explicitly. Multiple camera samples draw their own cursors and skip the trail. Sprite slots persist until overwritten or the renderer closes. A `fade_alpha` below 1 mixes the full-frame sprite in `fade_slot` with the completed composition. At zero only that sprite is visible.
 
 ## Outputs
 

@@ -526,7 +526,18 @@ static void bo_draw_text(
 
     CGFloat ascent = CTFontGetAscent(font);
     CGFloat descent = CTFontGetDescent(font);
-    CGFloat baselineY = midY + (ascent - descent) * 0.5;
+    // Canvas centers the em box, not the full line height. Use the font's
+    // typographic metrics when available, as for the device clock.
+    NSData *os2 = CFBridgingRelease(CTFontCopyTable(font, kCTFontTableOS2, kCTFontTableOptionNoOptions));
+    if (os2.length >= 72) {
+        const uint8_t *t = os2.bytes;
+        int16_t up = (int16_t)(t[68] << 8 | t[69]), down = (int16_t)(t[70] << 8 | t[71]);
+        if (up > 0 && down <= 0) {
+            ascent = up;
+            descent = -down;
+        }
+    }
+    CGFloat baselineY = round(midY + (ascent / (ascent + descent) - 0.5) * CTFontGetSize(font));
 
     CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1.0, -1.0));
     CGContextSetTextPosition(ctx, drawX, baselineY);

@@ -1,13 +1,5 @@
 namespace screenplay_gpu
 
-test "gradient endpoints and packed CSS colors" {
-    let b = paint("linear-gradient(90deg, #abc 0%, rgba(255, 0, 0, 0.5) 100%)", 120.0, 80.0)?
-    assert b.color == 0xaabbccff
-    assert b.end_color == 0xff000080
-    assert b.start_x.abs() < 0.001 && b.end_x == 120.0
-    assert b.start_y == 40.0 && b.end_y == 40.0
-}
-
 priv const PLAN: str = r##"{
     "version":1,"framesDir":"/take","outputPath":"/out.rgba","format":"rgba","encoder":"videotoolbox",
     "fps":10,"crf":18,"lossless":false,"maxBytes":3000,"draft":false,
@@ -75,7 +67,7 @@ priv fn swatch(path: str, rgba: [u8]) needs { std.sys.Fs } fails { std.sys.IoErr
 }
 
 test "render repeats, cached crossfade source and a finished animated GIF" {
-    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox } {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         swatch(dir.join("red.gif")?, [255, 0, 0, 255])?
@@ -102,7 +94,7 @@ test "render repeats, cached crossfade source and a finished animated GIF" {
 }
 
 test "fitted image background, planar repeats and failed rerender leave a complete file" {
-    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox } {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         swatch(dir.join("red.gif")?, [255, 0, 0, 255])?
@@ -129,5 +121,65 @@ test "fitted image background, planar repeats and failed rerender leave a comple
         }
         assert failed
         assert std.sys.Fs.read(path)? == complete
+    }
+}
+
+test "opaque cards skip missing pages and fading cards use a shadow-free background" {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        swatch(dir.join("blue.gif")?, [0, 0, 255, 255])?
+        let plan = blood_plan.parse(PLAN)?
+        plan.frames_dir = dir.path()
+        let path = dir.join("cards")?
+        plan.output_path = path.clone()
+        plan.background = .Css("#ff0000")
+        plan.setup.shadow = .On(blood_plan.ShadowStyle { blur: 5.0, offset_y: 3.0, color: "#0008" })
+        let card = blood_plan.Card { title: "Title", subtitle: .None, alpha: 1.0 }
+        plan.frames[0].instruction.card = .Some(card.clone())
+        plan.frames[1].instruction.fade = .None
+        card.alpha = 0.5
+        plan.frames[1].instruction.card = .Some(move card)
+        let stats = render(move plan, std.sys.Clock.now())?
+        assert stats.decoded == 1
+        let pixels = std.sys.Fs.read(path)?
+        let inside: u64 = 4 * (16 * 64 + 16)
+        assert pixels[inside] == 255 && pixels[inside + 2] == 0
+        let faded = inside + 2 * 64 * 64 * 4
+        assert pixels[faded] == 128 && pixels[faded + 2] == 128
+    }
+}
+
+test "tablet status tint follows both sources of a crossfade while the bezel stays fixed" {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        swatch(dir.join("red.gif")?, [255, 0, 0, 255])?
+        swatch(dir.join("blue.gif")?, [0, 0, 255, 255])?
+        let plan = blood_plan.parse(PLAN)?
+        plan.frames_dir = dir.path()
+        let path = dir.join("tablet")?
+        plan.output_path = path.clone()
+        let page = blood_plan.Rect { x: 8.5, y: 14.5, w: 47.0, h: 41.0 }
+        plan.setup.content = page
+        plan.setup.device = .Some(blood_plan.Device {
+            kind: .Tablet, color: .Light, unit: 47.0, shadow: .Off,
+            body: blood_plan.Rect { x: 3.0, y: 3.0, w: 58.0, h: 58.0 }, body_radius: 7.0, rim: 1.0,
+            screen: blood_plan.Rect { x: 8.5, y: 8.5, w: 47.0, h: 47.0 }, screen_radius: 2.0, page,
+            status: .Some(blood_plan.StatusBar {
+                r#box: blood_plan.Rect { x: 8.5, y: 8.5, w: 47.0, h: 6.0 }, font_size: 2.0, time: "9:41"
+            }),
+            camera: blood_plan.Lens { shape: .Lens, x: 32.0, y: 6.0, w: 1.0, h: 1.0 },
+            buttons: [], home: .None
+        })
+        plan.frames[1].instruction.cam.scale = 2.0
+        let _ = render(move plan, std.sys.Clock.now())?
+        let pixels = std.sys.Fs.read(path)?
+        let status: u64 = 4 * (11 * 64 + 32)
+        let bezel: u64 = 4 * (32 * 64 + 5)
+        let offset: u64 = 2 * 64 * 64 * 4
+        assert pixels[status] == 255 && pixels[status + 2] == 0
+        assert pixels[offset + status] == 191 && pixels[offset + status + 2] == 64
+        assert pixels[bezel] > 180 && pixels[bezel] == pixels[offset + bezel]
     }
 }

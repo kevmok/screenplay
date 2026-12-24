@@ -2,142 +2,8 @@ namespace screenplay_gpu
 
 priv struct RenderError { message: str }
 
-priv fn color(input: str) -> u32 fails { RenderError } {
-    let s = std.text.ascii_lower_str(input.trim())
-    let bad = RenderError { message: "Unsupported CSS color '$input'" }
-    if s == "white" { return 0xffffffff }
-    if s == "black" { return 0x000000ff }
-    if s == "transparent" { return 0 }
-    if s == "red" { return 0xff0000ff }
-    if s == "green" { return 0x008000ff }
-    if s == "blue" { return 0x0000ffff }
-    let value: u32 = 0
-    if s.starts_with("#") {
-        let n = s.len() - 1
-        if n != 3 && n != 4 && n != 6 && n != 8 { fail bad }
-        for i in 1..s.len() {
-            let .Some(digit) = std.enc.hex_nibble(s.byte(i)) else { fail bad }
-            value = (value << 4) | digit.to_u32()
-            if n <= 4 { value = (value << 4) | digit.to_u32() }
-        }
-        if n == 3 || n == 6 { value = (value << 8) | 255 }
-        return value
-    }
-    if (s.starts_with("rgb(") || s.starts_with("rgba(")) && s.ends_with(")") {
-        let start: u64 = if s.starts_with("rgba(") { 5 } else { 4 }
-        let parts = s[start..s.len() - 1].clone().split(",")
-        if parts.len() != 3 && parts.len() != 4 { fail bad }
-        for i in 0..parts.len() {
-            let x = std.num.parse_f64(parts[i].trim()) catch { _ => fail bad }
-            if !x.is_finite() { fail bad }
-            let channel = if i == 3 { x * 255.0 } else { x }
-            value = (value << 8) | std.num.clamp(channel, 0.0, 255.0).round().to_u32()
-        }
-        if parts.len() == 3 { value = (value << 8) | 255 }
-        return value
-    }
-    fail bad
-}
-
-priv fn stop(s: str) -> u32 fails { RenderError } {
-    if s.ends_with("%") {
-        let i = s.len()
-        while i > 0 && s.byte(i - 1) != ' ' { i -= 1 }
-        return color(s[0..i])?
-    }
-    color(s)?
-}
-
-// Phase 1 uses the outer stops of a linear gradient, including the default three-stop look.
-priv fn paint(css: str, width: f64, height: f64) -> blood_metal.Backdrop fails { RenderError } {
-    let s = std.text.ascii_lower_str(css.trim())
-    let prefix = "linear-gradient("
-    if !s.starts_with(prefix) || !s.ends_with(")") {
-        return blood_metal.Backdrop { color: color(s)? }
-    }
-    let parts: Vec<str> = []
-    let depth: u64 = 0
-    let start = prefix.len()
-    for i in start..s.len() - 1 {
-        let b = s.byte(i)
-        if b == '(' { depth += 1 }
-        if b == ')' && depth > 0 { depth -= 1 }
-        if b == ',' && depth == 0 {
-            parts.push(s[start..i].trim())
-            start = i + 1
-        }
-    }
-    parts.push(s[start..s.len() - 1].trim())
-    let first = parts[0]
-    let index: u64 = 1
-    let bad = RenderError { message: "Unsupported linear gradient '$css'" }
-    let corner = std.f64.atan2(height, width) * 180.0 / std.f64.PI
-    let degrees: f64 = match first {
-        "to top" => 0.0
-        "to right" => 90.0
-        "to bottom" => 180.0
-        "to left" => 270.0
-        "to top right" | "to right top" => corner
-        "to bottom right" | "to right bottom" => 180.0 - corner
-        "to bottom left" | "to left bottom" => 180.0 + corner
-        "to top left" | "to left top" => -corner
-        _ if first.ends_with("deg") => std.num.parse_f64(first[0..first.len() - 3]) catch { _ => fail bad }
-        _ => { index = 0; 180.0 }
-    }
-    if !degrees.is_finite() || parts.len() < index + 2 { fail bad }
-    let a = degrees * std.f64.PI / 180.0
-    let dx = a.sin()
-    let dy = -a.cos()
-    let length = width * dx.abs() + height * dy.abs()
-    blood_metal.Backdrop {
-        color: stop(parts[index])?, end_color: stop(parts[parts.len() - 1])?,
-        start_x: ((width - dx * length) / 2.0).to_f32(), start_y: ((height - dy * length) / 2.0).to_f32(),
-        end_x: ((width + dx * length) / 2.0).to_f32(), end_y: ((height + dy * length) / 2.0).to_f32()
-    }
-}
-
 priv fn rect(r: blood_plan.Rect) -> blood_metal.Rect {
     blood_metal.Rect { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32() }
-}
-
-priv fn backdrop(mut r: blood_metal.MetalRenderer, setup: blood_plan.Setup, bg: blood_plan.Background)
-    needs { blood_metal.Metal } fails { blood_metal.MetalError, RenderError } {
-    let w = setup.width.to_f64()
-    let h = setup.height.to_f64()
-    let fill = match bg {
-        .Css(css) => paint(css, w, h)?
-        .Image { .. } => blood_metal.Backdrop { color: 0 }
-    }
-    if setup.shadow is .On(shadow) {
-        fill.window = rect(setup.window)
-        fill.radius = setup.border_radius.to_f32()
-        fill.shadow_blur = shadow.blur.to_f32()
-        fill.shadow_y = shadow.offset_y.to_f32()
-        fill.shadow_color = color(shadow.color)?
-    }
-    r.set_backdrop_solid_or_linear(fill)?
-    if bg is .Image { path, fit } {
-        let src = r.load_source_info(path)?
-        let x = w / src.width.to_f64()
-        let y = h / src.height.to_f64()
-        let scale = if fit is .Cover { std.num.max(x, y) } else { std.num.min(x, y) }
-        let iw = scale * src.width.to_f64()
-        let ih = scale * src.height.to_f64()
-        let area = blood_metal.Rect { x: ((w - iw) / 2.0).to_f32(), y: ((h - ih) / 2.0).to_f32(),
-            w: iw.to_f32(), h: ih.to_f32() }
-        let full = blood_metal.Rect { w: w.to_f32(), h: h.to_f32() }
-        let scene = blood_metal.Scene { window: full, content: area, window_color: 0x000000ff }
-        let image = blood_metal.Frame { scene, source: path.clone() }
-        let pixels: Vec<u8> = Vec.filled(setup.width * setup.height * 4, 0)
-        if fill.shadow_color != 0 {
-            // Composite the transparent shadow over the fitted image once, before camera motion.
-            r.render_to_rgba(blood_metal.Frame { scene }, mut pixels)?
-            r.upload_sprite_rgba(1, pixels, setup.width.to_u32(), setup.height.to_u32())?
-            image.sprites.push(blood_metal.Sprite { slot_id: 1, rect: full })
-        }
-        r.render_to_rgba(image, mut pixels)?
-        r.set_backdrop_rgba(pixels, setup.width.to_u32(), setup.height.to_u32())?
-    }
 }
 
 priv fn cursor(setup: blood_plan.Setup, ui_scale: f64, cur: Option<blood_plan.Cursor>)
@@ -154,7 +20,7 @@ priv fn cursor(setup: blood_plan.Setup, ui_scale: f64, cur: Option<blood_plan.Cu
         x: c.x.to_f32(), y: c.y.to_f32(), size: size.to_f32(),
         alpha: ((c.alpha ?? 1.0) * (if look.style is .Dot { 0.9 } else { 1.0 })).to_f32(),
         style: match look.style { .Arrow => blood_metal.ARROW, .Dot => blood_metal.DOT, .Touch => blood_metal.TOUCH },
-        color: if look.style is .Dot { color(look.color)? } else { 0xffffffff }
+        color: if look.style is .Dot { cursor_color(look.color)? } else { 0xffffffff }
     }
 }
 
@@ -162,7 +28,13 @@ priv fn frame(setup: blood_plan.Setup, f: blood_plan.Instruction, move path: str
     -> blood_metal.Frame fails { RenderError } {
     let content = setup.content
     let scene = blood_metal.Scene {
-        window: rect(setup.window), content: rect(content), radius: setup.border_radius.to_f32()
+        window: rect(setup.window), content: rect(content), window_color: 0, radius: setup.border_radius.to_f32()
+    }
+    if setup.device is .Some(d) {
+        scene.device = 1
+        scene.window_color = 0x000000ff
+        scene.window = rect(d.page)
+        scene.radius = 0.0
     }
     if f.spotlight is .Some(s) {
         let pad = 10.0 * setup.ui_base
@@ -227,8 +99,14 @@ priv struct Profile {
     encode_ns: u64 = 0
 }
 
-priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f: blood_plan.Instruction, mut profile: Profile)
-    -> blood_metal.Frame needs { blood_metal.Metal, std.sys.Clock } fails { RenderError } {
+priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f: blood_plan.Instruction, mut profile: Profile, mut layers: Layers)
+    -> blood_metal.Frame needs { blood_metal.Metal, std.sys.Clock, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
+    fails { RenderError, blood_metal.MetalError, blood_backdrops.BackdropError } {
+    if f.card is .Some(card) && card.alpha >= 0.999 {
+        let picture = blood_metal.Frame { scene: blood_metal.Scene { window: rect(plan.setup.window), content: rect(plan.setup.content) } }
+        title(mut r, mut layers.cache, plan.setup, card, mut picture)?
+        return picture
+    }
     let path = std.path.join(plan.frames_dir, f.file)
     let start = std.sys.Clock.now()
     let src = r.load_source_info(path) catch {
@@ -238,14 +116,20 @@ priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f
         profile.decoded += 1
         profile.decode_ns += std.sys.Clock.now() - start
     }
-    frame(plan.setup, f, move path, src)?
+    update_tint(mut r, mut layers, plan.setup, path, src)?
+    let picture = frame(plan.setup, f, move path, src)?
+    overlays(mut r, mut layers.cache, plan.setup, f, mut picture)?
+    picture
 }
 
 // Each sink returns the instant drawing finished so readback and encoding are timed separately.
 priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile,
     submit: (mut blood_metal.MetalRenderer, blood_metal.Frame, blood_plan.PlannedFrame) -> u64 fails E)
-    needs { blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
-    fails { RenderError, blood_metal.MetalError, std.sys.IoError, E } {
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
+    fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
+    let init = std.sys.Clock.now()
+    let layers = backdrop(mut r, plan)?
+    profile.draw_ns += std.sys.Clock.now() - init
     let total = plan.total_frames()
     let shown: u64 = 0
     let last: u64 = 0
@@ -257,13 +141,13 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
         let decoded_before = profile.decode_ns
         let alpha: f32 = 1.0
         if pf.instruction.fade is .Some(fade) {
-            let under = prepare(mut r, plan, fade.from.frame.view(), mut profile)?
+            let under = prepare(mut r, plan, fade.from.frame.view(), mut profile, mut layers)?
             if scratch.is_empty() { scratch = Vec.filled(w * h * 4, 0) }
             r.render_to_rgba(under, mut scratch)?
             r.upload_sprite_rgba(0, scratch, w.to_u32(), h.to_u32())?
             alpha = fade.alpha.to_f32()
         }
-        let picture = prepare(mut r, plan, pf.instruction, mut profile)?
+        let picture = prepare(mut r, plan, pf.instruction, mut profile, mut layers)?
         picture.fade_alpha = alpha
         let drawn = submit(mut r, picture, pf)?
         profile.draw_ns += drawn - start - (profile.decode_ns - decoded_before)
@@ -284,8 +168,8 @@ priv fn bitrate(plan: blood_plan.RenderPlan) -> u64 {
 }
 
 priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile)
-    needs { blood_metal.Metal, blood_encode.VideoToolbox, std.sys.Clock, std.sys.Stdio }
-    fails { blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, blood_encode.VideoToolbox, std.sys.Clock, std.sys.Stdio }
+    fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     let width = plan.setup.width.to_u32()
     let height = plan.setup.height.to_u32()
     let pool = blood_encode.PixelBufferPool.open(width, height)?
@@ -314,8 +198,8 @@ priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut
 // All CPU sinks reuse one readback buffer, including when a picture is held for many frames.
 priv fn readback(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile,
     write: ([u8], blood_plan.PlannedFrame) -> () fails E)
-    needs { blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
-    fails { RenderError, blood_metal.MetalError, std.sys.IoError, E } {
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
+    fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
     let n = plan.setup.width * plan.setup.height
     let planar = plan.format is .Yuv420p | .Mp4
     let pixels: Vec<u8> = Vec.filled(if planar { n + n / 2 } else { 4 * n }, 0)
@@ -333,8 +217,8 @@ priv fn delay_cs(ns: u64) -> u64 {
 }
 
 priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile)
-    needs { blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
-    fails { blood_metal.MetalError, std.sys.IoError, RenderError, blood_gif.GifError } {
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+    fails { blood_backdrops.BackdropError, blood_metal.MetalError, std.sys.IoError, RenderError, blood_gif.GifError } {
     let encoder = blood_gif.GifEncoder.new(blood_gif.GifConfig {
         width: plan.setup.width.to_u16(), height: plan.setup.height.to_u16()
     })?
@@ -385,8 +269,8 @@ priv fn pipe(plan: blood_plan.RenderPlan) -> blood_encode.PipeSink
 }
 
 priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile)
-    needs { blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env }
-    fails { blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env }
+    fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     std.sys.Process.ignore_sigpipe()
     let sink = pipe(plan)?
     try {
@@ -402,8 +286,8 @@ priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, 
 }
 
 priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Stats
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, blood_metal.Metal, blood_encode.VideoToolbox }
-    fails { blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
+    fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     if plan.setup.width > 16384 || plan.setup.height > 16384 {
         fail RenderError { message: "Metal dimensions exceed 16384 pixels" }
     }
@@ -413,9 +297,6 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
     defer r.close()
     let profile = Profile {}
-    let start = std.sys.Clock.now()
-    backdrop(mut r, plan.setup, plan.background)?
-    profile.draw_ns = std.sys.Clock.now() - start
     // AVAssetWriter requires a fresh path. Publish only a fully finalized file, even on rerenders.
     let output = plan.output_path.clone()
     let temp = std.r#test.TempDir.new_in(std.path.parent(output) ?? ".", "screenplay-gpu")?

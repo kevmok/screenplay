@@ -300,3 +300,23 @@ test "linear backdrop, arrow outline and touch fill" {
         assert red(pixels, 32, 16) > 150 && red(pixels, 32, 16) < 170
     }
 }
+
+test "menus follow shutter samples while premultiplied output sprites remain sharp" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_backdrop_rgba([0, 0, 255, 255], 1, 1)?
+        r.upload_sprite_rgba(1, [128, 0, 0, 128], 1, 1)?
+        let menu = Sprite { stage: MENU, slot_id: 1, rect: Rect { x: 32.0, y: 32.0, w: 4.0, h: 4.0 } }
+        let label = Sprite { slot_id: 1, rect: Rect { x: 16.0, y: 16.0, w: 4.0, h: 4.0 } }
+        let f = Frame {
+            scene: full(), sprites: [menu, label],
+            cameras: [Camera { px: 32.0, py: 32.0 }, Camera { px: 24.0, py: 32.0 }]
+        }
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 33, 33) == 64 && red(pixels, 41, 33) == 64
+        assert red(pixels, 17, 17) == 128 && red(pixels, 25, 17) == 0
+        assert pixels[4 * (17 * 64 + 17) + 2] == 127
+    }
+}

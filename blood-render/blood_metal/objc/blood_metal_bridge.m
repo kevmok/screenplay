@@ -10,13 +10,13 @@
     typedef struct { float x, y, size, alpha; uint style, color; } Cursor; \
     typedef struct { float px, py, scale; Cursor cursor; } Camera; \
     typedef struct { float x, y, radius, thickness, alpha; uint color; } Ripple; \
-    typedef struct { uint slot; BMRect rect; float alpha; } Sprite; \
+    typedef struct { uint stage, slot; BMRect rect; float alpha; } Sprite; \
     typedef struct { BMRect rect; uint style; float amount; } Redaction; \
     typedef struct { BMRect window, content; float radius; uint color; BMRect spot; \
-                     float spotRadius, spotAlpha; } Scene; \
+                     float spotRadius, spotAlpha; uint fixedPage; } Scene; \
     typedef struct { BMRect box, region; uint blur; } Patch; \
     typedef struct { Scene scene; uint fadeSlot; float fadeAlpha; uint width, height, hasSource; \
-                     uint samples, patches, rings, ghosts, quads; \
+                     uint samples, patches, rings, ghosts, quads; uint ends[4]; \
                      Camera cameras[16]; Patch patch[16]; Ripple ripple[32]; \
                      Cursor trail[32]; Sprite sprite[16]; } Uniforms;
 
@@ -46,9 +46,15 @@ STRINGIFY(
     float rounded(float2 p, BMRect r, float radius, float scale) {
         float2 h = extent(r) * 0.5;
         float rad = clamp(radius, 0.f, min(h.x, h.y));
-        float2 q = abs(p - origin(r) - h) - h + rad;
-        float d = length(max(q, 0.f)) + min(max(q.x, q.y), 0.f) - rad;
-        return saturate(0.5 - d * scale);
+        float2 edge = h - abs(p - origin(r) - h);
+        float d = min(edge.x, edge.y);
+        // draw.ts uses quadratic Beziers. In coordinates measured inward from
+        // the corner, x = r*t*t and y = r*(1-t)*(1-t). Normalize by the gradient.
+        if (rad > 0 && max(edge.x, edge.y) < rad) {
+            float t = clamp((edge.x - edge.y) / rad, -1.f, 1.f);
+            d = (edge.x + edge.y - 0.5f * rad * (1 + t*t)) * rsqrt(2.f * (1 + t*t));
+        }
+        return saturate(0.5 + d * scale);
     }
     float4 color(uint c) {
         float4 v = float4((uint4(c) >> uint4(24,16,8,0)) & 255u) / 255.f;
@@ -121,6 +127,12 @@ STRINGIFY(
         return over(base, ink * saturate(c.alpha));
     }
 
+    // Texture samples are premultiplied already. Global opacity scales all four channels.
+    float4 stamp(float4 base, float2 p, Sprite sprite, texture2d<float> tex) {
+        if (!inside(p, sprite.rect)) return base;
+        return over(base, tex.sample(linearClamp, uv(p, sprite.rect)) * saturate(sprite.alpha));
+    }
+
     vertex float4 fullscreen(uint i [[vertex_id]]) {
         return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1);
     }
@@ -131,15 +143,20 @@ STRINGIFY(
         array<texture2d<float>,16> sprites [[texture(19)]]) {
         Scene s = u.scene;
         float2 dims(u.width, u.height), p = pos.xy;
+        float2 center = s.fixedPage ? origin(s.window) + extent(s.window)*0.5 : dims*0.5;
+        bool visible = !s.fixedPage || (all(p >= floor(origin(s.window))) &&
+                                        all(p < ceil(origin(s.window) + extent(s.window))));
         float4 sum = 0;
         for (uint i = 0; i < u.samples; ++i) {
             Camera cam = u.cameras[i];
-            float2 q = (p - dims*0.5) / cam.scale + float2(cam.px, cam.py);
-            float4 layer = bg.sample(linearClamp, q/dims);
-            if (u.hasSource) {
-                float coverage = rounded(q, s.window, s.radius, cam.scale);
+            float2 q = (p - center) / cam.scale + float2(cam.px, cam.py);
+            float4 layer = bg.sample(linearClamp, (s.fixedPage ? p : q)/dims);
+            if (visible && u.hasSource) {
+                float coverage = s.fixedPage ? 1.f : rounded(q, s.window, s.radius, cam.scale);
                 float4 window = color(s.color);
-                if (coverage > 0 && inside(q, s.content)) {
+                for (uint j = 0; j < u.ends[0]; ++j)
+                    window = stamp(window, q, u.sprite[j], sprites[j]);
+                if (coverage > 0 && (s.fixedPage || inside(q, s.content))) {
                     float2 st = uv(q, s.content);
                     float2 pixel = st * float2(src.get_width(), src.get_height());
                     float4 page = src.sample(linearClamp, st);
@@ -155,28 +172,32 @@ STRINGIFY(
                 }
                 layer = over(layer, window * coverage);
             }
-            if (s.spotAlpha > 0) {
+            if (visible && s.spotAlpha > 0) {
                 float dim = 0.55 * saturate(s.spotAlpha) * (1 - rounded(q,s.spot,s.spotRadius,cam.scale));
                 layer = over(layer, float4(0,0,0,dim));
             }
+            if (visible) {
+                for (uint j = u.ends[0]; j < u.ends[1]; ++j)
+                    layer = stamp(layer, q, u.sprite[j], sprites[j]);
+            }
+            for (uint j = u.ends[1]; j < u.ends[2]; ++j)
+                layer = stamp(layer, p, u.sprite[j], sprites[j]);
             if (u.samples > 1) layer = cursor(layer, p, cam.cursor);
             sum += layer;
         }
         float4 result = sum / float(u.samples);
+        if (u.samples == 1)
+            for (uint j = 0; j < u.ghosts; ++j) result = cursor(result, p, u.trail[j]);
         for (uint j = 0; j < u.rings; ++j) {
             Ripple r = u.ripple[j];
             float d = abs(length(p - float2(r.x,r.y)) - r.radius);
             result = over(result, color(r.color) * saturate(r.alpha) * saturate(0.5 + r.thickness*0.5 - d));
         }
-        if (u.samples == 1) {
-            for (uint j = 0; j < u.ghosts; ++j) result = cursor(result, p, u.trail[j]);
-            result = cursor(result, p, u.cameras[0].cursor);
-        }
-        for (uint j = 0; j < u.quads; ++j) {
-            Sprite sprite = u.sprite[j];
-            if (inside(p, sprite.rect))
-                result = over(result, sprites[j].sample(linearClamp, uv(p, sprite.rect)) * saturate(sprite.alpha));
-        }
+        for (uint j = u.ends[2]; j < u.ends[3]; ++j)
+            result = stamp(result, p, u.sprite[j], sprites[j]);
+        if (u.samples == 1) result = cursor(result, p, u.cameras[0].cursor);
+        for (uint j = u.ends[3]; j < u.quads; ++j)
+            result = stamp(result, p, u.sprite[j], sprites[j]);
         if (u.fadeAlpha < 1) result = mix(fade.sample(linearClamp,p/dims),result,saturate(u.fadeAlpha));
         return result;
     }
@@ -393,6 +414,17 @@ int bm_load_info(void *ptr, const void *bytes, size_t len, uint *width, uint *he
         *width = (uint)w;
         *height = (uint)h;
         *decoded = 1;
+        return OK;
+    }
+}
+
+int bm_source_rgba(void *ptr, const void *bytes, size_t len, void *pixels, size_t count) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        NSString *key = stringKey(bytes,len);
+        Texture t = key ? [r source:key] : nil;
+        if (!t || count != t.width*t.height*4) return Invalid;
+        [t getBytes:pixels bytesPerRow:t.width*4 fromRegion:MTLRegionMake2D(0,0,t.width,t.height) mipmapLevel:0];
         return OK;
     }
 }
@@ -636,6 +668,13 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
         }
         if (ringCount) memcpy(u->ripple,rings,ringCount*sizeof(Ripple));
         if (ghosts) memcpy(u->trail,trail,ghosts*sizeof(Cursor));
+        // Contiguous stages in the shared sprite list: bar, menus, device, callouts, output.
+        uint next = 0;
+        for (uint stage = 0; stage < 4; ++stage) {
+            while (next < quads && sprites[next].stage == stage) ++next;
+            u->ends[stage] = next;
+        }
+        for (; next < quads; ++next) if (sprites[next].stage != 4) return Invalid;
         if (quads) memcpy(u->sprite,sprites,quads*sizeof(Sprite));
 
         id<MTLCommandBuffer> cmd = [r->queue commandBuffer];
