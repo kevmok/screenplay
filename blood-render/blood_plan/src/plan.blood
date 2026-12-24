@@ -513,6 +513,10 @@ pub struct RenderPlan {
     /// The most the file may weigh, or none for no limit.
     pub max_bytes: Option<u64>
     pub draft: bool
+    /// Optional override for MP4 faststart atom placement; defaults to `!draft`.
+    @std.Json(omit_empty: true) pub fast_start: Option<bool> = .None
+    /// Optional path to a pre-mixed audio file (48 kHz WAV/M4A) muxed directly into MP4 by AVAssetWriter.
+    @std.Json(omit_empty: true) pub audio_file: Option<str> = .None
     /// Optional path to write a tiled JPEG contact sheet of ~12 downscaled keyframes during render.
     @std.Json(omit_empty: true) pub keyframe_sheet: Option<str> = .None
     pub background: Background

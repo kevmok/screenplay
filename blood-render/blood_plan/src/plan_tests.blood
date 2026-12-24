@@ -352,3 +352,23 @@ test "logo, progressBar, and progress round-trip and validate" {
     })
     assert (try bad_segs.validate()).err() is .Some(.Invalid { field: "setup.progressBar.segments", .. })
 }
+
+test "fastStart and audioFile round-trip and validate" {
+    let plan = parse(EVERYTHING)?
+    assert plan.fast_start.is_none()
+    assert plan.audio_file.is_none()
+
+    plan.fast_start = .Some(false)
+    plan.audio_file = .Some("/tmp/mixed.wav")
+    let decoded = parse(plan.to_json_text())?
+    assert decoded.fast_start == .Some(false)
+    assert decoded.audio_file == .Some("/tmp/mixed.wav")
+
+    let empty_audio = plan.clone()
+    empty_audio.audio_file = .Some("")
+    assert (try empty_audio.validate()).err() is .Some(.Invalid { field: "audioFile", .. })
+
+    let bad_fmt = parse(PHONE)?
+    bad_fmt.audio_file = .Some("/tmp/mixed.wav")
+    assert (try bad_fmt.validate()).err() is .Some(.Invalid { field: "audioFile", .. })
+}

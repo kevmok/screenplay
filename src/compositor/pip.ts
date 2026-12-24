@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import type { ResolvedPip } from "../config.js";
 import { RenderError } from "../errors.js";
-import { Ffmpeg } from "../ffmpeg.js";
+import { Ffmpeg, findFfmpeg } from "../ffmpeg.js";
 import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import { isImage } from "./outputs.js";
@@ -98,6 +99,66 @@ export const preparePip = Effect.fnUntraced(function* (opts: {
     frame.pipFile = join(frames, `pip_${String(i + 1).padStart(6, "0")}.png`);
     // Both sides of a dissolve share a single narrator.
     if (frame.fade) frame.fade.from.pipFile = frame.pipFile;
+  }
+  return hasAudio ? { file, volume: pip.volume, at: 0, startAt: pip.startAt } : undefined;
+});
+
+/** Parse `Duration: HH:MM:SS.xx` from `ffmpeg -i` stderr header. */
+function parseDurationMs(stderr: string): number | undefined {
+  const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+  if (!m) return undefined;
+  return (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000;
+}
+
+export type PipVideoFrame = FrameInstruction & {
+  pipVideo?: string;
+  pipTimeMs?: number;
+};
+
+/**
+ * Zero-PNG PiP preparation for the Blood GPU renderer. Probes only the clip header for
+ * duration and audio presence (writing zero PNG files), then attaches `pipVideo` + `pipTimeMs`
+ * directly to active instructions so `AVAssetReader` + `CVMetalTextureCache` decode on the GPU.
+ * Past EOF, neither field is attached so `collapseRepeats()` continues to collapse static holds.
+ */
+export const preparePipVideo = Effect.fnUntraced(function* (opts: {
+  pip: ResolvedPip;
+  output: ScenarioConfig["output"];
+  duration: number;
+  instructions: FrameInstruction[];
+  dir: string;
+}) {
+  const { pip, output, instructions, dir } = opts;
+  const file = pipPath(pip.path, dir);
+  if (!existsSync(file))
+    return yield* new RenderError({
+      message: `Picture-in-picture video not found: ${file}`,
+      recording: dir,
+    });
+  const bin = yield* findFfmpeg;
+  // `ffmpeg -hide_banner -i <file>` prints container duration and streams without decoding a frame.
+  const probe = spawnSync(bin, ["-hide_banner", "-i", file], {
+    encoding: "utf8",
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const info = probe.stderr ?? "";
+  const clipDurationMs = parseDurationMs(info) ?? opts.duration;
+  const hasAudio =
+    pip.volume > 0 && !isImage(output.format) && /^\s*Stream #0:\d+[^\n]*: Audio:/m.test(info);
+  const startMs = pip.startAt * 1000;
+  const activeMs = Math.max(0, Math.min(opts.duration, clipDurationMs - startMs));
+  for (let i = 0; i < instructions.length; i++) {
+    const outMs = (i * 1000) / output.fps;
+    if (outMs >= activeMs) break;
+    const frame = instructions[i] as PipVideoFrame;
+    if (frame.card && frame.card.alpha >= 0.999) continue;
+    frame.pipVideo = file;
+    frame.pipTimeMs = Math.round(startMs + outMs);
+    if (frame.fade) {
+      const from = frame.fade.from as PipVideoFrame;
+      from.pipVideo = file;
+      from.pipTimeMs = frame.pipTimeMs;
+    }
   }
   return hasAudio ? { file, volume: pip.volume, at: 0, startAt: pip.startAt } : undefined;
 });

@@ -64,9 +64,18 @@ export type ChapterStep = StepInfo & { chapter: number };
 /** The YouTube chapter list a render wrote, or why it wrote none. */
 export type YoutubeChapters = { file: string; list: string } | { skipped: string };
 
+/** Frame range of one chapter in a joined `ChapteredPlan`. */
+export interface ChapterFrameRange {
+  chapter: number;
+  name: string;
+  startFrame: number;
+  endFrame: number;
+}
+
 /** A plan for a whole chaptered take, with where each chapter starts, in output ms. */
 export interface ChapteredPlan extends RenderPlan {
   chapterStarts: { chapter: number; name: string; at: number }[];
+  chapterRanges: ChapterFrameRange[];
 }
 
 /** A take recorded in chapters, as a render reads it. */
@@ -378,6 +387,7 @@ export function planChapters(
   const loading: RenderPlan["loading"] = [];
   const chapterStarts: ChapteredPlan["chapterStarts"] = [];
   const chapterStartFrames: number[] = [];
+  const chapterRanges: ChapterFrameRange[] = [];
   let setup: RenderPlan["setup"] | undefined;
   for (const [i, { ch, edited, unedited }] of each.entries()) {
     const next = ct.chapters[i + 1];
@@ -407,10 +417,17 @@ export function planChapters(
     }
     if (transition === "cut") glideCursor(before, frames, fps);
     const offset = (instructions.length * 1000) / fps;
+    const rangeStart = instructions.length;
     for (const s of plan.sounds) sounds.push({ ...s, at: s.at + offset });
     for (const s of plan.sfx ?? []) sfx.push({ ...s, at: s.at + offset });
     loading.push(...plan.loading);
     instructions.push(...frames);
+    chapterRanges.push({
+      chapter: ch.index,
+      name: ch.name,
+      startFrame: rangeStart,
+      endFrame: instructions.length,
+    });
   }
   const pb = resolveProgressBar(cfg.chapters.progressBar, cfg.theme);
   let finalSetup = setup!;
@@ -437,6 +454,7 @@ export function planChapters(
     ...(sfx.length ? { sfx } : {}),
     loading,
     chapterStarts,
+    chapterRanges,
   };
 }
 

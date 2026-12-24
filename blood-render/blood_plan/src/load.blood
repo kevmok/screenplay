@@ -139,6 +139,14 @@ pub fn RenderPlan.validate(plan: RenderPlan) fails { PlanError } {
     if plan.max_bytes is .Some(0) {
         invalid("maxBytes", "is 0")?
     }
+    if plan.audio_file is .Some(audio) {
+        if audio.is_empty() {
+            invalid("audioFile", "is empty")?
+        }
+        if !(plan.format is .Mp4) {
+            invalid("audioFile", "is only supported for mp4 output")?
+        }
+    }
     if plan.frames.is_empty() {
         invalid("frames", "is empty")?
     }
