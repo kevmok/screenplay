@@ -1,0 +1,10 @@
+Package {
+    name: "screenplay_gpu"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "blood_plan", caps: [.Fs] }
+        Dep { name: "blood_metal", allow_ffi: true }
+        Dep { name: "blood_encode", allow_ffi: true }
+        Dep { name: "blood_gif" }
+    ]
+}

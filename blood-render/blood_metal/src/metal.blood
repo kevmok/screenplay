@@ -114,6 +114,7 @@ pub extern service Metal {
     fn last_gpu_ns(handle: u64) -> u64 = "bm_last_gpu_ns"
     fn destroy(handle: u64) = "bm_destroy"
     fn load(handle: u64, path: [u8]) -> i32 = "bm_load"
+    fn load_info(handle: u64, path: [u8], mut width: u32, mut height: u32, mut decoded: u32) -> i32 = "bm_load_info"
     fn upload(handle: u64, key: [u8], kind: u32, slot: u32, rgba: [u8], w: u32, h: u32) -> i32 = "bm_upload"
     fn backdrop(handle: u64, config: [Backdrop]) -> i32 = "bm_backdrop"
     fn render(
@@ -140,6 +141,22 @@ pub fn MetalRenderer.close(move renderer: MetalRenderer) needs { Metal } {
 
 pub fn MetalRenderer.load_source_image(mut r: MetalRenderer, path: str) needs { Metal } fails { MetalError } {
     checked(Metal.load(r.handle, path))?
+}
+
+@derive(Copy)
+pub struct SourceInfo {
+    pub width: u32
+    pub height: u32
+    pub decoded: bool
+}
+
+/// Pixel dimensions for source-space redactions, and whether this load missed the LRU.
+pub fn MetalRenderer.load_source_info(mut r: MetalRenderer, path: str) -> SourceInfo needs { Metal } fails { MetalError } {
+    let width: u32 = 0
+    let height: u32 = 0
+    let decoded: u32 = 0
+    checked(Metal.load_info(r.handle, path, mut width, mut height, mut decoded))?
+    SourceInfo { width, height, decoded: decoded != 0 }
 }
 
 pub fn MetalRenderer.upload_source_rgba(mut r: MetalRenderer, key: str, rgba: [u8], w: u32, h: u32) needs { Metal } fails { MetalError } {

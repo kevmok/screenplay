@@ -1,0 +1,48 @@
+namespace screenplay_gpu
+
+priv fn dispatch(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, blood_metal.Metal, blood_encode.VideoToolbox }
+    fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("screenplay-gpu 0.1.0\n")?
+        return 0
+    }
+    if !args.is_empty() && (args[0] == "preview" || args[0] == "bench") {
+        std.sys.Stdio.eprintln("not yet wired (Phase 3)")
+        return 2
+    }
+    if args.len() != 2 || args[0] != "render" {
+        std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> | --version | preview | bench")
+        return 2
+    }
+    let started = std.sys.Clock.now()
+    let plan = blood_plan.load(args[1]) catch {
+        e => {
+            std.sys.Stdio.write_out(e.format_event())?
+            return 1
+        }
+    }
+    let event = try {
+        let stats = render(move plan, started)?
+        std.sys.Stdio.write_out(blood_plan.format_done(stats))?
+        return 0
+    } catch {
+        blood_metal.MetalError { code } => blood_plan.format_error("metal", "Metal error $code")
+        blood_encode.EncodeError { message } => blood_plan.format_error("encode", message)
+        std.sys.IoError { kind, path } => blood_plan.format_error("io", "$path: $kind")
+        RenderError { message } => blood_plan.format_error("render", message)
+    }
+    std.sys.Stdio.write_out(event)?
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox } {
+        dispatch(std.os.args()) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Could not write renderer event: $kind")
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,133 @@
+namespace screenplay_gpu
+
+test "gradient endpoints and packed CSS colors" {
+    let b = paint("linear-gradient(90deg, #abc 0%, rgba(255, 0, 0, 0.5) 100%)", 120.0, 80.0)?
+    assert b.color == 0xaabbccff
+    assert b.end_color == 0xff000080
+    assert b.start_x.abs() < 0.001 && b.end_x == 120.0
+    assert b.start_y == 40.0 && b.end_y == 40.0
+}
+
+priv const PLAN: str = r##"{
+    "version":1,"framesDir":"/take","outputPath":"/out.rgba","format":"rgba","encoder":"videotoolbox",
+    "fps":10,"crf":18,"lossless":false,"maxBytes":3000,"draft":false,
+    "background":{"css":"#000"},"fonts":[],
+    "setup":{
+        "width":64,"height":64,"content":{"x":8,"y":8,"w":48,"h":48},"window":{"x":8,"y":8,"w":48,"h":48},
+        "bar":null,"borderRadius":4,"uiBase":1,"shadow":false,
+        "cursor":{"size":20,"style":"dot","color":"#12f","clickScale":true},
+        "keys":{"fontSize":16,"position":"bottom","offset":0},
+        "captions":{"fontSize":16,"position":"bottom","offset":0,"maxWidth":50},"font":"sans-serif"
+    },
+    "frames":[
+        {"repeat":2,"ptsNs":0,"durationNs":200000000,"instruction":{
+            "file":"red.gif","cam":{"px":32,"py":32,"scale":1},"cursor":null,"ripples":[],"uiScale":1,"hud":null
+        }},
+        {"repeat":1,"ptsNs":200000000,"durationNs":100000000,"instruction":{
+            "file":"blue.gif","cam":{"px":32,"py":32,"scale":1},"cursor":null,"ripples":[],"uiScale":1,"hud":null,
+            "fade":{"alpha":0.25,"from":{
+                "file":"red.gif","cam":{"px":32,"py":32,"scale":1},"cursor":null,"ripples":[],"uiScale":1,"hud":null
+            }}
+        }}
+    ]
+}"##
+
+test "rate cap and GIF delays use the held duration" {
+    let plan = blood_plan.parse(PLAN)?
+    assert bitrate(plan) == 80000
+    assert delay_cs(plan.frames[0].duration_ns) == 20
+    assert delay_cs(1000000) == 2
+    assert delay_cs(24999999) == 2
+    assert delay_cs(25000000) == 3
+    assert delay_cs(700000000000) == 70000
+}
+
+test "source-space redactions, spotlight padding, cursor trails and shutter samples" {
+    let plan = blood_plan.parse(PLAN)?
+    let f = plan.frames[0].instruction.clone()
+    f.redact.push(blood_plan.Redaction { x: 10.0, y: 11.0, w: 15.0, h: 10.0, amount: 3.0, style: .Pixelate })
+    f.spotlight = .Some(blood_plan.Spotlight { x: 15.0, y: 20.0, w: 10.0, h: 8.0, alpha: 0.5 })
+    f.cursor = .Some(blood_plan.Cursor {
+        x: 20.0, y: 24.0, pressed: false, visible: true, alpha: .None, trail: [blood_plan.Point { x: 12.0, y: 17.0 }]
+    })
+    let src = blood_metal.SourceInfo { width: 96, height: 144, decoded: true }
+    let single = frame(plan.setup, f, "red.gif", src)?
+    let patch = single.redactions[0]
+    assert patch.rect.x == 4.0 && patch.rect.y == 9.0
+    assert patch.rect.w == 30.0 && patch.rect.h == 30.0
+    assert patch.style == blood_metal.PIXELATE && patch.amount == 6.0
+    assert single.scene.spotlight.x == 5.0 && single.scene.spotlight.h == 28.0
+    assert single.cameras[0].cursor.style == blood_metal.DOT
+    assert single.trail.len() == 1 && single.trail[0].x == 12.0
+    for i in 0..20 {
+        f.blur.push(blood_plan.BlurSample { px: i.to_f64(), py: 32.0, scale: 2.0, cursor: .None })
+    }
+    let blurred = frame(plan.setup, f, "red.gif", src)?
+    assert blurred.cameras.len() == 16
+    assert blurred.cameras[15].px == 19.0 && blurred.cameras[0].cursor.style == 0
+    assert blurred.trail.is_empty()
+}
+
+priv fn swatch(path: str, rgba: [u8]) needs { std.sys.Fs } fails { std.sys.IoError, blood_gif.GifError } {
+    let encoder = blood_gif.GifEncoder.new(blood_gif.GifConfig { width: 1, height: 1 })?
+    encoder.add_frame_rgba(rgba, 10)?
+    std.sys.Fs.write(path, encoder.finish())?
+}
+
+test "render repeats, cached crossfade source and a finished animated GIF" {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        swatch(dir.join("red.gif")?, [255, 0, 0, 255])?
+        swatch(dir.join("blue.gif")?, [0, 0, 255, 255])?
+        let plan = blood_plan.parse(PLAN)?
+        plan.frames_dir = dir.path()
+        let path = dir.join("out")?
+        plan.output_path = path.clone()
+        let stats = render(plan.clone(), std.sys.Clock.now())?
+        let data = std.sys.Fs.read(path)?
+        let stride: u64 = 64 * 64 * 4
+        let center: u64 = 4 * (32 * 64 + 32)
+        assert stats.frames == 3 && stats.drawn == 2 && stats.decoded == 2
+        assert data.len() == stride * 3 && stats.bytes == data.len()
+        assert data[center] == 255 && data[stride + center] == 255
+        assert data[2 * stride + center] == 191 && data[2 * stride + center + 2] == 64
+        plan.format = .Gif
+        plan.encoder = .BloodGif
+        let encoded = render(move plan, std.sys.Clock.now())?
+        let bytes = std.sys.Fs.read(path)?
+        assert encoded.bytes == bytes.len() && bytes[bytes.len() - 1] == 0x3b
+        assert std.text.from_utf8_slice(bytes[0..6])? == "GIF89a"
+    }
+}
+
+test "fitted image background, planar repeats and failed rerender leave a complete file" {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        swatch(dir.join("red.gif")?, [255, 0, 0, 255])?
+        swatch(dir.join("blue.gif")?, [0, 0, 255, 255])?
+        let bg = dir.join("green.gif")?
+        swatch(bg, [0, 255, 0, 255])?
+        let plan = blood_plan.parse(PLAN)?
+        plan.frames_dir = dir.path()
+        let path = dir.join("frame")?
+        plan.output_path = path.clone()
+        plan.background = .Image { path: bg, fit: .Contain }
+        plan.setup.shadow = .On(blood_plan.ShadowStyle { blur: 2.0, offset_y: 1.0, color: "#0008" })
+        let _ = render(plan.clone(), std.sys.Clock.now())?
+        let pixels = std.sys.Fs.read(path)?
+        assert pixels[0] == 0 && pixels[1] == 255 && pixels[2] == 0
+        plan.format = .Yuv420p
+        let raw = render(plan.clone(), std.sys.Clock.now())?
+        assert raw.bytes == 64 * 64 * 3 / 2 * 3
+        let complete = std.sys.Fs.read(path)?
+        std.sys.Fs.remove(dir.join("blue.gif")?)?
+        let failed = try { let _ = render(move plan, std.sys.Clock.now())?; false } catch {
+            RenderError { message } => message.contains("blue.gif")
+            _ => ?
+        }
+        assert failed
+        assert std.sys.Fs.read(path)? == complete
+    }
+}

@@ -363,12 +363,18 @@ static CGContextRef bitmap(size_t w, size_t h) {
     return ctx;
 }
 
-int bm_load(void *ptr, const void *bytes, size_t len) {
+int bm_load_info(void *ptr, const void *bytes, size_t len, uint *width, uint *height, uint *decoded) {
     @autoreleasepool {
         BMRenderer *r = (__bridge BMRenderer *)ptr;
         NSString *path = stringKey(bytes,len);
         if (!path) return Invalid;
-        if ([r source:path]) return OK;
+        Texture cached = [r source:path];
+        if (cached) {
+            *width = (uint)cached.width;
+            *height = (uint)cached.height;
+            *decoded = 0;
+            return OK;
+        }
         NSURL *url = [NSURL fileURLWithPath:path];
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
         if (!src) return Missing;
@@ -384,8 +390,16 @@ int bm_load(void *ptr, const void *bytes, size_t len) {
         CGContextRelease(ctx);
         if (!t) return ResourceFailed;
         [r store:t key:path];
+        *width = (uint)w;
+        *height = (uint)h;
+        *decoded = 1;
         return OK;
     }
+}
+
+int bm_load(void *ptr, const void *bytes, size_t len) {
+    uint width, height, decoded;
+    return bm_load_info(ptr, bytes, len, &width, &height, &decoded);
 }
 
 static void components(uint color, CGFloat *out) {
