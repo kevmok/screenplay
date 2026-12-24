@@ -183,3 +183,30 @@ test "tablet status tint follows both sources of a crossfade while the bezel sta
         assert pixels[bezel] > 180 && pixels[bezel] == pixels[offset + bezel]
     }
 }
+
+test "video drains held crossfades and aborts safely with an outstanding submission" {
+    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        swatch(dir.join("red.gif")?, [255, 0, 0, 255])?
+        swatch(dir.join("blue.gif")?, [0, 0, 255, 255])?
+        let plan = blood_plan.parse(PLAN)?
+        plan.format = .Mp4
+        plan.max_bytes = .None
+        plan.frames_dir = dir.path()
+        let path = dir.join("video.mp4")?
+        plan.output_path = path.clone()
+        let stats = render(plan.clone(), std.sys.Clock.now())?
+        assert stats.frames == 3 && stats.drawn == 2 && stats.decoded == 2
+        let original = std.sys.Fs.read(path)?
+        assert !original.is_empty() && original.len() == stats.bytes
+        plan.frames[1].instruction.fade = .None
+        std.sys.Fs.remove(dir.join("blue.gif")?)?
+        let failed = try { let _ = render(move plan, std.sys.Clock.now())?; false } catch {
+            RenderError { message } => message.contains("blue.gif")
+            _ => ?
+        }
+        assert failed
+        assert std.sys.Fs.read(path)? == original
+    }
+}

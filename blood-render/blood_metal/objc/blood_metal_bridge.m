@@ -238,9 +238,22 @@ STRINGIFY(
 );
 
 enum { OK, InitFailed, Invalid, Missing, ResourceFailed, GPUFailed };
-enum { RGBA, I420, NV12, External };
+enum { RGBA, I420, NV12, External, AsyncNV12 };
+enum { PrefetchLimit = 16, SubmissionLimit = 3 };
 typedef id<MTLTexture> Texture;
 typedef id<MTLComputePipelineState> Compute;
+
+// Only the render thread touches the dictionaries and LRU. Each worker publishes
+// one result to its reader via the dispatch group, even on an ImageIO failure.
+@interface BMDecode : NSObject {
+@public
+    dispatch_group_t ready;
+    Texture image;
+    int status;
+}
+@end
+@implementation BMDecode
+@end
 
 @interface BMRenderer : NSObject {
 @public
@@ -249,7 +262,12 @@ typedef id<MTLComputePipelineState> Compute;
     id<MTLRenderPipelineState> rgbaPipeline, bgraPipeline;
     Compute reduce, blur, i420, nv12;
     Texture target, background, patch[16], temp[16];
-    id<MTLBuffer> uniforms, readback;
+    Uniforms uniforms;
+    id<MTLBuffer> readback;
+    NSMutableArray<id<MTLCommandBuffer>> *submissions;
+    dispatch_queue_t decodeQueue;
+    dispatch_semaphore_t workers;
+    NSMutableDictionary<NSString *, BMDecode *> *prefetched;
     CVMetalTextureCacheRef cache;
     uint64_t lastGPUTime;
     NSMutableDictionary<NSString *, id<MTLTexture>> *sources;
@@ -309,17 +327,28 @@ static BOOL dimensions(size_t w, size_t h) {
     sources = [NSMutableDictionary dictionary];
     recent = [NSMutableOrderedSet orderedSet];
     sprites = [NSMutableDictionary dictionary];
-    uniforms = [device newBufferWithLength:sizeof(Uniforms) options:MTLResourceStorageModeShared];
+    submissions = [NSMutableArray array];
+    prefetched = [NSMutableDictionary dictionary];
+    decodeQueue = dispatch_queue_create("screenplay.imageio", DISPATCH_QUEUE_CONCURRENT);
+    workers = dispatch_semaphore_create(MIN(8, NSProcessInfo.processInfo.activeProcessorCount));
     readback = [device newBufferWithLength:4*w*h options:MTLResourceStorageModeShared];
     target = texture(self,w,h,MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     background = texture(self,1,1,MTLTextureUsageShaderRead);
-    if (!uniforms || !readback || !target || !background) return nil;
+    if (!readback || !target || !background) return nil;
     uint black = 0xff000000;
     [background replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&black bytesPerRow:4];
     return self;
 }
 - (void)dealloc {
     if (cache) CFRelease(cache);
+}
+- (BMDecode *)takePrefetched:(NSString *)key {
+    BMDecode *job = prefetched[key];
+    if (job) {
+        dispatch_group_wait(job->ready, DISPATCH_TIME_FOREVER);
+        [prefetched removeObjectForKey:key];
+    }
+    return job;
 }
 - (Texture)source:(NSString *)key {
     Texture t = sources[key];
@@ -347,7 +376,12 @@ void *bm_create(uint w, uint h) {
     }
 }
 void bm_destroy(void *ptr) {
-    @autoreleasepool { if (ptr) CFRelease(ptr); }
+    @autoreleasepool {
+        BMRenderer *r = (__bridge_transfer BMRenderer *)ptr;
+        if (!r) return;
+        for (id<MTLCommandBuffer> cmd in r->submissions) [cmd waitUntilCompleted];
+        dispatch_barrier_sync(r->decodeQueue, ^{});
+    }
 }
 
 static NSString *stringKey(const void *bytes, size_t len) {
@@ -369,19 +403,75 @@ int bm_upload(void *ptr, const void *bytes, size_t len, uint kind, uint slot,
         if (!dimensions(w,h) || count != 4*w*h || (!kind && !key) || kind > 2) return Invalid;
         Texture t = upload(r,pixels,w,h);
         if (!t) return ResourceFailed;
-        if (!kind) [r store:t key:key];
-        else if (kind == 1) r->background = t;
+        if (!kind) {
+            // An explicit upload supersedes a pending file load, even after LRU eviction.
+            [r takePrefetched:key];
+            [r store:t key:key];
+        } else if (kind == 1) r->background = t;
         else r->sprites[@(slot)] = t;
         return OK;
     }
 }
 
-static CGContextRef bitmap(size_t w, size_t h) {
+static CGContextRef bitmap(size_t w, size_t h, void *pixels, size_t stride) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(NULL,w,h,8,w*4,space,
+    CGContextRef ctx = CGBitmapContextCreate(pixels,w,h,8,stride,space,
         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
     return ctx;
+}
+
+static int decodeImage(BMRenderer *r, NSString *path, Texture __strong *result) {
+    NSURL *url = [NSURL fileURLWithPath:path];
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
+    if (!src) return Missing;
+    CGImageRef img = CGImageSourceCreateImageAtIndex(src,0,NULL);
+    CFRelease(src);
+    if (!img) return Missing;
+    size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    if (!dimensions(w,h)) {
+        CGImageRelease(img);
+        return ResourceFailed;
+    }
+    // Draw into the texture's backing store, avoiding a second full-size RGBA copy.
+    MTLPixelFormat format = MTLPixelFormatRGBA8Unorm;
+    NSUInteger alignment = [r->device minimumLinearTextureAlignmentForPixelFormat:format];
+    NSUInteger stride = (w*4 + alignment-1) / alignment * alignment;
+    id<MTLBuffer> buffer = [r->device newBufferWithLength:stride*h options:MTLResourceStorageModeShared];
+    CGContextRef ctx = buffer ? bitmap(w,h,buffer.contents,stride) : NULL;
+    if (ctx) CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);
+    CGImageRelease(img);
+    if (!ctx) return ResourceFailed;
+    CGContextRelease(ctx);
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+        width:w height:h mipmapped:NO];
+    d.storageMode = MTLStorageModeShared;
+    d.usage = MTLTextureUsageShaderRead;
+    Texture t = [buffer newTextureWithDescriptor:d offset:0 bytesPerRow:stride];
+    if (!t) return ResourceFailed;
+    *result = t;
+    return OK;
+}
+
+// Return false only when the caller should retry this path after consuming a slot.
+int bm_prefetch(void *ptr, const void *bytes, size_t len) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        NSString *path = stringKey(bytes,len);
+        if (!path || r->sources[path] || r->prefetched[path]) return 1;
+        if (r->prefetched.count >= PrefetchLimit) return 0;
+        BMDecode *job = [BMDecode new];
+        job->ready = dispatch_group_create();
+        r->prefetched[path] = job;
+        dispatch_group_async(job->ready, r->decodeQueue, ^{
+            dispatch_semaphore_wait(r->workers, DISPATCH_TIME_FOREVER);
+            @autoreleasepool {
+                job->status = decodeImage(r,path,&job->image);
+            }
+            dispatch_semaphore_signal(r->workers);
+        });
+        return 1;
+    }
 }
 
 int bm_load_info(void *ptr, const void *bytes, size_t len, uint *width, uint *height, uint *decoded) {
@@ -396,23 +486,18 @@ int bm_load_info(void *ptr, const void *bytes, size_t len, uint *width, uint *he
             *decoded = 0;
             return OK;
         }
-        NSURL *url = [NSURL fileURLWithPath:path];
-        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
-        if (!src) return Missing;
-        CGImageRef img = CGImageSourceCreateImageAtIndex(src,0,NULL);
-        CFRelease(src);
-        if (!img) return Missing;
-        size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
-        CGContextRef ctx = dimensions(w,h) ? bitmap(w,h) : NULL;
-        if (ctx) CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);
-        CGImageRelease(img);
-        if (!ctx) return ResourceFailed;
-        Texture t = upload(r,CGBitmapContextGetData(ctx),w,h);
-        CGContextRelease(ctx);
-        if (!t) return ResourceFailed;
+        BMDecode *job = [r takePrefetched:path];
+        Texture t = nil;
+        if (job) {
+            if (job->status) return job->status;
+            t = job->image;
+        } else {
+            int status = decodeImage(r,path,&t);
+            if (status) return status;
+        }
         [r store:t key:path];
-        *width = (uint)w;
-        *height = (uint)h;
+        *width = (uint)t.width;
+        *height = (uint)t.height;
         *decoded = 1;
         return OK;
     }
@@ -443,7 +528,7 @@ int bm_backdrop(void *ptr, const Backdrop *b, size_t count) {
         if (count != 1) return Invalid;
         BMRenderer *r = (__bridge BMRenderer *)ptr;
         size_t w = r->target.width, h = r->target.height;
-        CGContextRef ctx = bitmap(w,h);
+        CGContextRef ctx = bitmap(w,h,NULL,w*4);
         if (!ctx) return ResourceFailed;
         CGContextTranslateCTM(ctx,0,h);
         CGContextScaleCTM(ctx,1,-1);
@@ -509,7 +594,7 @@ static int redact(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Redactio
     float k = smooth ? fmaxf(1,size/4) : size;
     uint w = red.style == 2 ? 1 : fmaxf(1,roundf(region.w/k));
     uint h = red.style == 2 ? 1 : fmaxf(1,roundf(region.h/k));
-    Uniforms *u = r->uniforms.contents;
+    Uniforms *u = &r->uniforms;
     u->patch[index] = (Patch){b,region,smooth};
     Texture t = r->patch[index] = scratch(r,r->patch[index],w,h);
     if (!t) return ResourceFailed;
@@ -543,7 +628,7 @@ static int redact(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Redactio
 }
 
 static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Texture dest) {
-    Uniforms *u = r->uniforms.contents;
+    Uniforms *u = &r->uniforms;
     Texture fade = u->fadeAlpha < 1 ? r->sprites[@(u->fadeSlot)] : r->background;
     if (!fade) return Missing;
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -553,7 +638,10 @@ static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Textu
     id<MTLRenderCommandEncoder> e = [cmd renderCommandEncoderWithDescriptor:pass];
     if (!e) return ResourceFailed;
     [e setRenderPipelineState:dest.pixelFormat == MTLPixelFormatBGRA8Unorm ? r->bgraPipeline : r->rgbaPipeline];
-    [e setFragmentBuffer:r->uniforms offset:0 atIndex:0];
+    // The queue orders GPU accesses to target and patch textures. CPU uniforms
+    // must instead be copied into each command before the next frame changes them.
+    _Static_assert(sizeof(Uniforms) < 4096, "Metal inline uniform limit");
+    [e setFragmentBytes:u length:sizeof(*u) atIndex:0];
     [e setFragmentTexture:r->background atIndex:0];
     [e setFragmentTexture:src ?: r->background atIndex:1];
     [e setFragmentTexture:fade atIndex:2];
@@ -586,8 +674,28 @@ static BOOL wrapPlanes(BMRenderer *r, CVPixelBufferRef pb, CVMetalTextureRef pla
     return YES;
 }
 
+static int waitForGPU(BMRenderer *r, id<MTLCommandBuffer> cmd) {
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        NSLog(@"blood_metal render: %@", cmd.error);
+        return GPUFailed;
+    }
+    r->lastGPUTime = llround((cmd.GPUEndTime - cmd.GPUStartTime)*1e9);
+    return OK;
+}
+
+int bm_wait_submission(void *ptr) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        id<MTLCommandBuffer> cmd = r->submissions.firstObject;
+        if (!cmd) return Invalid;
+        [r->submissions removeObjectAtIndex:0];
+        return waitForGPU(r,cmd);
+    }
+}
+
 static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTextureRef planes[2],
-                  void *out, size_t length) {
+                  void *out, size_t length, BOOL async) {
     NSUInteger w = r->target.width, h = r->target.height;
     if (mode == RGBA) {
         id<MTLBlitCommandEncoder> e = [cmd blitCommandEncoder];
@@ -611,13 +719,21 @@ static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTex
         dispatch(e,w/2,h/2);
         [e endEncoding];
     }
-    [cmd commit];
-    [cmd waitUntilCompleted];
-    if (cmd.status != MTLCommandBufferStatusCompleted) {
-        NSLog(@"blood_metal render: %@", cmd.error);
-        return GPUFailed;
+    if (async) {
+        // CoreVideo requires the wrappers to stay alive until GPU completion.
+        CFTypeRef y = CFRetain(planes[0]), uv = CFRetain(planes[1]);
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> __unused completed) {
+            CFRelease(y);
+            CFRelease(uv);
+        }];
     }
-    r->lastGPUTime = llround((cmd.GPUEndTime - cmd.GPUStartTime)*1e9);
+    [cmd commit];
+    if (async) {
+        [r->submissions addObject:cmd];
+        return OK;
+    }
+    int status = waitForGPU(r,cmd);
+    if (status) return status;
     if (length) memcpy(out,r->readback.contents,length);
     return OK;
 }
@@ -629,6 +745,11 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
               uint mode, void *external, void *out, size_t capacity) {
     @autoreleasepool {
         BMRenderer *r = (__bridge BMRenderer *)ptr;
+        BOOL async = mode == AsyncNV12;
+        if (async) {
+            if (r->submissions.count >= SubmissionLimit) return Invalid;
+            mode = NV12;
+        }
         Texture dest = r->target;
         uint w = (uint)dest.width, h = (uint)dest.height;
         size_t length = mode == RGBA ? w*h*4 : mode == I420 ? w*h*3/2 : 0;
@@ -648,7 +769,7 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
             NSString *key = stringKey(bytes,len);
             if (!key || !(src = [r source:key])) return Missing;
         }
-        Uniforms *u = r->uniforms.contents;
+        Uniforms *u = &r->uniforms;
         u->width = w;
         u->height = h;
         u->hasSource = src != nil;
@@ -687,7 +808,7 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
         if (status) return status;
         CVMetalTextureRef planes[2] = {NULL,NULL};
         if (mode == NV12 && !wrapPlanes(r,external,planes)) status = Invalid;
-        else status = finish(r,cmd,mode,planes,out,length);
+        else status = finish(r,cmd,mode,planes,out,length,async);
         for (uint i=0; i<2; ++i) if (planes[i]) CFRelease(planes[i]);
         return status;
     }

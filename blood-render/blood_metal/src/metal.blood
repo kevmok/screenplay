@@ -123,6 +123,8 @@ pub extern service Metal {
     fn create(w: u32, h: u32) -> u64 = "bm_create"
     fn last_gpu_ns(handle: u64) -> u64 = "bm_last_gpu_ns"
     fn destroy(handle: u64) = "bm_destroy"
+    fn prefetch(handle: u64, path: [u8]) -> i32 = "bm_prefetch"
+    fn wait_submission(handle: u64) -> i32 = "bm_wait_submission"
     fn load(handle: u64, path: [u8]) -> i32 = "bm_load"
     fn load_info(handle: u64, path: [u8], mut width: u32, mut height: u32, mut decoded: u32) -> i32 = "bm_load_info"
     fn source_rgba(handle: u64, key: [u8], mut pixels: [u8]) -> i32 = "bm_source_rgba"
@@ -148,6 +150,12 @@ pub fn MetalRenderer.new(width: u32, height: u32) -> MetalRenderer needs { Metal
 pub fn MetalRenderer.close(move renderer: MetalRenderer) needs { Metal } {
     let MetalRenderer { handle } = renderer
     Metal.destroy(handle)
+}
+
+/// Hint in playback order. False means the window is full. Retry after a load.
+/// Errors are reported by load_source_info only when the image is needed.
+pub fn MetalRenderer.prefetch_source(mut r: MetalRenderer, path: str) -> bool needs { Metal } {
+    Metal.prefetch(r.handle, path) != 0
 }
 
 pub fn MetalRenderer.load_source_image(mut r: MetalRenderer, path: str) needs { Metal } fails { MetalError } {
@@ -210,6 +218,17 @@ pub fn MetalRenderer.render_to_yuv420p(mut r: MetalRenderer, frame: Frame, mut o
 pub fn MetalRenderer.render_to_cvpixelbuffer(mut r: MetalRenderer, frame: Frame, cv_pixel_buffer_ref: u64) needs { Metal } fails { MetalError } {
     let empty: Vec<u8> = []
     draw(mut r, frame, 2, cv_pixel_buffer_ref, mut empty)?
+}
+
+/// Queue up to three draws. Keep each buffer live and untouched until its FIFO wait returns.
+pub fn MetalRenderer.submit_to_cvpixelbuffer(mut r: MetalRenderer, frame: Frame, cv_pixel_buffer_ref: u64) needs { Metal } fails { MetalError } {
+    let empty: Vec<u8> = []
+    draw(mut r, frame, 4, cv_pixel_buffer_ref, mut empty)?
+}
+
+/// Consume the oldest queued draw, including on a GPU failure.
+pub fn MetalRenderer.wait_submission(mut r: MetalRenderer) needs { Metal } fails { MetalError } {
+    checked(Metal.wait_submission(r.handle))?
 }
 
 /// Borrow a renderable RGBA8Unorm or BGRA8Unorm texture on the renderer's device.

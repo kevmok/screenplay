@@ -92,14 +92,30 @@ priv fn frame(setup: blood_plan.Setup, f: blood_plan.Instruction, move path: str
 }
 
 @derive(Copy)
-priv struct Profile {
+priv struct RenderState {
+    next_source: u64 = 0
     decoded: u64 = 0
     decode_ns: u64 = 0
     draw_ns: u64 = 0
     encode_ns: u64 = 0
 }
 
-priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f: blood_plan.Instruction, mut profile: Profile, mut layers: Layers)
+priv fn prefetch(mut r: blood_metal.MetalRenderer, dir: str, f: blood_plan.Instruction) -> bool needs { blood_metal.Metal } {
+    if f.card is .Some(card) && card.alpha >= 0.999 { return true }
+    r.prefetch_source(std.path.join(dir, f.file))
+}
+
+// Scan once, stopping at the first path beyond the renderer's unique-source window.
+priv fn fill_window(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut next: u64) needs { blood_metal.Metal } {
+    while next < plan.frames.len() {
+        let f = plan.frames[next].instruction
+        if f.fade is .Some(fade) && !prefetch(mut r, plan.frames_dir, fade.from.frame.view()) { break }
+        if !prefetch(mut r, plan.frames_dir, f) { break }
+        next += 1
+    }
+}
+
+priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f: blood_plan.Instruction, mut state: RenderState, mut layers: Layers)
     -> blood_metal.Frame needs { blood_metal.Metal, std.sys.Clock, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge }
     fails { RenderError, blood_metal.MetalError, blood_backdrops.BackdropError } {
     if f.card is .Some(card) && card.alpha >= 0.999 {
@@ -113,8 +129,10 @@ priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f
         blood_metal.MetalError { code } => fail RenderError { message: "Cannot load $path (Metal error $code)" }
     }
     if src.decoded {
-        profile.decoded += 1
-        profile.decode_ns += std.sys.Clock.now() - start
+        state.decoded += 1
+        // Account for exposed load latency, excluding work overlapped on the decode queue.
+        state.decode_ns += std.sys.Clock.now() - start
+        fill_window(mut r, plan, mut state.next_source)
     }
     update_tint(mut r, mut layers, plan.setup, path, src)?
     let picture = frame(plan.setup, f, move path, src)?
@@ -122,14 +140,15 @@ priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f
     picture
 }
 
-// Each sink returns the instant drawing finished so readback and encoding are timed separately.
-priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile,
+// Each sink returns the boundary between drawing (including GPU waits) and encoding.
+// In pipelined video the frame being encoded can be older than the one just submitted.
+priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState,
     submit: (mut blood_metal.MetalRenderer, blood_metal.Frame, blood_plan.PlannedFrame) -> u64 fails E)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
     fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
     let init = std.sys.Clock.now()
     let layers = backdrop(mut r, plan)?
-    profile.draw_ns += std.sys.Clock.now() - init
+    state.draw_ns += std.sys.Clock.now() - init
     let total = plan.total_frames()
     let shown: u64 = 0
     let last: u64 = 0
@@ -138,20 +157,20 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
     let h = plan.setup.height
     for pf in plan.frames {
         let start = std.sys.Clock.now()
-        let decoded_before = profile.decode_ns
+        let decoded_before = state.decode_ns
         let alpha: f32 = 1.0
         if pf.instruction.fade is .Some(fade) {
-            let under = prepare(mut r, plan, fade.from.frame.view(), mut profile, mut layers)?
+            let under = prepare(mut r, plan, fade.from.frame.view(), mut state, mut layers)?
             if scratch.is_empty() { scratch = Vec.filled(w * h * 4, 0) }
             r.render_to_rgba(under, mut scratch)?
             r.upload_sprite_rgba(0, scratch, w.to_u32(), h.to_u32())?
             alpha = fade.alpha.to_f32()
         }
-        let picture = prepare(mut r, plan, pf.instruction, mut profile, mut layers)?
+        let picture = prepare(mut r, plan, pf.instruction, mut state, mut layers)?
         picture.fade_alpha = alpha
         let drawn = submit(mut r, picture, pf)?
-        profile.draw_ns += drawn - start - (profile.decode_ns - decoded_before)
-        profile.encode_ns += std.sys.Clock.now() - drawn
+        state.draw_ns += drawn - start - (state.decode_ns - decoded_before)
+        state.encode_ns += std.sys.Clock.now() - drawn
         shown += pf.repeat
         if shown == total || shown - last >= 10 {
             std.sys.Stdio.write_out(blood_plan.format_progress(shown, total))?
@@ -167,7 +186,26 @@ priv fn bitrate(plan: blood_plan.RenderPlan) -> u64 {
     std.num.max(8, rate.to_u64())
 }
 
-priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile)
+@derive(Copy)
+priv struct Pending {
+    buffer: u64
+    pts: i64
+    duration: i64
+}
+
+priv fn push_oldest(mut r: blood_metal.MetalRenderer, mut queue: Vec<Pending>,
+    pool: blood_encode.PixelBufferPool, mut encoder: blood_encode.VideoEncoder) -> u64
+    needs { blood_metal.Metal, blood_encode.VideoToolbox, std.sys.Clock }
+    fails { blood_metal.MetalError, blood_encode.EncodeError, RenderError } {
+    let pending = queue.remove(0) catch { std.NotFound {} => fail RenderError { message: "Missing pending video frame" } }
+    defer pool.release(pending.buffer)
+    r.wait_submission()?
+    let drawn = std.sys.Clock.now()
+    encoder.push_pixel_buffer(pending.buffer, pending.pts, pending.duration)?
+    drawn
+}
+
+priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, blood_encode.VideoToolbox, std.sys.Clock, std.sys.Stdio }
     fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     let width = plan.setup.width.to_u32()
@@ -178,32 +216,49 @@ priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut
         width, height, fps: plan.fps.round().to_u32(), codec: .H264, crf_equiv: plan.crf.round().to_u32(),
         max_bitrate_bps: bitrate(plan), realtime: plan.draft
     })?
+    let queue: Vec<Pending> = []
     try {
-        draw_frames(mut r, plan, mut profile) { mut renderer, picture, pf =>
+        draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
             let buf = pool.acquire()?
-            defer pool.release(buf)
-            renderer.render_to_cvpixelbuffer(picture, buf)?
-            let drawn = std.sys.Clock.now()
-            encoder.push_pixel_buffer(buf, pf.pts_ns.to_i64(), pf.duration_ns.to_i64())?
-            drawn
+            renderer.submit_to_cvpixelbuffer(picture, buf) catch {
+                e => { pool.release(buf); fail e }
+            }
+            queue.push(Pending { buffer: buf, pts: pf.pts_ns.to_i64(), duration: pf.duration_ns.to_i64() })
+            if queue.len() == 3 { push_oldest(mut renderer, mut queue, pool, mut encoder)? }
+            else { std.sys.Clock.now() }
         }?
+        while !queue.is_empty() {
+            let start = std.sys.Clock.now()
+            let drawn = push_oldest(mut r, mut queue, pool, mut encoder)?
+            state.draw_ns += drawn - start
+            state.encode_ns += std.sys.Clock.now() - drawn
+        }
     } catch {
-        e => { encoder.abort(); fail e }
+        e => {
+            for pending in queue {
+                r.wait_submission() catch {
+                    blood_metal.MetalError { code } => std.sys.Stdio.eprintln("GPU error $code while draining aborted video")
+                }
+                pool.release(pending.buffer)
+            }
+            encoder.abort()
+            fail e
+        }
     }
     let start = std.sys.Clock.now()
     let _ = encoder.finish()?
-    profile.encode_ns += std.sys.Clock.now() - start
+    state.encode_ns += std.sys.Clock.now() - start
 }
 
 // All CPU sinks reuse one readback buffer, including when a picture is held for many frames.
-priv fn readback(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile,
+priv fn readback(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState,
     write: ([u8], blood_plan.PlannedFrame) -> () fails E)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio }
     fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
     let n = plan.setup.width * plan.setup.height
     let planar = plan.format is .Yuv420p | .Mp4
     let pixels: Vec<u8> = Vec.filled(if planar { n + n / 2 } else { 4 * n }, 0)
-    draw_frames(mut r, plan, mut profile) { mut renderer, picture, pf =>
+    draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
         if planar { renderer.render_to_yuv420p(picture, mut pixels)? }
         else { renderer.render_to_rgba(picture, mut pixels)? }
         let drawn = std.sys.Clock.now()
@@ -216,13 +271,13 @@ priv fn delay_cs(ns: u64) -> u64 {
     std.num.max(2, std.u64.saturating_add(ns, 5000000) / 10000000)
 }
 
-priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile)
+priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
     fails { blood_backdrops.BackdropError, blood_metal.MetalError, std.sys.IoError, RenderError, blood_gif.GifError } {
     let encoder = blood_gif.GifEncoder.new(blood_gif.GifConfig {
         width: plan.setup.width.to_u16(), height: plan.setup.height.to_u16()
     })?
-    readback(mut r, plan, mut profile) { pixels, pf =>
+    readback(mut r, plan, mut state) { pixels, pf =>
         let left = delay_cs(pf.duration_ns)
         while left > 0 {
             let chunk = std.num.min(left, 65535)
@@ -232,7 +287,7 @@ priv fn gif(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut p
     }?
     let start = std.sys.Clock.now()
     std.sys.Fs.write(plan.output_path, encoder.finish())?
-    profile.encode_ns += std.sys.Clock.now() - start
+    state.encode_ns += std.sys.Clock.now() - start
 }
 
 priv fn pipe(plan: blood_plan.RenderPlan) -> blood_encode.PipeSink
@@ -268,13 +323,13 @@ priv fn pipe(plan: blood_plan.RenderPlan) -> blood_encode.PipeSink
     blood_encode.PipeSink.ffmpeg(program, .I420, w, h, fps, args)?
 }
 
-priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut profile: Profile)
+priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env }
     fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     std.sys.Process.ignore_sigpipe()
     let sink = pipe(plan)?
     try {
-        readback(mut r, plan, mut profile) { pixels, pf =>
+        readback(mut r, plan, mut state) { pixels, pf =>
             for _ in 0..pf.repeat { sink.write_frame(pixels)? }
         }?
     } catch {
@@ -282,7 +337,7 @@ priv fn external(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, 
     }
     let start = std.sys.Clock.now()
     sink.finish()?
-    profile.encode_ns += std.sys.Clock.now() - start
+    state.encode_ns += std.sys.Clock.now() - start
 }
 
 priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Stats
@@ -296,27 +351,28 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     }
     let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
     defer r.close()
-    let profile = Profile {}
+    let state = RenderState {}
+    fill_window(mut r, plan, mut state.next_source)
     // AVAssetWriter requires a fresh path. Publish only a fully finalized file, even on rerenders.
     let output = plan.output_path.clone()
     let temp = std.r#test.TempDir.new_in(std.path.parent(output) ?? ".", "screenplay-gpu")?
     defer temp.close_quiet()
     plan.output_path = temp.join(match plan.format { .Mp4 => "out.mp4", .Gif => "out.gif", _ => "out.raw" })?
     match plan.format {
-        .Mp4 if plan.encoder is .Videotoolbox => video(mut r, plan, mut profile)?
+        .Mp4 if plan.encoder is .Videotoolbox => video(mut r, plan, mut state)?
         .Gif if plan.encoder is .BloodGif => {
-            gif(mut r, plan, mut profile) catch {
+            gif(mut r, plan, mut state) catch {
                 blood_gif.GifError.InvalidDimensions { .. } => fail RenderError { message: "Invalid GIF dimensions" }
                 blood_gif.GifError.InvalidMaxColors { .. } => fail RenderError { message: "Invalid GIF palette size" }
                 blood_gif.GifError.InvalidBufferLength { .. } => fail RenderError { message: "Invalid GIF frame length" }
                 _ => ?
             }
         }
-        .Mp4 | .Gif => external(mut r, plan, mut profile)?
+        .Mp4 | .Gif => external(mut r, plan, mut state)?
         .Rgba | .Yuv420p => {
             let fd = std.sys.Fs.open(plan.output_path, .CreateNew)?
             defer std.sys.Fs.close(move fd)?
-            readback(mut r, plan, mut profile) { pixels, pf =>
+            readback(mut r, plan, mut state) { pixels, pf =>
                 for _ in 0..pf.repeat { std.sys.Fs.write_all(fd, pixels)? }
             }?
         }
@@ -324,8 +380,8 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     std.sys.Fs.rename(plan.output_path, output)?
     let bytes = std.sys.Fs.stat(output)?.len
     blood_plan.Stats {
-        frames: plan.total_frames(), drawn: plan.frames.len(), decoded: profile.decoded, bytes,
-        wall_ms: (std.sys.Clock.now() - started) / 1000000, decode_ms: profile.decode_ns / 1000000,
-        draw_ms: profile.draw_ns / 1000000, encode_ms: profile.encode_ns / 1000000
+        frames: plan.total_frames(), drawn: plan.frames.len(), decoded: state.decoded, bytes,
+        wall_ms: (std.sys.Clock.now() - started) / 1000000, decode_ms: state.decode_ns / 1000000,
+        draw_ms: state.draw_ns / 1000000, encode_ms: state.encode_ns / 1000000
     }
 }

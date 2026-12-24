@@ -320,3 +320,59 @@ test "menus follow shutter samples while premultiplied output sprites remain sha
         assert pixels[4 * (17 * 64 + 17) + 2] == 127
     }
 }
+
+test "three queued NV12 frames preserve camera uniforms and FIFO completion" {
+    provide { Metal, Targets } {
+        let r = MetalRenderer.new(2, 2)?
+        defer r.close()
+        let white = Targets.nv12(2, 2)
+        defer Targets.release(white)
+        let black = Targets.nv12(2, 2)
+        defer Targets.release(black)
+        let red_buf = Targets.nv12(2, 2)
+        defer Targets.release(red_buf)
+        let rect = Rect { w: 6.0, h: 2.0 }
+        let scene = Scene { window: rect, content: rect }
+        let row: Vec<u8> = [
+            255, 255, 255, 255, 255, 255, 255, 255,
+            0, 0, 0, 255, 0, 0, 0, 255,
+            255, 0, 0, 255, 255, 0, 0, 255
+        ]
+        r.upload_source_rgba("page", row, 6, 1)?
+        let f = Frame { scene, source: "page", cameras: [Camera { px: 1.0, py: 1.0 }] }
+        r.submit_to_cvpixelbuffer(f, white)?
+        f.cameras[0].px = 3.0
+        r.submit_to_cvpixelbuffer(f, black)?
+        f.cameras[0].px = 5.0
+        r.submit_to_cvpixelbuffer(f, red_buf)?
+        let full_queue = try r.submit_to_cvpixelbuffer(f, white)
+        assert full_queue.is_err()
+        r.wait_submission()?
+        assert Targets.compare(white, [235, 235, 235, 235, 128, 128]) == 1
+        r.wait_submission()?
+        assert Targets.compare(black, [16, 16, 16, 16, 128, 128]) == 1
+        r.wait_submission()?
+        assert Targets.compare(red_buf, [63, 63, 63, 63, 102, 240]) == 1
+        let empty = try r.wait_submission()
+        assert empty.is_err()
+    }
+}
+
+test "prefetch deduplicates paths and frees a slot after a failed out-of-order load" {
+    provide { Metal, std.sys.Host } {
+        let r = MetalRenderer.new(2, 2)?
+        defer r.close()
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        for i in 0..16 {
+            let path = dir.join("$i.jpg")?
+            assert r.prefetch_source(path)
+            assert r.prefetch_source(path)
+        }
+        let next = dir.join("next.jpg")?
+        assert !r.prefetch_source(next)
+        let missing = try r.load_source_image(dir.join("7.jpg")?)
+        assert missing.is_err()
+        assert r.prefetch_source(next)
+    }
+}
