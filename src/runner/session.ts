@@ -224,6 +224,8 @@ export interface ChapterSpec {
 export interface SessionMode {
   timeline?: TimelineClock;
   probeLastFrame?: () => Promise<number>;
+  /** True while a watched loading indicator is currently visible on the page. */
+  isLoading?: () => boolean;
   /** A dry run does not capture frames. Its pacing is the same as a recording unless `fast` is set. */
   dry: boolean;
   /**
@@ -535,11 +537,14 @@ export class Session {
       minRealMs: Math.max(pending, opts.minRealMs ?? 0),
       probeLastFrame: this.mode.probeLastFrame,
       beforeAdvance: this.followed.size ? this.flushTracked(timeline) : undefined,
+      keepRealWhile: opts.keepRealWhile ?? this.mode.isLoading,
     });
   }
 
   private clickHold(hold?: number) {
-    return hold === undefined ? this.waitVideo(this.config.motion.clickHold) : pause(hold);
+    return hold === undefined
+      ? this.waitVideo(this.config.motion.clickHold, { quietMs: 0, maxRealMs: 0 })
+      : pause(hold);
   }
 
   private readonly stretch = Effect.fnUntraced(
@@ -1494,11 +1499,13 @@ export class Session {
   }
 
   readonly waitEffect = Effect.fn("Session.wait")({ self: this }, function* (ms: number) {
-    // Click handlers often schedule their first request on a short debounce timer.
-    const quietMs = this.lastActionMutated ? 360 : 0;
+    // Click handlers often schedule their first request on a short debounce timer, so wait up to
+    // 400 ms after a mutating action (staying real-time if a loading indicator turns on), while
+    // non-mutating reading beats wait only for finite transitions and skip ambient CSS pulses.
+    const mutated = this.lastActionMutated;
     this.lastActionMutated = false;
     if (this.skipsPacing) return;
-    yield* this.waitVideo(ms, { quietMs });
+    yield* this.waitVideo(ms, mutated ? { quietMs: 360, maxRealMs: 400 } : { quietMs: 0 });
     this.hooks.onWaited?.();
   });
 

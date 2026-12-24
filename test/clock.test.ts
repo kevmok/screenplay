@@ -72,4 +72,28 @@ describe("TimelineClock", () => {
       assert.isAtLeast(clock.now(), 1150);
     }),
   );
+
+  it.effect("skips ambient continuous CSS pulse bursts on compositor beats unless loading", () =>
+    Effect.gen(function* () {
+      const wall = yield* Clock.Clock;
+      const clock = createTimelineClock(1000, "fast", () => 1000 + wall.currentTimeMillisUnsafe());
+      // Simulate an infinite CSS pulse painting every 20 ms for 600 ms.
+      for (let t = 1000; t <= 1600; t += 20) clock.noteFrame(t);
+      yield* TestClock.adjust(600);
+      // Ambient pulse with no loading indicator teleports immediately.
+      yield* clock.waitQuiet(1800, { quietMs: 0, keepRealWhile: () => false });
+      assert.strictEqual(clock.offset(), 1800);
+      // While a real loading indicator is active, waitQuiet stays in real time.
+      let loading = true;
+      const wait = yield* Effect.forkChild(
+        clock.waitQuiet(1000, { quietMs: 0, keepRealWhile: () => loading }),
+      );
+      yield* TestClock.adjust(200);
+      assert.strictEqual(clock.offset(), 1800);
+      loading = false;
+      yield* TestClock.adjust(25);
+      yield* Fiber.join(wait);
+      assert.isAtLeast(clock.offset(), 2500);
+    }),
+  );
 });

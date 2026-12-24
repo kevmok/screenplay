@@ -528,7 +528,7 @@ const startTake = Effect.fnUntraced(function* (
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
   const loading: LoadingLog = target.native
-    ? { spans: () => [] }
+    ? { spans: () => [], active: () => false }
     : yield* (() => {
         const watching = watchLoading(
           target.page,
@@ -541,7 +541,7 @@ const startTake = Effect.fnUntraced(function* (
           Effect.catchTag("BrowserError", (e) =>
             Effect.sync((): LoadingLog => {
               log(`Not watching for loading indicators: ${e.message}`);
-              return { spans: () => [] };
+              return { spans: () => [], active: () => false };
             }),
           ),
         );
@@ -610,6 +610,7 @@ const startTake = Effect.fnUntraced(function* (
       dry: false,
       timeline: capture.timeline,
       probeLastFrame: capture.probeLastFrame,
+      isLoading: () => loading.active(),
       baseDir: scenario.file && dirname(scenario.file),
       app: target.app,
       native: target.native,

@@ -42,6 +42,8 @@ export interface WaitQuietOptions {
   probeLastFrame?: () => Promise<number>;
   /** Measure tracked elements on the frame about to be held. */
   beforeAdvance?: Effect.Effect<void>;
+  /** Keep advancing in real wall time while this returns true (e.g. active loading indicator). */
+  keepRealWhile?: () => boolean;
 }
 
 export interface TimelineClock {
@@ -90,6 +92,8 @@ export function createTimelineClock(
 ): TimelineClock {
   let virtualOffset = 0;
   let lastFrame = 0;
+  // Wall time when the current uninterrupted burst of <=100ms-spaced frames began.
+  let burstStart = 0;
   // Seeded with the origin mark so binary search always has a valid floor entry.
   const ledger: OffsetMark[] = [{ wallMs: origin, offsetMs: 0 }];
 
@@ -131,8 +135,14 @@ export function createTimelineClock(
   const mapRelative = (relWallMs: number) => toTake(origin + relWallMs);
 
   const noteFrame = (wallMs = nowWall()) => {
-    if (wallMs > lastFrame) lastFrame = wallMs;
+    if (wallMs <= lastFrame) return;
+    if (lastFrame === 0 || wallMs - lastFrame > 100) burstStart = wallMs;
+    lastFrame = wallMs;
   };
+  // An ambient infinite CSS animation (e.g. a pulsing status badge) repaints steadily past
+  // 450 ms without pausing, whereas finite UI transitions finish and go quiet.
+  const isAmbient = (cur: number) =>
+    lastFrame > 0 && cur - lastFrame <= 100 && lastFrame - burstStart >= 450;
 
   const stretch = (actualElapsedMs: number, targetDurationMs: number) => {
     const gap = targetDurationMs - Math.max(0, actualElapsedMs);
@@ -148,7 +158,8 @@ export function createTimelineClock(
       }
 
       const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
-      const maxReal = Math.min(totalMs, Math.max(quietMs, opts.maxRealMs ?? totalMs));
+      const minimum = Math.min(totalMs, opts.minRealMs ?? 0);
+      const maxReal = Math.min(totalMs, Math.max(minimum, opts.maxRealMs ?? totalMs));
       const startWall = nowWall();
 
       const readLastFrame = (): Effect.Effect<number> =>
@@ -166,16 +177,21 @@ export function createTimelineClock(
           : Effect.sync(() => lastFrame);
 
       const settleWindow = quietMs === 0 ? 100 : quietMs;
-      const minimum = Math.min(maxReal, opts.minRealMs ?? 0);
       while (true) {
         const latest = yield* readLastFrame();
         const cur = nowWall();
         const elapsed = cur - startWall;
-        if (elapsed >= maxReal) break;
+        if (elapsed >= totalMs) break;
+        const keepReal = opts.keepRealWhile?.() ?? false;
+        if (!keepReal && elapsed >= maxReal) break;
+        // Pure compositor / reading beats (`quietMs === 0`) should not stall on an infinite
+        // ambient CSS pulse once no loading indicator is active.
+        if (!keepReal && quietMs === 0 && elapsed >= minimum && isAmbient(cur)) break;
         // A quiet page before a click says nothing about the reaction to it.
         const since = quietMs === 0 ? latest || -Infinity : Math.max(startWall, latest);
-        if (elapsed >= minimum && cur - since >= settleWindow) break;
-        yield* Effect.sleep(Math.min(QUIET_POLL_MS, maxReal - elapsed));
+        if (!keepReal && elapsed >= minimum && cur - since >= settleWindow) break;
+        const cap = keepReal ? totalMs : maxReal;
+        yield* Effect.sleep(Math.min(QUIET_POLL_MS, Math.max(1, cap - elapsed)));
       }
 
       if (opts.beforeAdvance && nowWall() - startWall < totalMs) yield* opts.beforeAdvance;
