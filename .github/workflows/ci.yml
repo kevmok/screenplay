@@ -44,6 +44,16 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
+      - name: Select Xcode 26 for macOS 26 SDK (apple-metal Swift bridge)
+        if: matrix.os == 'macos-15'
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$xcode" ]; then
+            sudo xcode-select -s "$xcode/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --show-sdk-version
+
       - name: Test and build screenplay-native (macOS)
         if: matrix.os == 'macos-15'
         working-directory: native

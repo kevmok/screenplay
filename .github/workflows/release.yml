@@ -51,9 +51,10 @@ jobs:
       matrix:
         include:
           # Build both darwin-arm64 (native + Blood GPU) and darwin-x64 (cross-compiled Rust) on
-          # a single macos-latest runner so releases only need to acquire one macOS arm64 host.
+          # a single macos-15 runner (with Xcode 26 selected for the macOS 26 SDK) so releases do
+          # not stall in the scarce macos-latest (macos-26) queue.
           - name: macos
-            os: macos-latest
+            os: macos-15
           - name: win32-x64
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -63,6 +64,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select Xcode 26 for macOS 26 SDK (apple-metal Swift bridge)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$xcode" ]; then
+            sudo xcode-select -s "$xcode/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --show-sdk-version
 
       - name: Build and test screenplay-native
         working-directory: native
