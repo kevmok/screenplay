@@ -48,16 +48,27 @@ const versionLine = /^(\s*"version":\s*")[^"]+(")/m;
 if (!versionLine.test(pkgText)) fail('package.json has no "version" line.');
 writeFileSync(pkgFile, pkgText.replace(versionLine, `$1${version}$2`));
 
-// Keep the Rust native helper version in sync with the npm release.
+// Keep the Rust native helper and Blood GPU renderer versions in sync with the npm release.
 const cargoTomlFile = join(root, "native", "screenplay-native", "Cargo.toml");
 const cargoLockFile = join(root, "native", "Cargo.lock");
+const gpuPkgFile = join(root, "blood-render", "screenplay_gpu", "package.blood");
+const gpuMainFile = join(root, "blood-render", "screenplay_gpu", "src", "main.blood");
 const cargoToml = readFileSync(cargoTomlFile, "utf8");
 const cargoLock = readFileSync(cargoLockFile, "utf8");
+const gpuPkg = readFileSync(gpuPkgFile, "utf8");
+const gpuMain = readFileSync(gpuMainFile, "utf8");
 writeFileSync(cargoTomlFile, cargoToml.replace(/^(version\s*=\s*")[^"]+(")/m, `$1${version}$2`));
 writeFileSync(
   cargoLockFile,
   cargoLock.replace(/(name = "screenplay-native"\r?\nversion = ")[^"]+(")/, `$1${version}$2`),
 );
+const gpuPkgPattern = /^(\s*version:\s*")[^"]+(")/m;
+if (!gpuPkgPattern.test(gpuPkg)) fail("blood-render/screenplay_gpu/package.blood has no version.");
+writeFileSync(gpuPkgFile, gpuPkg.replace(gpuPkgPattern, `$1${version}$2`));
+const gpuMainPattern = /(screenplay-gpu )[^\\"]+(\\n)/;
+if (!gpuMainPattern.test(gpuMain))
+  fail("blood-render/screenplay_gpu/src/main.blood has no --version banner.");
+writeFileSync(gpuMainFile, gpuMain.replace(gpuMainPattern, `$1${version}$2`));
 
 writeFileSync(
   changelogFile,
@@ -72,6 +83,8 @@ git(
   "CHANGELOG.md",
   "native/screenplay-native/Cargo.toml",
   "native/Cargo.lock",
+  "blood-render/screenplay_gpu/package.blood",
+  "blood-render/screenplay_gpu/src/main.blood",
 );
 git("commit", "--quiet", "-m", `Release ${version}`);
 git("tag", "-a", tag, "-m", `screenplay-video ${version}`);

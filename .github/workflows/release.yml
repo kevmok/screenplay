@@ -114,7 +114,7 @@ jobs:
 
           # Absolute, because `blood build -o` is relative to blood-render/.
           gpu="$GITHUB_WORKSPACE/blood-render/target/screenplay-gpu"
-          (cd blood-render && "$toolchain/blood" build screenplay_gpu.main -o "$gpu")
+          (cd blood-render && "$toolchain/blood" build screenplay_gpu.main --opt 3 -o "$gpu")
           codesign --force --sign - "$gpu"
           codesign --verify "$gpu"
           "$gpu" --version
