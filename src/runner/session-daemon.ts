@@ -1600,6 +1600,7 @@ const CommandsLive = SessionRpcs.toLayer(
     };
 
     return SessionRpcs.of({
+      Health: () => Effect.succeed({ ok: true }),
       Shutdown: () =>
         Effect.sync(() => {
           // On Windows process.kill(SIGTERM) terminates Node without running finalizers.
@@ -1641,6 +1642,14 @@ const CommandsLive = SessionRpcs.toLayer(
         });
         return { id, origin: cap.originTime };
       }),
+      CaptureSetWriting: (req) =>
+        Effect.map(captureOf(req.id), (cap) => {
+          cap.setWriting(req.on);
+        }),
+      CaptureActivity: (req) =>
+        Effect.map(captureOf(req.id), (cap) => ({
+          lastFrameWallMs: cap.lastFrameWallMs,
+        })),
       CaptureWritten: (req) => Effect.map(captureOf(req.id), (cap) => ({ frames: cap.written() })),
       CaptureStop: (req) =>
         Effect.gen(function* () {

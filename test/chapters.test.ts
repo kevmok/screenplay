@@ -364,7 +364,10 @@ describe("take.json", () => {
   test("a single take's manifest from before chapters existed decodes with the default transition", () => {
     const old = JSON.parse(JSON.stringify(manifest([at(100, 100)])));
     delete old.config.chapters;
-    assert.deepEqual(decodeManifestSync(old).config.chapters, { transition: "cut" });
+    assert.deepEqual(decodeManifestSync(old).config.chapters, {
+      transition: "cut",
+      parallel: true,
+    });
   });
 });
 

@@ -79,6 +79,8 @@ export const layerServe = Layer.effectDiscard(
     yield* HttpServer.serveEffect()(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
+        if (request.method === "GET" && request.url === "/health")
+          return HttpServerResponse.jsonUnsafe({ ok: true });
         if (request.method === "POST" && request.url === RPC_PATH) return yield* rpc;
         // An older screenplay posts its command to /do, /look, ... and reads `lines`.
         return HttpServerResponse.jsonUnsafe({

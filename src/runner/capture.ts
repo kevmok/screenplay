@@ -34,6 +34,14 @@ export interface TakeCapture {
    * {@link deterministic} capture.
    */
   readonly clock?: Clock.Clock;
+  /**
+   * Shared virtual-timeline clock for fast-capture pacing. When present and `pacing === "fast"`,
+   * synthetic waits, cursor glides, typing cadence, and pure compositor steps advance virtual time
+   * instead of sleeping in wall time.
+   */
+  readonly timeline?: import("./clock.js").TimelineClock;
+  /** Wall-clock ms (`Date.now()`) when the capture most recently received a frame (0 if none yet). */
+  lastFrameWallMs?(): number;
   /** What the take's author should know about the capture, once it has stopped: frames it lost. */
   notes?(): string[];
   /** Skip writing frames to disk (used while recording is paused). */
@@ -731,6 +739,11 @@ export class FrameCapture implements Capture {
 
   get frameSize() {
     return this.running?.capture.frameSize ?? null;
+  }
+
+  /** Wall-clock ms (`Date.now()`) when the screencast most recently received a frame (0 if none yet). */
+  get lastFrameWallMs() {
+    return this.running?.capture.lastFrameWallMs?.() ?? 0;
   }
 
   now() {
