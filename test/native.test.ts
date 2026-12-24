@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createCanvas, Image } from "@napi-rs/canvas";
 import { paintBackground } from "../src/compositor/background.js";
 import { rgbaToI420 } from "../src/compositor/native-worker.js";
-import { drawComposite, type DrawEnv } from "../src/compositor/draw.js";
+import { drawComposite, type DrawEnv, type FrameInstruction } from "../src/compositor/draw.js";
 import { planRender } from "../src/compositor/render.js";
 import { resolveConfig } from "../src/config.js";
 import { Path2D } from "@napi-rs/canvas";
@@ -192,7 +192,7 @@ test("cached backdrop with interior clip matches separate background and shadow 
   rsc.closePath();
   rsc.fill();
 
-  // Unclipped merged backdrop (no evenodd interior clip, because shadow is false on refEnv).
+  // Merged backdrop, drawn whole: no shadow on refEnv, and its frame is a PNG, which may be see-through.
   const refBackdrop = createCanvas(W, H);
   const rbc = refBackdrop.getContext("2d");
   rbc.drawImage(bg, 0, 0, W, H);
@@ -232,7 +232,7 @@ test("cached backdrop with interior clip matches separate background and shadow 
   for (const cam of cams) {
     const ins = { ...plan.instructions[0], cam, cursor: null, blur: undefined };
     drawComposite(env, ins);
-    drawComposite(refEnv, ins);
+    drawComposite(refEnv, { ...ins, file: "page.png" });
     const actual = actualCanvas.data();
     const expected = refCanvas.data();
 
@@ -244,6 +244,100 @@ test("cached backdrop with interior clip matches separate background and shadow 
       }
     }
     assert.ok(maxDiff <= 4, `cam=${JSON.stringify(cam)} max channel diff ${maxDiff} > 4`);
+  }
+});
+
+test("without a shadow, the background under the page is left out and no page pixel changes", () => {
+  const W = 640,
+    H = 360;
+  const background = "linear-gradient(135deg, #ff4b4b 0%, #4cff95 50%, #ffffff 100%)";
+  const bg = createCanvas(W, H);
+  paintBackground(bg.getContext("2d"), background, W, H);
+  const picture = (color: string) => {
+    const src = createCanvas(384, 216);
+    const ctx = src.getContext("2d");
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 384, 216);
+    ctx.fillStyle = "#203040";
+    for (let i = 0; i < 24; i++) ctx.fillRect(i * 16, (i * 37) % 216, 7, 21);
+    const img = new Image();
+    img.src = src.toBuffer("image/png");
+    return img;
+  };
+  const page = picture("#f4f6f8");
+  const clear = picture("rgba(0,0,0,0)");
+
+  // Paddings that put the page's edges between pixels, and cameras that cut through every side.
+  const looks = [
+    { padding: 40, borderRadius: 16, window: false },
+    { padding: 41.3, borderRadius: 0, window: false },
+    { padding: 37.7, borderRadius: 16, window: "macos" },
+    { padding: 40, borderRadius: 0, window: "macos" },
+    { padding: 0, borderRadius: 0, window: false, fit: "fill" },
+  ] as const;
+  for (const frame of looks) {
+    const cfg = resolveConfig({
+      output: { width: W, height: H },
+      frame: { ...frame, background, shadow: false },
+    });
+    const plan = planRender(manifest([], { config: cfg }), cfg);
+    const { content: C } = plan.setup;
+    const draw = (img: Image, extra: Partial<FrameInstruction>) => {
+      const canvas = createCanvas(W, H);
+      const env: DrawEnv = {
+        ctx: canvas.getContext("2d"),
+        canvas,
+        setup: plan.setup,
+        img,
+        bg,
+        makeCanvas: (w, h) => createCanvas(w, h),
+        makePath: (d) => new Path2D(d),
+        cache: {},
+      };
+      drawComposite(env, { ...plan.instructions[0], cursor: null, ...extra });
+      return canvas;
+    };
+    const cams = [
+      { px: W / 2, py: H / 2, scale: 1 },
+      { px: C.x + 90.3, py: C.y + 70.9, scale: 1.73 },
+      { px: C.x + C.w - 60, py: C.y + C.h - 40, scale: 2.31 },
+      { px: W / 2, py: H / 2, scale: 0.9 },
+    ];
+    const blur = [1.2, 1.31, 1.44].map((scale) => ({ px: 330, py: 170, scale, cursor: null }));
+    for (const shot of [...cams.map((cam) => ({ cam })), { cam: cams[0], blur }]) {
+      // A PNG may be see-through, so the background is drawn whole under one: the reference.
+      const actual = draw(page, { ...shot, file: "page.jpg" }).data();
+      const expected = draw(page, { ...shot, file: "page.png" }).data();
+      const name = JSON.stringify({ frame, shot });
+      // Inside the page and clear of its edges, for every camera the frame averages.
+      const views = "blur" in shot ? shot.blur : [shot.cam];
+      const inPage = (i: number) =>
+        views.every((cam) => {
+          const x = cam.px + ((i % W) + 0.5 - W / 2) / cam.scale - C.x,
+            y = cam.py + (Math.floor(i / W) + 0.5 - H / 2) / cam.scale - C.y;
+          return x > 2 && y > 2 && x < C.w - 2 && y < C.h - 2;
+        });
+      let onPage = 0,
+        around = 0;
+      for (let i = 0; i < actual.length; i++) {
+        const d = Math.abs(actual[i] - expected[i]);
+        if (d === 0) continue;
+        if (inPage(i >> 2)) onPage = Math.max(onPage, d);
+        else around = Math.max(around, d);
+      }
+      assert.equal(onPage, 0, `the page changed by ${onPage}: ${name}`);
+      // Skia samples the scaled background from where each run of pixels starts, and the clip starts
+      // some of them later, which rounds a few by one.
+      assert.ok(around <= 1, `the background changed by ${around}: ${name}`);
+    }
+    // A page with holes shows what is really under it: nothing where the background was left out,
+    // and all of it where the frame's format may have holes.
+    const hole = [W / 2 + 4, H / 2 + 4] as const;
+    assert.deepEqual(pixel(draw(clear, { file: "page.jpg" }), ...hole).slice(0, 3), [0, 0, 0]);
+    assert.ok(
+      near(pixel(draw(clear, { file: "page.png" }), ...hole), pixel(bg, ...hole), 12),
+      "the background shows through a PNG",
+    );
   }
 });
 

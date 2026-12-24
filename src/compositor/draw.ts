@@ -263,23 +263,28 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     }
   }
 
-  // The background and shadow under the camera. The shadow is cast by a solid black window, so inside
-  // it the layer is the black the scene starts from, and drawing it there would change nothing. That
-  // part is most of the frame, so it is clipped out, on whole output pixels so no edge is blended.
+  // The background and shadow under the camera. Most of the frame is then covered by something solid,
+  // and drawing the layer there would change nothing, so that part is clipped out, on whole output
+  // pixels so no edge is blended. With a shadow it is the whole window: the solid black window that
+  // cast it is in the layer, and the scene starts from black. Without one it is the page alone, as
+  // the seam between the title bar and the page lets the background through. Only a JPEG frame is
+  // sure to have no transparency; a PNG may, and the background shows through it.
+  const solid = env.cache.backdrop ? Wn : img && /\.jpe?g$/i.test(f.file) ? C : null;
   const drawBackdrop = (cam: { px: number; py: number; scale: number }, toView: () => void) => {
     const layer = env.cache.backdrop ?? env.bg;
     if (!layer) return;
     const s = cam.scale;
     ctx.save();
-    if (env.cache.backdrop && s >= 1) {
-      // Clear of the rounded corners, and of the pixels at the edge that scaling mixes.
-      const inset = cfg.borderRadius + 2;
+    if (solid && s >= 1) {
+      // Clear of the window's rounded corners, and of the pixels at an edge that scaling mixes.
+      const edge = 2,
+        corner = cfg.borderRadius + edge;
       const outX = (x: number) => Math.min(W, Math.max(0, W / 2 + (x - cam.px) * s));
       const outY = (y: number) => Math.min(H, Math.max(0, H / 2 + (y - cam.py) * s));
-      const x0 = Math.ceil(outX(Wn.x + inset)),
-        y0 = Math.ceil(outY(Wn.y + inset)),
-        x1 = Math.floor(outX(Wn.x + Wn.w - inset)),
-        y1 = Math.floor(outY(Wn.y + Wn.h - inset));
+      const x0 = Math.ceil(outX(Math.max(Wn.x + corner, solid.x + edge))),
+        y0 = Math.ceil(outY(Math.max(Wn.y + corner, solid.y + edge))),
+        x1 = Math.floor(outX(Math.min(Wn.x + Wn.w - corner, solid.x + solid.w - edge))),
+        y1 = Math.floor(outY(Math.min(Wn.y + Wn.h - corner, solid.y + solid.h - edge)));
       if (x1 > x0 && y1 > y0) {
         ctx.beginPath();
         ctx.rect(0, 0, W, H);
