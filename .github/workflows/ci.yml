@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   validate:
@@ -19,18 +19,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
         # A pull request is checked on Linux only. macOS runs after a merge into main, or from the
-        # Actions tab: GitHub's free macOS runners are few, and pull request #12's macOS job waited
-        # 10 minutes for one, then ran in 75 s. Without a browser, macOS checks only what a Mac
-        # also checks in `bun run validate`: macOS `say` and the macOS builds of @napi-rs/canvas
-        # and ffmpeg. docs/ci.md has more.
+        # Actions tab, on a single macos-15 runner (both JS validation and Rust native build) so
+        # pushes never fight release builds for scarce macos-latest capacity. docs/ci.md has more.
         exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15' || '' }}
     runs-on: ${{ matrix.os }}
-    # A job that runs out of its budget fails. Each budget is about 3 to 5 times what run
-    # 46909831481 took with no cache at all: Linux 66 s and macOS 75 s, once a runner was free.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 6 || 4 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 15 || 4 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,15 +44,18 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
+      - name: Test and build screenplay-native (macOS)
+        if: matrix.os == 'macos-15'
+        working-directory: native
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+
   native:
-    name: native (${{ matrix.os }})
+    name: native (windows-latest)
     # Runs on pushes to main and manual runs, so pull requests stay fast on Linux (docs/ci.md).
     if: github.event_name != 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

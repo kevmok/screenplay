@@ -27,7 +27,8 @@
 
 - A manual zoom edit that displaces an automatic zoom now marks it as removed in the render report. Other zooms keep their original numbers.
 - A typing-only take no longer pans towards a nonexistent cursor. A key without coordinates can use the last clicked text field even when click zooms are off.
-- The macOS release workflow now fetches Blood dependencies before building `screenplay-gpu` on a clean runner. The artifact upload and download steps use pinned Node 24 actions.
+- The macOS release workflow now fetches Blood dependencies before building `screenplay-gpu` on a clean runner, builds both `darwin-arm64` and `darwin-x64` on a single macOS runner, and uses pinned Node 24 artifact actions.
+- Added macOS traffic-light clearance to the `screenplay preview` header bar so window controls never overlap the title badge.
 
 ## 0.6.0
 
