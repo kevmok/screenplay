@@ -24,6 +24,8 @@ pub struct Stats {
     /// The size of the file written.
     pub bytes: u64
     @std.Json(omit_empty: true) pub fit: Option<ImageFit> = .None
+    /// True when the renderer muxed `audioFile` directly into the output container.
+    @std.Json(omit_empty: true) pub audio_muxed: Option<bool> = .None
 }
 
 @derive(std.Json)

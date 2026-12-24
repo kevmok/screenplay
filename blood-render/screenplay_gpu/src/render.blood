@@ -347,11 +347,16 @@ priv fn video(plan: blood_plan.RenderPlan, mut state: RenderState)
         width, height, fps: plan.fps.round().to_u32(), codec: if plan.codec is .Hevc { .Hevc } else { .H264 },
         crf_equiv: plan.crf.round().to_u32(),
         // Even drafts are offline batches. Real-time mode optimizes for the playback cadence.
-        max_bitrate_bps: bitrate(plan), fast_start: !plan.draft,
+        max_bitrate_bps: bitrate(plan), fast_start: plan.fast_start ?? !plan.draft,
         // Metal allows three outstanding submissions. Queue completed surfaces separately
         // so VT can block without stalling the next draw. Keep fewer large surfaces alive.
         queued_frames: if plan.draft { 5 } else { 1 }
     })?
+    if plan.audio_file is .Some(audio_path) && !audio_path.is_empty() {
+        encoder.set_audio(audio_path) catch {
+            e => { encoder.abort(); fail e }
+        }
+    }
     let r = blood_metal.MetalRenderer.new(width, height) catch {
         e => { encoder.abort(); fail e }
     }
@@ -485,7 +490,7 @@ priv fn ffmpeg_args(plan: blood_plan.RenderPlan) -> Vec<str> {
     }
     args.push("-r")
     args.push(blood_encode.ffmpeg_number(plan.fps))
-    if plan.format is .Mp4 {
+    if plan.format is .Mp4 && (plan.fast_start ?? !plan.draft) {
         args.push("-movflags")
         args.push("+faststart")
     }
@@ -569,8 +574,10 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
         .Gif => "out.gif"
         .Yuv420p | .Rgba => "out.raw"
     })?
+    let audio_muxed: Option<bool> = .None
     if plan.format is .Mp4 && plan.encoder is .Videotoolbox {
         video(plan, mut state)?
+        if plan.audio_file is .Some(af) && !af.is_empty() { audio_muxed = .Some(true) }
     } else {
         let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
         defer r.close()
@@ -592,6 +599,7 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     let bytes = std.sys.Fs.stat(output)?.len
     blood_plan.Stats {
         frames: plan.total_frames(), drawn: plan.frames.len(), decoded: state.decoded, bytes, fit,
+        audio_muxed,
         wall_ms: (std.sys.Clock.now() - started) / 1000000, decode_ms: state.decode_ns / 1000000,
         draw_ms: state.draw_ns / 1000000, encode_ms: state.encode_ns / 1000000
     }

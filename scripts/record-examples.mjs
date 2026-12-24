@@ -6,6 +6,7 @@
 //   --takes <dir>         where the takes and the summary go (default: recordings/examples)
 //   --media <dir>         where the README's files go (default: docs/media)
 //   --dpr <n>             capture at this device scale instead of the examples' own 2x
+//   --concurrency <n>     number of examples to record and render in parallel (default: 2)
 //
 // It serves examples/demo-app on port 4383 itself, or uses a server already there that serves the
 // same files. A take that fails leaves its files in docs/media as they were, gets a steps.jpg from a
@@ -42,22 +43,26 @@ const PORT = 4383;
 const gif = (file, settings) => ({
   file,
   take: true,
-  make: (t, out) => render(t, [out], { output: { gif: settings } }),
+  batch: { config: { output: { gif: settings } } },
+  make: (t, out, ex) => render(t, [out], { output: { gif: settings } }, [], ex.warnings),
 });
 
 /** The `readme` preset's GIF of the take: 960 px at 20 fps, kept under GitHub's 10 MB image limit. */
 const readme = (file) => ({
   file,
   take: true,
-  make: (t, out) => render(t, [], undefined, [`readme=${out}`]),
+  make: (t, out, ex) => render(t, [], undefined, [`readme=${out}`], ex.warnings),
 });
 
 /** The take's video in its own look, and the keyframe sheet that render writes beside it. */
 const video = (file, keyframes) => ({
   file,
   take: true,
-  make: async (t, out) => {
-    await render(t, [out]);
+  batch: {
+    extra: (out) => ({ [keyframes]: out.replace(/\.[^.]+$/, "-keyframes.jpg") }),
+  },
+  make: async (t, out, ex) => {
+    await render(t, [out], undefined, [], ex.warnings);
     return { [keyframes]: out.replace(/\.[^.]+$/, "-keyframes.jpg") };
   },
 });
@@ -76,13 +81,13 @@ const fromTake = (file, name) => ({
 const restyleGrid = (file) => ({
   file,
   take: true,
-  make: async (t, out) => {
+  make: async (t, out, ex) => {
     const panel = (name) => join(t, `panel-${name}.mp4`);
     const lossless = (extra = {}) => ({
       ...extra,
       output: { ...extra.output, fps: 30, lossless: true },
     });
-    await render(t, [panel("default")], lossless());
+    await render(t, [panel("default")], lossless(), [], ex.warnings);
     await render(
       t,
       [panel("dark")],
@@ -93,11 +98,15 @@ const restyleGrid = (file) => ({
         },
         cursor: { size: "xl" },
       }),
+      [],
+      ex.warnings,
     );
     await render(
       t,
       [panel("vertical")],
       lossless({ output: { width: 1080, height: 1920 }, frame: { fit: "fill" } }),
+      [],
+      ex.warnings,
     );
     const grid = join(t, "panel-grid.mp4");
     await run(ffmpeg, [
@@ -189,6 +198,7 @@ const { values: opts } = parseArgs({
     takes: { type: "string", default: join(root, "recordings", "examples") },
     media: { type: "string", default: join(root, "docs", "media") },
     dpr: { type: "string" },
+    concurrency: { type: "string", default: "2" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -196,7 +206,7 @@ if (opts.help) {
   console.log(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 13)
+      .slice(1, 14)
       .map((l) => l.replace(/^\/\/ ?/, ""))
       .join("\n"),
   );
@@ -208,6 +218,9 @@ if (!existsSync(cli))
   );
 if (opts.dpr !== undefined && !(Number(opts.dpr) > 0))
   fail(`--dpr takes a number above 0, not ${opts.dpr}.`);
+const concurrency = Number(opts.concurrency);
+if (!Number.isInteger(concurrency) || concurrency < 1)
+  fail(`--concurrency takes a positive integer, not ${opts.concurrency}.`);
 
 const takesDir = resolve(opts.takes);
 const mediaDir = resolve(opts.media);
@@ -234,11 +247,20 @@ mkdirSync(mediaDir, { recursive: true });
 const sessionPort = process.env.SCREENPLAY_SESSION_PORT || "9473";
 const server = await serveDemoApp();
 const started = Date.now();
-const results = [];
-/** Where a render's warnings go: the example being recorded. */
-let warnings = [];
+const results = Array.from({ length: chosen.length });
+/** Serialize session views that share `sessionPort`. */
+let sessionLock = Promise.resolve();
 try {
-  for (const name of chosen) results.push(await recordExample(name));
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, Math.max(1, chosen.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < chosen.length) {
+        const idx = nextIdx++;
+        results[idx] = await recordExample(chosen[idx]);
+      }
+    }),
+  );
 } finally {
   server?.close();
 }
@@ -263,7 +285,7 @@ async function recordExample(name) {
     files: [],
     seconds: 0,
   };
-  warnings = result.warnings;
+  const ex = { name, scenario, warnings: result.warnings };
   const t0 = Date.now();
   log(`\n== ${name}`);
   try {
@@ -285,9 +307,28 @@ async function recordExample(name) {
       result.note = `No file in ${rel(mediaDir)} comes from this example. Add a line for it to MEDIA in scripts/record-examples.mjs.`;
     // Every file is made in the take folder first, so a failure halfway leaves docs/media as it was.
     const made = [];
-    for (const m of makers) {
+    // Batch compatible multi-output makers (e.g. hero.gif + hero.mp4) into one `render` invocation.
+    const batchable = makers.filter((m) => m.batch);
+    const others = makers.filter((m) => !m.batch);
+    if (batchable.length > 1) {
+      const outs = batchable.map((m) => join(take, m.file));
+      let mergedConfig = undefined;
+      for (const m of batchable) {
+        if (m.batch.config) mergedConfig = mergeConfig(mergedConfig ?? {}, m.batch.config);
+      }
+      await render(take, outs, mergedConfig, [], result.warnings);
+      for (let i = 0; i < batchable.length; i++) {
+        const m = batchable[i];
+        const out = outs[i];
+        made.push([m.file, out]);
+        if (m.batch.extra) made.push(...Object.entries(m.batch.extra(out)));
+      }
+    } else {
+      others.unshift(...batchable);
+    }
+    for (const m of others) {
       const out = join(take, m.file);
-      const extra = (await m.make(take, out, { name, scenario })) ?? {};
+      const extra = (await m.make(take, out, ex)) ?? {};
       made.push([m.file, out], ...Object.entries(extra));
     }
     for (const [file, from] of made) {
@@ -339,36 +380,54 @@ async function failedTake(result, take, scenario, rec) {
 }
 
 async function sessionView(ex, url, steps, out) {
-  const env = { SCREENPLAY_SESSION_PORT: sessionPort };
-  const profile = join(takesDir, ex.name, "session-profile");
-  const log_ = join(takesDir, ex.name, "session.log");
-  const start = await cli_(
-    ["session", "start", "--scenario", ex.scenario, "--url", url, "--profile", profile],
-    log_,
-    env,
-  );
-  if (start.code !== 0 || lastJson(start.stdout)?.status !== "started")
-    throw new Error(`The session did not start:\n${start.stdout}${errorText(start.stderr)}`);
+  let release;
+  const prev = sessionLock;
+  sessionLock = new Promise((r) => (release = r));
+  await prev;
   try {
-    let shot;
-    for (const [verb, ...args] of steps) {
-      const done = await cli_(["do", verb, ...args], log_, env);
-      if (done.code !== 0)
-        throw new Error(
-          `do ${verb} ${args.join(" ")} failed:\n${done.stdout}${errorText(done.stderr)}`,
-        );
-      shot = /^view: (.+?\.jpg)/m.exec(done.stdout)?.[1];
+    const env = { SCREENPLAY_SESSION_PORT: sessionPort };
+    const profile = join(takesDir, ex.name, "session-profile");
+    const log_ = join(takesDir, ex.name, "session.log");
+    const start = await cli_(
+      ["session", "start", "--scenario", ex.scenario, "--url", url, "--profile", profile],
+      log_,
+      env,
+    );
+    if (start.code !== 0 || lastJson(start.stdout)?.status !== "started")
+      throw new Error(`The session did not start:\n${start.stdout}${errorText(start.stderr)}`);
+    try {
+      let shot;
+      for (const [verb, ...args] of steps) {
+        const done = await cli_(["do", verb, ...args], log_, env);
+        if (done.code !== 0)
+          throw new Error(
+            `do ${verb} ${args.join(" ")} failed:\n${done.stdout}${errorText(done.stderr)}`,
+          );
+        shot = /^view: (.+?\.jpg)/m.exec(done.stdout)?.[1];
+      }
+      if (!shot) throw new Error("The session's reply named no view screenshot.");
+      copyFileSync(shot, out);
+    } finally {
+      await cli_(["session", "stop"], log_, env);
+      rmSync(profile, { recursive: true, force: true });
     }
-    if (!shot) throw new Error("The session's reply named no view screenshot.");
-    copyFileSync(shot, out);
   } finally {
-    await cli_(["session", "stop"], log_, env);
-    rmSync(profile, { recursive: true, force: true });
+    release();
   }
 }
 
+function mergeConfig(base, over) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) {
+    if (v && typeof v === "object" && !Array.isArray(v) && out[k] && typeof out[k] === "object")
+      out[k] = mergeConfig(out[k], v);
+    else out[k] = v;
+  }
+  return out;
+}
+
 /** Render a take into `outs` from its recorded look, with `config` on top, and a file for each of `presets` (`name=file`). */
-async function render(take, outs, config, presets = []) {
+async function render(take, outs, config, presets = [], warnings = []) {
   const args = [
     "render",
     take,

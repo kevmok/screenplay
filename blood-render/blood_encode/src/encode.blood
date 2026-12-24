@@ -8,6 +8,7 @@ pub extern service VideoToolbox {
     fn pool_close(pool: u64) = "be_pool_close"
     fn open(path: [u8], width: u32, height: u32, fps: u32, hevc: u32, crf: u32, cap: u64,
             fast: u32, realtime: u32, queued: u32, mut handle: u64, mut error: [u8]) -> i32 = "be_open"
+    fn set_audio(handle: u64, path: [u8], mut error: [u8]) -> i32 = "be_set_audio"
     fn push(handle: u64, buffer: u64, pts: i64, duration: i64, mut error: [u8]) -> i32 = "be_push"
     fn finish(handle: u64, mut frames: u64, mut bytes: u64, mut wall: u64, mut error: [u8]) -> i32 = "be_finish"
     fn abort(handle: u64) = "be_abort"
@@ -98,6 +99,14 @@ pub fn VideoEncoder.open(out_path: str, cfg: VideoEncoderConfig) -> VideoEncoder
         cfg.crf_equiv, cfg.max_bitrate_bps, flag(cfg.fast_start), flag(cfg.realtime), cfg.queued_frames, mut handle, mut error)
     check_status(status, error)?
     VideoEncoder { handle }
+}
+
+/// Attach a 48 kHz WAV/M4A audio file to be encoded as 192 kbps stereo AAC inside the same MP4 pass.
+/// Call before pushing the first video frame.
+pub fn VideoEncoder.set_audio(mut encoder: VideoEncoder, audio_path: str) needs { VideoToolbox } fails { EncodeError } {
+    let error: [u8; 512] = [0; 512]
+    let status = VideoToolbox.set_audio(encoder.handle, audio_path, mut error)
+    check_status(status, error)?
 }
 
 /// A contiguous timeline starting at zero. Compute durations by subtracting successive

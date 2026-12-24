@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -137,7 +138,25 @@ import {
 } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
 import { addTilt } from "./tilt.js";
-import { pipLayout, pipPath, preparePip } from "./pip.js";
+import {
+  backgroundCachePath,
+  CHUNK_CACHE_MIN_SECONDS,
+  CHUNK_SECONDS,
+  concatMp4Segments,
+  fingerprintPath,
+  fullTakeCachePath,
+  isRenderCacheEnabled,
+  outputCodecKey,
+  partitionChunks,
+  pruneRenderCache,
+  renderCacheDir,
+  restoreCacheFile,
+  segmentCacheKey,
+  segmentCachePath,
+  storeCacheFile,
+  touchCacheFile,
+} from "./cache.js";
+import { pipLayout, pipPath, preparePip, preparePipVideo } from "./pip.js";
 import { menusAt, planMenus, withMenuPicks } from "./menus.js";
 import { nativeCanvas } from "./canvas.js";
 import {
@@ -1275,13 +1294,64 @@ export const render = Effect.fn("render.render")(function* (
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
   const start = Date.now();
-  let done = 0;
-  const report = () => opts.onProgress?.(done, totalFrames);
+  const groupProgress = plans.map(() => 0);
+  const report = () => {
+    const sum = groupProgress.reduce((a, b) => a + b, 0);
+    opts.onProgress?.(sum, totalFrames);
+  };
   const written = new Map<Target, RenderedOutput>();
   const deviceNotes = targets.flatMap((t) => deviceWarning(t.cfg, manifest.viewport) ?? []);
   const warnings: string[] = [
     ...new Set([...edits.flatMap((e) => e.notes), ...deviceNotes, ...themeNotes]),
   ];
+
+  // Deduplicate mixed 48 kHz stereo WAV preparation across concurrent outputs sharing an audio timeline.
+  const audioJobs = new Map<string, Deferred.Deferred<PreparedAudio, RenderError | FfmpegError>>();
+  const hasAudioFor = (plan: RenderPlan, cfg: ScenarioConfig) =>
+    plan.sounds.length > 0 ||
+    !!cfg.audio.music ||
+    !!(plan.sfx?.length && (resolveClickSfx(cfg.audio.clicks) || resolveKeySfx(cfg.audio.keys)));
+  const getMixedAudio = (
+    plan: RenderPlan,
+    cfg: ScenarioConfig,
+  ): Effect.Effect<PreparedAudio, RenderError | FfmpegError, Ffmpeg> =>
+    Effect.suspend(() => {
+      const clickSfx = resolveClickSfx(cfg.audio.clicks);
+      const keySfx = resolveKeySfx(cfg.audio.keys);
+      const musicFile = cfg.audio.music
+        ? isAbsolute(cfg.audio.music)
+          ? cfg.audio.music
+          : resolve(cfg.audio.music)
+        : null;
+      const key = JSON.stringify([
+        plan.outDuration,
+        plan.sounds.map((s) => ({ ...s, stat: fingerprintPath(resolveAudioPath(s.file, dir)) })),
+        plan.sfx ?? [],
+        musicFile ? fingerprintPath(musicFile) : null,
+        cfg.audio.musicVolume,
+        cfg.audio.fadeIn,
+        cfg.audio.fadeOut,
+        clickSfx,
+        keySfx,
+      ]);
+      const existing = audioJobs.get(key);
+      if (existing) return Deferred.await(existing);
+      const deferred = Deferred.makeUnsafe<PreparedAudio, RenderError | FfmpegError>();
+      audioJobs.set(key, deferred);
+      const hash = createHash("sha256").update(key).digest("hex").slice(0, 16);
+      return prepareMixedAudioWav(
+        plan,
+        cfg,
+        dir,
+        join(root, `audio-${hash}.wav`),
+        join(root, `audio-${hash}`),
+        key,
+        log,
+      ).pipe(
+        Effect.tap((prepared) => Deferred.succeed(deferred, prepared)),
+        Effect.tapError((err) => Deferred.fail(deferred, err)),
+      );
+    });
 
   const workersOf = (cfg: ScenarioConfig) =>
     clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
@@ -1312,10 +1382,14 @@ export const render = Effect.fn("render.render")(function* (
       gpus[g] ? 0 : workersFor(plan.instructions.length, workersOf(group[0].cfg)),
     ),
   );
+  let usedCache = false;
   yield* Effect.scoped(
     Effect.gen(function* () {
       const pool = yield* renderPool(poolSize, opts.profile, themeFonts);
-      for (const [g, { group, plan }] of plans.entries()) {
+      const runGroup = Effect.fnUntraced(function* (
+        { group, plan }: (typeof plans)[number],
+        g: number,
+      ) {
         const cfg = group[0].cfg;
         const { width: W, height: H, fps } = cfg.output;
         const workers = workersOf(cfg);
@@ -1327,17 +1401,26 @@ export const render = Effect.fn("render.render")(function* (
         if (plan.loading.length) log(loadingLine(plan.loading));
         const segDir = join(root, `draw-${g}`);
         mkdirSync(segDir, { recursive: true });
-        const background = yield* nativeBackground(cfg, segDir);
+        const background = yield* nativeBackground(cfg, segDir, dir);
         if (cfg.frame.pip && plan.setup.pip) {
-          const sound = yield* preparePip({
-            pip: resolvePip(cfg.frame.pip),
-            size: plan.setup.pip.size,
-            output: cfg.output,
-            duration: plan.outDuration,
-            instructions: plan.instructions,
-            dir,
-            segDir,
-          });
+          // On Blood, skip PNG extraction and stream directly via AVAssetReader + CVMetalTextureCache.
+          const sound = gpu
+            ? yield* preparePipVideo({
+                pip: resolvePip(cfg.frame.pip),
+                output: cfg.output,
+                duration: plan.outDuration,
+                instructions: plan.instructions,
+                dir,
+              })
+            : yield* preparePip({
+                pip: resolvePip(cfg.frame.pip),
+                size: plan.setup.pip.size,
+                output: cfg.output,
+                duration: plan.outDuration,
+                instructions: plan.instructions,
+                dir,
+                segDir,
+              });
           if (sound) plan.sounds.push(sound);
         }
         // A chaptered plan names each frame by its chapter's folder.
@@ -1359,56 +1442,445 @@ export const render = Effect.fn("render.render")(function* (
             ),
             Effect.catch((e) => Effect.sync(() => log(`Keyframe sheet failed: ${e.message}`))),
           );
+        const canCacheMp4 = (t: Target) =>
+          isRenderCacheEnabled(t.draft) &&
+          t.cfg.output.format === "mp4" &&
+          !t.cfg.output.lossless &&
+          sizeLimit(t.cfg) === undefined;
+        const segmentsForCache = (t: Target) => {
+          if (!canCacheMp4(t)) return undefined;
+          if (
+            chaptered &&
+            t.cfg.chapters.transition === "cut" &&
+            "chapterRanges" in plan &&
+            plan.chapterRanges.length >= 2
+          ) {
+            return plan.chapterRanges.map((r, index) => ({
+              index,
+              label: `chapter ${r.chapter}`,
+              instructions: plan.instructions.slice(r.startFrame, r.endFrame),
+            }));
+          }
+          if (!chaptered && plan.outDuration >= CHUNK_CACHE_MIN_SECONDS * 1000) {
+            const chunks = partitionChunks(plan.instructions, t.cfg.output.fps, CHUNK_SECONDS);
+            if (chunks.length >= 2)
+              return chunks.map((c) => ({
+                index: c.index,
+                label: `chunk ${c.index}`,
+                instructions: c.instructions,
+              }));
+          }
+          return undefined;
+        };
+
         if (gpu) {
-          // It encodes too, so outputs that share a look are each drawn, one after another.
-          const before = done;
-          for (const [i, t] of group.entries()) {
+          const targetFrames = Array.from<number>({ length: group.length }).fill(0);
+          const updateGroupProgress = () => {
+            const sum = targetFrames.reduce((a, b) => a + b, 0);
+            groupProgress[g] = Math.floor(sum / group.length);
+            report();
+          };
+          const renderBloodTarget = Effect.fnUntraced(function* (t: Target, i: number) {
+            const targetSegDir = join(segDir, `out-${i}`);
+            mkdirSync(targetSegDir, { recursive: true });
+            mkdirSync(dirname(t.file), { recursive: true });
+            const image = isImage(t.cfg.output.format);
+            const withAudio = hasAudioFor(plan, t.cfg) && !image;
+            const cacheable = canCacheMp4(t);
+            const audioInfo = withAudio ? yield* getMixedAudio(plan, t.cfg) : undefined;
+            const codecKey = cacheable ? outputCodecKey(t.cfg, "blood", gpu) : undefined;
+            const fullSegKey = cacheable
+              ? segmentCacheKey({
+                  setup: plan.setup,
+                  instructions: plan.instructions,
+                  framesDir,
+                  background,
+                  codecKey: codecKey!,
+                })
+              : undefined;
+            const fullCache = cacheable
+              ? fullTakeCachePath(dir, fullSegKey!, audioInfo?.fingerprint ?? "silent")
+              : undefined;
+            if (fullCache && existsSync(fullCache) && restoreCacheFile(fullCache, t.file)) {
+              usedCache = true;
+              log(`Cache HIT (full): ${basename(t.file)}`);
+              targetFrames[i] = plan.instructions.length;
+              updateGroupProgress();
+              const bytes = statSync(t.file).size;
+              return {
+                output: {
+                  file: t.file,
+                  preset: t.spec.preset,
+                  format: t.cfg.output.format,
+                  width: W,
+                  height: H,
+                  fps,
+                  bytes,
+                },
+                warning: overLimit(t.file, bytes, t.cfg),
+              };
+            }
+            const segs = segmentsForCache(t);
+            if (segs && codecKey) {
+              usedCache = true;
+              const entries = segs.map((s) => {
+                const key = segmentCacheKey({
+                  setup: plan.setup,
+                  instructions: s.instructions,
+                  framesDir,
+                  background,
+                  codecKey,
+                });
+                const cachePath = segmentCachePath(dir, key);
+                return { ...s, key, cachePath, hit: existsSync(cachePath) };
+              });
+              const dirty = entries.filter((e) => !e.hit);
+              const hits = entries.length - dirty.length;
+              let completedFrames = entries
+                .filter((e) => e.hit)
+                .reduce((n, e) => n + e.instructions.length, 0);
+              if (completedFrames > 0) {
+                targetFrames[i] = completedFrames;
+                updateGroupProgress();
+              }
+              const theme = t.cfg.theme.font;
+              const fonts = [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])];
+              yield* Effect.forEach(
+                dirty,
+                (entry) =>
+                  Effect.gen(function* () {
+                    const entryDir = join(targetSegDir, `seg-${entry.index}`);
+                    const tmpOut = join(entryDir, "segment.mp4");
+                    mkdirSync(entryDir, { recursive: true });
+                    const v1 = yield* Effect.try({
+                      try: () =>
+                        buildRenderPlanV1({
+                          framesDir,
+                          background,
+                          cfg: t.cfg,
+                          setup: plan.setup,
+                          instructions: entry.instructions,
+                          outputPath: tmpOut,
+                          fonts,
+                          draft: t.draft,
+                          fastStart: false,
+                          seconds: entry.instructions.length / t.cfg.output.fps,
+                          withAudio: false,
+                        }),
+                      catch: (cause) =>
+                        new RenderError({
+                          message: `Could not read the take's frames: ${messageOf(cause)}`,
+                          cause,
+                        }),
+                    });
+                    const drawn = yield* runBloodRender(gpu, v1, entryDir);
+                    if (opts.profile) addStats(opts.profile, drawStatsOf(drawn));
+                    storeCacheFile(entry.cachePath, tmpOut);
+                    completedFrames += entry.instructions.length;
+                    targetFrames[i] = completedFrames;
+                    updateGroupProgress();
+                  }),
+                { concurrency: 2 },
+              );
+              for (const entry of entries) if (entry.hit) touchCacheFile(entry.cachePath);
+              yield* concatMp4Segments({
+                segments: entries.map((e) => e.cachePath),
+                outFile: t.file,
+                segDir: targetSegDir,
+                audioFile: audioInfo?.wavFile,
+                durationSec: plan.outDuration / 1000,
+                fastStart: !t.draft,
+              });
+              if (fullCache) storeCacheFile(fullCache, t.file);
+              log(
+                `Render cache: ${hits}/${entries.length} segment${entries.length > 1 ? "s" : ""} hit, rendered ${dirty.length} -> ${basename(t.file)}`,
+              );
+              const bytes = statSync(t.file).size;
+              return {
+                output: {
+                  file: t.file,
+                  preset: t.spec.preset,
+                  format: t.cfg.output.format,
+                  width: W,
+                  height: H,
+                  fps,
+                  bytes,
+                },
+                warning: overLimit(t.file, bytes, t.cfg),
+              };
+            }
             const r = yield* bloodTarget(
               t,
               gpu,
               plan,
               { framesDir, background },
-              join(segDir, `out-${i}`),
+              targetSegDir,
               dir,
               log,
               (frame) => {
-                const drawn = i * plan.instructions.length + frame;
-                done = before + Math.floor(drawn / group.length);
-                report();
+                targetFrames[i] = frame;
+                updateGroupProgress();
               },
               opts.profile,
+              i === 0 && indices.size ? sheet : undefined,
+              audioInfo,
             );
-            written.set(t, r.output);
+            if (fullCache) {
+              usedCache = true;
+              storeCacheFile(fullCache, t.file);
+            }
+            return r;
+          });
+          // Overlap independent Blood targets sharing the same drawing with bounded concurrency.
+          const bloodResults = yield* Effect.forEach(group, (t, i) => renderBloodTarget(t, i), {
+            concurrency: 2,
+          });
+          for (const [i, r] of bloodResults.entries()) {
+            written.set(group[i], r.output);
             if (r.warning) warnings.push(r.warning);
           }
-          if (indices.size)
-            yield* saveSheet(
-              Effect.gen(function* () {
-                const { drawPreviewTiles, thumbnailConfig } = yield* Effect.promise(
-                  () => import("./preview-sheet.js"),
-                );
-                const small = thumbnailConfig(cfg, 480);
-                const preview = small.output.width === W ? plan : planOf(small);
-                if (preview !== plan) yield* setupLogo(preview, small, dir);
-                const picks = Array.from(indices, (index) => {
-                  const pipFile = plan.instructions[index].pipFile;
-                  if (pipFile) preview.instructions[index].pipFile = pipFile;
-                  return { index, label: label(index) };
-                });
-                yield* drawPreviewTiles(
-                  preview,
-                  small,
+          if (indices.size) {
+            if (existsSync(sheet)) {
+              for (const target of group) written.get(target)!.contactSheet = sheet;
+            } else {
+              // Fallback when a build lacks in-pass keyframeSheet or skipped writing it.
+              yield* saveSheet(
+                Effect.gen(function* () {
+                  const { drawPreviewTiles, thumbnailConfig } = yield* Effect.promise(
+                    () => import("./preview-sheet.js"),
+                  );
+                  const small = thumbnailConfig(cfg, 480);
+                  const preview = small.output.width === W ? plan : planOf(small);
+                  if (preview !== plan) yield* setupLogo(preview, small, dir);
+                  const picks = Array.from(indices, (index) => {
+                    const pipFile = plan.instructions[index].pipFile;
+                    if (pipFile) preview.instructions[index].pipFile = pipFile;
+                    return { index, label: label(index) };
+                  });
+                  yield* drawPreviewTiles(
+                    preview,
+                    small,
+                    framesDir,
+                    background,
+                    picks,
+                    sheet,
+                    480,
+                    4,
+                  );
+                }),
+              );
+            }
+          }
+          groupProgress[g] = plan.instructions.length;
+          report();
+          return;
+        }
+        // Skia path: reuse full-take and chapter/chunk cache for single cacheable MP4 outputs.
+        if (group.length === 1 && canCacheMp4(group[0])) {
+          const t = group[0];
+          const withAudio = hasAudioFor(plan, t.cfg);
+          const audioInfo = withAudio ? yield* getMixedAudio(plan, t.cfg) : undefined;
+          const codecKey = outputCodecKey(t.cfg, "native", null);
+          const fullSegKey = segmentCacheKey({
+            setup: plan.setup,
+            instructions: plan.instructions,
+            framesDir,
+            background,
+            codecKey,
+          });
+          const fullCache = fullTakeCachePath(dir, fullSegKey, audioInfo?.fingerprint ?? "silent");
+          if (existsSync(fullCache) && restoreCacheFile(fullCache, t.file)) {
+            usedCache = true;
+            log(`Cache HIT (full): ${basename(t.file)}`);
+            const bytes = statSync(t.file).size;
+            written.set(t, {
+              file: t.file,
+              preset: t.spec.preset,
+              format: t.cfg.output.format,
+              width: W,
+              height: H,
+              fps,
+              bytes,
+            });
+            const warn = overLimit(t.file, bytes, t.cfg);
+            if (warn) warnings.push(warn);
+            if (indices.size && !existsSync(sheet)) {
+              yield* saveSheet(
+                Effect.gen(function* () {
+                  const { drawPreviewTiles, thumbnailConfig } = yield* Effect.promise(
+                    () => import("./preview-sheet.js"),
+                  );
+                  const small = thumbnailConfig(cfg, 480);
+                  const preview = small.output.width === W ? plan : planOf(small);
+                  if (preview !== plan) yield* setupLogo(preview, small, dir);
+                  const picks = Array.from(indices, (idx) => {
+                    const pipFile = plan.instructions[idx].pipFile;
+                    if (pipFile) preview.instructions[idx].pipFile = pipFile;
+                    return { index: idx, label: label(idx) };
+                  });
+                  yield* drawPreviewTiles(
+                    preview,
+                    small,
+                    framesDir,
+                    background,
+                    picks,
+                    sheet,
+                    480,
+                    4,
+                  );
+                }),
+              );
+            } else if (indices.size && existsSync(sheet)) {
+              written.get(t)!.contactSheet = sheet;
+            }
+            groupProgress[g] = plan.instructions.length;
+            report();
+            return;
+          }
+          const segs = segmentsForCache(t);
+          if (segs) {
+            usedCache = true;
+            const targetSegDir = join(segDir, "out-0");
+            mkdirSync(targetSegDir, { recursive: true });
+            const entries = segs.map((s) => {
+              const key = segmentCacheKey({
+                setup: plan.setup,
+                instructions: s.instructions,
+                framesDir,
+                background,
+                codecKey,
+              });
+              const cachePath = segmentCachePath(dir, key);
+              return { ...s, key, cachePath, hit: existsSync(cachePath) };
+            });
+            const dirty = entries.filter((e) => !e.hit);
+            const hits = entries.length - dirty.length;
+            let completedFrames = entries
+              .filter((e) => e.hit)
+              .reduce((n, e) => n + e.instructions.length, 0);
+            if (completedFrames > 0) {
+              groupProgress[g] = completedFrames;
+              report();
+            }
+            const tiles: PixelTile[] = [];
+            const rawArgs = [
+              "-f",
+              "rawvideo",
+              "-pix_fmt",
+              "yuv420p",
+              "-s",
+              `${W}x${H}`,
+              "-framerate",
+              String(fps),
+              "-i",
+              "-",
+            ];
+            for (const entry of dirty) {
+              const entryDir = join(targetSegDir, `seg-${entry.index}`);
+              const tmpOut = join(entryDir, "segment.mp4");
+              mkdirSync(entryDir, { recursive: true });
+              const segStart = segs
+                .slice(0, entry.index)
+                .reduce((n, s) => n + s.instructions.length, 0);
+              let localIdx = 0;
+              const segStream = pool
+                .frames(entry.instructions, {
+                  setup: plan.setup,
                   framesDir,
                   background,
-                  picks,
-                  sheet,
-                  480,
-                  4,
+                  pixels: "yuv420p",
+                })
+                .pipe(
+                  Stream.tap((bytes) =>
+                    Effect.sync(() => {
+                      const globalIdx = segStart + localIdx;
+                      if (indices.has(globalIdx))
+                        tiles.push(sampleTile(bytes, W, H, false, label(globalIdx)));
+                      localIdx++;
+                      groupProgress[g] = completedFrames + localIdx;
+                      if (localIdx % 30 === 0) report();
+                    }),
+                  ),
                 );
-              }),
+              const enc = t.draft
+                ? draftEncoder(t.cfg)
+                : videoEncoder(t.cfg, entry.instructions.length / fps, false);
+              yield* (yield* Ffmpeg).run(
+                [...rawArgs, ...enc, ...COLOR, "-r", String(fps), tmpOut],
+                segStream,
+              );
+              storeCacheFile(entry.cachePath, tmpOut);
+              completedFrames += entry.instructions.length;
+            }
+            for (const entry of entries) if (entry.hit) touchCacheFile(entry.cachePath);
+            yield* concatMp4Segments({
+              segments: entries.map((e) => e.cachePath),
+              outFile: t.file,
+              segDir: targetSegDir,
+              audioFile: audioInfo?.wavFile,
+              durationSec: plan.outDuration / 1000,
+              fastStart: !t.draft,
+            });
+            storeCacheFile(fullCache, t.file);
+            log(
+              `Render cache: ${hits}/${entries.length} segment${entries.length > 1 ? "s" : ""} hit, rendered ${dirty.length} -> ${basename(t.file)}`,
             );
-          done = before + plan.instructions.length;
-          continue;
+            const bytes = statSync(t.file).size;
+            written.set(t, {
+              file: t.file,
+              preset: t.spec.preset,
+              format: t.cfg.output.format,
+              width: W,
+              height: H,
+              fps,
+              bytes,
+            });
+            const warn = overLimit(t.file, bytes, t.cfg);
+            if (warn) warnings.push(warn);
+            if (indices.size) {
+              if (dirty.length === 0 && !existsSync(sheet)) {
+                yield* saveSheet(
+                  Effect.gen(function* () {
+                    const { drawPreviewTiles, thumbnailConfig } = yield* Effect.promise(
+                      () => import("./preview-sheet.js"),
+                    );
+                    const small = thumbnailConfig(cfg, 480);
+                    const preview = small.output.width === W ? plan : planOf(small);
+                    if (preview !== plan) yield* setupLogo(preview, small, dir);
+                    const picks = Array.from(indices, (idx) => {
+                      const pipFile = plan.instructions[idx].pipFile;
+                      if (pipFile) preview.instructions[idx].pipFile = pipFile;
+                      return { index: idx, label: label(idx) };
+                    });
+                    yield* drawPreviewTiles(
+                      preview,
+                      small,
+                      framesDir,
+                      background,
+                      picks,
+                      sheet,
+                      480,
+                      4,
+                    );
+                  }),
+                );
+              } else if (tiles.length === indices.size) {
+                yield* saveSheet(
+                  contactSheet(tiles, sheet, {
+                    columns: 4,
+                    cellWidth: 480,
+                    aspect: W / H,
+                    quality: 90,
+                  }),
+                );
+              } else if (existsSync(sheet)) {
+                written.get(t)!.contactSheet = sheet;
+              }
+            }
+            groupProgress[g] = plan.instructions.length;
+            report();
+            return;
+          }
         }
         const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
         const tiles: PixelTile[] = [];
@@ -1426,8 +1898,8 @@ export const render = Effect.fn("render.render")(function* (
                 if (indices.has(index))
                   tiles.push(sampleTile(bytes, W, H, pixels === "rgba", label(index)));
                 index++;
-                done++;
-                if (done % 30 === 0) report();
+                groupProgress[g] = index;
+                if (index % 30 === 0) report();
               }),
             ),
           );
@@ -1460,9 +1932,19 @@ export const render = Effect.fn("render.render")(function* (
           yield* saveSheet(
             contactSheet(tiles, sheet, { columns: 4, cellWidth: 480, aspect: W / H, quality: 90 }),
           );
+      });
+      // Run independent Blood groups concurrently (concurrency 2) while keeping Skia sequential on its shared worker pool.
+      const bloodPlans = plans.map((p, g) => ({ p, g })).filter(({ g }) => gpus[g] !== null);
+      const skiaPlans = plans.map((p, g) => ({ p, g })).filter(({ g }) => gpus[g] === null);
+      if (bloodPlans.length) {
+        yield* Effect.forEach(bloodPlans, ({ p, g }) => runGroup(p, g), { concurrency: 2 });
+      }
+      for (const { p, g } of skiaPlans) {
+        yield* runGroup(p, g);
       }
     }),
   );
+  if (usedCache) pruneRenderCache(renderCacheDir(dir));
   report();
   rmSync(root, { recursive: true, force: true });
   const took = Date.now() - start;
@@ -1660,8 +2142,9 @@ const overLimit = (file: string, bytes: number, cfg: ScenarioConfig) => {
 };
 
 /**
- * Draw and encode one output with `screenplay-gpu` (./blood-bridge.ts), then lay its sound under it
- * as `encodeTarget` does, the picture copied.
+ * Draw and encode one output with `screenplay-gpu` (./blood-bridge.ts). For VideoToolbox MP4s
+ * with audio, passes the pre-mixed 48 kHz WAV directly so `AVAssetWriter` writes H.264/HEVC + AAC
+ * in one pass (falling back to FFmpeg remux if the binary didn't report `audioMuxed`).
  */
 const bloodTarget = Effect.fnUntraced(function* (
   t: Target,
@@ -1673,6 +2156,8 @@ const bloodTarget = Effect.fnUntraced(function* (
   log: (m: string) => void,
   onFrame: (frame: number) => void,
   profile?: DrawStats,
+  keyframeSheet?: string,
+  audioInfo?: PreparedAudio,
 ): Effect.fn.Return<
   { output: RenderedOutput; warning?: string },
   RenderError | FfmpegError,
@@ -1689,7 +2174,13 @@ const bloodTarget = Effect.fnUntraced(function* (
   );
   const hasAudio = plan.sounds.length > 0 || !!cfg.audio.music || hasSfx;
   const withAudio = hasAudio && !image;
-  const picture = withAudio ? join(segDir, `picture.${format}`) : file;
+  const useDirectAudio =
+    withAudio &&
+    !!audioInfo &&
+    format === "mp4" &&
+    cfg.output.encoder !== "x264" &&
+    !noVideotoolbox(cfg);
+  const picture = withAudio && !useDirectAudio ? join(segDir, `picture.${format}`) : file;
   const theme = cfg.theme.font;
   const limit = sizeLimit(cfg);
   const v1 = yield* Effect.try({
@@ -1702,6 +2193,9 @@ const bloodTarget = Effect.fnUntraced(function* (
         outputPath: picture,
         fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
         draft: t.draft,
+        fastStart: withAudio && !useDirectAudio ? false : !t.draft,
+        ...(useDirectAudio && audioInfo ? { audioFile: audioInfo.wavFile } : {}),
+        ...(keyframeSheet ? { keyframeSheet } : {}),
         seconds: plan.outDuration / 1000,
         withAudio,
       }),
@@ -1713,11 +2207,40 @@ const bloodTarget = Effect.fnUntraced(function* (
   });
   const drawn = yield* runBloodRender(gpu, v1, segDir, onFrame);
   if (profile) addStats(profile, drawStatsOf(drawn));
-  if (withAudio) yield* mixAudio(picture, file, plan, cfg, dir, log, segDir);
-  else if (hasAudio && !t.voiced)
+  if (useDirectAudio && audioInfo) {
+    if (!drawn.audioMuxed) {
+      // Fallback for older screenplay-gpu builds or test doubles that ignore `audioFile`.
+      const tmp = join(segDir, `remux-${basename(file)}`);
+      yield* muxWavUnderVideo(
+        file,
+        tmp,
+        audioInfo.wavFile,
+        plan.outDuration / 1000,
+        false,
+        !t.draft,
+      );
+      renameSync(tmp, file);
+    }
+    logAudioMixed(audioInfo, log);
+  } else if (withAudio) {
+    if (audioInfo) {
+      yield* muxWavUnderVideo(
+        picture,
+        file,
+        audioInfo.wavFile,
+        plan.outDuration / 1000,
+        format === "webm",
+        !t.draft,
+      );
+      logAudioMixed(audioInfo, log);
+    } else {
+      yield* mixAudio(picture, file, plan, cfg, dir, log, segDir);
+    }
+  } else if (hasAudio && !t.voiced) {
     log(
       `A ${format === "gif" ? "GIF" : "WebP"} has no sound, so ${basename(file)} leaves the music and sound cues out`,
     );
+  }
   const bytes = statSync(file).size;
   const { width, height, fps } = drawn.fit ?? cfg.output;
   const rate = image ? Math.round(fps * 100) / 100 : fps;
@@ -1822,9 +2345,13 @@ function simpleBackground(css: string) {
 
 /**
  * The background as the native workers should draw it. A CSS background they cannot draw
- * themselves is rasterised once in Chromium and handed over as an image.
+ * themselves is rasterised once in Chromium, cached in `<take>/.render-cache/`, and handed over as an image.
  */
-const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDir: string) {
+const nativeBackground = Effect.fnUntraced(function* (
+  cfg: ScenarioConfig,
+  segDir: string,
+  takeDir?: string,
+) {
   const raw = cfg.frame.background;
   if (typeof raw === "object")
     return {
@@ -1838,6 +2365,14 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
   const { createCanvas } = yield* nativeCanvas;
   const probe = createCanvas(4, 4).getContext("2d");
   if (paintBackground(probe, bg, 4, 4)) return { css: bg } satisfies BackgroundSpec;
+  const cacheable = !!takeDir && isRenderCacheEnabled();
+  const cachedPng = cacheable
+    ? backgroundCachePath(takeDir, bg, cfg.output.width, cfg.output.height)
+    : undefined;
+  if (cachedPng && existsSync(cachedPng)) {
+    touchCacheFile(cachedPng);
+    return { image: cachedPng, fit: "cover" } satisfies BackgroundSpec;
+  }
   const png = join(segDir, "background.png");
   yield* Effect.scoped(
     Effect.gen(function* () {
@@ -1878,6 +2413,10 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
       });
     }),
   );
+  if (cachedPng) {
+    storeCacheFile(cachedPng, png);
+    return { image: cachedPng, fit: "cover" } satisfies BackgroundSpec;
+  }
   return { image: png, fit: "cover" } satisfies BackgroundSpec;
 });
 
@@ -2058,6 +2597,165 @@ export const nativeFrames = (
       pool.frames(instructions, look),
     ),
   );
+
+interface PreparedAudio {
+  wavFile: string;
+  fingerprint: string;
+  trackCount: number;
+  voiceLines: number;
+  sfxCount: number;
+  hasMusic: boolean;
+}
+
+function resolveAudioPath(file: string, dir: string): string {
+  for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)])
+    if (existsSync(p)) return p;
+  return isAbsolute(file) ? file : join(dir, file);
+}
+
+function logAudioMixed(info: PreparedAudio, log: (m: string) => void): void {
+  const sfxNote = info.sfxCount
+    ? ` (${info.sfxCount} synthesized sound effect${info.sfxCount > 1 ? "s" : ""})`
+    : "";
+  log(
+    `Mixed ${info.trackCount} audio track${info.trackCount > 1 ? "s" : ""} under the video${info.voiceLines ? `, ${info.voiceLines} of them voiceover lines${info.hasMusic ? ", with the music ducked under them" : ""}` : ""}${sfxNote}`,
+  );
+}
+
+/** Build a single 48 kHz stereo PCM WAV mixing music (ducked under VO), sound cues, and SFX. */
+const prepareMixedAudioWav = Effect.fnUntraced(function* (
+  plan: RenderPlan,
+  cfg: ScenarioConfig,
+  dir: string,
+  wavFile: string,
+  workDir: string,
+  fingerprint: string,
+  _log: (m: string) => void,
+): Effect.fn.Return<PreparedAudio, RenderError | FfmpegError, Ffmpeg> {
+  mkdirSync(workDir, { recursive: true });
+  const clickSfx = resolveClickSfx(cfg.audio.clicks);
+  const keySfx = resolveKeySfx(cfg.audio.keys);
+  const hasSfx = !!(plan.sfx?.length && (clickSfx || keySfx));
+  const acquireSfx = hasSfx
+    ? Effect.try({
+        try: () =>
+          writeSfxWav(join(workDir, "sfx.wav"), plan.sfx!, plan.outDuration, {
+            clicks: clickSfx,
+            keys: keySfx,
+          }),
+        catch: (cause) =>
+          new RenderError({
+            message: `Could not synthesize sound effects: ${messageOf(cause)}`,
+            recording: dir,
+            cause,
+          }),
+      })
+    : Effect.undefined;
+  return yield* Effect.acquireUseRelease(
+    acquireSfx,
+    (sfxFile) =>
+      Effect.gen(function* () {
+        const dur = plan.outDuration / 1000;
+        const inputs: string[] = [];
+        const chains: string[] = [];
+        const labels: string[] = [];
+        let n = 0;
+        const find = (file: string) => {
+          for (const p of [isAbsolute(file) ? file : resolve(file), join(dir, file)])
+            if (existsSync(p)) return Effect.succeed(p);
+          return Effect.fail(
+            new RenderError({ message: `Sound file not found: ${file}`, recording: dir }),
+          );
+        };
+        if (cfg.audio.music) {
+          inputs.push("-stream_loop", "-1", "-i", yield* find(cfg.audio.music));
+          const fo = Math.min(cfg.audio.fadeOut / 1000, dur / 2);
+          const speech = plan.sounds.flatMap((s) => (s.speech ? [{ at: s.at, ms: s.speech }] : []));
+          chains.push(
+            `[${n}:a]atrim=0:${dur.toFixed(3)},${duckedVolume(cfg.audio.musicVolume, speech)},afade=t=in:d=${(cfg.audio.fadeIn / 1000).toFixed(3)},afade=t=out:st=${(dur - fo).toFixed(3)}:d=${fo.toFixed(3)}[m]`,
+          );
+          labels.push("[m]");
+          n++;
+        }
+        for (const s of plan.sounds) {
+          if (s.startAt !== undefined) inputs.push("-ss", String(s.startAt), "-t", dur.toFixed(3));
+          inputs.push("-i", yield* find(s.file));
+          const ms = Math.round(s.at);
+          chains.push(`[${n}:a]volume=${s.volume},adelay=${ms}|${ms}[s${n}]`);
+          labels.push(`[s${n}]`);
+          n++;
+        }
+        if (sfxFile) {
+          inputs.push("-i", sfxFile);
+          chains.push(`[${n}:a]anull[sfx]`);
+          labels.push("[sfx]");
+          n++;
+        }
+        const mix =
+          labels.length > 1
+            ? `${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest[a]`
+            : `${labels[0]}anull[a]`;
+        yield* (yield* Ffmpeg).run([
+          ...inputs,
+          "-filter_complex",
+          [...chains, mix].join(";"),
+          "-map",
+          "[a]",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
+          "-c:a",
+          "pcm_s16le",
+          "-t",
+          dur.toFixed(3),
+          wavFile,
+        ]);
+        return {
+          wavFile,
+          fingerprint,
+          trackCount: labels.length,
+          voiceLines: plan.sounds.filter((s) => s.speech).length,
+          sfxCount: sfxFile ? plan.sfx!.length : 0,
+          hasMusic: !!cfg.audio.music,
+        } satisfies PreparedAudio;
+      }),
+    (sfxFile) =>
+      Effect.sync(() => {
+        if (sfxFile) rmSync(sfxFile, { force: true });
+      }),
+  );
+});
+
+const muxWavUnderVideo = Effect.fnUntraced(function* (
+  video: string,
+  outFile: string,
+  wavFile: string,
+  durSec: number,
+  isWebm: boolean,
+  fastStart: boolean,
+) {
+  yield* (yield* Ffmpeg).run([
+    "-i",
+    video,
+    "-i",
+    wavFile,
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
+    "-c:v",
+    "copy",
+    "-c:a",
+    isWebm ? "libopus" : "aac",
+    "-b:a",
+    "192k",
+    "-t",
+    durSec.toFixed(3),
+    ...(isWebm || !fastStart ? [] : ["-movflags", "+faststart"]),
+    outFile,
+  ]);
+});
 
 /** Lay the music bed, sound cues, and synthesized SFX under the video. The picture is copied, not re-encoded. */
 const mixAudio = Effect.fnUntraced(function* (

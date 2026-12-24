@@ -10,7 +10,7 @@ import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { loadScenario } from "../src/load-scenario.js";
 import { resolveGpuBinary } from "../src/gpu-binary.js";
 import { decodeUserConfig } from "../src/schema/config.js";
-import { preparePip } from "../src/compositor/pip.js";
+import { preparePip, preparePipVideo, type PipVideoFrame } from "../src/compositor/pip.js";
 import { planRender, renderRecording } from "../src/compositor/render.js";
 import { collapseRepeats } from "../src/compositor/repeats.js";
 import { manifest } from "./helpers.js";
@@ -161,6 +161,46 @@ describe.each(["gif", "webp"] as const)("camera frames for %s", (format) => {
     expect(instructions[2].pipFile).toMatch(/pip_000003\.png$/);
     expect(instructions[3]).not.toHaveProperty("pipFile");
     expect(existsSync(join(dir, "pip-frames"))).toBe(false);
+  });
+});
+
+describe("preparePipVideo (zero-PNG Blood path)", () => {
+  it("writes zero PNG files, attaches pipVideo/pipTimeMs while active, and omits them past EOF", async () => {
+    const { instructions } = planRender(take, take.config);
+    instructions[0].card = { alpha: 1, title: "Intro" };
+    instructions[1].fade = { alpha: 0.5, from: { ...instructions[1] } };
+    const pipDir = mkdtempSync(join(tmpdir(), "screenplay-pip-zero-png-"));
+    try {
+      let hasSound = false;
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const sound = yield* preparePipVideo({
+            pip: resolvePip({ path: video, startAt: 0.2, volume: 0.5 }),
+            output: { ...take.config.output, format: "mp4", fps: 10 },
+            duration: 1200,
+            instructions,
+            dir,
+          });
+          hasSound = sound !== undefined;
+        }).pipe(Effect.provide(Ffmpeg.layer)),
+      );
+      expect(hasSound).toBe(true);
+      expect(instructions[0]).not.toHaveProperty("pipVideo");
+      const f1 = instructions[1] as PipVideoFrame;
+      expect(f1.pipVideo).toBe(join(dir, video));
+      expect(f1.pipTimeMs).toBe(300);
+      expect(f1.fade).toBeDefined();
+      const f1From = f1.fade!.from as PipVideoFrame;
+      expect(f1From.pipVideo).toBe(join(dir, video));
+      expect(f1From.pipTimeMs).toBe(300);
+      // 1.0s clip - 0.2s startAt = 0.8s active -> frame 7 (700ms) active, frame 8 (800ms) inactive.
+      expect((instructions[7] as PipVideoFrame).pipVideo).toBe(join(dir, video));
+      expect(instructions[8]).not.toHaveProperty("pipVideo");
+      expect(instructions[8]).not.toHaveProperty("pipTimeMs");
+      expect(existsSync(join(pipDir, "pip-frames"))).toBe(false);
+    } finally {
+      rmSync(pipDir, { recursive: true, force: true });
+    }
   });
 });
 

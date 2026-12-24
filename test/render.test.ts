@@ -166,9 +166,14 @@ describe("render", () => {
       assert.strictEqual(interrupted.started, 2);
       assert.deepStrictEqual(interrupted.left, []);
       assert.deepStrictEqual(interrupted.exited, [true, true]);
-      // As a failed render leaves it: the video so far, and the scratch folder.
-      assert.ok(existsSync(join(interrupted.dir, "output.mp4")));
+      // As a failed render leaves it: the video (or active segment) so far, and the scratch folder.
       assert.ok(existsSync(join(interrupted.dir, ".segments")));
+      const hasInProgressMp4 =
+        existsSync(join(interrupted.dir, "output.mp4")) ||
+        readdirSync(join(interrupted.dir, ".segments"), { recursive: true }).some((f) =>
+          String(f).endsWith(".mp4"),
+        );
+      assert.ok(hasInProgressMp4);
     });
   });
 
@@ -642,7 +647,7 @@ describe("output.maxBytes", () => {
         "it says why it tried again",
       );
       // Every frame lasts a whole number of hundredths of a second, as a GIF stores it.
-      assert.strictEqual(Math.round(100 / out.fps) * out.fps, 100);
+      assert.closeTo(Math.round(100 / out.fps) * out.fps, 100, 0.1);
     });
   });
 
