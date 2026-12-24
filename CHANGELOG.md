@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0
+
 ### Added
 
 - **Fast capture by default (`capture.pacing: "fast"`).** Recording advances a shared virtual timeline clock during synthetic beats—pure camera/overlay transitions (`zoom`, `zoomOut`, `spotlight`, `callout`), synthetic 120 Hz Bezier cursor moves with a single destination pointer move for `:hover`, fast typing stretched to human WPM cadence, and quiet waits—while detecting ambient infinite CSS animations (such as pulsing status dots) and staying real-time whenever a watched loading indicator is active or an explicit `click({ hold })` is requested. Set `capture.pacing: "realtime"` to opt back into wall-clock sleeps. Measured on fresh Chromium runs, `spotlight.ts` captures **3.44× faster** (11.0 s to 3.2 s) and `secrets.ts` **2.01× faster** (16.2 s to 8.1 s) with identical output video durations.
