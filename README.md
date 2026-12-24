@@ -660,25 +660,28 @@ The scenarios open `http://harbor.localhost:4383/`. Chromium sends every `*.loca
 
 ## Performance
 
-On an Apple M5 Pro, `screenplay-gpu` rendered three seconds of 4K60 with 16 motion blur samples per frame in **2.89 s**. Optimized Skia took 13.2 s.
+On an Apple M5 Pro, `screenplay-gpu` rendered three seconds of 4K60 with 16 motion blur samples per frame in **2.87 s**. Optimized Skia took 13.60 s.
 
 ![Benchmark comparison: Blood Metal + VideoToolbox vs Skia on Apple M5 Pro](docs/media/bench-chart.png)
 
-| Take                                           |    Optimized Skia |      `screenplay-gpu` |   Speedup |     Peak RSS, Skia → GPU |
-| ---------------------------------------------- | ----------------: | --------------------: | --------: | -----------------------: |
-| `stress-4k60` · 180 frames, 16× blur           | 13.2 s · 13.6 fps | **2.89 s** · 62.3 fps | **4.57×** | 4,994 MiB → ~1.6–2.4 GiB |
-| `spotlight` · 731 frames, cards and spotlights |  2.02 s · 362 fps |  **0.99 s** · 742 fps | **2.05×** |   1,314 → 208 MiB (−84%) |
-| `hero` · 630 frames, zooms and time-lapse      |  2.08 s · 303 fps |  **1.84 s** · 342 fps | **1.13×** |   2,168 → ~747–1,111 MiB |
-| `hero` GIF · 210 frames, 960×540 at 20 fps     |  1.56 s · 5.12 MB |  **0.87 s** · 3.82 MB | **1.80×** |        2,037 → 1,075 MiB |
+| Take                                            |     Optimized Skia |      `screenplay-gpu` |   Speedup |     Peak RSS, Skia → GPU |
+| ----------------------------------------------- | -----------------: | --------------------: | --------: | -----------------------: |
+| `stress-4k60` · 180 frames, 16× blur            | 13.60 s · 13.2 fps | **2.87 s** · 62.6 fps | **4.74×** | 4,929 → 1,605 MiB (−67%) |
+| `spotlight` · 731 frames, cards and spotlights  |   1.98 s · 369 fps |  **1.00 s** · 732 fps | **1.98×** |   1,396 → 209 MiB (−85%) |
+| `secrets` · 676 frames, redactions and callouts |   1.88 s · 360 fps |  **1.31 s** · 515 fps | **1.43×** |   1,988 → 721 MiB (−64%) |
+| `hero` · 630 frames, zooms and time-lapse       |   2.10 s · 300 fps |  **1.84 s** · 342 fps | **1.14×** |   2,159 → 729 MiB (−66%) |
+| `hero` draft · 315 frames, 960×540 at 30 fps    |   681 ms · 2.83 MB |   **656 ms** · 685 KB | **1.04×** |   2,075 → 208 MiB (−90%) |
+| `hero` GIF · 210 frames, 960×540 at 20 fps      |   1.51 s · 5.12 MB |  **866 ms** · 3.82 MB | **1.74×** |   2,011 → 710 MiB (−65%) |
+| `spotlight` GIF · 244 frames, 960×540 at 20 fps |   1.36 s · 3.10 MB |  **700 ms** · 2.02 MB | **1.95×** |     723 → 208 MiB (−71%) |
 
-The MP4s use x264 on Skia and VideoToolbox on Metal. `spotlight` and `hero` are 1080p60. Against the Skia MP4, SSIM was 0.994 for 4K and 0.996 for `hero`. The pure-Blood `blood_gif` encoder made a 25% smaller GIF than FFmpeg at slightly higher SSIM (0.972 vs 0.970).
+The MP4s use x264 on Skia and VideoToolbox on Metal. `spotlight`, `secrets` and `hero` are 1080p60. Against the Skia MP4, SSIM was 0.994 for 4K and 0.996 for `hero`, while `--codec hevc` trimmed the 4K MP4 another 10.8% (4.83 → 4.31 MB in 2.97 s). The pure-Blood `blood_gif` encoder made 25–35% smaller GIFs than FFmpeg at higher SSIM (0.972 vs 0.970 on `hero`; 0.985 vs 0.980 on `spotlight`), and GPU WebP ran 1.22× faster with 65% less RAM.
 
-`screenplay preview` took **0.14–0.42 ms** of GPU time per scrubbed frame at p50. Even with 8× blur on 4K sources, the GPU stayed under 1 ms at p50, within the 8.33 ms frame budget at 120 fps.
+`screenplay preview` took **0.12 ms** of GPU time per scrubbed frame at p50 on the built-in 4K demo (0.31 ms with 8× blur), well within the 8.33 ms frame budget at 120 fps.
 
 <details>
 <summary>Method, comparisons and how to reproduce</summary>
 
-Times are medians of five interleaved runs in fresh processes, including startup and encoding, excluding recording and review sheets. The 4K runs took 13.09–13.59 s on Skia and 2.87–2.95 s on Metal. Peak RSS ranges include measurements before and after the decoded frame cache was capped.
+Times are medians of three interleaved runs in fresh processes, including startup and encoding, excluding recording and review sheets. The 4K runs took 13.37–13.95 s on Skia and 2.86–2.90 s on Metal.
 
 Before optimization, Skia took 33.7 s (5.3 fps, median of three runs) for the same 4K workload on an M1 Pro. The **11.7×** difference includes the change of machine.
 
@@ -689,7 +692,7 @@ To repeat the [renderer benchmark](scripts/bench-renderers.mjs) on macOS, instal
 ```bash
 bun run build
 node dist/cli.js doctor
-node scripts/bench-renderers.mjs --trials 5 --preview
+node scripts/bench-renderers.mjs --trials 3 --preview
 ```
 
 The script selects each renderer and encoder itself. For individual renders, use `SCREENPLAY_RENDERER=auto|blood|blood-only|skia` and `--encoder auto|videotoolbox|x264`.
