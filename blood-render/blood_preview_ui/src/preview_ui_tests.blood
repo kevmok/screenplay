@@ -954,3 +954,166 @@ test "headless UI draw renders all three inspector tabs with aim and trim active
     assert shell3.quads > 10
     assert shell3.runs > 5
 }
+
+test "C5: frames_can_collapse rejects same-length redactions at different boxes and overlay changes" {
+    let base_scene = blood_metal.Scene {
+        window: blood_metal.Rect { x: 0.0, y: 0.0, w: 320.0, h: 180.0 },
+        content: blood_metal.Rect { x: 0.0, y: 0.0, w: 320.0, h: 180.0 }
+    }
+    let f1 = blood_metal.Frame {
+        source: "0001.jpg",
+        scene: base_scene,
+        cameras: [blood_metal.Camera { px: 160.0, py: 90.0, scale: 1.0 }],
+        redactions: [blood_metal.Redaction {
+            rect: blood_metal.Rect { x: 10.0, y: 10.0, w: 80.0, h: 30.0 },
+            style: blood_metal.BLUR,
+            amount: 12.0
+        }],
+        sprites: [blood_metal.Sprite {
+            stage: blood_metal.OUTPUT,
+            slot_id: 3u32,
+            rect: blood_metal.Rect { x: 40.0, y: 140.0, w: 100.0, h: 24.0 },
+            alpha: 1.0
+        }]
+    }
+    assert frames_can_collapse(f1, f1.clone())
+
+    // Same redaction count (1), different box coordinates -> MUST NOT collapse.
+    let f_diff_red = f1.clone()
+    f_diff_red.redactions[0].rect.x = 200.0
+    assert !frames_can_collapse(f1, f_diff_red)
+
+    // Same redaction rect, different style -> MUST NOT collapse.
+    let f_diff_style = f1.clone()
+    f_diff_style.redactions[0].style = blood_metal.SOLID
+    assert !frames_can_collapse(f1, f_diff_style)
+
+    // Different sprite alpha -> MUST NOT collapse.
+    let f_diff_alpha = f1.clone()
+    f_diff_alpha.sprites[0].alpha = 0.5
+    assert !frames_can_collapse(f1, f_diff_alpha)
+
+    // Different sprite slot (e.g. different caption text) -> MUST NOT collapse.
+    let f_diff_slot = f1.clone()
+    f_diff_slot.sprites[0].slot_id = 4u32
+    assert !frames_can_collapse(f1, f_diff_slot)
+
+    // Different camera tilt -> MUST NOT collapse.
+    let f_diff_tilt = f1.clone()
+    f_diff_tilt.cameras[0].rx = 0.1
+    assert !frames_can_collapse(f1, f_diff_tilt)
+
+    // Different spotlight rect -> MUST NOT collapse.
+    let f_diff_spot = f1.clone()
+    f_diff_spot.scene.spotlight.x = 50.0
+    assert !frames_can_collapse(f1, f_diff_spot)
+}
+
+test "H7: TemporalPlan drives total_duration_ms and maps cut, freeze, and 2x speed accurately" {
+    let take = demo_take()
+    take.duration_ms = 10000.0
+    let state = AppState.from_take(move take, "temporal-plan")
+    assert std.f64.abs(state.total_duration_ms() - 10000.0) < 0.01
+
+    // 2s cut on a 10s take reduces total_duration_ms() to 8s and skips [3000, 5000).
+    state.temporal_edits = [TemporalEdit {
+        orig_index: .None,
+        kind: .Cut,
+        start_ms: 3000.0,
+        end_ms: 5000.0,
+        speed: 1.0,
+        modified: true,
+        deleted: false
+    }]
+    assert std.f64.abs(state.total_duration_ms() - 8000.0) < 0.01
+    let p_cut = state.temporal_plan()
+    assert std.f64.abs(p_cut.map_out_to_src(2500.0) - 2500.0) < 0.01
+    assert std.f64.abs(p_cut.map_out_to_src(3000.0) - 5000.0) < 0.01
+    assert std.f64.abs(p_cut.map_out_to_src(4000.0) - 6000.0) < 0.01
+    assert std.f64.abs(p_cut.map_out_to_src(8000.0) - 10000.0) < 0.01
+
+    // 1.5s freeze adds 1.5s and holds the exact source frame throughout [4000, 5500).
+    state.temporal_edits = [TemporalEdit {
+        orig_index: .None,
+        kind: .Freeze,
+        start_ms: 4000.0,
+        end_ms: 5500.0,
+        speed: 0.0,
+        modified: true,
+        deleted: false
+    }]
+    assert std.f64.abs(state.total_duration_ms() - 11500.0) < 0.01
+    let p_frz = state.temporal_plan()
+    assert std.f64.abs(p_frz.map_out_to_src(3500.0) - 3500.0) < 0.01
+    assert std.f64.abs(p_frz.map_out_to_src(4000.0) - 4000.0) < 0.01
+    assert std.f64.abs(p_frz.map_out_to_src(4750.0) - 4000.0) < 0.01
+    assert std.f64.abs(p_frz.map_out_to_src(5499.0) - 4000.0) < 0.01
+    assert std.f64.abs(p_frz.map_out_to_src(6500.0) - 5000.0) < 0.01
+
+    // 2x speed on [2000, 6000] halves the 4s span to 2s (total 8s).
+    state.temporal_edits = [TemporalEdit {
+        orig_index: .None,
+        kind: .Speed,
+        start_ms: 2000.0,
+        end_ms: 6000.0,
+        speed: 2.0,
+        modified: true,
+        deleted: false
+    }]
+    assert std.f64.abs(state.total_duration_ms() - 8000.0) < 0.01
+    let p_spd = state.temporal_plan()
+    assert std.f64.abs(p_spd.map_out_to_src(1500.0) - 1500.0) < 0.01
+    assert std.f64.abs(p_spd.map_out_to_src(2000.0) - 2000.0) < 0.01
+    assert std.f64.abs(p_spd.map_out_to_src(3000.0) - 4000.0) < 0.01
+    assert std.f64.abs(p_spd.map_out_to_src(4000.0) - 6000.0) < 0.01
+    assert std.f64.abs(p_spd.map_out_to_src(5000.0) - 7000.0) < 0.01
+}
+
+test "H8: adding a freeze preserves step-anchored cut, speed 12, and ramp 0.25 verbatim" {
+    provide { std.sys.MemFs } {
+        let base_json = "{\"version\":1,\"viewport\":{\"width\":1280,\"height\":720},\"frameSize\":{\"width\":1280,\"height\":720},\"duration\":10000,\"config\":{\"output\":{\"fps\":30}},\"renderConfig\":{\"edits\":[{\"cut\":true,\"step\":\"Loading\"},{\"speed\":12,\"at\":1,\"until\":5,\"ramp\":0.25}]},\"frames\":[{\"t\":0,\"file\":\"0000.jpg\"},{\"t\":5000,\"file\":\"0001.jpg\"}],\"events\":[]}"
+        std.sys.Fs.make_dir_all("/mem/take_h8")?
+        std.sys.write_text("/mem/take_h8/manifest.json", base_json)?
+        let take = load_take("/mem/take_h8")?
+        let state = AppState.from_take(move take, "h8-test")
+        // Parsed speed edit must NOT be clamped to 8.
+        assert state.temporal_edits.len() == 1
+        assert state.temporal_edits[0].speed == 12.0
+        assert state.temporal_edits[0].orig_index == .Some(1)
+
+        // Add a new freeze in Studio and save.
+        let cmds = ui.Cmds.new<Msg>()
+        state.seek_ms(1000.0)
+        update(mut state, .AddFreeze, mut cmds)
+        save_editor_to_take("/mem/take_h8", state.save_payload())?
+
+        let saved = std.sys.Fs.read_text("/mem/take_h8/manifest.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(saved))
+        let edits = root.field("renderConfig")?.field("edits")?
+        let count: u64 = 0
+        let saw_step_cut = false
+        let saw_speed_12 = false
+        let saw_freeze = false
+        while (try { edits.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(ev) {
+            count += 1
+            if (ev.opt_str("step")?) == .Some("Loading") {
+                assert (ev.bool_or("cut", false)?)
+                saw_step_cut = true
+            } else if (ev.opt_f64("speed")?) is .Some(sp) {
+                assert sp == 12.0
+                assert (ev.f64_or("ramp", -1.0)?) == 0.25
+                assert (ev.f64_or("at", -1.0)?) == 1.0
+                assert (ev.f64_or("until", -1.0)?) == 5.0
+                saw_speed_12 = true
+            } else if (ev.bool_or("freeze", false)?) {
+                saw_freeze = true
+            } else {
+                assert false
+            }
+        }
+        assert count == 3
+        assert saw_step_cut
+        assert saw_speed_12
+        assert saw_freeze
+    }
+}

@@ -191,7 +191,8 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
     }
     let intro_ms = if take.cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
     let outro_ms = if take.cards.outro is .Some(oc) { oc.duration_ms } else { 0.0 }
-    let total_dur = intro_ms + std.num.max<f64>(0.0, take.duration_ms) + outro_ms
+    let plan = build_temporal_plan(take.duration_ms, intro_ms, outro_ms, temporal_edits.view_of())
+    let total_dur = plan.total_ms
     AppState {
         take: move take,
         bg_theme,
@@ -294,12 +295,16 @@ pub fn AppState.outro_ms(s: AppState) -> f64 {
     if s.take.cards.outro is .Some(oc) { oc.duration_ms } else { 0.0 }
 }
 
+pub fn AppState.temporal_plan(s: AppState) -> TemporalPlan {
+    build_temporal_plan(s.take.duration_ms, s.intro_ms(), s.outro_ms(), s.temporal_edits.view_of())
+}
+
 pub fn AppState.total_duration_ms(s: AppState) -> f64 {
-    s.intro_ms() + std.num.max<f64>(0.0, s.take.duration_ms) + s.outro_ms()
+    s.temporal_plan().total_ms
 }
 
 pub fn AppState.source_time_ms(s: AppState) -> f64 {
-    std.num.clamp<f64>(s.t_ms - s.intro_ms(), 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+    s.temporal_plan().map_out_to_src(s.t_ms)
 }
 
 pub fn AppState.effective_chrome(s: AppState) -> bool {
@@ -362,7 +367,7 @@ pub fn AppState.step_frames(mut s: AppState, delta: i64) {
     let cur = s.current_frame_idx.to_i64()
     let next = std.num.clamp<i64>(cur + delta, 0, (count - 1).to_i64()).to_u64()
     s.current_frame_idx = next
-    s.t_ms = s.intro_ms() + s.take.frames[next].t_ms
+    s.t_ms = s.temporal_plan().map_src_to_out(s.take.frames[next].t_ms)
     s.frame_dirty = true
 }
 
@@ -449,12 +454,24 @@ pub fn AppState.set_toast(mut s: AppState, msg: str, is_err: bool) {
     s.toast_is_err = is_err
 }
 
+priv fn sync_after_temporal_change(mut s: AppState, was_trimmed: bool) {
+    let next_total = s.total_duration_ms()
+    if !was_trimmed || s.trim_out_ms > next_total {
+        s.trim_out_ms = next_total
+    }
+    if s.trim_in_ms > next_total {
+        s.trim_in_ms = std.num.max<f64>(0.0, next_total)
+    }
+    s.seek_ms(s.t_ms)
+    s.frame_dirty = true
+}
+
 priv fn select_zoom_and_seek(mut s: AppState, idx: u64) {
     if idx >= s.zoom_items.len() || s.zoom_items[idx].deleted { return }
     s.selected_zoom = .Some(idx)
     s.auto_zoom = true
     s.playing = false
-    s.seek_ms(s.intro_ms() + zoom_peak_ms(s.zoom_items[idx]))
+    s.seek_ms(s.temporal_plan().map_src_to_out(zoom_peak_ms(s.zoom_items[idx])))
 }
 
 priv fn select_caption_and_seek(mut s: AppState, idx: u64) {
@@ -464,7 +481,7 @@ priv fn select_caption_and_seek(mut s: AppState, idx: u64) {
     s.playing = false
     let c = s.caption_items[idx]
     let target = std.num.min<f64>(c.end_ms - 50.0, c.start_ms + 220.0)
-    s.seek_ms(s.intro_ms() + std.num.max<f64>(c.start_ms, target))
+    s.seek_ms(s.temporal_plan().map_src_to_out(std.num.max<f64>(c.start_ms, target)))
 }
 
 /// Pure state update handler shared by the desktop runner and headless tests.
@@ -511,7 +528,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if index < s.take.markers.len() {
                 s.playing = false
                 let m = s.take.markers[index]
-                s.seek_ms(s.intro_ms() + m.t_ms)
+                s.seek_ms(s.temporal_plan().map_src_to_out(m.t_ms))
                 if m.kind is .Caption {
                     if caption_item_at_ms(s.caption_items.view_of(), m.t_ms) is .Some(ci) {
                         s.selected_caption = .Some(ci)
@@ -848,11 +865,14 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.set_toast("Trim reset to full take", false)
         }
         .AddCut => {
+            let was_trimmed = s.has_active_trim()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let plan = s.temporal_plan()
             let (t_in, t_out) = s.effective_trim_bounds()
-            let intro = s.intro_ms()
-            let (start_ms, end_ms) = if s.has_active_trim() {
-                (std.num.clamp<f64>(t_in - intro, 0.0, dur - 100.0), std.num.clamp<f64>(t_out - intro, 100.0, dur))
+            let (start_ms, end_ms) = if was_trimmed {
+                let s0 = std.num.clamp<f64>(plan.map_out_to_src(t_in), 0.0, dur - 100.0)
+                let s1 = std.num.clamp<f64>(plan.map_out_to_src(t_out), s0 + 100.0, dur)
+                (s0, s1)
             } else {
                 let st = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur - 100.0)
                 (st, std.num.clamp<f64>(st + 1000.0, st + 100.0, dur))
@@ -863,9 +883,11 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.selected_temporal = .Some(s.temporal_edits.len() - 1)
             s.temporal_edits_dirty = true
             s.inspector_tab = .CameraTrim
+            sync_after_temporal_change(mut s, was_trimmed)
             s.set_toast("Added cut ${format_time_ms(start_ms)}–${format_time_ms(end_ms)}", false)
         }
         .AddFreeze => {
+            let was_trimmed = s.has_active_trim()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let start_ms = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur)
             s.temporal_edits.push(TemporalEdit {
@@ -874,9 +896,11 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.selected_temporal = .Some(s.temporal_edits.len() - 1)
             s.temporal_edits_dirty = true
             s.inspector_tab = .CameraTrim
+            sync_after_temporal_change(mut s, was_trimmed)
             s.set_toast("Added 1.0s freeze at ${format_time_ms(start_ms)}", false)
         }
         .AddSpeed => {
+            let was_trimmed = s.has_active_trim()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let start_ms = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur - 100.0)
             let end_ms = std.num.clamp<f64>(start_ms + 2000.0, start_ms + 100.0, dur)
@@ -886,17 +910,19 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.selected_temporal = .Some(s.temporal_edits.len() - 1)
             s.temporal_edits_dirty = true
             s.inspector_tab = .CameraTrim
+            sync_after_temporal_change(mut s, was_trimmed)
             s.set_toast("Added 2.00x speed ${format_time_ms(start_ms)}–${format_time_ms(end_ms)}", false)
         }
         .SelectTemporal { index } => {
             if index < s.temporal_edits.len() && !s.temporal_edits[index].deleted {
                 s.selected_temporal = .Some(index)
                 s.playing = false
-                s.seek_ms(s.intro_ms() + s.temporal_edits[index].start_ms)
+                s.seek_ms(s.temporal_plan().map_src_to_out(s.temporal_edits[index].start_ms))
             }
         }
         .DeleteSelectedTemporal => {
             if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() {
+                let was_trimmed = s.has_active_trim()
                 s.temporal_edits[idx].deleted = true
                 s.temporal_edits_dirty = true
                 let next_sel: Option<u64> = .None
@@ -907,23 +933,28 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     }
                 }
                 s.selected_temporal = next_sel
+                sync_after_temporal_change(mut s, was_trimmed)
                 s.set_toast("Removed temporal edit", false)
             }
         }
         .SetTemporalSpeed { x100 } => {
             if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+                let was_trimmed = s.has_active_trim()
                 s.temporal_edits[idx].speed = std.num.clamp<f64>(x100.to_f64() / 100.0, 0.25, 8.0)
                 s.temporal_edits[idx].modified = true
                 s.temporal_edits_dirty = true
+                sync_after_temporal_change(mut s, was_trimmed)
             }
         }
         .SetTemporalHold { ms } => {
             if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+                let was_trimmed = s.has_active_trim()
                 let st = s.temporal_edits[idx].start_ms
                 let hold = std.num.clamp<f64>(ms.to_f64(), 100.0, 30000.0)
                 s.temporal_edits[idx].end_ms = st + hold
                 s.temporal_edits[idx].modified = true
                 s.temporal_edits_dirty = true
+                sync_after_temporal_change(mut s, was_trimmed)
             }
         }
         .ToggleChrome => {
