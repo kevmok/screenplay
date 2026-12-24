@@ -209,8 +209,7 @@ export function unsupportedByBlood(
   cfg: ScenarioConfig,
   setup?: CompositorSetup,
 ): string | undefined {
-  const { format, fps, lossless, width, height } = cfg.output;
-  if (format === "mp4" && lossless) return "lossless writes through ffmpeg directly";
+  const { fps, width, height } = cfg.output;
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
   if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))

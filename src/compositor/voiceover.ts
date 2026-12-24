@@ -287,6 +287,9 @@ export function speechCommand(
       args: [
         "-o",
         out,
+        ...(out.endsWith(".wav")
+          ? ["--file-format=WAVE", "--data-format=LEI16@48000", "--channels=1"]
+          : []),
         ...(vo.voice ? ["-v", vo.voice] : []),
         ...(vo.rate ? ["-r", String(vo.rate)] : []),
         "-f",
@@ -395,6 +398,26 @@ export function wavLength(bytes: Uint8Array): number | undefined {
   return undefined;
 }
 
+/** Reproduce narration pauses for inspection without launching a speech engine. */
+export function cachedSpeech(
+  manifests: { events: RecordedEvent[] }[],
+  cfg: ScenarioConfig,
+  dir: string,
+): VoiceClips | null {
+  const vo = resolveVoiceover(cfg.voiceover);
+  if (!vo) return null;
+  const engine = speechEngine(vo);
+  if ("error" in engine) return null;
+  const clips = new Map<string, VoiceClip>();
+  for (const text of linesToSpeak(manifests, cfg)) {
+    const file = join(dir, "voiceover", clipKey(engine, vo, text) + ".wav");
+    const ms = existsSync(file) ? wavLength(readFileSync(file)) : undefined;
+    if (ms === undefined) return null;
+    clips.set(text, { file, ms });
+  }
+  return clips;
+}
+
 /** Most of a speech command's stderr an error keeps. */
 const STDERR_TAIL = 2000;
 
@@ -491,46 +514,63 @@ export const speakLines = Effect.fn("voiceover.speakLines")(function* (
         }
         const raw = join(cacheDir, `${key}.${engine.kind === "say" ? "aiff" : "out.wav"}`);
         const part = join(cacheDir, `${key}.part.wav`);
-        const cmd = speechCommand(engine, vo, text, raw);
-        if ("error" in cmd)
-          return yield* new RenderError({ message: cmd.error, recording: cacheDir });
-        rmSync(raw, { force: true });
-        yield* runSpeech(cmd, what, cacheDir).pipe(
-          Effect.timeoutOrElse({
-            duration: LINE_TIMEOUT,
-            orElse: () =>
-              Effect.fail(
-                new RenderError({
-                  message: `${what} took over ${LINE_TIMEOUT} to speak ${JSON.stringify(text.slice(0, 60))}, so the render stopped waiting.`,
-                  recording: cacheDir,
-                }),
-              ),
-          }),
-        );
-        if (!existsSync(raw) || statSync(raw).size === 0) {
-          return yield* new RenderError({
-            message: `${what} finished without writing ${raw}. Its command must write the line's audio to {out}.`,
-            recording: cacheDir,
-          });
+        const speak = (out: string) => {
+          const cmd = speechCommand(engine, vo, text, out);
+          if ("error" in cmd)
+            return Effect.fail(new RenderError({ message: cmd.error, recording: cacheDir }));
+          rmSync(out, { force: true });
+          return runSpeech(cmd, what, cacheDir).pipe(
+            Effect.timeoutOrElse({
+              duration: LINE_TIMEOUT,
+              orElse: () =>
+                Effect.fail(
+                  new RenderError({
+                    message: `${what} took over ${LINE_TIMEOUT} to speak ${JSON.stringify(text.slice(0, 60))}, so the render stopped waiting.`,
+                    recording: cacheDir,
+                  }),
+                ),
+            }),
+          );
+        };
+        // Older versions of say may reject the WAVE output flags. Retry those with AIFF.
+        const direct =
+          engine.kind === "say" &&
+          (yield* speak(part).pipe(
+            Effect.as(true),
+            Effect.catchIf(
+              (e) => e.message.startsWith("say exited"),
+              () => Effect.succeed(false),
+            ),
+          ));
+        if (!direct) {
+          yield* speak(raw);
+          if (!existsSync(raw) || statSync(raw).size === 0) {
+            return yield* new RenderError({
+              message: `${what} finished without writing ${raw}. Its command must write the line's audio to {out}.`,
+              recording: cacheDir,
+            });
+          }
+          yield* ffmpeg.run([
+            "-i",
+            raw,
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            part,
+          ]);
+          rmSync(raw, { force: true });
         }
-        yield* ffmpeg.run([
-          "-i",
-          raw,
-          "-ac",
-          "1",
-          "-ar",
-          "48000",
-          "-c:a",
-          "pcm_s16le",
-          "-f",
-          "wav",
-          part,
-        ]);
-        rmSync(raw, { force: true });
-        const ms = wavLength(readFileSync(part));
+        const ms = existsSync(part) ? wavLength(readFileSync(part)) : undefined;
         if (ms === undefined)
           return yield* new RenderError({
-            message: `${what} wrote audio ffmpeg could not turn into a WAV: ${raw}`,
+            message: direct
+              ? `say did not write a readable WAV: ${part}`
+              : `${what} wrote audio ffmpeg could not turn into a WAV: ${raw}`,
             recording: cacheDir,
           });
         renameSync(part, file);

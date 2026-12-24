@@ -14,8 +14,6 @@ import { nativeCanvas } from "./canvas.js";
 import {
   applyEdits,
   boxOf,
-  sourceAt,
-  videoLength,
   type CalloutInfo,
   type CaptionInfo,
   type Edited,
@@ -25,8 +23,10 @@ import {
 } from "./edits.js";
 import { calloutsAt, planCallouts } from "./callouts.js";
 import { describeElement, readLayoutLog, snapshotAt } from "../layout-log.js";
-import { cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator, planZooms } from "./plan.js";
-import { readManifest } from "./render.js";
+import { EditContext } from "./edit-context.js";
+import { outToSource, cursorAt, extractCursor, frameIndexAt, makeCameraEvaluator } from "./plan.js";
+import { cachedSpeech } from "./voiceover.js";
+import { playback, readManifest } from "./render.js";
 import { planRedactions } from "./redact.js";
 import { clip, drawPatch, makePatch } from "./redact-pixels.js";
 import { chapterSource, openChapters } from "./chapters.js";
@@ -47,6 +47,7 @@ export interface FrameResult {
   /** The callouts on screen at that moment, each with its element's box then. */
   callouts: CalloutInfo[];
   timeline: StepInfo[];
+  temporal?: Edited["temporal"];
 }
 
 /** Grid lines every this many CSS pixels, labelled every second one. */
@@ -73,15 +74,6 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
   const { manifest } = source ?? (yield* readManifest(manifestPath));
   const cfg = source?.cfg ?? resolveConfig(manifest.config, manifest.renderConfig);
   const layout = source ? source.layout : yield* readLayoutLog(dir);
-  const length = videoLength(manifest, cfg, layout);
-  if (opts.at > length)
-    return yield* new RenderError({
-      message: `--at ${opts.at} is past the end of the video at ${length} s.`,
-      recording: dir,
-    });
-
-  const { width: vw, height: vh } = manifest.viewport;
-  const tSrc = sourceAt(manifest, cfg, opts.at, layout);
   const result = applyEdits(manifest, cfg, layout);
   if ("error" in result)
     return yield* new RenderError({
@@ -89,13 +81,28 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
       recording: dir,
     });
   const edited: Edited = result;
+  const { ranges, cameraKeys, bodyDuration, introMs, outDuration } = playback(
+    edited,
+    cfg,
+    layout,
+    cachedSpeech([edited.manifest], cfg, dir),
+  );
+  const length = outDuration / 1000;
+  if (opts.at > Math.ceil(length * 100) / 100)
+    return yield* new RenderError({
+      message: `--at ${opts.at} is past the end of the video at ${Number(length.toFixed(2))} s.`,
+      recording: dir,
+    });
+  const { width: vw, height: vh } = manifest.viewport;
+  const tSrc = outToSource(ranges, Math.min(bodyDuration, Math.max(0, opts.at * 1000 - introMs)));
+  const originalAt = new EditContext(manifest, cfg, layout).videoTime(tSrc);
   const { zooms, captions, spotlights, timeline } = edited;
-  const cam = makeCameraEvaluator(planZooms(edited.manifest, cfg, layout).keys, vw, vh)(tSrc);
+  const cam = makeCameraEvaluator(cameraKeys, vw, vh)(tSrc);
   const zoomedIn = cam.scale > 1.01;
   // The zoom on screen, through its move back out; the later one while one zoom hands over to the next.
   const out = cfg.zoom.duration / 1000;
   const current = zooms
-    .filter((z) => !z.removed && opts.at >= z.at && opts.at < z.until + out)
+    .filter((z) => !z.removed && originalAt >= z.at && originalAt < z.until + out)
     .sort((a, b) => b.at - a.at)[0];
   const which = current
     ? {
@@ -205,7 +212,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
       b.y + b.height + 11,
     );
   }
-  const { samples } = extractCursor(manifest.events);
+  const { samples } = extractCursor(edited.manifest.events);
   if (samples.length) {
     const p = cursorAt(samples, tSrc);
     ctx.strokeStyle = "#ffd400";
@@ -238,6 +245,7 @@ export const frameAt = Effect.fn("frame.frameAt")(function* (opts: {
     spotlights,
     callouts,
     timeline,
+    ...(edited.temporal && { temporal: edited.temporal }),
   } satisfies FrameResult;
 });
 

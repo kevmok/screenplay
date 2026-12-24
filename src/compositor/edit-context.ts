@@ -185,6 +185,8 @@ export class EditContext {
 
   /** The source moment that plays at `at` seconds into the video. */
   toSource(at: number, label: string): number {
+    if (!this.ref.ranges.length) throw new EditError(`${label} needs recorded footage.`);
+    if (!Number.isFinite(at) || at < 0) throw new EditError(`${label} needs a non-negative time.`);
     if (at > this.end)
       throw new EditError(
         `${label} is at ${at} s, past the end of the take at ${this.end.toFixed(1)} s.`,
@@ -241,14 +243,16 @@ export class EditContext {
   stop(e: Edit, start: number, label: string): number | undefined {
     if (e.until !== undefined && e.hold !== undefined)
       throw new EditError(`${label} gives both until and hold. Give one.`);
+    // A step can be between the hundredths shown in the list. Keep the exact
+    // boundary for timing edits so neighbouring source spans meet cleanly.
+    const at =
+      e.cut || e.speed !== undefined
+        ? (this.ref.intro + (sourceToOut(this.ref.ranges, start) ?? 0)) / 1000
+        : this.videoTime(start);
     const until =
-      e.until !== undefined
-        ? seconds(e.until)
-        : e.hold !== undefined
-          ? this.videoTime(start) + e.hold
-          : undefined;
+      e.until !== undefined ? seconds(e.until) : e.hold !== undefined ? at + e.hold : undefined;
     if (until === undefined) return undefined;
-    if (until <= this.videoTime(start))
+    if (until <= at)
       throw new EditError(
         `${label} ends at ${round(until)} s, before it starts at ${this.secs(start)}.`,
       );

@@ -58,9 +58,10 @@ export interface KeptRange {
   rateEnd?: number;
   /**
    * A hold: the video stays on the frame at `srcStart` for this many ms of output, with `rate` 0
-   * and `srcEnd` equal to `srcStart`. Only a voiceover adds them, so a line can finish.
+   * and `srcEnd` equal to `srcStart`. A freeze holds the current frame. A speech hold waits before an action.
    */
   still?: number;
+  freeze?: true;
 }
 
 /**
@@ -134,7 +135,7 @@ const rangeLength = (r: KeptRange) => (r.rate === 0 ? (r.still ?? 0) : outLength
  */
 export function holdStill(
   ranges: KeptRange[],
-  holds: { at: number; ms: number }[],
+  holds: { at: number; ms: number; freeze?: true }[],
 ): { ranges: KeptRange[]; added: number } {
   const queue = holds.filter((h) => h.ms > 0).sort((a, b) => a.at - b.at);
   if (!queue.length || !ranges.length) return { ranges, added: 0 };
@@ -150,6 +151,12 @@ export function holdStill(
         piece.rate === 0
           ? piece.srcStart
           : Math.min(piece.srcEnd, piece.srcStart + srcInto(piece, at - piece.outStart));
+      if (piece.rate === 0) {
+        // A speech pause can land inside an explicit freeze.
+        if (at > piece.outStart)
+          out.push({ ...piece, outStart: piece.outStart + shift, still: at - piece.outStart });
+        piece = { ...piece, outStart: at, still: end - at };
+      }
       // Each part keeps the pace the whole range has there, so a hold inside a ramp doesn't change it.
       if (at > piece.outStart)
         out.push({
@@ -157,7 +164,14 @@ export function holdStill(
           ...clipPiece(piece, piece.srcStart, src),
           outStart: piece.outStart + shift,
         });
-      out.push({ srcStart: src, srcEnd: src, outStart: at + shift, rate: 0, still: queue[q].ms });
+      out.push({
+        srcStart: src,
+        srcEnd: src,
+        outStart: at + shift,
+        rate: 0,
+        still: queue[q].ms,
+        ...(queue[q].freeze && { freeze: true as const }),
+      });
       shift += queue[q].ms;
       piece = { ...piece, ...clipPiece(piece, src, piece.srcEnd), outStart: at };
       q++;
@@ -174,6 +188,7 @@ export function holdStill(
       outStart: total + shift,
       rate: 0,
       still: queue[q].ms,
+      ...(queue[q].freeze && { freeze: true as const }),
     });
     shift += queue[q].ms;
   }
@@ -290,10 +305,10 @@ function without(spans: [number, number][], cuts: [number, number][]): [number, 
  * `ramp * (1 + speed) / 2` of source time. A stretch too short for both at full speed peaks lower,
  * still taking `ramp` each way, and one too short to get past real time is left as it is.
  */
-function rampPieces(a: number, b: number, speed: number, ramp: number): Piece[] {
+function rampPieces(a: number, b: number, speed: number, ramp: number, explicit = false): Piece[] {
   const len = b - a;
   if (ramp <= 0) return [{ srcStart: a, srcEnd: b, rate: speed }];
-  const rise = (ramp * (1 + speed)) / 2;
+  const rise = Math.min(explicit ? len / 2 : Infinity, (ramp * (1 + speed)) / 2);
   if (2 * rise <= len) {
     const middle: Piece[] =
       len - 2 * rise > 1e-6 ? [{ srcStart: a + rise, srcEnd: b - rise, rate: speed }] : [];
@@ -450,6 +465,54 @@ export function buildTimeline(
   return { ranges, outDuration: out, loading: loading.spans };
 }
 
+export interface TemporalSpan {
+  kind: "cut" | "speed" | "freeze";
+  start: number;
+  end: number;
+  speed?: number;
+  ramp?: number;
+  still?: number;
+}
+
+/** Explicit rates replace automatic pacing only on retained footage. Never restore paused or trimmed frames. */
+export function retime(timeline: ReturnType<typeof buildTimeline>, spans: TemporalSpan[]) {
+  const pieces = spans
+    .flatMap((s): Piece[] => {
+      if (s.kind === "freeze") return [];
+      if (s.kind === "cut") return [{ srcStart: s.start, srcEnd: s.end, rate: Infinity }];
+      // Shorten both ramps symmetrically when there isn't room for a plateau.
+      return rampPieces(s.start, s.end, s.speed!, s.ramp ?? 0, true);
+    })
+    .sort((a, b) => a.srcStart - b.srcStart);
+  const ranges: KeptRange[] = [];
+  let outDuration = 0;
+  const append = (p: Piece, from: number, to: number) => {
+    if (to <= from || !Number.isFinite(p.rate)) return;
+    const part = clipPiece(p, from, to);
+    ranges.push({ ...part, outStart: outDuration });
+    outDuration += outLength(part);
+  };
+  for (const r of timeline.ranges) {
+    let cursor = r.srcStart;
+    for (const p of pieces) {
+      if (p.srcEnd <= cursor) continue;
+      if (p.srcStart >= r.srcEnd) break;
+      append(r, cursor, p.srcStart);
+      const end = Math.min(p.srcEnd, r.srcEnd);
+      append(p, Math.max(cursor, p.srcStart), end);
+      cursor = end;
+    }
+    append(r, cursor, r.srcEnd);
+  }
+  const holds = spans.flatMap((s) =>
+    s.kind === "freeze"
+      ? [{ at: sourceToOut(ranges, s.start) ?? outDuration, ms: s.still!, freeze: true as const }]
+      : [],
+  );
+  const held = holdStill(ranges, holds);
+  return { ranges: held.ranges, outDuration: outDuration + held.added, loading: timeline.loading };
+}
+
 export function outToSource(ranges: KeptRange[], tOut: number): number {
   let lo = 0,
     hi = ranges.length - 1;
@@ -472,8 +535,12 @@ export function sourceToOut(ranges: KeptRange[], tSrc: number): number | null {
   for (const [i, r] of ranges.entries()) {
     if (tSrc < r.srcStart) return r.outStart;
     if (tSrc > r.srcEnd) continue;
-    // A moment where the video holds still plays as the hold ends: the hold waits for it.
-    if (r.rate === 0) return r.outStart + (r.still ?? 0);
+    // A freeze shows the event immediately. A narration pause waits for it.
+    if (r.freeze) return r.outStart;
+    if (r.rate === 0) {
+      if (ranges[i + 1]?.rate === 0 && ranges[i + 1].srcStart === tSrc) continue;
+      return r.outStart + (r.still ?? 0);
+    }
     if (tSrc === r.srcEnd && ranges[i + 1]?.rate === 0) continue;
     return r.outStart + outInto(r, tSrc - r.srcStart);
   }

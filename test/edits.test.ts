@@ -1,7 +1,15 @@
 import { describe, test } from "vitest";
 import assert from "node:assert/strict";
-import { editManifest, listSteps, listZooms, targetOf } from "../src/compositor/edits.js";
-import { planCamera } from "../src/compositor/plan.js";
+import {
+  applyEdits,
+  editManifest,
+  listSteps,
+  listZooms,
+  targetOf,
+} from "../src/compositor/edits.js";
+import { captionCues } from "../src/compositor/subtitles.js";
+import { planRender } from "../src/compositor/render.js";
+import { planCamera, outToSource, sourceToOut } from "../src/compositor/plan.js";
 import { resolveConfig } from "../src/config.js";
 import type { Edit, UserScenarioConfig } from "../src/types.js";
 import { manifest } from "./helpers.js";
@@ -324,5 +332,116 @@ describe("an edit that can't be made", () => {
     );
     assert.ok("error" in edited);
     assert.match(edited.error, /keeps zoom 1 until 3\.0 s, but zoom 2 takes over at 2\.0 s/);
+  });
+});
+
+describe("post-capture timing", () => {
+  test("resolves steps on the original clock, then cuts, speeds and holds a frame", () => {
+    const cfg = resolveConfig({
+      output: { fps: 10 },
+      audio: { clicks: true },
+      edits: [
+        { freeze: true, step: "here", hold: 1.5 },
+        { speed: 2, at: 1, until: 3 },
+        { cut: true, at: 0.2, hold: 0.5 },
+        { caption: "Kept", at: 3, hold: 1 },
+        { zoom: { x: 300, y: 300, width: 300, height: 300 }, at: 3, until: 3.9 },
+      ],
+    });
+    const m = manifest([
+      { type: "step", name: "mark", detail: "here", t: 2000 },
+      { type: "sound", t: 500, file: "cut.wav" },
+      { type: "say", t: 500, text: "Cut" },
+      { type: "mousedown", t: 200, x: 10, y: 10, button: "left" },
+      { type: "mousedown", t: 3250, x: 10, y: 10, button: "left" },
+      { type: "sound", t: 3250, file: "kept.wav" },
+    ]);
+    const result = applyEdits(m, cfg);
+    assert.ok("manifest" in result);
+    assert.deepEqual(
+      result.temporal?.map((e) => e.kind),
+      ["freeze", "speed", "cut"],
+    );
+    assert.ok(!result.manifest.events.some((e) => e.type === "say"));
+    const plan = planRender(m, cfg);
+    assert.equal(plan.outDuration, 4000);
+    assert.equal(plan.instructions[2].file, m.frames[Math.floor(700 / 33)].file);
+    assert.equal(plan.instructions[10].file, m.frames[Math.floor(2000 / 33)].file);
+    assert.equal(plan.instructions[10].file, plan.instructions[24].file);
+    assert.equal(plan.instructions[29].caption, null);
+    assert.equal(plan.instructions[32].caption?.text, "Kept");
+    assert.ok(plan.instructions[36].cam.scale > 1);
+    assert.deepEqual(
+      plan.sounds.map((x) => x.at),
+      [3250],
+    );
+    assert.deepEqual(
+      plan.sfx?.map((x) => x.at),
+      [3250],
+    );
+  });
+  test.each([
+    [2, 3100],
+    [0.5, 5800],
+  ])("ramps to %sx and back, with an invertible clock", (speed, duration) => {
+    const cfg = resolveConfig({ edits: [{ speed, at: 1, hold: 2, ramp: 0.2 }] });
+    const edited = applyEdits(manifest([]), cfg);
+    assert.ok("timing" in edited && edited.timing);
+    const { ranges, outDuration } = edited.timing;
+    assert.equal(outDuration, duration);
+    assert.equal(ranges[1].rateEnd, speed);
+    for (const t of [1040, 1100, 1200, 2000, 2900, 2990]) {
+      assert.ok(Math.abs(outToSource(ranges, sourceToOut(ranges, t)!) - t) < 1e-6);
+    }
+  });
+  test("keeps narration, subtitles and a freeze on the edited clock", () => {
+    const cfg = resolveConfig({
+      voiceover: true,
+      output: { fps: 10 },
+      edits: [
+        { cut: true, at: 0, until: 1 },
+        { speed: 2, at: 1, until: 3 },
+        { freeze: true, at: 2.5, hold: 1 },
+      ],
+    });
+    const m = manifest([{ type: "caption", t: 2000, text: "Here", hold: 1000 }]);
+    const clips = new Map([["Here", { file: "here.wav", ms: 800 }]]);
+    const plan = planRender(m, cfg, null, clips);
+    assert.equal(plan.outDuration, 3000);
+    assert.deepEqual(
+      plan.sounds.map((s) => s.at),
+      [500],
+    );
+    const [cue] = captionCues(plan.instructions, 10);
+    assert.equal(cue.start, 600);
+    assert.equal(cue.end, 2300); // 240 ms fade, rounded up to the next frame.
+    assert.equal(plan.instructions[17].caption?.text, "Here");
+  });
+  test("shortens a long ramp to fit a short slow motion span", () => {
+    const cfg = resolveConfig({ edits: [{ speed: 0.5, at: 1, hold: 0.3, ramp: 1 }] });
+    const plan = planRender(manifest([]), cfg);
+    assert.equal(plan.outDuration, 4100);
+  });
+  test("rejects incomplete, empty and conflicting edits", () => {
+    assert.match(errorOf([{ cut: true, at: 1 }]), /until or hold/);
+    assert.match(errorOf([{ speed: 2, step: 1 }]), /step/);
+    assert.match(errorOf([{ speed: 2, at: 1 }]), /until or hold/);
+    assert.match(errorOf([{ freeze: true, at: 1 }]), /needs hold/);
+    assert.match(errorOf([{ speed: 0, at: 1, hold: 1 }]), /greater than zero/);
+    assert.match(
+      errorOf([
+        { cut: true, at: 1, until: 3 },
+        { speed: 2, at: 2, until: 4 },
+      ]),
+      /overlaps/,
+    );
+    assert.match(
+      errorOf([
+        { cut: true, at: 1, until: 3 },
+        { freeze: true, at: 1, hold: 1 },
+      ]),
+      /removed/,
+    );
+    assert.match(errorOf([{ cut: true, at: 0, until: 6 }]), /entire recording/);
   });
 });

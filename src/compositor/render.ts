@@ -30,6 +30,7 @@ import {
   applyEdits,
   editManifest,
   introLength,
+  temporalInfo,
   type CalloutInfo,
   type CaptionInfo,
   type Edited,
@@ -99,6 +100,7 @@ import {
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
+import { contactSheet, sampleTile, type PixelTile } from "../contact-sheet.js";
 import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
@@ -106,14 +108,13 @@ import { overlayFont, overlayFontFiles, themeFace, type FontFace } from "./fonts
 import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction, LogoSetup } from "./draw.js";
-import {
-  addStats,
-  type BackgroundSpec,
-  type DrawStats,
-  type NativeBatch,
-  type NativeLook,
-  type NativeReply,
-  type NativeWorkerData,
+import type {
+  BackgroundSpec,
+  DrawStats,
+  NativeBatch,
+  NativeLook,
+  NativeReply,
+  NativeWorkerData,
 } from "./native-worker.js";
 import { paintBackground } from "./background.js";
 import { resolveBackgroundPreset } from "./presets.js";
@@ -171,6 +172,11 @@ import type { ChildProcessSpawner } from "effect/process";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
+
+// Keep the worker entry point (and its native canvas import) out of the main process.
+function addStats(into: DrawStats, stats: DrawStats) {
+  for (const key of Object.keys(stats) as (keyof DrawStats)[]) into[key] += stats[key];
+}
 
 export { readingTime };
 
@@ -241,6 +247,8 @@ export interface RenderResult {
   warnings: string[];
   /** The take's zooms, numbered as `edits` name them, with the edits made. */
   zooms: ZoomInfo[];
+  /** Timing edits, on the same unedited clock as the zoom list. */
+  temporal?: Edited["temporal"];
   /** The take's captions, spotlights and callouts, numbered and timed like its zooms. */
   captions: CaptionInfo[];
   spotlights: SpotlightInfo[];
@@ -317,6 +325,76 @@ export function layout(
   };
 }
 
+/** PNG IHDR and JPEG start-of-frame headers. Other formats use Skia. */
+export function logoDimensions(bytes: Buffer): { width: number; height: number } | undefined {
+  if (
+    bytes.length >= 24 &&
+    bytes.toString("hex", 0, 8) === "89504e470d0a1a0a" &&
+    bytes.toString("ascii", 12, 16) === "IHDR"
+  )
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  if (bytes[0] !== 255 || bytes[1] !== 216) return;
+  let i = 2;
+  while (i < bytes.length && bytes[i] === 255) {
+    while (bytes[i] === 255) i++;
+    const marker = bytes[i++];
+    if (marker === 218 || marker === 217 || i + 2 > bytes.length) return;
+    if (marker === 1 || (marker >= 208 && marker <= 215)) continue;
+    const size = bytes.readUInt16BE(i);
+    if (size < 2 || i + size > bytes.length) return;
+    if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker) && size >= 8)
+      return { height: bytes.readUInt16BE(i + 3), width: bytes.readUInt16BE(i + 5) };
+    i += size;
+  }
+}
+
+export const setupLogo = Effect.fnUntraced(function* (
+  plan: RenderPlan,
+  cfg: ScenarioConfig,
+  dir: string,
+) {
+  const logo = resolveLogo(cfg.frame.logo);
+  if (!logo) return;
+  const candidates = isAbsolute(logo.path)
+    ? [logo.path]
+    : [resolve(logo.path), join(dir, logo.path)];
+  const logoPath = candidates.find((p) => existsSync(p));
+  if (!logoPath) {
+    return yield* new RenderError({
+      message: `Logo file not found: ${logo.path}`,
+      recording: dir,
+    });
+  }
+
+  const bytes = yield* Effect.try({
+    try: () => readFileSync(logoPath),
+    catch: (cause) =>
+      new RenderError({
+        message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
+        recording: dir,
+        cause,
+      }),
+  });
+  let im = logoDimensions(bytes);
+  if (!im) {
+    const skia = yield* nativeCanvas;
+    const img = new skia.Image();
+    img.src = bytes;
+    im = img;
+  }
+  if (!(im.width > 0 && im.height > 0)) {
+    return yield* new RenderError({
+      message: `Could not decode logo image ${logoPath}`,
+      recording: dir,
+    });
+  }
+  const { width: W, height: H } = cfg.output;
+  plan.setup = {
+    ...plan.setup,
+    logo: logoLayout(logo, logoPath, im.width, im.height, W, H, plan.setup.uiBase),
+  };
+});
+
 /** Size and position a resolved corner logo from its natural image dimensions. */
 export function logoLayout(
   logo: ResolvedLogo,
@@ -353,32 +431,28 @@ export function displayUrl(url: string): string {
   }
 }
 
-/**
- * Plan every output frame up front: which source frame, where the camera and cursor are, and
- * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
- * `voice` is the voiceover's clip for each line; without it, a look with `voiceover` on plans as
- * if it were off. `unedited` is the clock the look's redaction boxes are timed on: `recorded`
- * with `cfg`, unless `recorded` is a chapter whose edits are already made. `readFrame` measures
- * how busy a source frame is, for a callout's label to keep off what the layout log doesn't name.
- */
-export function planRender(
-  recorded: RecordingManifest,
+/** Shared by the compositor and frame inspection, including pauses for cached speech. */
+export function playback(
+  edited: Pick<Edited, "manifest" | "timing">,
   cfg: ScenarioConfig,
-  layoutLog: LayoutLog | null = null,
-  voice: VoiceClips | null = null,
-  unedited: Unedited = { manifest: recorded, cfg },
-  readFrame: ((file: string) => BusyGrid | null) | null = null,
-): RenderPlan {
-  const edited = editManifest(recorded, cfg, layoutLog);
-  // render checks the edits before it plans, so this is for callers that don't.
-  if ("error" in edited) throw new Error(edited.error);
-  const manifest = edited.manifest;
-  const { width: W, height: H, fps } = cfg.output;
-  const vw = manifest.viewport.width,
-    vh = manifest.viewport.height;
+  layoutLog: LayoutLog | null,
+  voice: VoiceClips | null,
+): {
+  cameraKeys: ReturnType<typeof planCamera>;
+  loading: LoadingSpeedUp[];
+  events: RecordedEvent[];
+  vo: ReturnType<typeof resolveVoiceover>;
+  speech: SpeechPlan | null;
+  ranges: KeptRange[];
+  bodyDuration: number;
+  introMs: number;
+  outroMs: number;
+  outDuration: number;
+} {
+  const { manifest } = edited;
   const cameraKeys = planCamera(manifest, cfg, layoutLog);
   // Cuts must not land inside a camera move, so the timeline is built knowing where they are.
-  const timeline = buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
+  const timeline = edited.timing ?? buildTimeline(manifest, cfg, cameraBusyWindows(cameraKeys));
   const { loading } = timeline;
   const events = [...manifest.events].sort((a, b) => a.t - b.t);
   // The voiceover holds the video still where a line needs longer than the take gave it.
@@ -402,6 +476,59 @@ export function planRender(
   const introMs = introLength(cfg);
   const outroMs = cfg.cards.outro ? (cfg.cards.outro.duration ?? 2400) : 0;
   const outDuration = introMs + bodyDuration + outroMs;
+  return {
+    cameraKeys,
+    loading,
+    events,
+    vo,
+    speech,
+    ranges,
+    bodyDuration,
+    introMs,
+    outroMs,
+    outDuration,
+  };
+}
+
+/**
+ * Plan every output frame up front: which source frame, where the camera and cursor are, and
+ * every overlay. Pure, so it can be tested, and the workers that draw the frames can be stateless.
+ * `voice` is the voiceover's clip for each line; without it, a look with `voiceover` on plans as
+ * if it were off. `unedited` is the clock the look's redaction boxes are timed on: `recorded`
+ * with `cfg`, unless `recorded` is a chapter whose edits are already made. `readFrame` measures
+ * how busy a source frame is, for a callout's label to keep off what the layout log doesn't name.
+ */
+export function planRender(
+  recorded: RecordingManifest,
+  cfg: ScenarioConfig,
+  layoutLog: LayoutLog | null = null,
+  voice: VoiceClips | null = null,
+  unedited: Unedited = { manifest: recorded, cfg },
+  readFrame: ((file: string) => BusyGrid | null) | null = null,
+): RenderPlan {
+  // Chapter edits are resolved before chapter cards are inserted. Keep their original clock.
+  const edited =
+    recorded !== unedited.manifest && temporalInfo(unedited.cfg).length
+      ? editManifest(unedited.manifest, unedited.cfg, layoutLog)
+      : editManifest(recorded, cfg, layoutLog);
+  // render checks the edits before it plans, so this is for callers that don't.
+  if ("error" in edited) throw new Error(edited.error);
+  const manifest = edited.manifest;
+  const { width: W, height: H, fps } = cfg.output;
+  const vw = manifest.viewport.width,
+    vh = manifest.viewport.height;
+  const {
+    cameraKeys,
+    loading,
+    events,
+    vo,
+    speech,
+    ranges,
+    bodyDuration,
+    introMs,
+    outroMs,
+    outDuration,
+  } = playback(edited, cfg, layoutLog, voice);
   const totalFrames = Math.max(1, Math.ceil((outDuration / 1000) * fps));
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
@@ -456,7 +583,7 @@ export function planRender(
   };
   let prevSrc = -1;
   let followOffset: Point = { x: 0, y: 0 };
-  const k = 1 - Math.pow(0.001, 1 / fps / 0.35); // ~350ms time constant for follow easing
+  const followRate = 1 - Math.pow(0.001, 1 / fps / 0.35); // ~350ms time constant for follow easing
   for (let i = 0; i < totalFrames; i++) {
     const tAll = (i * 1000) / fps;
     const tBody = clamp(tAll - introMs, 0, bodyDuration);
@@ -468,7 +595,11 @@ export function planRender(
     const target = toComp({ x: cam.cx, y: cam.cy });
     const cut = prevSrc >= 0 && crossesCut(ranges, prevSrc, tSrc);
     if (cut) followOffset = { x: 0, y: 0 };
-    cuts.push(cut);
+    // A held source moment must not continue a pan or blur into its neighbours.
+    const frozen =
+      !!edited.timing && tSrc === prevSrc && tAll >= introMs && tAll <= introMs + bodyDuration;
+    const k = frozen ? 0 : followRate;
+    cuts.push(cut || frozen);
     const visW = view.w / s,
       visH = view.h / s;
     // Filling, the crop pans after the cursor, except while a zoom frames its target.
@@ -1067,7 +1198,7 @@ export const render = Effect.fn("render.render")(function* (
   // A label picks its side from the source frame too, so the frames are read where one may be
   // drawn. Subtitles alone draw nothing, and their timing doesn't depend on where a label goes.
   const canvas =
-    targets.some((t) => t.cfg.callouts !== false) &&
+    targets.some((t, i) => t.cfg.callouts !== false && edits[i].callouts.some((c) => !c.removed)) &&
     (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog)
       ? yield* nativeCanvas
       : null;
@@ -1118,53 +1249,12 @@ export const render = Effect.fn("render.render")(function* (
     log(
       `callouts: false: the video leaves out the take's callouts. The look keeps it; --config '{"callouts":{}}' brings them back`,
     );
-  // Resolve corner logos once per look so both Skia and Metal share exact aspect-ratio bounds.
-  for (const entry of plans) {
-    const logo = resolveLogo(entry.group[0].cfg.frame.logo);
-    if (!logo) continue;
-    const candidates = isAbsolute(logo.path)
-      ? [logo.path]
-      : [resolve(logo.path), join(dir, logo.path)];
-    const logoPath = candidates.find((p) => existsSync(p));
-    if (!logoPath) {
-      return yield* new RenderError({
-        message: `Logo file not found: ${logo.path}`,
-        recording: dir,
-      });
-    }
-    const skia = yield* nativeCanvas;
-    const im = yield* Effect.try({
-      try: () => {
-        const img = new skia.Image();
-        img.src = readFileSync(logoPath);
-        return img;
-      },
-      catch: (cause) =>
-        new RenderError({
-          message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
-          recording: dir,
-          cause,
-        }),
-    });
-    if (!(im.width > 0 && im.height > 0)) {
-      return yield* new RenderError({
-        message: `Could not decode logo image ${logoPath}`,
-        recording: dir,
-      });
-    }
-    const { width: W, height: H } = entry.group[0].cfg.output;
-    entry.plan.setup = {
-      ...entry.plan.setup,
-      logo: logoLayout(logo, logoPath, im.width, im.height, W, H, entry.plan.setup.uiBase),
-    };
-  }
-
+  for (const { group, plan } of plans) yield* setupLogo(plan, group[0].cfg, dir);
   const totalFrames = plans.reduce((n, p) => n + p.plan.instructions.length, 0);
   // A theme's colours and font are checked against the text each look draws, before any frame is.
   const themeNotes: string[] = [];
   const themeFonts: FontFace[] = [];
   if (plans.length) {
-    const canvas = yield* nativeCanvas;
     for (const { group, plan } of plans) {
       const theme = group[0].cfg.theme;
       if (!Object.keys(theme).length) continue;
@@ -1172,7 +1262,7 @@ export const render = Effect.fn("render.render")(function* (
         ...(yield* checkTheme(
           theme,
           overlayText(plan.instructions, !!plan.setup.bar?.url),
-          canvas,
+          yield* nativeCanvas,
           dir,
         )),
       );
@@ -1252,6 +1342,23 @@ export const render = Effect.fn("render.render")(function* (
         }
         // A chaptered plan names each frame by its chapter's folder.
         const framesDir = chaptered ? dir : join(dir, "frames");
+        const sheet = sheetPath(group, targets);
+        const indices = new Set<number>();
+        if (opts.contactSheet !== false) {
+          const count = Math.min(12, plan.instructions.length);
+          for (let i = 0; i < count; i++)
+            indices.add(Math.floor(((i + 0.5) * plan.instructions.length) / count));
+        }
+        const label = (index: number) => `${(index / fps).toFixed(1)}s`;
+        const saveSheet = (draw: Effect.Effect<void, RenderError>) =>
+          draw.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                for (const target of group) written.get(target)!.contactSheet = sheet;
+              }),
+            ),
+            Effect.catch((e) => Effect.sync(() => log(`Keyframe sheet failed: ${e.message}`))),
+          );
         if (gpu) {
           // It encodes too, so outputs that share a look are each drawn, one after another.
           const before = done;
@@ -1274,10 +1381,38 @@ export const render = Effect.fn("render.render")(function* (
             written.set(t, r.output);
             if (r.warning) warnings.push(r.warning);
           }
+          if (indices.size)
+            yield* saveSheet(
+              Effect.gen(function* () {
+                const { drawPreviewTiles, thumbnailConfig } = yield* Effect.promise(
+                  () => import("./preview-sheet.js"),
+                );
+                const small = thumbnailConfig(cfg, 480);
+                const preview = small.output.width === W ? plan : planOf(small);
+                if (preview !== plan) yield* setupLogo(preview, small, dir);
+                const picks = Array.from(indices, (index) => {
+                  const pipFile = plan.instructions[index].pipFile;
+                  if (pipFile) preview.instructions[index].pipFile = pipFile;
+                  return { index, label: label(index) };
+                });
+                yield* drawPreviewTiles(
+                  preview,
+                  small,
+                  framesDir,
+                  background,
+                  picks,
+                  sheet,
+                  480,
+                  4,
+                );
+              }),
+            );
           done = before + plan.instructions.length;
           continue;
         }
         const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
+        const tiles: PixelTile[] = [];
+        let index = 0;
         const frames = pool
           .frames(plan.instructions, {
             setup: plan.setup,
@@ -1286,8 +1421,11 @@ export const render = Effect.fn("render.render")(function* (
             pixels,
           })
           .pipe(
-            Stream.tap(() =>
+            Stream.tap((bytes) =>
               Effect.sync(() => {
+                if (indices.has(index))
+                  tiles.push(sampleTile(bytes, W, H, pixels === "rgba", label(index)));
+                index++;
                 done++;
                 if (done % 30 === 0) report();
               }),
@@ -1318,6 +1456,10 @@ export const render = Effect.fn("render.render")(function* (
           written.set(group[i], r.output);
           if (r.warning) warnings.push(r.warning);
         }
+        if (tiles.length)
+          yield* saveSheet(
+            contactSheet(tiles, sheet, { columns: 4, cellWidth: 480, aspect: W / H, quality: 90 }),
+          );
       }
     }),
   );
@@ -1393,23 +1535,10 @@ export const render = Effect.fn("render.render")(function* (
     );
   }
 
-  // One keyframe sheet for each set of frames drawn: an MP4 and a WebM of one look show the same
-  // frames, so they share a sheet. It is named after the video (output.mp4 -> output-keyframes.jpg),
-  // so a render to another file keeps the earlier sheet; a file of another look with the same
-  // name gets its format in the sheet's name too (demo-gif-keyframes.jpg).
   const outputs = targets.map((t) => written.get(t)!);
-  if (opts.contactSheet !== false) {
-    const stem = (t: Target) => t.file.replace(/\.[^./\\]+$/, "");
-    for (const { group, plan } of plans) {
-      const first = group[0];
-      const shared = targets.some((t) => !group.includes(t) && stem(t) === stem(first));
-      const sheet = `${stem(first)}${shared ? `-${first.cfg.output.format}` : ""}-keyframes.jpg`;
-      const made = yield* keyframeSheet(first.file, sheet, plan.outDuration, log);
-      for (const t of group) written.get(t)!.contactSheet = made;
-    }
-  }
   for (const w of warnings) log(`! ${w}`);
   const { zooms, captions, spotlights, callouts, timeline } = edits[0];
+  const temporal = temporalInfo(all[0].cfg);
   // A render of subtitles alone plans nothing to draw, and reports its first subtitle file as its file.
   // Cast, because `??` folds ChapteredPlan into the RenderPlan it extends.
   const first = (plans.find((p) => p.group.includes(targets[0]))?.plan ??
@@ -1431,6 +1560,7 @@ export const render = Effect.fn("render.render")(function* (
     outputs,
     subtitles,
     warnings: [...(chaptered?.left ?? []), ...warnings],
+    ...(temporal.length ? { temporal } : {}),
     zooms,
     captions,
     spotlights,
@@ -1509,7 +1639,7 @@ const encodeTarget = Effect.fnUntraced(function* (
       ...COLOR,
       "-r",
       String(fps),
-      ...(format === "webm" ? [] : ["-movflags", "+faststart"]),
+      ...(format === "webm" || hasAudio ? [] : ["-movflags", "+faststart"]),
       picture,
     ],
     frames,
@@ -1604,45 +1734,14 @@ const bloodTarget = Effect.fnUntraced(function* (
   };
 });
 
-/**
- * A tiled sheet of frames from the finished file, about 12. The file is done and good, so a
- * sheet that fails is only logged; a sheet at that path from an earlier render is not reported.
- */
-const keyframeSheet = Effect.fnUntraced(function* (
-  file: string,
-  sheet: string,
-  durationMs: number,
-  log: (m: string) => void,
-): Effect.fn.Return<string | undefined, never, Ffmpeg> {
-  const ffmpeg = yield* Ffmpeg;
-  const secs = durationMs / 1000;
-  const every = Math.max(1, Math.round(secs / 12));
-  const tiles = Math.max(1, Math.ceil(secs / every));
-  const cols = Math.min(4, tiles);
-  return yield* ffmpeg
-    .run([
-      "-i",
-      file,
-      "-vf",
-      `fps=1/${every},scale=480:-1,tile=${cols}x${Math.ceil(tiles / cols)}`,
-      "-frames:v",
-      "1",
-      "-q:v",
-      "4",
-      sheet,
-    ])
-    .pipe(
-      Effect.as<string | undefined>(sheet),
-      Effect.catchTag("FfmpegError", (e) =>
-        Effect.as(
-          Effect.sync(() => log(`Keyframe sheet failed: ${e.message}`)),
-          undefined,
-        ),
-      ),
-    );
-});
+/** One look shares one sheet. Disambiguate files with the same stem but different drawings. */
+function sheetPath(group: Target[], targets: Target[]) {
+  const stem = (t: Target) => t.file.replace(/\.[^./\\]+$/, "");
+  const first = group[0];
+  const shared = targets.some((t) => !group.includes(t) && stem(t) === stem(first));
+  return `${stem(first)}${shared ? `-${first.cfg.output.format}` : ""}-keyframes.jpg`;
+}
 
-/** The settings that change how a voiceover sounds, or null when it is off. */
 const voiceKey = (cfg: ScenarioConfig) => {
   const vo = resolveVoiceover(cfg.voiceover);
   return vo && JSON.stringify([vo.voice, vo.rate, vo.command]);
@@ -1694,6 +1793,33 @@ const dropLook = (json: unknown) => {
   return json;
 };
 
+function simpleBackground(css: string) {
+  let valid = true;
+  const color = (s: string) => {
+    if (
+      !/^(?:#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})|black|white|transparent|rgba?\([\d.,% /]+\))$/i.test(
+        s,
+      )
+    )
+      valid = false;
+  };
+  const noop = () => {};
+  const gradient = () => ({ addColorStop: (_: number, s: string) => color(s) });
+  const probe = {
+    set fillStyle(s: unknown) {
+      if (typeof s === "string") color(s);
+    },
+    fillRect: noop,
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+    createLinearGradient: gradient,
+    createRadialGradient: gradient,
+  };
+  return paintBackground(probe, css, 4, 4) && valid;
+}
+
 /**
  * The background as the native workers should draw it. A CSS background they cannot draw
  * themselves is rasterised once in Chromium and handed over as an image.
@@ -1706,6 +1832,9 @@ const nativeBackground = Effect.fnUntraced(function* (cfg: ScenarioConfig, segDi
       fit: raw.fit,
     } satisfies BackgroundSpec;
   const bg = resolveBackgroundPreset(raw);
+  // Run the same gradient parser without rasterizing common CSS. Let Skia check
+  // unfamiliar colour functions and named colours before falling back to Chromium.
+  if (simpleBackground(bg)) return { css: bg } satisfies BackgroundSpec;
   const { createCanvas } = yield* nativeCanvas;
   const probe = createCanvas(4, 4).getContext("2d");
   if (paintBackground(probe, bg, 4, 4)) return { css: bg } satisfies BackgroundSpec;

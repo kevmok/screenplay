@@ -18,6 +18,7 @@ import { render, RenderLayer, type RenderResult } from "../src/compositor/render
 import {
   clipKey,
   speakLines,
+  speechCommand,
   speechEngine,
   type VoiceClips,
   type Voiceover,
@@ -306,6 +307,19 @@ describe("a render with a voiceover", () => {
     );
     assert.match(measured.again, /Duration: 00:00:05\.4/);
   });
+});
+
+it("requests mono PCM directly for say WAV clips and keeps AIFF as fallback", () => {
+  const cmd = speechCommand({ kind: "say" }, { volume: 1, captions: true }, "Hi", "part.wav");
+  assert.ok("args" in cmd);
+  assert.includeMembers(cmd.args, [
+    "--file-format=WAVE",
+    "--data-format=LEI16@48000",
+    "--channels=1",
+  ]);
+  const fallback = speechCommand({ kind: "say" }, { volume: 1, captions: true }, "Hi", "out.aiff");
+  assert.ok("args" in fallback);
+  assert.notInclude(fallback.args, "--file-format=WAVE");
 });
 
 describe.skipIf(process.platform !== "darwin")("speaking lines with macOS say", () => {
