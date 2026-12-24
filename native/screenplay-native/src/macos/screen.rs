@@ -10,8 +10,6 @@ use core_foundation::string::CFString;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
-pub const LIST_ON_SCREEN_ONLY: u32 = 1 << 0;
-pub const LIST_EXCLUDE_DESKTOP: u32 = 1 << 4;
 pub const LIST_ALL: u32 = 0;
 
 #[derive(Clone, Debug)]
@@ -21,7 +19,6 @@ pub struct CgWin {
     pub layer: i32,
     pub bounds: Rect,
     pub on_screen: bool,
-    pub alpha: f64,
 }
 
 fn num(d: &CFDictionary<CFString, CFType>, k: &str) -> Option<f64> {
@@ -47,7 +44,6 @@ pub fn list(option: u32) -> Vec<CgWin> {
                 pid: num(&d, "kCGWindowOwnerPID")? as i32,
                 layer: num(&d, "kCGWindowLayer").unwrap_or(0.0) as i32,
                 on_screen: num(&d, "kCGWindowIsOnscreen").map(|v| v != 0.0).unwrap_or(false),
-                alpha: num(&d, "kCGWindowAlpha").unwrap_or(1.0),
                 bounds: Rect {
                     x: num(&b, "X").unwrap_or(0.0),
                     y: num(&b, "Y").unwrap_or(0.0),
@@ -191,11 +187,6 @@ pub fn permission_host() -> Option<App> {
         pid = ppid;
     }
     outer.or(fallback)
-}
-
-pub fn frontmost_pid() -> Option<i32> {
-    pump();
-    NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
 }
 
 pub fn matches(app: &App, sel: &AppSelector) -> bool {

@@ -85,11 +85,6 @@ pub fn window_number(e: &AXUIElement) -> Option<u32> {
     (err == kAXErrorSuccess && wid != 0).then_some(wid)
 }
 
-pub fn same(a: &AXUIElement, b: &AXUIElement) -> bool {
-    // CFEqual compares AX elements by identity in the target app.
-    a.as_CFType() == b.as_CFType()
-}
-
 /// The attributes one element is read with.
 pub const NODE_ATTRS: [&str; 14] = [
     "AXRole",
@@ -231,27 +226,23 @@ pub fn norm_role(role: &str, subrole: &str) -> &'static str {
 pub struct Walked {
     pub el: AXUIElement,
     pub info: Info,
-    pub depth: usize,
-    pub parent: Option<usize>,
 }
 
 /// Breadth first from `root`, at most `max` elements. `complete` is false when it stopped early.
 pub fn walk(root: &AXUIElement, max: usize) -> (Vec<Walked>, bool) {
     let mut out: Vec<Walked> = vec![];
-    let mut queue: VecDeque<(AXUIElement, usize, Option<usize>)> = VecDeque::new();
-    queue.push_back((root.clone(), 0, None));
-    while let Some((el, depth, parent)) = queue.pop_front() {
+    let mut queue = VecDeque::from([(root.clone(), 0)]);
+    while let Some((el, depth)) = queue.pop_front() {
         if out.len() >= max {
             return (out, false);
         }
         let info = info(&el);
-        let idx = out.len();
         if depth < 40 {
             for c in &info.children {
-                queue.push_back((c.clone(), depth + 1, Some(idx)));
+                queue.push_back((c.clone(), depth + 1));
             }
         }
-        out.push(Walked { el, info, depth, parent });
+        out.push(Walked { el, info });
     }
     (out, true)
 }
@@ -276,6 +267,7 @@ pub fn parent(e: &AXUIElement) -> Option<AXUIElement> {
     attr(e, "AXParent").ok().and_then(Val::el)
 }
 
+#[allow(non_upper_case_globals)]
 pub fn err_name(e: AXError) -> &'static str {
     match e {
         kAXErrorSuccess => "success",
