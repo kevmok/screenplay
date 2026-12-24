@@ -427,9 +427,26 @@ static size_t textureBytes(Texture t) {
     AVAssetReaderTrackOutput *pipOutput;
     double pipLastMs;
     CMSampleBufferRef pipCurrentSample;
+    double pipCurrentPtsMs;
+    CMSampleBufferRef pipNextSample;
+    double pipNextPtsMs;
     CVMetalTextureRef pipCurrentTex;
+    uint pipTexSlot;
+    BOOL pipHasTexSlot;
 }
 @end
+
+static void clearPipSamples(BMRenderer *r) {
+    if (r->pipCurrentTex) { CFRelease(r->pipCurrentTex); r->pipCurrentTex = NULL; }
+    if (r->pipCurrentSample) { CFRelease(r->pipCurrentSample); r->pipCurrentSample = NULL; }
+    if (r->pipNextSample) { CFRelease(r->pipNextSample); r->pipNextSample = NULL; }
+    r->pipCurrentPtsMs = -1.0;
+    r->pipNextPtsMs = -1.0;
+    if (r->pipHasTexSlot) {
+        [r->sprites removeObjectForKey:@(r->pipTexSlot)];
+        r->pipHasTexSlot = NO;
+    }
+}
 
 static Texture texture(BMRenderer *r, NSUInteger w, NSUInteger h, MTLTextureUsage usage) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -509,8 +526,7 @@ static BOOL dimensions(size_t w, size_t h) {
     return self;
 }
 - (void)dealloc {
-    if (pipCurrentTex) CFRelease(pipCurrentTex);
-    if (pipCurrentSample) CFRelease(pipCurrentSample);
+    clearPipSamples(self);
     if (pipReader) [pipReader cancelReading];
     if (cache) CFRelease(cache);
 }
@@ -671,7 +687,10 @@ int bm_upload(void *ptr, const void *bytes, size_t len, uint kind, uint slot,
             [r takePrefetched:key];
             [r store:t key:key];
         } else if (kind == 1) r->background = t;
-        else r->sprites[@(slot)] = t;
+        else {
+            if (r->pipHasTexSlot && r->pipTexSlot == slot) r->pipHasTexSlot = NO;
+            r->sprites[@(slot)] = t;
+        }
         return OK;
     }
 }
@@ -846,12 +865,12 @@ void bm_set_progress(void *ptr, const ProgressConfig *cfg, size_t cfgCount,
                      const ProgressSeg *segs, size_t segCount) {
     BMRenderer *r = (__bridge BMRenderer *)ptr;
     if (!r) return;
-    if (!cfg || cfgCount != 1 || !cfg->hasProgress || segCount == 0) {
+    if (!cfg || cfgCount != 1 || !cfg->hasProgress || segCount == 0 || segCount > 64) {
         r->extra.hasProgress = 0;
         r->extra.segCount = 0;
         return;
     }
-    uint n = (uint)MIN(segCount, (size_t)64);
+    uint n = (uint)segCount;
     r->extra.hasProgress = 1;
     r->extra.segCount = n;
     r->extra.progY = cfg->progY;
@@ -907,6 +926,7 @@ static BOOL openPipReader(BMRenderer *r, NSString *path, double startMs) {
         r->pipReader = nil;
         r->pipOutput = nil;
     }
+    clearPipSamples(r);
     if (![r->pipVideoPath isEqualToString:path] || !r->pipAsset) {
         NSURL *url = [NSURL fileURLWithPath:path];
         r->pipAsset = [AVURLAsset URLAssetWithURL:url options:nil];
@@ -922,7 +942,10 @@ static BOOL openPipReader(BMRenderer *r, NSString *path, double startMs) {
     if (!track) return NO;
     NSError *err = nil;
     AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:r->pipAsset error:&err];
-    if (!reader) return NO;
+    if (!reader) {
+        if (err) NSLog(@"blood_metal PiP reader create failed: %@", err);
+        return NO;
+    }
     if (startMs > 0.0) {
         reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(startMs / 1000.0, 60000), kCMTimePositiveInfinity);
     }
@@ -935,11 +958,33 @@ static BOOL openPipReader(BMRenderer *r, NSString *path, double startMs) {
     output.alwaysCopiesSampleData = NO;
     if (![reader canAddOutput:output]) return NO;
     [reader addOutput:output];
-    if (![reader startReading]) return NO;
+    if (![reader startReading]) {
+        if (reader.error) NSLog(@"blood_metal PiP reader start failed: %@", reader.error);
+        return NO;
+    }
     r->pipReader = reader;
     r->pipOutput = output;
-    r->pipLastMs = -1.0;
+    r->pipLastMs = startMs;
     return YES;
+}
+
+static int readNextPipSample(BMRenderer *r, CMSampleBufferRef *outSample, double *outPtsMs) {
+    *outSample = NULL;
+    *outPtsMs = -1.0;
+    if (!r->pipOutput || !r->pipReader) return Missing;
+    CMSampleBufferRef sb = [r->pipOutput copyNextSampleBuffer];
+    if (!sb) {
+        if (r->pipReader.status == AVAssetReaderStatusFailed) {
+            NSLog(@"blood_metal PiP reader failed: %@", r->pipReader.error);
+            return ResourceFailed;
+        }
+        return OK;
+    }
+    double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) * 1000.0;
+    if (!isfinite(pts)) pts = 0.0;
+    *outSample = sb;
+    *outPtsMs = pts;
+    return OK;
 }
 
 int bm_load_pip_video_frame(void *ptr, uint slot, const void *bytes, size_t len, double timeMs) {
@@ -947,26 +992,52 @@ int bm_load_pip_video_frame(void *ptr, uint slot, const void *bytes, size_t len,
         BMRenderer *r = (__bridge BMRenderer *)ptr;
         NSString *path = stringKey(bytes, len);
         if (!r || !path || !isfinite(timeMs) || timeMs < 0.0) return Invalid;
-        BOOL needOpen = !r->pipReader || ![r->pipVideoPath isEqualToString:path] ||
-                        (r->pipLastMs >= 0.0 && timeMs + 1.0 < r->pipLastMs);
-        if (needOpen && !openPipReader(r, path, timeMs)) return Missing;
-        CMSampleBufferRef chosen = r->pipCurrentSample;
-        if (chosen) CFRetain(chosen);
-        double chosenMs = r->pipLastMs;
-        while (chosenMs < 0.0 || chosenMs + 8.0 < timeMs) {
-            CMSampleBufferRef next = [r->pipOutput copyNextSampleBuffer];
-            if (!next) break;
-            double nextMs = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(next)) * 1000.0;
-            if (chosen) CFRelease(chosen);
-            chosen = next;
-            chosenMs = nextMs;
+        BOOL pathChanged = !r->pipVideoPath || ![r->pipVideoPath isEqualToString:path];
+        BOOL seekBack = !pathChanged && r->pipCurrentSample && r->pipCurrentPtsMs >= 0.0 &&
+                        timeMs + 1.0 < r->pipCurrentPtsMs && timeMs < r->pipLastMs;
+        if (pathChanged || seekBack || !r->pipReader) {
+            if (!openPipReader(r, path, timeMs)) return Missing;
         }
-        if (!chosen) return Missing;
-        if (r->pipCurrentSample != chosen) {
+        if (!r->pipCurrentSample) {
+            CMSampleBufferRef first = NULL;
+            double firstPts = -1.0;
+            int st = readNextPipSample(r, &first, &firstPts);
+            if (st != OK) return st;
+            if (!first) return Missing;
+            r->pipCurrentSample = first;
+            r->pipCurrentPtsMs = firstPts;
+            r->pipCurrentTex = NULL;
+        }
+        if (!r->pipNextSample && r->pipReader.status == AVAssetReaderStatusReading) {
+            CMSampleBufferRef nxt = NULL;
+            double nxtPts = -1.0;
+            int st = readNextPipSample(r, &nxt, &nxtPts);
+            if (st != OK) return st;
+            r->pipNextSample = nxt;
+            r->pipNextPtsMs = nxtPts;
+        }
+        while (r->pipNextSample && timeMs >= r->pipNextPtsMs) {
             if (r->pipCurrentTex) { CFRelease(r->pipCurrentTex); r->pipCurrentTex = NULL; }
-            if (r->pipCurrentSample) CFRelease(r->pipCurrentSample);
-            r->pipCurrentSample = chosen;
-            CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(chosen);
+            if (r->pipCurrentSample) { CFRelease(r->pipCurrentSample); }
+            r->pipCurrentSample = r->pipNextSample;
+            r->pipCurrentPtsMs = r->pipNextPtsMs;
+            r->pipNextSample = NULL;
+            r->pipNextPtsMs = -1.0;
+            if (r->pipReader.status == AVAssetReaderStatusReading) {
+                CMSampleBufferRef nxt = NULL;
+                double nxtPts = -1.0;
+                int st = readNextPipSample(r, &nxt, &nxtPts);
+                if (st != OK) return st;
+                r->pipNextSample = nxt;
+                r->pipNextPtsMs = nxtPts;
+            }
+        }
+        if (!r->pipNextSample && r->pipReader.status == AVAssetReaderStatusFailed) {
+            NSLog(@"blood_metal PiP reader failed: %@", r->pipReader.error);
+            return ResourceFailed;
+        }
+        if (!r->pipCurrentTex) {
+            CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(r->pipCurrentSample);
             if (!pb) return ResourceFailed;
             size_t pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb);
             CVMetalTextureRef cvTex = NULL;
@@ -975,10 +1046,14 @@ int bm_load_pip_video_frame(void *ptr, uint slot, const void *bytes, size_t len,
             if (st != kCVReturnSuccess || !cvTex) return ResourceFailed;
             r->pipCurrentTex = cvTex;
             r->sprites[@(slot)] = CVMetalTextureGetTexture(cvTex);
-        } else {
-            CFRelease(chosen);
+            r->pipTexSlot = slot;
+            r->pipHasTexSlot = YES;
+        } else if (!r->pipHasTexSlot || r->pipTexSlot != slot || !r->sprites[@(slot)]) {
+            r->sprites[@(slot)] = CVMetalTextureGetTexture(r->pipCurrentTex);
+            r->pipTexSlot = slot;
+            r->pipHasTexSlot = YES;
         }
-        r->pipLastMs = chosenMs;
+        r->pipLastMs = timeMs;
         return OK;
     }
 }
@@ -1225,7 +1300,8 @@ int bm_wait_submission(void *ptr) {
 }
 
 static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTextureRef planes[2],
-                  void *out, size_t length, BOOL async) {
+                  void *out, size_t length, BOOL async,
+                  CVMetalTextureRef *retainedPipTex, CMSampleBufferRef *retainedPipSample) {
     NSUInteger w = r->target.width, h = r->target.height;
     if ((mode == RGBA || mode == I420) && (!r->readback || r->readback.length < length)) {
         r->readback = [r->device newBufferWithLength:length options:MTLResourceStorageModeShared];
@@ -1253,12 +1329,27 @@ static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTex
         dispatch(e,w/2,h/2);
         [e endEncoding];
     }
+    CFTypeRef y = NULL, uv = NULL;
+    CFTypeRef pipTex = NULL, pipSample = NULL;
     if (async) {
         // CoreVideo requires the wrappers to stay alive until GPU completion.
-        CFTypeRef y = CFRetain(planes[0]), uv = CFRetain(planes[1]);
+        y = CFRetain(planes[0]);
+        uv = CFRetain(planes[1]);
+    }
+    if (retainedPipTex && *retainedPipTex) {
+        pipTex = *retainedPipTex;
+        *retainedPipTex = NULL;
+    }
+    if (retainedPipSample && *retainedPipSample) {
+        pipSample = *retainedPipSample;
+        *retainedPipSample = NULL;
+    }
+    if (y || uv || pipTex || pipSample) {
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> __unused completed) {
-            CFRelease(y);
-            CFRelease(uv);
+            if (y) CFRelease(y);
+            if (uv) CFRelease(uv);
+            if (pipTex) CFRelease(pipTex);
+            if (pipSample) CFRelease(pipSample);
         }];
     }
     [cmd commit];
@@ -1349,19 +1440,42 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
 
         id<MTLCommandBuffer> cmd = [r->queue commandBuffer];
         if (!cmd) return ResourceFailed;
+        // Retain bound PiP CoreVideo resources until this command buffer completes on the GPU.
+        CVMetalTextureRef retainedPipTex = NULL;
+        CMSampleBufferRef retainedPipSample = NULL;
+        if (r->extra.hasPip && r->pipHasTexSlot && r->extra.pipSlot == r->pipTexSlot &&
+            r->pipCurrentTex && r->pipCurrentSample) {
+            for (uint i = 0; i < quads; ++i) {
+                if (sprites[i].slot == r->extra.pipSlot) {
+                    retainedPipTex = (CVMetalTextureRef)CFRetain(r->pipCurrentTex);
+                    retainedPipSample = (CMSampleBufferRef)CFRetain(r->pipCurrentSample);
+                    break;
+                }
+            }
+        }
         for (uint i=0; i<patches; ++i) {
             int status = redact(r,cmd,src,reds[i],i);
-            if (status) return status;
+            if (status) {
+                if (retainedPipTex) CFRelease(retainedPipTex);
+                if (retainedPipSample) CFRelease(retainedPipSample);
+                return status;
+            }
         }
         int status = composite(r,cmd,src,dest,tilted && !scene->fixedPage);
         r->extra.hasProgress = 0;
         r->extra.segCount = 0;
         r->extra.hasPip = 0;
-        if (status) return status;
+        if (status) {
+            if (retainedPipTex) CFRelease(retainedPipTex);
+            if (retainedPipSample) CFRelease(retainedPipSample);
+            return status;
+        }
         CVMetalTextureRef planes[2] = {NULL,NULL};
         if (mode == NV12 && !wrapPlanes(r,external,planes)) status = Invalid;
-        else status = finish(r,cmd,mode,planes,out,length,async);
+        else status = finish(r,cmd,mode,planes,out,length,async,&retainedPipTex,&retainedPipSample);
         for (uint i=0; i<2; ++i) if (planes[i]) CFRelease(planes[i]);
+        if (retainedPipTex) CFRelease(retainedPipTex);
+        if (retainedPipSample) CFRelease(retainedPipSample);
         return status;
     }
 }

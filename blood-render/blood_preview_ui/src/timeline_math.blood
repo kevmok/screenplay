@@ -1252,3 +1252,208 @@ pub fn caption_item_at_ms(items: [CaptionItem], t_src_ms: f64) -> Option<u64> {
     }
     best
 }
+
+/// One kept output segment mapping `[out_start_ms, out_end_ms]` onto source `[src_start_ms, src_end_ms]`.
+@derive(Copy)
+pub struct KeptRange {
+    pub src_start_ms: f64
+    pub src_end_ms: f64
+    pub out_start_ms: f64
+    pub out_end_ms: f64
+    pub rate: f64
+    pub still: bool
+}
+
+/// Shared temporal mapping from edited output time to take source time (accounting for intro, outro, cuts, freezes, and speeds).
+pub struct TemporalPlan {
+    pub intro_ms: f64
+    pub outro_ms: f64
+    pub body_src_ms: f64
+    pub body_out_ms: f64
+    pub total_ms: f64
+    pub ranges: Vec<KeptRange> = []
+}
+
+priv fn push_unique_bp(mut pts: Vec<f64>, val: f64) {
+    for i in 0..pts.len() {
+        if std.f64.abs(pts[i] - val) < 1e-6 {
+            return
+        }
+    }
+    pts.push(val)
+}
+
+priv fn is_in_cut(t: f64, edits: [TemporalEdit], body_src_ms: f64) -> bool {
+    for i in 0..edits.len() {
+        let e = edits[i]
+        if e.deleted || !(e.kind is .Cut) { continue }
+        let s = std.num.clamp<f64>(e.start_ms, 0.0, body_src_ms)
+        let end = std.num.clamp<f64>(e.end_ms, 0.0, body_src_ms)
+        if end > s && t >= s && t < end {
+            return true
+        }
+    }
+    false
+}
+
+priv fn speed_rate_at(t: f64, edits: [TemporalEdit], body_src_ms: f64) -> f64 {
+    let rate: f64 = 1.0
+    for i in 0..edits.len() {
+        let e = edits[i]
+        if e.deleted || !(e.kind is .Speed) || !(e.speed > 0.0) { continue }
+        let s = std.num.clamp<f64>(e.start_ms, 0.0, body_src_ms)
+        let end = std.num.clamp<f64>(e.end_ms, 0.0, body_src_ms)
+        if end > s && t >= s && t < end {
+            rate = e.speed
+        }
+    }
+    rate
+}
+
+/// Builds a [[TemporalPlan]] from take duration, intro/outro cards, and active `cut`/`freeze`/`speed` edits.
+pub fn build_temporal_plan(body_src_ms: f64, intro_ms: f64, outro_ms: f64, edits: [TemporalEdit]) -> TemporalPlan {
+    let safe_body = std.num.max<f64>(0.0, body_src_ms)
+    let safe_intro = std.num.max<f64>(0.0, intro_ms)
+    let safe_outro = std.num.max<f64>(0.0, outro_ms)
+
+    let bps: Vec<f64> = []
+    push_unique_bp(mut bps, 0.0)
+    push_unique_bp(mut bps, safe_body)
+    for i in 0..edits.len() {
+        let e = edits[i]
+        if e.deleted { continue }
+        match e.kind {
+            .Cut => {
+                let s = std.num.clamp<f64>(e.start_ms, 0.0, safe_body)
+                let end = std.num.clamp<f64>(e.end_ms, 0.0, safe_body)
+                if end > s {
+                    push_unique_bp(mut bps, s)
+                    push_unique_bp(mut bps, end)
+                }
+            }
+            .Freeze => {
+                let hold = e.end_ms - e.start_ms
+                if hold > 0.0 {
+                    let at = std.num.clamp<f64>(e.start_ms, 0.0, safe_body)
+                    push_unique_bp(mut bps, at)
+                }
+            }
+            .Speed => {
+                let s = std.num.clamp<f64>(e.start_ms, 0.0, safe_body)
+                let end = std.num.clamp<f64>(e.end_ms, 0.0, safe_body)
+                if end > s && e.speed > 0.0 {
+                    push_unique_bp(mut bps, s)
+                    push_unique_bp(mut bps, end)
+                }
+            }
+        }
+    }
+    bps.sort_by { a, b =>
+        if a < b { .Less }
+        else if a > b { .Greater }
+        else { .Equal }
+    }
+
+    let ranges: Vec<KeptRange> = []
+    let cursor_out = safe_intro
+    for bi in 0..bps.len() {
+        let p = bps[bi]
+        // Emit freezes anchored at breakpoint `p` (unless removed by a cut).
+        if !is_in_cut(p, edits, safe_body) {
+            for ei in 0..edits.len() {
+                let e = edits[ei]
+                if e.deleted || !(e.kind is .Freeze) { continue }
+                let hold = e.end_ms - e.start_ms
+                if hold <= 0.0 { continue }
+                let at = std.num.clamp<f64>(e.start_ms, 0.0, safe_body)
+                if std.f64.abs(at - p) < 1e-6 {
+                    ranges.push(KeptRange {
+                        src_start_ms: p,
+                        src_end_ms: p,
+                        out_start_ms: cursor_out,
+                        out_end_ms: cursor_out + hold,
+                        rate: 0.0,
+                        still: true
+                    })
+                    cursor_out += hold
+                }
+            }
+        }
+        // Emit kept span `[p, next)` if not cut.
+        if bi + 1 < bps.len() {
+            let next = bps[bi + 1]
+            let span = next - p
+            if span > 1e-6 {
+                let mid = (p + next) * 0.5
+                if !is_in_cut(mid, edits, safe_body) {
+                    let rate = speed_rate_at(mid, edits, safe_body)
+                    let out_dur = span / rate
+                    ranges.push(KeptRange {
+                        src_start_ms: p,
+                        src_end_ms: next,
+                        out_start_ms: cursor_out,
+                        out_end_ms: cursor_out + out_dur,
+                        rate,
+                        still: false
+                    })
+                    cursor_out += out_dur
+                }
+            }
+        }
+    }
+
+    let body_out_ms = cursor_out - safe_intro
+    TemporalPlan {
+        intro_ms: safe_intro,
+        outro_ms: safe_outro,
+        body_src_ms: safe_body,
+        body_out_ms,
+        total_ms: safe_intro + body_out_ms + safe_outro,
+        ranges
+    }
+}
+
+/// Maps an output timeline timestamp (including intro/outro) to take source time.
+pub fn TemporalPlan.map_out_to_src(p: TemporalPlan, t_out_ms: f64) -> f64 {
+    if p.ranges.is_empty() { return 0.0 }
+    if t_out_ms <= p.intro_ms { return p.ranges[0].src_start_ms }
+    let body_end_out = p.intro_ms + p.body_out_ms
+    if t_out_ms >= body_end_out {
+        return p.ranges[p.ranges.len() - 1].src_end_ms
+    }
+    for i in 0..p.ranges.len() {
+        let r = p.ranges[i]
+        if t_out_ms >= r.out_start_ms && t_out_ms < r.out_end_ms {
+            if r.still {
+                return r.src_start_ms
+            }
+            let dt_out = t_out_ms - r.out_start_ms
+            return std.num.clamp<f64>(r.src_start_ms + dt_out * r.rate, r.src_start_ms, r.src_end_ms)
+        }
+    }
+    p.ranges[p.ranges.len() - 1].src_end_ms
+}
+
+/// Maps a take source timestamp to its corresponding output timeline timestamp (including intro).
+/// If `t_src_ms` falls inside a cut, returns the start of the next kept range (or body end).
+pub fn TemporalPlan.map_src_to_out(p: TemporalPlan, t_src_ms: f64) -> f64 {
+    if p.ranges.is_empty() { return p.intro_ms }
+    let clamped = std.num.clamp<f64>(t_src_ms, 0.0, p.body_src_ms)
+    for i in 0..p.ranges.len() {
+        let r = p.ranges[i]
+        if r.still {
+            if std.f64.abs(clamped - r.src_start_ms) < 1e-6 {
+                return r.out_start_ms
+            }
+            continue
+        }
+        if clamped < r.src_start_ms {
+            return r.out_start_ms
+        }
+        if clamped <= r.src_end_ms {
+            let dt_src = clamped - r.src_start_ms
+            return r.out_start_ms + dt_src / r.rate
+        }
+    }
+    p.intro_ms + p.body_out_ms
+}

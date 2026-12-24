@@ -103,9 +103,54 @@ priv fn progress_overlay(mut r: blood_metal.MetalRenderer, mut layers: Layers,
     let track_w = std.num.max(0.0, setup.width.to_f64() - 2.0 * pad_x)
     if track_w <= 0.0 || pb.height <= 0.0 { return }
 
+    // Fall back to full CoreGraphics rasterization when there are more than 64 chapters
+    // so chapters 65+ and active_seg are never silently truncated.
+    if pb.segments.len() > 64 {
+        let segs_cg: Vec<blood_overlays.ProgressSegmentSpec> = []
+        let active_idx: i64 = 0
+        for i in 0..pb.segments.len() {
+            let seg = pb.segments[i]
+            if p >= seg.start { active_idx = i.to_i64() }
+            segs_cg.push(blood_overlays.ProgressSegmentSpec {
+                start: seg.start.to_f32(), end: seg.end.to_f32()
+            })
+        }
+        let active_label = pb.segments[active_idx.to_u64()].label.clone()
+        let sprite = blood_overlays.render_progress_bar(blood_overlays.ProgressBarSpec {
+            frame_w: setup.width.to_f32(),
+            frame_h: setup.height.to_f32(),
+            ui_base: setup.ui_base.to_f32(),
+            position: position(pb.position),
+            bar_height: pb.height.to_f32(),
+            progress: p.to_f32(),
+            fill_color: ink(pb.color)?,
+            track_color: ink(pb.track_color)?,
+            segments: segs_cg,
+            show_labels: pb.labels,
+            active_seg: active_idx.to_i32(),
+            active_label,
+            font: setup.font.clone(),
+            label
+        })
+        if sprite.width > 0 && sprite.height > 0 {
+            r.upload_sprite_rgba(PROGRESS_SLOT, sprite.rgba, sprite.width, sprite.height)?
+            layers.progress_rect = blood_metal.Rect {
+                x: sprite.x, y: sprite.y, w: sprite.width.to_f32(), h: sprite.height.to_f32()
+            }
+            layers.progress_seg = active_idx
+            picture.sprites.push(blood_metal.Sprite {
+                stage: blood_metal.OUTPUT, slot_id: PROGRESS_SLOT, rect: layers.progress_rect
+            })
+        } else {
+            layers.progress_rect = blood_metal.Rect {}
+            layers.progress_seg = -1
+        }
+        return
+    }
+
     // Draw the segmented bar track and fill directly on the GPU in Metal composite_fs.
     let segs_gpu: Vec<blood_metal.ProgressSegGPU> = []
-    let seg_count = std.num.min(pb.segments.len(), 64)
+    let seg_count = pb.segments.len()
     let active_idx: i64 = 0
     for i in 0..seg_count {
         let seg = pb.segments[i]
