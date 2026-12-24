@@ -1,6 +1,6 @@
 Package {
     name: "screenplay_gpu"
-    version: "0.6.0"
+    version: "0.6.1"
     deps: [
         Dep { name: "blood_plan", caps: [.Fs] }
         Dep { name: "blood_metal", allow_ffi: true }

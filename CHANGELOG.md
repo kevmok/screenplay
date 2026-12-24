@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.1
+
 ### Added
 
 - `screenplay preview [take]` now has three tabs. Switch between desktop and four phone and tablet finishes in **Look**. In **Cam & Trim**, add a zoom with `K`, click to aim it and adjust its scale and timing. Set in and out points for playback and **Export MP4**. In **Overlays**, add, remove, rewrite and time captions. **Save Look** merges the frame, caption position and zoom and caption edits into `manifest.json` without dropping unrelated fields. Trim stays local to the preview.

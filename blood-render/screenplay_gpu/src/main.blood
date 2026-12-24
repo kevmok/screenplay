@@ -12,7 +12,7 @@ priv fn dispatch(args: Vec<str>) -> u8
     needs { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost }
     fails { std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" {
-        std.sys.Stdio.write_out("screenplay-gpu 0.6.0\n")?
+        std.sys.Stdio.write_out("screenplay-gpu 0.6.1\n")?
         return 0
     }
     if !args.is_empty() && args[0] == "preview" {
