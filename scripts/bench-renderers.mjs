@@ -377,15 +377,20 @@ function measure({ name, format, engine, trial, dir, run, gpu }) {
 }
 
 // Compare the decoded pictures at the test's timestamps. Expand any holds in a
-// variable-rate GIF and scale the reference down for GIFs and drafts. SSIM
-// passes its first input through unchanged, so PSNR can use the same decodes.
+// variable-rate GIF or VideoToolbox MP4 and scale the reference down for GIFs
+// and drafts. SSIM passes its first input through unchanged, so PSNR can use
+// the same decodes.
 function fidelity(ffmpeg, test, ref) {
-  const { width, height, outputFps, format } = test;
+  const { width, height, outputFps, format, engine } = test;
   const time = "settb=AVTB,setpts=PTS-STARTPTS";
-  const gif =
-    format === "gif" ? `fps=${outputFps},scale=iw:ih:out_color_matrix=bt709:out_range=tv,` : "";
+  const expand =
+    format === "gif"
+      ? `fps=${outputFps},scale=iw:ih:out_color_matrix=bt709:out_range=tv,`
+      : engine === "blood-vt"
+        ? `fps=${outputFps},`
+        : "";
   const graph =
-    `[0:v]${time},${gif}format=yuv420p[t];` +
+    `[0:v]${time},${expand}format=yuv420p[t];` +
     `[1:v]${time},scale=${width}:${height}:flags=lanczos,format=yuv420p,split[s][p];` +
     "[t][s]ssim=shortest=1[checked];[checked][p]psnr=shortest=1";
   const { stdout, stderr } = command(ffmpeg, [
