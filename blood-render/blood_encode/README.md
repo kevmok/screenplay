@@ -15,6 +15,12 @@ Provide `blood_encode.VideoToolbox` at the application root. The pool and encode
 
 The writer uses 60,000 ticks per second. This represents 60 fps exactly and accommodates long holds in the 32-bit sample duration field. The encoder disables frame reordering. It checks both submission and callback errors and compares the final sample count with the number of submissions.
 
+### Queued encoding
+
+`queued_frames` defaults to zero for synchronous startup and submission. A positive value starts the hardware session on a serial dispatch queue and limits how many completed pixel buffers the producer can submit ahead of VideoToolbox. The queue retains each buffer through submission, so the producer can still release it after `push_pixel_buffer`. Check both push and finish for errors, including hardware startup failures. Finish and abort both wait for the queue before invalidating the session.
+
+`screenplay_gpu` overlaps this startup with Metal setup and backdrop drawing. Metal accepts three submissions at once. The encoder accepts one additional buffer during exports and five during drafts. Both use H.264 High with frame reordering disabled. Drafts use real-time encoding and skip fast start. Exports keep the movie metadata before the media data.
+
 ## Quality and rate limits
 
 `VideoEncoderConfig` requires `width`, `height`, `fps`, and `codec` (`.H264` High or `.Hevc` Main). Defaults are `crf_equiv = 18`, `fast_start = true`, `realtime = false`, and `max_bitrate_bps = 0` for uncapped output. A positive cap of at least 8 bits per second sets a one-second VideoToolbox data rate limit in whole bytes. Container overhead is separate.

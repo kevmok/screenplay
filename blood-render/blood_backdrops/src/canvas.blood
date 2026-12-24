@@ -60,7 +60,7 @@ priv fn close_canvas(move c: Canvas) needs { CoreGraphics } {
 
 /// The pixels so far: rows from the top, premultiplied sRGB RGBA8.
 priv fn read_canvas(c: Canvas) -> Vec<u8> needs { CoreGraphics } fails { BackdropError } {
-    let out: Vec<u8> = Vec.filled(c.size, 0)
+    let out: Vec<u8> = Vec.zeroed_u8(c.size)
     check_status("read", CoreGraphics.read(c.handle, mut out))?
     out
 }

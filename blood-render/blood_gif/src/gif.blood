@@ -65,7 +65,6 @@ pub struct GifEncoder {
     priv global_has_trans: bool
     priv last_gce_delay_off: u64
     priv last_delay_cs: u16
-    priv has_frame: bool
     priv quant: QuantScratch
     priv lzw: LzwState
     priv indices: Vec<u8>
@@ -123,10 +122,7 @@ priv fn write_netscape_loop(mut out: std.bytes.Bytes, loop_count: u16) {
 
 @inline
 priv fn px_equal(a: [u8], b: [u8], off: u64) -> bool {
-    a[off] == b[off]
-        && a[off + 1] == b[off + 1]
-        && a[off + 2] == b[off + 2]
-        && a[off + 3] == b[off + 3]
+    std.bytes.load_u32_le(a, off) == std.bytes.load_u32_le(b, off)
 }
 
 /// Computes the tight dirty bounding box between `curr` and `prev` using 128-bit SIMD scans.
@@ -298,13 +294,11 @@ priv fn has_unchanged_in_rect(
     false
 }
 
-priv fn copy_rect_into(mut dst: [u8], src: [u8], frame_w: u64, x0: u64, y0: u64, sub_w: u64, sub_h: u64) {
+priv fn copy_rect_into(mut dst: Vec<u8>, src: [u8], frame_w: u64, x0: u64, y0: u64, sub_w: u64, sub_h: u64) {
     let copy_bytes: u64 = sub_w * 4
     for row in 0..sub_h {
         let off: u64 = ((y0 + row) * frame_w + x0) * 4
-        for i in 0..copy_bytes {
-            dst[off + i] = src[off + i]
-        }
+        dst.copy_from_slice(off, src, off, copy_bytes)
     }
 }
 
@@ -378,7 +372,6 @@ pub fn GifEncoder.new(cfg: GifConfig) -> GifEncoder fails { GifError } {
         global_has_trans: false,
         last_gce_delay_off: 0,
         last_delay_cs: 0,
-        has_frame: false,
         quant: QuantScratch.new(),
         lzw: LzwState.new(),
         indices: Vec.new(),
@@ -590,11 +583,10 @@ pub fn GifEncoder.add_frame_rgba(mut enc: GifEncoder, rgba: [u8], delay_cs: u16)
                 0,
             )
 
-            // Frame 0 uses exact table if exact; later frames may introduce unseen colors so use LUT.
-            let lookup: LookupMode = if !enc.has_frame && enc.global_pal.exact { .Exact } else { .Lut }
+            // Reuse frame zero's exact table while the dirty pixels still fit it.
             enc.quant.map_indices(
                 enc.global_pal,
-                lookup,
+                .Exact,
                 rgba,
                 enc.prev_rgba,
                 use_trans,
@@ -615,17 +607,11 @@ pub fn GifEncoder.add_frame_rgba(mut enc: GifEncoder, rgba: [u8], delay_cs: u16)
     }
 
     if !enc.has_prev {
-        enc.prev_rgba.clear()
-        enc.prev_rgba.reserve(expected)
-        for i in 0..expected {
-            enc.prev_rgba.push(rgba[i])
-        }
+        enc.prev_rgba.push_bytes(rgba)
         enc.has_prev = true
     } else {
-        let prev_mut = enc.prev_rgba.view_of_mut()
-        copy_rect_into(mut prev_mut, rgba, w, x0, y0, sub_w, sub_h)
+        copy_rect_into(mut enc.prev_rgba, rgba, w, x0, y0, sub_w, sub_h)
     }
-    enc.has_frame = true
 }
 
 /// Finalizes the GIF89a stream (appending trailer `0x3B`) and returns the bytes.

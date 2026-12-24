@@ -161,7 +161,7 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
         let alpha: f32 = 1.0
         if pf.instruction.fade is .Some(fade) {
             let under = prepare(mut r, plan, fade.from.frame.view(), mut state, mut layers)?
-            if scratch.is_empty() { scratch = Vec.filled(w * h * 4, 0) }
+            if scratch.is_empty() { scratch = Vec.zeroed_u8(w * h * 4) }
             r.render_to_rgba(under, mut scratch)?
             r.upload_sprite_rgba(0, scratch, w.to_u32(), h.to_u32())?
             alpha = fade.alpha.to_f32()
@@ -207,7 +207,7 @@ priv fn push_oldest(mut r: blood_metal.MetalRenderer, mut queue: Vec<Pending>,
     drawn
 }
 
-priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut state: RenderState)
+priv fn video(plan: blood_plan.RenderPlan, mut state: RenderState)
     needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_metal.Metal, blood_encode.VideoToolbox, std.sys.Clock, std.sys.Stdio }
     fails { blood_backdrops.BackdropError, blood_metal.MetalError, blood_encode.EncodeError, std.sys.IoError, RenderError } {
     let width = plan.setup.width.to_u32()
@@ -216,8 +216,16 @@ priv fn video(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, mut
     defer pool.close()
     let encoder = blood_encode.VideoEncoder.open(plan.output_path, blood_encode.VideoEncoderConfig {
         width, height, fps: plan.fps.round().to_u32(), codec: .H264, crf_equiv: plan.crf.round().to_u32(),
-        max_bitrate_bps: bitrate(plan), realtime: plan.draft
+        max_bitrate_bps: bitrate(plan), fast_start: !plan.draft, realtime: plan.draft,
+        // Metal allows three outstanding submissions. Queue completed surfaces separately
+        // so VT can block without stalling the next draw. Keep fewer large surfaces alive.
+        queued_frames: if plan.draft { 5 } else { 1 }
     })?
+    let r = blood_metal.MetalRenderer.new(width, height) catch {
+        e => { encoder.abort(); fail e }
+    }
+    defer r.close()
+    fill_window(mut r, plan, mut state.next_source)
     let queue: Vec<Pending> = []
     try {
         draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
@@ -259,7 +267,7 @@ priv fn readback(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, 
     fails { blood_backdrops.BackdropError, RenderError, blood_metal.MetalError, std.sys.IoError, E } {
     let n = plan.setup.width * plan.setup.height
     let planar = plan.format is .Yuv420p | .Mp4
-    let pixels: Vec<u8> = Vec.filled(if planar { n + n / 2 } else { 4 * n }, 0)
+    let pixels: Vec<u8> = Vec.zeroed_u8(if planar { n + n / 2 } else { 4 * n })
     draw_frames(mut r, plan, mut state) { mut renderer, picture, pf =>
         if planar { renderer.render_to_yuv420p(picture, mut pixels)? }
         else { renderer.render_to_rgba(picture, mut pixels)? }
@@ -353,32 +361,35 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     if plan.format is .Mp4 && !(plan.crf >= 0.0 && plan.crf <= 51.0) {
         fail RenderError { message: "MP4 CRF must be between 0 and 51" }
     }
-    let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
-    defer r.close()
     let state = RenderState {}
-    fill_window(mut r, plan, mut state.next_source)
     // AVAssetWriter requires a fresh path. Publish only a fully finalized file, even on rerenders.
     let output = plan.output_path.clone()
     let temp = std.r#test.TempDir.new_in(std.path.parent(output) ?? ".", "screenplay-gpu")?
     defer temp.close_quiet()
     plan.output_path = temp.join(match plan.format { .Mp4 => "out.mp4", .Gif => "out.gif", _ => "out.raw" })?
-    match plan.format {
-        .Mp4 if plan.encoder is .Videotoolbox => video(mut r, plan, mut state)?
-        .Gif if plan.encoder is .BloodGif => {
-            gif(mut r, plan, mut state) catch {
-                blood_gif.GifError.InvalidDimensions { .. } => fail RenderError { message: "Invalid GIF dimensions" }
-                blood_gif.GifError.InvalidMaxColors { .. } => fail RenderError { message: "Invalid GIF palette size" }
-                blood_gif.GifError.InvalidBufferLength { .. } => fail RenderError { message: "Invalid GIF frame length" }
-                _ => ?
+    if plan.format is .Mp4 && plan.encoder is .Videotoolbox {
+        video(plan, mut state)?
+    } else {
+        let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
+        defer r.close()
+        fill_window(mut r, plan, mut state.next_source)
+        match plan.format {
+            .Gif if plan.encoder is .BloodGif => {
+                gif(mut r, plan, mut state) catch {
+                    blood_gif.GifError.InvalidDimensions { .. } => fail RenderError { message: "Invalid GIF dimensions" }
+                    blood_gif.GifError.InvalidMaxColors { .. } => fail RenderError { message: "Invalid GIF palette size" }
+                    blood_gif.GifError.InvalidBufferLength { .. } => fail RenderError { message: "Invalid GIF frame length" }
+                    _ => ?
+                }
             }
-        }
-        .Mp4 | .Gif => external(mut r, plan, mut state)?
-        .Rgba | .Yuv420p => {
-            let fd = std.sys.Fs.open(plan.output_path, .CreateNew)?
-            defer std.sys.Fs.close(move fd)?
-            readback(mut r, plan, mut state) { pixels, pf =>
-                for _ in 0..pf.repeat { std.sys.Fs.write_all(fd, pixels)? }
-            }?
+            .Mp4 | .Gif => external(mut r, plan, mut state)?
+            .Rgba | .Yuv420p => {
+                let fd = std.sys.Fs.open(plan.output_path, .CreateNew)?
+                defer std.sys.Fs.close(move fd)?
+                readback(mut r, plan, mut state) { pixels, pf =>
+                    for _ in 0..pf.repeat { std.sys.Fs.write_all(fd, pixels)? }
+                }?
+            }
         }
     }
     std.sys.Fs.rename(plan.output_path, output)?

@@ -7,7 +7,7 @@ pub extern service VideoToolbox {
     fn release(handle: u64) = "be_release"
     fn pool_close(pool: u64) = "be_pool_close"
     fn open(path: [u8], width: u32, height: u32, fps: u32, hevc: u32, crf: u32, cap: u64,
-            fast: u32, realtime: u32, mut handle: u64, mut error: [u8]) -> i32 = "be_open"
+            fast: u32, realtime: u32, queued: u32, mut handle: u64, mut error: [u8]) -> i32 = "be_open"
     fn push(handle: u64, buffer: u64, pts: i64, duration: i64, mut error: [u8]) -> i32 = "be_push"
     fn finish(handle: u64, mut frames: u64, mut bytes: u64, mut wall: u64, mut error: [u8]) -> i32 = "be_finish"
     fn abort(handle: u64) = "be_abort"
@@ -64,6 +64,9 @@ pub struct VideoEncoderConfig {
     max_bitrate_bps: u64 = 0
     fast_start: bool = true
     realtime: bool = false
+    /// Positive values queue hardware startup and up to this many submissions on a serial worker.
+    /// Startup errors then surface on push or finish. Zero keeps open and submission synchronous.
+    queued_frames: u32 = 0
 }
 
 @derive(Copy, Show)
@@ -92,7 +95,7 @@ pub fn VideoEncoder.open(out_path: str, cfg: VideoEncoderConfig) -> VideoEncoder
     let handle: u64 = 0
     let error: [u8; 512] = [0; 512]
     let status = VideoToolbox.open(out_path, cfg.width, cfg.height, cfg.fps, flag(cfg.codec is .Hevc),
-        cfg.crf_equiv, cfg.max_bitrate_bps, flag(cfg.fast_start), flag(cfg.realtime), mut handle, mut error)
+        cfg.crf_equiv, cfg.max_bitrate_bps, flag(cfg.fast_start), flag(cfg.realtime), cfg.queued_frames, mut handle, mut error)
     check_status(status, error)?
     VideoEncoder { handle }
 }

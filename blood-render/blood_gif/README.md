@@ -46,7 +46,7 @@ enc.finish_into(mut out)
 - **Exact-color fast path + 5-bit median cut** (`src/quant.blood`):
   - Before histogramming, an open-addressing hash table checks if unique RGB colors fit within `max_colors` (or `max_colors - 1` when reserving a transparency slot). Flat UI frames with ≤255 unique colors are preserved with **0 RGB error** — even when distinct colors fall in the same 5-bit bucket — and skip dithering.
   - Frames exceeding the exact color budget fall back to a `32×32×32` (32,768-bucket) 5-bit RGB histogram accumulating exact 8-bit RGB sums, followed by non-recursive median-cut using an O(N) 32-bin counting partition weighted by perceptual channel spread (`R:3, G:4, B:2`).
-  - Per-pixel mapping uses a **lazy 3D 5-bit lookup cache** (`32,768` `i16` entries) for O(1) nearest-palette lookup after first touch per cell. `.GlobalFirst` keeps the LUT hot across all subsequent frames.
+  - Each occupied cell in the 5-bit lookup table maps to the palette entry nearest the mean RGB of its actual samples. Dithering and later frames using a global palette can reach new cells, which populate on demand. `.GlobalFirst` reuses the exact table while the changed colors fit it.
 - **Dithering** (`src/quant.blood`):
   - `Ordered4x4`: 4×4 Bayer matrix with amplitude adapted to palette size; avoids temporal flicker on UI recordings.
   - `FloydSteinberg`: serpentine 7/3/5/1 error diffusion with 1-pixel row padding; transparent pixels are skipped without diffusing error.
@@ -72,6 +72,27 @@ Observed with `blood run --release` on Apple Silicon (macOS arm64), synthetic 96
 | 10f 960×540 UI delta-crop vs full       | `PerFrame`                                   | —      | 5,591 B vs 46,589 B (88.0% smaller) |
 
 All three 30-frame outputs were verified by `ffprobe` (`codec_name=gif`, `960×540`, `nb_read_frames=30`) and decoded cleanly with `ffmpeg`.
+
+### Screenplay render comparison
+
+The renderer keeps the per-frame palette with dithering off. Ordered dithering softened the diagonal bands in the gradient but increased file size and lowered RGB SSIM. Reusing the first palette saved time but lost accuracy as new colors appeared. The revised Bayer offsets are symmetric and bounded in RGB levels. The original ordered setting scored 0.508374 SSIM and 28.28 dB on the gradient and produced 2,248,677 bytes.
+
+Both clips contain 60 frames at 960×540 and 20 fps. The first zooms into a dark dashboard over a three-stop purple gradient with a window shadow, text, cursor and captions. The second moves a square and a progress bar across flat UI colors. Blood times are medians of five interleaved renders on an M5 Pro with Blood 0.0.21. The encode column includes GIF finalization. Wall time includes plan loading, GPU rendering and readback.
+
+| Scene    | Palette     | Dither      | RGB SSIM | PSNR (dB) |     Bytes | Encode (ms) | Wall (ms) |
+| -------- | ----------- | ----------- | -------: | --------: | --------: | ----------: | --------: |
+| Gradient | Per frame   | None        | 0.995982 |     50.18 | 1,241,312 |         174 |       332 |
+| Gradient | Per frame   | Ordered 4×4 | 0.992292 |     48.65 | 1,443,614 |         175 |       325 |
+| Gradient | First frame | None        | 0.989692 |     41.45 | 1,144,180 |         143 |       293 |
+| Gradient | First frame | Ordered 4×4 | 0.986312 |     41.21 | 1,359,423 |         142 |       296 |
+| Gradient | FFmpeg      | Bayer       | 0.972973 |     43.53 | 1,731,794 |         209 |         — |
+| Flat UI  | Per frame   | None        | 1.000000 |         ∞ |    31,659 |          27 |       109 |
+| Flat UI  | Per frame   | Ordered 4×4 | 1.000000 |         ∞ |    31,659 |          27 |       110 |
+| Flat UI  | First frame | None        | 1.000000 |         ∞ |    30,538 |          26 |       110 |
+| Flat UI  | First frame | Ordered 4×4 | 1.000000 |         ∞ |    30,538 |          26 |       111 |
+| Flat UI  | FFmpeg      | Bayer       | 1.000000 |         ∞ |    35,961 |         101 |         — |
+
+FFmpeg 9.1 decoded each GIF at 20 fps and compared all three RGB planes (`gbrp`) against the same uncompressed Metal frames. FFmpeg encoding used `palettegen=max_colors=256` and `paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`. Its timings are medians of three runs from a raw RGBA file, including process startup. FFmpeg did no scene rendering in this test.
 
 ## Verification
 

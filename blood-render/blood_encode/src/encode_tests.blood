@@ -122,6 +122,20 @@ test "hardware MP4 with collapsed repeats and BT.709" {
     }
 }
 
+test "queued H264 keeps collapsed frame timing in both drafts and fast-start exports" {
+    provide { VideoToolbox, std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let cfg = VideoEncoderConfig { width: 640, height: 360, fps: 60, codec: .H264, queued_frames: 1 }
+        encode_movie(cfg, 60, tmp.join("export.mp4")?)?
+        let draft = VideoEncoderConfig { queued_frames: 5, realtime: true, fast_start: false, ..cfg }
+        let path = tmp.join("draft.mp4")?
+        let stats = render(draft, 60, path)?
+        assert stats.encoded_frames == 60 && stats.output_bytes > 0
+        probe(path, draft, 60)?
+    }
+}
+
 test "hardware 1080p60 smoke" {
     provide { VideoToolbox, std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

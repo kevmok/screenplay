@@ -298,8 +298,9 @@ try {
     const gpu = readFileSync(outputPath);
     const { ssim, psnr, mae } = compare(canvas.data(), gpu, width, height);
     console.log(name, { ssim, psnr, mae });
-    if (!(ssim >= 0.99 && psnr >= 35 && mae <= 2)) {
-      console.error(name, "failed parity (SSIM >= 0.99, PSNR >= 35 dB, MAE <= 2)");
+    const minPsnr = name === "Layered gradients" ? 45 : 35;
+    if (!(ssim >= 0.99 && psnr >= minPsnr && mae <= 2)) {
+      console.error(name, `failed parity (SSIM >= 0.99, PSNR >= ${minPsnr} dB, MAE <= 2)`);
       process.exitCode = 1;
     }
   }

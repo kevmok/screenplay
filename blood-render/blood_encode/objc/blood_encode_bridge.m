@@ -68,6 +68,8 @@ void be_pool_close(uint64_t pool) { CVPixelBufferPoolRelease((CVPixelBufferPoolR
 @interface BEEncoder : NSObject {
 @public
     VTCompressionSessionRef session;
+    dispatch_queue_t queue;
+    dispatch_semaphore_t slots;
     AVAssetWriter *writer;
     AVAssetWriterInput *input;
     uint32_t width, height;
@@ -123,11 +125,12 @@ static void compressed(void *context, void *ref, OSStatus status,
         }
         uint64_t deadline = nowMs() + 30000;
         while (!e->input.readyForMoreMediaData) {
+            if (e.failure) return;
             if (e->writer.status != AVAssetWriterStatusWriting || nowMs() >= deadline) {
                 e.failure = e->writer.error.description ?: @"Timed out waiting for AVAssetWriter";
                 return;
             }
-            usleep(1000);
+            usleep(100);
         }
         if (![e->input appendSampleBuffer:sample]) {
             e.failure = e->writer.error.description ?: @"Cannot append video sample";
@@ -137,9 +140,40 @@ static void compressed(void *context, void *ref, OSStatus status,
     }
 }
 
+static NSString *prepareSession(BEEncoder *e, uint32_t fps, uint32_t hevc, uint32_t crf,
+                                uint64_t cap, uint32_t realtime) {
+    uint32_t width = e->width, height = e->height;
+    NSDictionary *spec = @{(id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
+    OSStatus status = VTCompressionSessionCreate(NULL, width, height,
+        hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
+        (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)pixelAttributes(width, height),
+        NULL, compressed, (__bridge void *)e, &e->session);
+    if (status) return [NSString stringWithFormat:@"Cannot create hardware compression session (%d)", status];
+
+    NSMutableDictionary *props = [@{
+        (id)kVTCompressionPropertyKey_ProfileLevel: hevc ? (id)kVTProfileLevel_HEVC_Main_AutoLevel
+                                                       : (id)kVTProfileLevel_H264_High_AutoLevel,
+        (id)kVTCompressionPropertyKey_RealTime: realtime ? @YES : @NO,
+        (id)kVTCompressionPropertyKey_ExpectedFrameRate: @(fps),
+        (id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
+        (id)kVTCompressionPropertyKey_ColorPrimaries: (id)kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+        (id)kVTCompressionPropertyKey_TransferFunction: (id)kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+        (id)kVTCompressionPropertyKey_YCbCrMatrix: (id)kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
+        (id)kVTCompressionPropertyKey_Quality: @(1.0 - crf / (hevc ? 56.0 : 51.0)),
+    } mutableCopy];
+    if (cap) props[(id)kVTCompressionPropertyKey_DataRateLimits] = @[@(cap / 8), @1];
+    for (NSString *key in props) {
+        status = VTSessionSetProperty(e->session, (__bridge CFStringRef)key, (__bridge CFTypeRef)props[key]);
+        if (status) return [NSString stringWithFormat:@"VideoToolbox rejected %@ (%d)", key, status];
+    }
+    status = VTCompressionSessionPrepareToEncodeFrames(e->session);
+    if (status) return [NSString stringWithFormat:@"Cannot prepare hardware encoder (%d)", status];
+    return nil;
+}
+
 int32_t be_open(const uint8_t *path, size_t length, uint32_t width, uint32_t height,
                 uint32_t fps, uint32_t hevc, uint32_t crf, uint64_t cap, uint32_t fast,
-                uint32_t realtime, uint64_t *handle, uint8_t *error, size_t size) {
+                uint32_t realtime, uint32_t queued, uint64_t *handle, uint8_t *error, size_t size) {
     @autoreleasepool {
         NSString *name = [[NSString alloc] initWithBytes:path length:length encoding:NSUTF8StringEncoding];
         if (!name.length || memchr(path, 0, length) || !width || !height || ((width | height) & 1) ||
@@ -158,37 +192,31 @@ int32_t be_open(const uint8_t *path, size_t length, uint32_t width, uint32_t hei
         if (!e->writer) return errorMessage(error, size, cause.description);
         e->writer.shouldOptimizeForNetworkUse = fast;
         e->writer.movieTimeScale = trackScale;
-        NSDictionary *spec = @{(id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
-        OSStatus status = VTCompressionSessionCreate(NULL, width, height,
-            hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
-            (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)pixelAttributes(width, height),
-            NULL, compressed, (__bridge void *)e, &e->session);
-        if (status) return errorMessage(error, size,
-            [NSString stringWithFormat:@"Cannot create hardware compression session (%d)", status]);
-
-        NSMutableDictionary *props = [@{
-            (id)kVTCompressionPropertyKey_ProfileLevel: hevc ? (id)kVTProfileLevel_HEVC_Main_AutoLevel
-                                                           : (id)kVTProfileLevel_H264_High_AutoLevel,
-            (id)kVTCompressionPropertyKey_RealTime: realtime ? @YES : @NO,
-            (id)kVTCompressionPropertyKey_ExpectedFrameRate: @(fps),
-            (id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
-            (id)kVTCompressionPropertyKey_ColorPrimaries: (id)kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
-            (id)kVTCompressionPropertyKey_TransferFunction: (id)kCMFormatDescriptionTransferFunction_ITU_R_709_2,
-            (id)kVTCompressionPropertyKey_YCbCrMatrix: (id)kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
-            (id)kVTCompressionPropertyKey_Quality: @(1.0 - crf / (hevc ? 56.0 : 51.0)),
-        } mutableCopy];
-        if (cap) props[(id)kVTCompressionPropertyKey_DataRateLimits] = @[@(cap / 8), @1];
-        for (NSString *key in props) {
-            status = VTSessionSetProperty(e->session, (__bridge CFStringRef)key, (__bridge CFTypeRef)props[key]);
-            if (status) return errorMessage(error, size,
-                [NSString stringWithFormat:@"VideoToolbox rejected %@ (%d)", key, status]);
+        if (queued) {
+            // Hardware startup overlaps Metal initialization, decoding and the backdrop bake.
+            e->queue = dispatch_queue_create("screenplay.videotoolbox", DISPATCH_QUEUE_SERIAL);
+            e->slots = dispatch_semaphore_create(queued);
+            dispatch_async(e->queue, ^{
+                @autoreleasepool {
+                    NSString *failure = prepareSession(e, fps, hevc, crf, cap, realtime);
+                    if (failure) e.failure = failure;
+                }
+            });
+        } else {
+            NSString *failure = prepareSession(e, fps, hevc, crf, cap, realtime);
+            if (failure) return errorMessage(error, size, failure);
         }
-        status = VTCompressionSessionPrepareToEncodeFrames(e->session);
-        if (status) return errorMessage(error, size,
-            [NSString stringWithFormat:@"Cannot prepare hardware encoder (%d)", status]);
         *handle = (uint64_t)CFBridgingRetain(e);
         return 0;
     }
+}
+
+static void submit(BEEncoder *e, CVPixelBufferRef frame, int64_t pts, int64_t duration) {
+    VTEncodeInfoFlags flags = 0;
+    OSStatus status = VTCompressionSessionEncodeFrame(e->session, frame, CMTimeMake(pts, 1000000000),
+        CMTimeMake(duration, 1000000000), NULL, NULL, &flags);
+    if (status || (flags & kVTEncodeInfo_FrameDropped))
+        e.failure = [NSString stringWithFormat:@"Encode failed (status %d, flags %u)", status, flags];
 }
 
 int32_t be_push(uint64_t handle, uint64_t buffer, int64_t pts, int64_t duration,
@@ -202,11 +230,21 @@ int32_t be_push(uint64_t handle, uint64_t buffer, int64_t pts, int64_t duration,
             return errorMessage(error, size, @"Expected a matching 420v pixel buffer");
         if (pts != e->endNs || duration <= 0 || INT64_MAX - pts < duration)
             return errorMessage(error, size, @"Expected contiguous positive frame durations starting at zero");
-        VTEncodeInfoFlags flags = 0;
-        OSStatus status = VTCompressionSessionEncodeFrame(e->session, frame, CMTimeMake(pts, 1000000000),
-            CMTimeMake(duration, 1000000000), NULL, NULL, &flags);
-        if (status || (flags & kVTEncodeInfo_FrameDropped))
-            e.failure = [NSString stringWithFormat:@"Encode failed (status %d, flags %u)", status, flags];
+        if (e->queue) {
+            // Keep the IOSurface alive after the producer returns it to the pool.
+            // A full queue blocks the producer before it can allocate another frame.
+            dispatch_semaphore_wait(e->slots, DISPATCH_TIME_FOREVER);
+            CVPixelBufferRetain(frame);
+            dispatch_async(e->queue, ^{
+                @autoreleasepool {
+                    if (!e.failure) submit(e, frame, pts, duration);
+                    CVPixelBufferRelease(frame);
+                    dispatch_semaphore_signal(e->slots);
+                }
+            });
+        } else {
+            submit(e, frame, pts, duration);
+        }
         if (e.failure) return errorMessage(error, size, e.failure);
         e->submitted++;
         e->endNs = pts + duration;
@@ -217,7 +255,9 @@ int32_t be_push(uint64_t handle, uint64_t buffer, int64_t pts, int64_t duration,
 void be_abort(uint64_t handle) {
     @autoreleasepool {
         BEEncoder *e = CFBridgingRelease((CFTypeRef)handle);
-        VTCompressionSessionInvalidate(e->session);
+        e.failure = @"Encoding cancelled";
+        if (e->queue) dispatch_sync(e->queue, ^{});
+        if (e->session) VTCompressionSessionInvalidate(e->session);
     }
 }
 
@@ -225,6 +265,11 @@ int32_t be_finish(uint64_t handle, uint64_t *frames, uint64_t *bytes, uint64_t *
                   uint8_t *error, size_t size) {
     @autoreleasepool {
         BEEncoder *e = CFBridgingRelease((CFTypeRef)handle);
+        if (e->queue) dispatch_sync(e->queue, ^{});
+        if (e.failure) {
+            if (e->session) VTCompressionSessionInvalidate(e->session);
+            return errorMessage(error, size, e.failure);
+        }
         OSStatus status = VTCompressionSessionCompleteFrames(e->session, kCMTimeInvalid);
         VTCompressionSessionInvalidate(e->session);
         if (e.failure) return errorMessage(error, size, e.failure);

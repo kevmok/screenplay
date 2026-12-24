@@ -7,6 +7,7 @@
 //   0 r g b a                                    a solid colour
 //   1 x0 y0 x1 y1 (pos r g b a)...               a linear gradient
 //   2 fx fy cx cy rx ry (pos r g b a)...         a radial gradient from the focus f to the ellipse at c
+#import <Accelerate/Accelerate.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
 #import <Foundation/Foundation.h>
@@ -120,21 +121,40 @@ static bool fill_gradient(Canvas *c, const double *p, size_t n, bool radial) {
     CGContextRef layer = CGBitmapContextCreate(NULL, w, h, 8, w * 4, c->srgb,
                                                (uint32_t)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     if (!layer) return false;
-    uint8_t *px = CGBitmapContextGetData(layer);
-    for (size_t y = 0; y < h; y++) {
+    // Keep the positions in double precision: adjacent stops can share an exact hard edge.
+    typedef struct {
+        double pos, span, rgba[4], delta[4];
+    } Stop;
+    Stop *segments = calloc(count, sizeof(Stop));
+    if (!segments) {
+        CGContextRelease(layer);
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        const double *from = stops + i * 5;
+        const double *to = i + 1 < count ? from + 5 : from;
+        segments[i].pos = from[0];
+        segments[i].span = to[0] - from[0];
+        for (int j = 0; j < 4; j++) {
+            segments[i].rgba[j] = from[j + 1];
+            segments[i].delta[j] = to[j + 1] - from[j + 1];
+        }
+    }
+    uint8_t *pixels = CGBitmapContextGetData(layer);
+    dispatch_apply(h, DISPATCH_APPLY_AUTO, ^(size_t y) {
+        uint8_t *px = pixels + y * w * 4;
         for (size_t x = 0; x < w; x++, px += 4) {
             double t = gradient_at(p, radial, box.origin.x + x + 0.5, box.origin.y + y + 0.5);
             size_t i = 0;
-            while (i < count && stops[i * 5] <= t) i++;
-            double rgba[4];
-            const double *to = stops + 5 * (i < count ? i : count - 1);
-            const double *from = i > 0 ? stops + 5 * (i - 1) : to;
-            double span = to[0] - from[0], k = span > 0 ? (t - from[0]) / span : 0;
-            for (int j = 0; j < 4; j++) rgba[j] = from[j + 1] + (to[j + 1] - from[j + 1]) * k;
-            for (int j = 0; j < 3; j++) px[j] = (uint8_t)(rgba[j] * rgba[3] * 255 + 0.5);
-            px[3] = (uint8_t)(rgba[3] * 255 + 0.5);
+            while (i + 1 < count && segments[i + 1].pos <= t) i++;
+            const Stop *s = segments + i;
+            double k = s->span > 0 && t > s->pos ? (t - s->pos) / s->span : 0;
+            double alpha = s->rgba[3] + s->delta[3] * k;
+            for (int j = 0; j < 3; j++) px[j] = (uint8_t)((s->rgba[j] + s->delta[j] * k) * alpha * 255 + 0.5);
+            px[3] = (uint8_t)(alpha * 255 + 0.5);
         }
-    }
+    });
+    free(segments);
     CGImageRef image = CGBitmapContextCreateImage(layer);
     CGContextRelease(layer);
     if (!image) return false;
@@ -181,23 +201,72 @@ int32_t bb_stroke(uint64_t handle, const double *path, size_t path_len, const do
     return status;
 }
 
-/// Fills the path with opaque black and drops its shadow. `blur` is a canvas shadowBlur: twice the
-/// Gaussian's sigma, which is also what CoreGraphics takes.
+// Three box filters approximate the canvas Gaussian (sigma = blur / 2). For an even
+// box width d, use d-1, d+1, d+1 to keep each vImage kernel centred on a pixel.
+static bool blur_shadow(Canvas *c, double blur, double offset_y, double r, double g, double b, double a) {
+    // Keep CoreGraphics for tight contact shadows and avoid unbounded mask padding.
+    if (!(blur >= 12 && blur <= 512)) return false;
+    uint32_t d = (uint32_t)round(blur * 0.5 * 3 * sqrt(2 * M_PI) / 4);
+    uint32_t large = d | 1, small = (d - 1) | 1;
+    // Include offscreen casters and the full horizontal and vertical filter support.
+    size_t pad = small / 2 + large - 1;
+    size_t w = c->width + 2 * pad, h = c->height + 2 * pad;
+    CGContextRef mask = CGBitmapContextCreate(NULL, w, h, 8, 0, NULL, kCGImageAlphaOnly);
+    if (!mask) return false;
+    CGContextTranslateCTM(mask, pad, h - pad - offset_y);
+    CGContextScaleCTM(mask, 1, -1);
+    CGPathRef path = CGContextCopyPath(c->ctx);
+    if (!path) {
+        CGContextRelease(mask);
+        return false;
+    }
+    CGContextAddPath(mask, path);
+    CGPathRelease(path);
+    CGContextFillPath(mask);
+    CGContextFlush(mask);
+    vImage_Buffer src = { CGBitmapContextGetData(mask), h, w, CGBitmapContextGetBytesPerRow(mask) };
+    vImage_Buffer dst = { calloc(h, src.rowBytes), h, w, src.rowBytes };
+    bool ok = dst.data &&
+        !vImageBoxConvolve_Planar8(&src, &dst, NULL, 0, 0, small, small, 0, kvImageBackgroundColorFill) &&
+        !vImageBoxConvolve_Planar8(&dst, &src, NULL, 0, 0, large, large, 0, kvImageBackgroundColorFill) &&
+        !vImageBoxConvolve_Planar8(&src, &dst, NULL, 0, 0, large, large, 0, kvImageBackgroundColorFill);
+    CGContextRelease(mask);
+    if (ok) {
+        CGContextFlush(c->ctx);
+        uint8_t *pixels = CGBitmapContextGetData(c->ctx);
+        // Source-over in premultiplied RGBA. Leave the original path for the opaque caster.
+        unsigned red = round(r * 255), green = round(g * 255), blue = round(b * 255), alpha = round(a * 255);
+        dispatch_apply(c->height, DISPATCH_APPLY_AUTO, ^(size_t y) {
+            const uint8_t *row = (const uint8_t *)dst.data + (y + pad) * dst.rowBytes + pad;
+            uint8_t *px = pixels + y * c->width * 4;
+            for (size_t x = 0; x < c->width; x++, px += 4) {
+                unsigned coverage = (alpha * row[x] + 127) / 255, inv = 255 - coverage;
+                px[0] = (red * coverage + px[0] * inv + 127) / 255;
+                px[1] = (green * coverage + px[1] * inv + 127) / 255;
+                px[2] = (blue * coverage + px[2] * inv + 127) / 255;
+                px[3] = coverage + (px[3] * inv + 127) / 255;
+            }
+        });
+    }
+    free(dst.data);
+    return ok;
+}
+
 int32_t bb_shadow(uint64_t handle, const double *path, size_t path_len, double blur, double offset_y,
                   double r, double g, double b, double a) {
     Canvas *c = CANVAS(handle);
+    if (!add_path(c->ctx, path, path_len)) return BB_BAD_INPUT;
     CGContextSaveGState(c->ctx);
-    CGColorRef color = CGColorCreate(c->srgb, (CGFloat[]){r, g, b, a});
-    // Shadow offsets ignore the flipped axis, so down is negative.
-    CGContextSetShadowWithColor(c->ctx, CGSizeMake(0, -offset_y), blur, color);
-    CGColorRelease(color);
-    int32_t status = add_path(c->ctx, path, path_len) ? BB_OK : BB_BAD_INPUT;
-    if (status == BB_OK) {
-        CGContextSetRGBFillColor(c->ctx, 0, 0, 0, 1);
-        CGContextFillPath(c->ctx);
+    if (a > 0 && !blur_shadow(c, blur, offset_y, r, g, b, a)) {
+        CGColorRef color = CGColorCreate(c->srgb, (CGFloat[]){r, g, b, a});
+        // CoreGraphics shadow offsets ignore the flipped axis, so down is negative.
+        CGContextSetShadowWithColor(c->ctx, CGSizeMake(0, -offset_y), blur, color);
+        CGColorRelease(color);
     }
+    CGContextSetRGBFillColor(c->ctx, 0, 0, 0, 1);
+    CGContextFillPath(c->ctx);
     CGContextRestoreGState(c->ctx);
-    return status;
+    return BB_OK;
 }
 
 /// Draws a canvas-sized pixel buffer over the canvas, only inside the path (even-odd).

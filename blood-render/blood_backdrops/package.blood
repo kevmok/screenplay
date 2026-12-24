@@ -6,7 +6,7 @@ Package {
         macos: Link {
             c_sources: ["objc/blood_backdrops_bridge.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["CoreGraphics", "CoreText", "ImageIO", "CoreFoundation", "Foundation"]
+            frameworks: ["Accelerate", "CoreGraphics", "CoreText", "ImageIO", "CoreFoundation", "Foundation"]
         }
     }
 }

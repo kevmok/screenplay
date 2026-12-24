@@ -280,15 +280,7 @@ pub fn QuantScratch.build_palette(
         let base_px: u64 = (y0 + row) * frame_w + x0
         for col in 0..sub_w {
             let off: u64 = (base_px + col) * 4
-            if use_prev {
-                if rgba[off] == prev_rgba[off]
-                    && rgba[off + 1] == prev_rgba[off + 1]
-                    && rgba[off + 2] == prev_rgba[off + 2]
-                    && rgba[off + 3] == prev_rgba[off + 3]
-                {
-                    continue
-                }
-            }
+            if use_prev && px_equal(rgba, prev_rgba, off) { continue }
             let r: u8 = rgba[off]
             let g: u8 = rgba[off + 1]
             let b: u8 = rgba[off + 2]
@@ -351,15 +343,7 @@ pub fn QuantScratch.build_palette(
         let base_px: u64 = (y0 + row) * frame_w + x0
         for col in 0..sub_w {
             let off: u64 = (base_px + col) * 4
-            if use_prev {
-                if rgba[off] == prev_rgba[off]
-                    && rgba[off + 1] == prev_rgba[off + 1]
-                    && rgba[off + 2] == prev_rgba[off + 2]
-                    && rgba[off + 3] == prev_rgba[off + 3]
-                {
-                    continue
-                }
-            }
+            if use_prev && px_equal(rgba, prev_rgba, off) { continue }
             let r: u8 = rgba[off]
             let g: u8 = rgba[off + 1]
             let b: u8 = rgba[off + 2]
@@ -514,8 +498,16 @@ pub fn QuantScratch.build_palette(
         rgb.push(pb)
     }
 
-    // Invalidate lazy 5-bit lookup cache for the newly built palette.
+    // Seed occupied cells with their observed mean. Expanding a 5-bit cell can
+    // pick the wrong palette entry for a dark gradient or a nearly solid UI colour.
     q.clear_lut()
+    for bucket in q.buckets {
+        let n = bucket.count.to_u64()
+        let r = ((bucket.sum_r.to_u64() + n / 2) / n).to_u8()
+        let g = ((bucket.sum_g.to_u64() + n / 2) / n).to_u8()
+        let b = ((bucket.sum_b.to_u64() + n / 2) / n).to_u8()
+        q.lut[hist_index(r, g, b)] = nearest_in_palette(rgb, out_count, r, g, b).to_i16()
+    }
 
     Palette {
         rgb,
@@ -549,22 +541,22 @@ priv fn nearest_in_palette(pal_rgb: [u8], pal_count: u64, r: u8, g: u8, b: u8) -
 }
 
 @inline
-priv fn QuantScratch.lookup_exact(q: QuantScratch, r: u8, g: u8, b: u8) -> u8 {
+priv fn QuantScratch.lookup_exact(q: QuantScratch, r: u8, g: u8, b: u8) -> Option<u8> {
     let key: u32 = (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
     let slot: u64 = exact_hash(key)
     let e_gen: u32 = q.exact_gen_cur
     let probe: u64 = 0
     while probe < EXACT_HT_SIZE {
         if q.exact_gen[slot] != e_gen {
-            return 0
+            return .None
         }
         if q.exact_key[slot] == key {
-            return q.exact_val[slot]
+            return .Some(q.exact_val[slot])
         }
         slot = (slot + 1) & EXACT_HT_MASK.to_u64()
         probe += 1
     }
-    0
+    .None
 }
 
 @inline
@@ -618,24 +610,26 @@ pub fn QuantScratch.map_indices(
 
     // Exact-color frames have 0 quantization error; skip dithering for lossless flat UI.
     if lookup is .Exact && palette.exact {
+        let matched = true
         for row in 0..sub_h {
             let base_px: u64 = (y0 + row) * frame_w + x0
             for col in 0..sub_w {
                 let off: u64 = (base_px + col) * 4
-                if use_prev
-                    && rgba[off] == prev_rgba[off]
-                    && rgba[off + 1] == prev_rgba[off + 1]
-                    && rgba[off + 2] == prev_rgba[off + 2]
-                    && rgba[off + 3] == prev_rgba[off + 3]
-                {
+                if use_prev && px_equal(rgba, prev_rgba, off) {
                     out_indices.push(trans_idx)
                     continue
                 }
-                let idx: u8 = q.lookup_exact(rgba[off], rgba[off + 1], rgba[off + 2])
+                let .Some(idx) = q.lookup_exact(rgba[off], rgba[off + 1], rgba[off + 2]) else {
+                    // A later GlobalFirst frame introduced a colour outside the table.
+                    matched = false
+                    break
+                }
                 out_indices.push(idx)
             }
+            if !matched { break }
         }
-        return
+        if matched { return }
+        out_indices.clear()
     }
 
     let lut_mut = q.lut.view_of_mut()
@@ -646,12 +640,7 @@ pub fn QuantScratch.map_indices(
             let base_px: u64 = (y0 + row) * frame_w + x0
             for col in 0..sub_w {
                 let off: u64 = (base_px + col) * 4
-                if use_prev
-                    && rgba[off] == prev_rgba[off]
-                    && rgba[off + 1] == prev_rgba[off + 1]
-                    && rgba[off + 2] == prev_rgba[off + 2]
-                    && rgba[off + 3] == prev_rgba[off + 3]
-                {
+                if use_prev && px_equal(rgba, prev_rgba, off) {
                     out_indices.push(trans_idx)
                     continue
                 }
@@ -663,7 +652,8 @@ pub fn QuantScratch.map_indices(
     }
 
     if dither_kind == 1 {
-        // Amplitude adapts cleanly to palette size without noisy speckles.
+        // Bound the perturbation in RGB levels. Multiplying the raw Bayer
+        // thresholds by the amplitude adds visible noise even to smooth ramps.
         let amp: i32 = if pal_count >= 192 {
             2
         } else if pal_count >= 64 {
@@ -679,17 +669,12 @@ pub fn QuantScratch.map_indices(
             let base_px: u64 = gy * frame_w + x0
             for col in 0..sub_w {
                 let off: u64 = (base_px + col) * 4
-                if use_prev
-                    && rgba[off] == prev_rgba[off]
-                    && rgba[off + 1] == prev_rgba[off + 1]
-                    && rgba[off + 2] == prev_rgba[off + 2]
-                    && rgba[off + 3] == prev_rgba[off + 3]
-                {
+                if use_prev && px_equal(rgba, prev_rgba, off) {
                     out_indices.push(trans_idx)
                     continue
                 }
                 let gx: u64 = x0 + col
-                let d: i32 = BAYER_4X4[bayer_row | (gx & 3)] * amp
+                let d: i32 = (2 * BAYER_4X4[bayer_row | (gx & 3)] + 1) * amp / 16
                 let r: u8 = clamp_u8_i32(rgba[off].to_i32() + d)
                 let g: u8 = clamp_u8_i32(rgba[off + 1].to_i32() + d)
                 let b: u8 = clamp_u8_i32(rgba[off + 2].to_i32() + d)
@@ -733,12 +718,7 @@ pub fn QuantScratch.map_indices(
         for step in 0..sub_w {
             let col: u64 = if ltr { step } else { sub_w - 1 - step }
             let off: u64 = (base_px + col) * 4
-            if use_prev
-                && rgba[off] == prev_rgba[off]
-                && rgba[off + 1] == prev_rgba[off + 1]
-                && rgba[off + 2] == prev_rgba[off + 2]
-                && rgba[off + 3] == prev_rgba[off + 3]
-            {
+            if use_prev && px_equal(rgba, prev_rgba, off) {
                 dst[out_row + col] = trans_idx
                 continue
             }

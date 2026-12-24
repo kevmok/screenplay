@@ -239,6 +239,18 @@ test "the window's shadow matches Skia and stays outside its rounded corners" {
     }
 }
 
+test "a tinted shadow includes the offscreen caster and supports negative offsets" {
+    provide { CoreGraphics } {
+        let window = Rect { x: -42.0, y: 40.0, w: 128.0, h: 90.0 }
+        let shade = Shadow { blur: 24.0, offset_y: -14.0, color: "rgba(20,0,80,0.70)" }
+        let pixels = render_backdrop_css("#e0e4ec", 128, 96, .Some(shade), window, 8.0)?
+        assert_samples(pixels, 128, [
+            at(0, 30, 0x847da5), at(0, 20, 0xb1b0c8), at(48, 35, 0x6f6696),
+            at(80, 56, 0x000000), at(94, 54, 0xbdbdd1), at(114, 95, 0xdfe3eb),
+        ], 2.0)
+    }
+}
+
 // Images
 
 // 40x20, red on the left half and blue on the right.

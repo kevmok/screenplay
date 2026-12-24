@@ -1,6 +1,6 @@
 # blood_backdrops
 
-Everything in a frame that stays still behind and around the page, drawn once per look with CoreGraphics, CoreText and ImageIO: the CSS background, the window's shadow, and a phone or tablet around the page. It replaces `src/compositor/background.ts`, `device.ts` and the shadow in `draw.ts`, without Skia. macOS only.
+Everything in a frame that stays still behind and around the page, drawn once per look with CoreGraphics, Accelerate, CoreText and ImageIO. This includes the CSS background, the window's shadow, and a phone or tablet around the page. It replaces `src/compositor/background.ts`, `device.ts` and the shadow in `draw.ts`, without Skia. macOS only.
 
 Every texture is `width * height * 4` bytes: rows from the top, sRGB RGBA8, **premultiplied**. Backdrops are opaque.
 
@@ -42,6 +42,12 @@ With a device:
 5. Draw `foreground_overlay` over it with premultiplied source-over (`one`, `oneMinusSourceAlpha`).
 
 `page_tint` is cheap. Call it when the source frame changes and compare the result with the last one. When it differs, render the overlay again with `DeviceSpec { tint, ..spec }`.
+
+## Rasterization
+
+Gradient rows run in parallel with Grand Central Dispatch. Stop positions retain double precision for sharp transitions. A window or device shadow with a blur from 12 through 512 pixels uses three vImage box filters on a padded 8-bit alpha mask. The padding lets a partly offscreen window cast a shadow back into the frame. CoreGraphics handles tighter contact shadows, larger blurs and allocation failures.
+
+On an M5 Pro with Blood 0.0.21, the 1920×1080 three-stop gradient with a 60 px blur and 24 px vertical offset took 8.49 ms to rasterize, down from 16.30 ms. These are medians of seven interleaved runs after warmup, timed around the first `raster` call in the renderer. Font registration, Metal setup and video encoder startup are separate.
 
 ## Parity with the TypeScript
 
