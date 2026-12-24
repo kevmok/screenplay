@@ -271,6 +271,576 @@ pub fn comp_to_output(x: f32, y: f32, px: f32, py: f32, scale: f32, comp_w: u32,
     (ox, oy)
 }
 
+/// Maps a camera in viewport CSS coordinates to composition-space `(px, py, scale)`.
+/// When `in_device` is true, the camera stays inside `layout.content` so the device body stays fixed.
+pub fn composition_camera_in_view(
+    cam: CameraState,
+    vw: f64,
+    vh: f64,
+    manual_zoom: f64,
+    layout: CompLayout,
+    in_device: bool
+) -> (f32, f32, f32) {
+    if !in_device {
+        return composition_camera(cam, vw, vh, manual_zoom, layout)
+    }
+    let s = std.num.clamp<f64>(cam.scale * manual_zoom, 1.0, 4.0)
+    let bx = layout.content_x.to_f64()
+    let by = layout.content_y.to_f64()
+    let bw = layout.content_w.to_f64()
+    let bh = layout.content_h.to_f64()
+    let center_x = bx + bw * 0.5
+    let center_y = by + bh * 0.5
+    if s <= 1.0001 {
+        return (center_x.to_f32(), center_y.to_f32(), 1.0)
+    }
+    let nx = if vw > 0.0 { std.num.clamp<f64>(cam.cx / vw, 0.0, 1.0) } else { 0.5 }
+    let ny = if vh > 0.0 { std.num.clamp<f64>(cam.cy / vh, 0.0, 1.0) } else { 0.5 }
+    let target_x = bx + nx * bw
+    let target_y = by + ny * bh
+    let vis_half_w = (bw * 0.5) / s
+    let vis_half_h = (bh * 0.5) / s
+    let px = std.num.clamp<f64>(target_x, bx + vis_half_w, bx + bw - vis_half_w)
+    let py = std.num.clamp<f64>(target_y, by + vis_half_h, by + bh - vis_half_h)
+    (px.to_f32(), py.to_f32(), s.to_f32())
+}
+
+/// Projects a composition-space point into output pixels within an explicit camera view rect.
+pub fn comp_to_output_in_view(
+    x: f32,
+    y: f32,
+    px: f32,
+    py: f32,
+    scale: f32,
+    vx: f32,
+    vy: f32,
+    vw: f32,
+    vh: f32
+) -> (f32, f32) {
+    let ox = (x - px) * scale + vx + vw * 0.5
+    let oy = (y - py) * scale + vy + vh * 0.5
+    (ox, oy)
+}
+
+/// Active spotlight rectangle in viewport CSS pixels with fade alpha.
+@derive(Copy)
+pub struct ActiveSpotlight {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub alpha: f32
+}
+
+/// Evaluates the active spotlight at source time `t_ms` (matching `SPOT_FADE = 280 ms` in `render.ts`).
+pub fn active_spotlight(spans: [SpotlightSpan], t_ms: f64) -> Option<ActiveSpotlight> {
+    let fade_ms: f64 = 280.0
+    let i = spans.len()
+    while i > 0 {
+        i -= 1
+        let s = spans[i]
+        if t_ms < s.t_ms { continue }
+        let handed_on = if i + 1 < spans.len() {
+            let next = spans[i + 1]
+            next.from_rect is .Some(_) && next.t_ms == s.end_ms
+        } else {
+            false
+        }
+        if t_ms > s.end_ms + fade_ms || (handed_on && t_ms >= s.end_ms) { continue }
+        let p = std.num.clamp<f64>((t_ms - s.t_ms) / fade_ms, 0.0, 1.0)
+        let e = eval_easing(.EaseOut, p)
+        let rx = s.rect.x
+        let ry = s.rect.y
+        let rw = s.rect.w
+        let rh = s.rect.h
+        if s.from_rect is .Some(fr) {
+            rx = lerp_f64(fr.x, s.rect.x, e)
+            ry = lerp_f64(fr.y, s.rect.y, e)
+            rw = lerp_f64(fr.w, s.rect.w, e)
+            rh = lerp_f64(fr.h, s.rect.h, e)
+        }
+        let alpha = if t_ms > s.end_ms {
+            1.0 - eval_easing(.EaseOut, (t_ms - s.end_ms) / fade_ms)
+        } else if s.from_rect is .Some(_) {
+            1.0
+        } else {
+            e
+        }
+        return .Some(ActiveSpotlight {
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            alpha: std.num.clamp<f64>(alpha, 0.0, 1.0).to_f32()
+        })
+    }
+    .None
+}
+
+/// Active redaction box in viewport CSS pixels (with `PAD = 3 px` applied).
+@derive(Copy)
+pub struct ActiveRedaction {
+    pub rect: VpRect
+    pub style: RedactStyle
+    pub amount: f64
+}
+
+priv fn vp_rect_same(a: VpRect, b: VpRect) -> bool {
+    std.f64.abs(a.x - b.x) < 0.5
+        && std.f64.abs(a.y - b.y) < 0.5
+        && std.f64.abs(a.w - b.w) < 0.5
+        && std.f64.abs(a.h - b.h) < 0.5
+}
+
+priv fn push_unique_rect(mut out: Vec<VpRect>, r: VpRect) {
+    for i in 0..out.len() {
+        if vp_rect_same(out[i], r) { return }
+    }
+    out.push(r)
+}
+
+priv fn track_rects_around(samples: [TrackSample], frame_t_ms: f64) -> Vec<VpRect> {
+    let n = samples.len()
+    if n == 0 { return [] }
+    let from = frame_t_ms - 50.0
+    let ahead = frame_t_ms + 1.0
+    let lo: u64 = 0
+    let hi: u64 = n - 1
+    let first: i64 = -1
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        if samples[mid].t_ms <= from {
+            first = mid.to_i64()
+            lo = mid + 1
+        } else if mid == 0 {
+            break
+        } else {
+            hi = mid - 1
+        }
+    }
+    let out: Vec<VpRect> = []
+    let i: u64 = if first > 0 { first.to_u64() } else { 0 }
+    let added_any = false
+    while i < n && samples[i].t_ms <= ahead {
+        for j in 0..samples[i].rects.len() {
+            push_unique_rect(mut out, samples[i].rects[j])
+        }
+        added_any = true
+        i += 1
+    }
+    if !added_any {
+        for j in 0..samples[0].rects.len() {
+            push_unique_rect(mut out, samples[0].rects[j])
+        }
+    }
+    out
+}
+
+/// Evaluates active redaction boxes (dynamic `redact` + `track` rules and static `config.redact.boxes`).
+pub fn active_redactions(
+    cfg: RedactSettings,
+    rules: [RedactRule],
+    frame_t_ms: f64,
+    t_src_ms: f64
+) -> Vec<ActiveRedaction> {
+    if !cfg.enabled { return [] }
+    let pad: f64 = 3.0
+    let out: Vec<ActiveRedaction> = []
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        if t_src_ms < rule.t_ms || t_src_ms > rule.end_ms { continue }
+        let style = if rule.has_style { rule.style } else { cfg.style }
+        let amount = if rule.has_amount { rule.amount } else { cfg.amount }
+        let rects = track_rects_around(rule.samples.view_of(), frame_t_ms)
+        for r in rects {
+            out.push(ActiveRedaction {
+                rect: VpRect { x: r.x - pad, y: r.y - pad, w: r.w + 2.0 * pad, h: r.h + 2.0 * pad },
+                style,
+                amount
+            })
+        }
+    }
+    for i in 0..cfg.boxes.len() {
+        let b = cfg.boxes[i]
+        if t_src_ms >= b.from_ms && t_src_ms <= b.until_ms {
+            out.push(ActiveRedaction {
+                rect: VpRect { x: b.rect.x - pad, y: b.rect.y - pad, w: b.rect.w + 2.0 * pad, h: b.rect.h + 2.0 * pad },
+                style: cfg.style,
+                amount: cfg.amount
+            })
+        }
+    }
+    out
+}
+
+/// Returns true while any redaction rule or static box is active (so typed text stays off the key HUD).
+pub fn typing_hidden_at(cfg: RedactSettings, rules: [RedactRule], t_ms: f64) -> bool {
+    for i in 0..rules.len() {
+        if t_ms >= rules[i].t_ms && t_ms <= rules[i].end_ms { return true }
+    }
+    for i in 0..cfg.boxes.len() {
+        if t_ms >= cfg.boxes[i].from_ms && t_ms <= cfg.boxes[i].until_ms { return true }
+    }
+    false
+}
+
+/// Active callout annotation evaluated at source time `t_src_ms`.
+pub struct ActiveCallout {
+    pub id: str
+    pub text: str
+    pub style: CalloutStyleKind
+    pub side: CalloutSideKind
+    pub rect: VpRect
+    pub alpha: f32
+}
+
+/// Evaluates active callouts matching `src/compositor/callouts.ts` (`LATENCY = 10`, `FADE_IN = 220`, `FADE_OUT = 180`).
+pub fn active_callouts(callouts: [CalloutSpan], frame_t_ms: f64, t_src_ms: f64) -> Vec<ActiveCallout> {
+    let latency: f64 = 10.0
+    let fade_in: f64 = 220.0
+    let fade_out: f64 = 180.0
+    let out: Vec<ActiveCallout> = []
+    for i in 0..callouts.len() {
+        let s = callouts[i]
+        if t_src_ms < s.t_ms || t_src_ms > s.end_ms + fade_out { continue }
+        if s.samples.is_empty() { continue }
+        let at_idx: u64 = 0
+        for j in 0..s.samples.len() {
+            if s.samples[j].t_ms > frame_t_ms - latency { break }
+            at_idx = j
+        }
+        if s.samples[at_idx].rects.is_empty() { continue }
+        let rect = s.samples[at_idx].rects[0]
+        let alpha = if t_src_ms > s.end_ms {
+            1.0 - (t_src_ms - s.end_ms) / fade_out
+        } else {
+            eval_easing(.EaseOut, std.num.clamp<f64>((t_src_ms - s.t_ms) / fade_in, 0.0, 1.0))
+        }
+        let clamped_alpha = std.num.clamp<f64>(alpha, 0.0, 1.0).to_f32()
+        if clamped_alpha > 0.001 {
+            out.push(ActiveCallout {
+                id: s.id.clone(),
+                text: s.text.clone(),
+                style: s.style,
+                side: s.side,
+                rect,
+                alpha: clamped_alpha
+            })
+        }
+    }
+    out
+}
+
+/// Planned key HUD toast span (either shortcut chord groups or typed characters).
+pub struct KeyToast {
+    pub is_shortcut: bool
+    pub start_ms: f64
+    pub end_ms: f64
+    pub groups: Vec<Vec<str>> = []
+    pub chars: Vec<(f64, str)> = []
+}
+
+/// Active key HUD payload ready for `blood_overlays.HudSpec`.
+pub struct ActiveHud {
+    pub is_shortcut: bool
+    pub alpha: f32
+    pub groups: Vec<Vec<str>>
+}
+
+priv fn key_glyph(part: str, mac: bool) -> str {
+    let p = if part == "ControlOrMeta" {
+        if mac { "Meta" } else { "Control" }
+    } else {
+        part
+    }
+    if mac {
+        match p {
+            "Meta" => "⌘"
+            "Control" => "⌃"
+            "Alt" => "⌥"
+            "Shift" => "⇧"
+            "Enter" => "↩"
+            "Escape" => "esc"
+            "Backspace" => "⌫"
+            "Tab" => "⇥"
+            "ArrowUp" => "↑"
+            "ArrowDown" => "↓"
+            "ArrowLeft" => "←"
+            "ArrowRight" => "→"
+            "Space" | " " => "␣"
+            "Delete" => "⌦"
+            _ => {
+                if p.len() == 1 {
+                    let c = p.byte(0)
+                    if c >= 'a' && c <= 'z' {
+                        let b = std.bytes.Bytes.new()
+                        b.push_byte(c - 32)
+                        b.to_str() ?? p.clone()
+                    } else {
+                        p.clone()
+                    }
+                } else if p.starts_with("Key") {
+                    p[3..].clone()
+                } else if p.starts_with("Digit") {
+                    p[5..].clone()
+                } else {
+                    p.clone()
+                }
+            }
+        }
+    } else {
+        match p {
+            "Meta" => "Win"
+            "Control" => "Ctrl"
+            "Alt" => "Alt"
+            "Shift" => "Shift"
+            "Enter" => "Enter"
+            "Escape" => "Esc"
+            "Backspace" => "⌫"
+            "Tab" => "Tab"
+            "ArrowUp" => "↑"
+            "ArrowDown" => "↓"
+            "ArrowLeft" => "←"
+            "ArrowRight" => "→"
+            "Space" | " " => "Space"
+            "Delete" => "Del"
+            _ => {
+                if p.len() == 1 {
+                    let c = p.byte(0)
+                    if c >= 'a' && c <= 'z' {
+                        let b = std.bytes.Bytes.new()
+                        b.push_byte(c - 32)
+                        b.to_str() ?? p.clone()
+                    } else {
+                        p.clone()
+                    }
+                } else if p.starts_with("Key") {
+                    p[3..].clone()
+                } else if p.starts_with("Digit") {
+                    p[5..].clone()
+                } else {
+                    p.clone()
+                }
+            }
+        }
+    }
+}
+
+/// Converts a Playwright key string like `"Control+Shift+K"` into display glyph labels.
+pub fn key_labels(key: str, mac: bool) -> Vec<str> {
+    let parts = key.split("+")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if !p.is_empty() {
+            out.push(key_glyph(p, mac))
+        }
+    }
+    if out.is_empty() && !key.is_empty() {
+        out.push(key_glyph(key, mac))
+    }
+    out
+}
+
+priv fn key_types_character(key: str) -> bool {
+    key.len() == 1 || key == "Space" || key.starts_with("Key") || key.starts_with("Digit")
+}
+
+/// Builds key HUD toast spans matching `planKeyToasts` in `src/compositor/plan.ts`.
+pub fn plan_key_toasts(
+    events: [KeyEvent],
+    cfg: KeySettings,
+    redact_cfg: RedactSettings,
+    redact_rules: [RedactRule]
+) -> Vec<KeyToast> {
+    if cfg.mode is .Off { return [] }
+    let toasts: Vec<KeyToast> = []
+    let active_shortcut_idx: Option<u64> = .None
+    let active_text_idx: Option<u64> = .None
+
+    for i in 0..events.len() {
+        let ev = events[i]
+        if ev.key == "insertText" || ev.key.is_empty() { continue }
+        if (!ev.from_press || key_types_character(ev.key)) && typing_hidden_at(redact_cfg, redact_rules, ev.t_ms) {
+            continue
+        }
+        let is_special = ev.key.contains("+") || ev.key.len() > 1
+        let show = if ev.show is .Some(sv) {
+            sv
+        } else {
+            match cfg.mode {
+                .Manual => false
+                .All => true
+                .Shortcuts => ev.from_press && is_special
+                .Off => false
+            }
+        }
+        if !show { continue }
+
+        if is_special && !(ev.key == "Backspace" && !ev.from_press) {
+            active_text_idx = .None
+            let labels = key_labels(ev.key, cfg.mac)
+            if active_shortcut_idx is .Some(si) {
+                let gap = ev.t_ms - toasts[si].end_ms + cfg.hold_ms
+                if gap < cfg.gap_ms && toasts[si].groups.len() < 4 {
+                    toasts[si].groups.push(labels)
+                    toasts[si].end_ms = ev.t_ms + cfg.hold_ms
+                    continue
+                }
+            }
+            if !toasts.is_empty() {
+                let last = toasts.len() - 1
+                if toasts[last].end_ms > ev.t_ms {
+                    toasts[last].end_ms = ev.t_ms
+                }
+            }
+            let groups: Vec<Vec<str>> = [labels]
+            toasts.push(KeyToast {
+                is_shortcut: true,
+                start_ms: ev.t_ms,
+                end_ms: ev.t_ms + cfg.hold_ms,
+                groups
+            })
+            active_shortcut_idx = .Some(toasts.len() - 1)
+        } else {
+            active_shortcut_idx = .None
+            let join_prev = if active_text_idx is .Some(ti) {
+                (ev.t_ms - toasts[ti].end_ms + cfg.hold_ms) <= cfg.gap_ms
+            } else {
+                false
+            }
+            if !join_prev {
+                if !toasts.is_empty() {
+                    let last = toasts.len() - 1
+                    if toasts[last].end_ms > ev.t_ms {
+                        toasts[last].end_ms = ev.t_ms
+                    }
+                }
+                toasts.push(KeyToast {
+                    is_shortcut: false,
+                    start_ms: ev.t_ms,
+                    end_ms: ev.t_ms + cfg.hold_ms
+                })
+                active_text_idx = .Some(toasts.len() - 1)
+            }
+            if active_text_idx is .Some(ti) {
+                toasts[ti].chars.push((ev.t_ms, ev.key.clone()))
+                toasts[ti].end_ms = ev.t_ms + cfg.hold_ms
+            }
+        }
+    }
+    toasts
+}
+
+/// Evaluates the active key HUD toast at `t_ms` (matching `FADE_IN = 120`, `FADE_OUT = 260`).
+pub fn active_key_hud(toasts: [KeyToast], t_ms: f64) -> Option<ActiveHud> {
+    let fade_in: f64 = 120.0
+    let fade_out: f64 = 260.0
+    let i = toasts.len()
+    while i > 0 {
+        i -= 1
+        let toast = toasts[i]
+        if t_ms < toast.start_ms || t_ms > toast.end_ms + fade_out { continue }
+        let alpha = if t_ms < toast.start_ms + fade_in {
+            (t_ms - toast.start_ms) / fade_in
+        } else if t_ms > toast.end_ms {
+            1.0 - (t_ms - toast.end_ms) / fade_out
+        } else {
+            1.0
+        }
+        let clamped_a = std.num.clamp<f64>(alpha, 0.0, 1.0).to_f32()
+        if clamped_a <= 0.001 { continue }
+        if toast.is_shortcut {
+            let gcopy: Vec<Vec<str>> = []
+            for gi in 0..toast.groups.len() {
+                gcopy.push(toast.groups[gi].clone())
+            }
+            return .Some(ActiveHud { is_shortcut: true, alpha: clamped_a, groups: gcopy })
+        }
+        let text: str = ""
+        for ci in 0..toast.chars.len() {
+            let ch_ev = toast.chars[ci]
+            if ch_ev.0 > t_ms { break }
+            if ch_ev.1 == "Backspace" {
+                if !text.is_empty() {
+                    let prev = text.floor_char_boundary(text.len() - 1)
+                    text = text[..prev].clone()
+                }
+            } else {
+                text.push(ch_ev.1)
+            }
+        }
+        if text.is_empty() { return .None }
+        let g: Vec<Vec<str>> = [[text]]
+        return .Some(ActiveHud { is_shortcut: false, alpha: clamped_a, groups: g })
+    }
+    .None
+}
+
+/// Active intro or outro title card evaluated in output time `t_out_ms`.
+pub struct ActiveCard {
+    pub title: str
+    pub subtitle: Option<str>
+    pub alpha: f32
+}
+
+/// Evaluates intro/outro title cards matching `CARD_FADE = 600 ms` in `src/compositor/render.ts`.
+pub fn card_at(cards: CardsSettings, body_ms: f64, t_out_ms: f64) -> Option<ActiveCard> {
+    let fade_ms: f64 = 600.0
+    let intro_ms = if cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
+    if cards.intro is .Some(ic) && intro_ms > 0.0 && t_out_ms < intro_ms {
+        let fade = std.num.min<f64>(fade_ms, intro_ms)
+        let alpha = if t_out_ms < intro_ms - fade {
+            1.0
+        } else {
+            (intro_ms - t_out_ms) / fade
+        }
+        return .Some(ActiveCard {
+            title: ic.title.clone(),
+            subtitle: ic.subtitle.clone(),
+            alpha: std.num.clamp<f64>(alpha, 0.0, 1.0).to_f32()
+        })
+    }
+    if cards.outro is .Some(oc) && oc.duration_ms > 0.0 && t_out_ms > intro_ms + body_ms {
+        let fade = std.num.min<f64>(fade_ms, oc.duration_ms)
+        let alpha = (t_out_ms - intro_ms - body_ms) / fade
+        return .Some(ActiveCard {
+            title: oc.title.clone(),
+            subtitle: oc.subtitle.clone(),
+            alpha: std.num.clamp<f64>(alpha, 0.0, 1.0).to_f32()
+        })
+    }
+    .None
+}
+
+/// Active page URL at source time `t_ms` (last `url` event `<= t_ms`, falling back to the first URL).
+pub fn active_url(urls: [UrlSample], t_ms: f64) -> Option<str> {
+    if urls.len() == 0 { return .None }
+    let best: str = urls[0].url.clone()
+    for i in 0..urls.len() {
+        if urls[i].t_ms > t_ms { break }
+        best = urls[i].url.clone()
+    }
+    .Some(best)
+}
+
+/// Active caption text and fade alpha at `t_ms` (matching `CAPTION_IN = 180`, `CAPTION_OUT = 240`).
+pub fn active_caption_with_alpha(captions: [CaptionSpan], t_ms: f64) -> Option<(str, f32)> {
+    let fade_in: f64 = 180.0
+    let fade_out: f64 = 240.0
+    let best: Option<(str, f32)> = .None
+    for i in 0..captions.len() {
+        let c = captions[i]
+        if t_ms >= c.t_ms && t_ms < c.end_ms {
+            let a_in = std.num.clamp<f64>((t_ms - c.t_ms) / fade_in, 0.0, 1.0)
+            let a_out = std.num.clamp<f64>((c.end_ms - t_ms) / fade_out, 0.0, 1.0)
+            let a = std.num.min<f64>(a_in, a_out)
+            best = .Some((c.text.clone(), std.num.max<f64>(0.01, a).to_f32()))
+        }
+    }
+    best
+}
+
 /// Cursor position at `t_ms`, holding parked positions when sample gaps exceed 400ms.
 pub fn cursor_at(samples: [CursorSample], t_ms: f64) -> (f64, f64) {
     let n = samples.len()
@@ -415,5 +985,37 @@ pub fn format_bytes(bytes: u64) -> str {
         "${(bytes + 512) / 1024} KB"
     } else {
         "$bytes B"
+    }
+}
+
+/// Formats a floating-point megabyte value with 2 decimal places (e.g. `48.12 MB`).
+pub fn format_mb(mb: f64) -> str {
+    let safe = if mb < 0.0 { 0.0 } else { mb }
+    let hundredths = std.f64.round(safe * 100.0).to_u64()
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    let s: str = ""
+    std.text.push_u64(mut s, whole)
+    s.push(".")
+    push_two_digits(mut s, frac)
+    s.push(" MB")
+    s
+}
+
+/// Returns a display name for a device bezel mode.
+pub fn device_mode_index(mode: DeviceMode) -> u64 {
+    match mode {
+        .None => 0
+        .Phone => 1
+        .Tablet => 2
+    }
+}
+
+/// Maps a segmented control index back to a [[DeviceMode]].
+pub fn device_mode_from_index(ix: u64) -> DeviceMode {
+    match ix {
+        1 => .Phone
+        2 => .Tablet
+        _ => .None
     }
 }

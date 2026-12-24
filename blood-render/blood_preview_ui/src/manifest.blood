@@ -52,6 +52,8 @@ pub enum MarkerKind {
     Caption
     Step
     Key
+    Spotlight
+    Callout
 }
 
 /// Timeline event marker shown on the scrubber bar and jump pills.
@@ -60,6 +62,195 @@ pub struct TimelineMarker {
     pub end_ms: f64
     pub kind: MarkerKind
     pub label: str
+}
+
+/// Viewport rectangle in CSS pixels (`{ x, y, width, height }` in `manifest.json`).
+@derive(Copy)
+pub struct VpRect {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+/// Device bezel frame mode matching `config.frame.device`.
+@derive(Copy, Eq)
+pub enum DeviceMode {
+    None
+    Phone
+    Tablet
+}
+
+/// Parsed `frame.device` configuration.
+pub struct DeviceSettings {
+    pub mode: DeviceMode = .None
+    pub color_light: bool = false
+    pub status_bar: bool = true
+    pub time: str = "9:30"
+    pub camera_pill: bool = false
+    pub home_indicator: bool = true
+}
+
+/// Parsed `frame.window` configuration.
+@derive(Copy)
+pub struct WindowSettings {
+    pub enabled: bool = false
+    pub native_chrome: bool = false
+    pub style_macos: bool = true
+    pub dark: bool = false
+    pub show_url: bool = true
+}
+
+/// Parsed `theme` configuration for overlay brand styling.
+pub struct ThemeSettings {
+    pub font: Option<str> = .None
+    pub accent: Option<str> = .None
+    pub surface: Option<str> = .None
+    pub text: Option<str> = .None
+    pub radius: Option<f32> = .None
+}
+
+/// Intro or outro title card configuration (`config.cards.intro` / `config.cards.outro`).
+pub struct CardSettings {
+    pub title: str
+    pub subtitle: Option<str> = .None
+    pub duration_ms: f64 = 2400.0
+}
+
+/// Parsed `config.cards` pair.
+pub struct CardsSettings {
+    pub intro: Option<CardSettings> = .None
+    pub outro: Option<CardSettings> = .None
+}
+
+/// Redaction rendering style matching `config.redact.style`.
+@derive(Copy, Eq)
+pub enum RedactStyle {
+    Blur
+    Pixelate
+    Solid
+}
+
+/// Static look-level redaction box (`config.redact.boxes`).
+@derive(Copy)
+pub struct RedactBox {
+    pub rect: VpRect
+    pub from_ms: f64
+    pub until_ms: f64
+}
+
+/// Parsed `config.redact` settings.
+pub struct RedactSettings {
+    pub enabled: bool = true
+    pub style: RedactStyle = .Blur
+    pub amount: f64 = 12.0
+    pub boxes: Vec<RedactBox> = []
+}
+
+/// Tracked element rectangles emitted by `track` events (shared by redactions and callouts).
+pub struct TrackSample {
+    pub t_ms: f64
+    pub rects: Vec<VpRect> = []
+}
+
+/// One `redact` .. `unredact` rule with tracked viewport element boxes.
+pub struct RedactRule {
+    pub id: str
+    pub t_ms: f64
+    pub end_ms: f64
+    pub has_style: bool = false
+    pub style: RedactStyle = .Blur
+    pub has_amount: bool = false
+    pub amount: f64 = 12.0
+    pub samples: Vec<TrackSample> = []
+}
+
+/// One `spotlight` span (with optional previous rect for smooth hand-off interpolation).
+pub struct SpotlightSpan {
+    pub t_ms: f64
+    pub end_ms: f64
+    pub rect: VpRect
+    pub from_rect: Option<VpRect> = .None
+}
+
+/// Callout annotation style matching `config.callouts.style`.
+@derive(Copy, Eq)
+pub enum CalloutStyleKind {
+    Arrow
+    Box
+}
+
+/// Callout label side hint matching `config.callouts.side`.
+@derive(Copy, Eq)
+pub enum CalloutSideKind {
+    Auto
+    Top
+    Bottom
+    Left
+    Right
+}
+
+/// Parsed `config.callouts` settings.
+pub struct CalloutSettings {
+    pub enabled: bool = true
+    pub style: CalloutStyleKind = .Arrow
+    pub color: Option<str> = .None
+    pub font_size: f32 = 28.0
+}
+
+/// One `callout` .. `calloutOff` span with tracked viewport element boxes.
+pub struct CalloutSpan {
+    pub id: str
+    pub t_ms: f64
+    pub end_ms: f64
+    pub text: str
+    pub style: CalloutStyleKind = .Arrow
+    pub side: CalloutSideKind = .Auto
+    pub samples: Vec<TrackSample> = []
+}
+
+/// Key overlay mode matching `config.keys.mode`.
+@derive(Copy, Eq)
+pub enum KeyMode {
+    Shortcuts
+    All
+    Manual
+    Off
+}
+
+/// Parsed `config.keys` settings.
+@derive(Copy)
+pub struct KeySettings {
+    pub mode: KeyMode = .Shortcuts
+    pub hold_ms: f64 = 1200.0
+    pub gap_ms: f64 = 900.0
+    pub mac: bool = true
+    pub position_top: bool = false
+    pub offset: f32 = 0.10
+    pub font_size: f32 = 34.0
+}
+
+/// Recorded `key` event for the shortcut / typed-text HUD overlay.
+pub struct KeyEvent {
+    pub t_ms: f64
+    pub key: str
+    pub from_press: bool = true
+    pub show: Option<bool> = .None
+}
+
+/// Parsed `config.captions` settings.
+@derive(Copy)
+pub struct CaptionSettings {
+    pub font_size: f32 = 36.0
+    pub position_top: bool = false
+    pub offset: f32 = 0.06
+    pub max_width: f32 = 0.72
+}
+
+/// Recorded page URL change from `url` events.
+pub struct UrlSample {
+    pub t_ms: f64
+    pub url: str
 }
 
 /// Recorded mouse or click coordinate sample for cursor interpolation.
@@ -115,12 +306,37 @@ pub struct Take {
     pub shadow_blur: f32
     pub shadow_offset_y: f32
     pub shadow_color: str
+    pub device: DeviceSettings = DeviceSettings {}
+    pub window: WindowSettings = WindowSettings {}
+    pub theme: ThemeSettings = ThemeSettings {}
+    pub cards: CardsSettings = CardsSettings {}
+    pub redact_cfg: RedactSettings = RedactSettings {}
+    pub callout_cfg: CalloutSettings = CalloutSettings {}
+    pub key_cfg: KeySettings = KeySettings {}
+    pub caption_cfg: CaptionSettings = CaptionSettings {}
     pub frames: Vec<FrameEntry> = []
     pub zoom_keys: Vec<ZoomKey> = []
     pub markers: Vec<TimelineMarker> = []
     pub cursor_samples: Vec<CursorSample> = []
     pub clicks: Vec<ClickSpan> = []
     pub captions: Vec<CaptionSpan> = []
+    pub spotlights: Vec<SpotlightSpan> = []
+    pub redact_rules: Vec<RedactRule> = []
+    pub callouts: Vec<CalloutSpan> = []
+    pub key_events: Vec<KeyEvent> = []
+    pub urls: Vec<UrlSample> = []
+}
+
+priv struct RawTrackEvent {
+    id: str
+    t_ms: f64
+    rects: Vec<VpRect>
+}
+
+@derive(Copy)
+priv struct RawSpotlightEvent {
+    t_ms: f64
+    rect: Option<VpRect>
 }
 
 priv fn parse_easing_name(name: str) -> EaseKind {
@@ -208,6 +424,395 @@ priv fn apply_shadow_field(
     }
 }
 
+priv fn parse_vp_rect(c: std.json.Cursor) -> Option<VpRect> {
+    let kind = c.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let x = c.opt_f64("x") catch { std.json.Bad { .. } => return .None }
+    let y = c.opt_f64("y") catch { std.json.Bad { .. } => return .None }
+    let w = c.opt_f64("width") catch { std.json.Bad { .. } => return .None }
+    let h = c.opt_f64("height") catch { std.json.Bad { .. } => return .None }
+    let (.Some(xv), .Some(yv), .Some(wv), .Some(hv)) = (x, y, w, h) else { return .None }
+    if wv <= 0.0 || hv <= 0.0 { return .None }
+    .Some(VpRect { x: xv, y: yv, w: wv, h: hv })
+}
+
+priv fn parse_redact_style(s: str) -> RedactStyle {
+    match s {
+        "pixelate" => .Pixelate
+        "solid" => .Solid
+        _ => .Blur
+    }
+}
+
+priv fn parse_callout_style(s: str) -> CalloutStyleKind {
+    match s {
+        "box" => .Box
+        _ => .Arrow
+    }
+}
+
+priv fn parse_callout_side(s: str) -> CalloutSideKind {
+    match s {
+        "top" => .Top
+        "bottom" => .Bottom
+        "left" => .Left
+        "right" => .Right
+        _ => .Auto
+    }
+}
+
+priv fn parse_key_mode(s: str) -> KeyMode {
+    match s {
+        "all" => .All
+        "manual" => .Manual
+        "off" => .Off
+        _ => .Shortcuts
+    }
+}
+
+priv fn opt_str_field(c: std.json.Cursor, key: str) -> Option<str> {
+    c.opt_str(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn as_opt_str(c: std.json.Cursor) -> Option<str> {
+    try { Option.Some(c.as_str()?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn apply_device_field(fc: std.json.Cursor, mut device: DeviceSettings) {
+    let dev_opt = fc.opt_field("device") catch { std.json.Bad { .. } => .None }
+    let .Some(dc) = dev_opt else { return }
+    let kind = dc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Bool => {
+            let on = dc.as_bool() catch { std.json.Bad { .. } => false }
+            if !on { device.mode = .None }
+        }
+        .Null => {
+            device.mode = .None
+        }
+        .Str => {
+            let .Some(s) = as_opt_str(dc) else { return }
+            match s {
+                "phone" => { device.mode = .Phone }
+                "tablet" => { device.mode = .Tablet }
+                _ => { device.mode = .None }
+            }
+        }
+        .Object => {
+            if device.mode is .None {
+                device.mode = .Phone
+            }
+            let k_opt = dc.opt_str("kind") catch { std.json.Bad { .. } => .None }
+            if k_opt is .Some(kv) {
+                match kv {
+                    "tablet" => { device.mode = .Tablet }
+                    "phone" => { device.mode = .Phone }
+                    _ => ()
+                }
+            }
+            let col_opt = dc.opt_str("color") catch { std.json.Bad { .. } => .None }
+            if col_opt is .Some(cv) {
+                device.color_light = cv == "light" || cv == "silver"
+            }
+            let sb_opt = dc.opt_bool("statusBar") catch { std.json.Bad { .. } => .None }
+            if sb_opt is .Some(sb) {
+                device.status_bar = sb
+            }
+            let time_opt = dc.opt_str("time") catch { std.json.Bad { .. } => .None }
+            if time_opt is .Some(tv) && !tv.is_empty() {
+                device.time = tv
+            }
+            let cam_opt = dc.opt_str("camera") catch { std.json.Bad { .. } => .None }
+            if cam_opt is .Some(cm) {
+                device.camera_pill = cm == "pill"
+            }
+            let home_opt = dc.opt_bool("homeIndicator") catch { std.json.Bad { .. } => .None }
+            if home_opt is .Some(hi) {
+                device.home_indicator = hi
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn apply_window_field(fc: std.json.Cursor, mut window: WindowSettings) {
+    let win_opt = fc.opt_field("window") catch { std.json.Bad { .. } => .None }
+    let .Some(wc) = win_opt else { return }
+    let kind = wc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Bool => {
+            let on = wc.as_bool() catch { std.json.Bad { .. } => false }
+            if !on {
+                window.enabled = false
+                window.native_chrome = false
+            }
+        }
+        .Null => {
+            window.enabled = false
+            window.native_chrome = false
+        }
+        .Str => {
+            let .Some(s) = as_opt_str(wc) else { return }
+            match s {
+                "macos" => {
+                    window.enabled = true
+                    window.native_chrome = false
+                    window.style_macos = true
+                }
+                "minimal" => {
+                    window.enabled = true
+                    window.native_chrome = false
+                    window.style_macos = false
+                }
+                "native" => {
+                    window.enabled = false
+                    window.native_chrome = true
+                }
+                _ => {
+                    window.enabled = false
+                    window.native_chrome = false
+                }
+            }
+        }
+        .Object => {
+            window.enabled = true
+            window.native_chrome = false
+            let st_opt = wc.opt_str("style") catch { std.json.Bad { .. } => .None }
+            if st_opt is .Some(sv) {
+                window.style_macos = sv != "minimal"
+            }
+            let dark_opt = wc.opt_bool("dark") catch { std.json.Bad { .. } => .None }
+            if dark_opt is .Some(dv) {
+                window.dark = dv
+            }
+            let url_opt = wc.opt_bool("url") catch { std.json.Bad { .. } => .None }
+            if url_opt is .Some(uv) {
+                window.show_url = uv
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn apply_theme_field(cfg: std.json.Cursor, mut theme: ThemeSettings) {
+    let t_opt = cfg.opt_field("theme") catch { std.json.Bad { .. } => .None }
+    let .Some(tc) = t_opt else { return }
+    let kind = tc.kind() catch { std.json.Bad { .. } => return }
+    if !(kind is .Object) { return }
+    let f_opt = tc.opt_str("font") catch { std.json.Bad { .. } => .None }
+    if f_opt is .Some(fv) && !fv.is_empty() { theme.font = .Some(fv) }
+    let a_opt = tc.opt_str("accent") catch { std.json.Bad { .. } => .None }
+    if a_opt is .Some(av) && !av.is_empty() { theme.accent = .Some(av) }
+    let s_opt = tc.opt_str("surface") catch { std.json.Bad { .. } => .None }
+    if s_opt is .Some(sv) && !sv.is_empty() { theme.surface = .Some(sv) }
+    let tx_opt = tc.opt_str("text") catch { std.json.Bad { .. } => .None }
+    if tx_opt is .Some(tv) && !tv.is_empty() { theme.text = .Some(tv) }
+    let r_opt = tc.opt_f64("radius") catch { std.json.Bad { .. } => .None }
+    if r_opt is .Some(rv) && rv >= 0.0 { theme.radius = .Some(rv.to_f32()) }
+}
+
+priv fn parse_one_card(parent: std.json.Cursor, key: str, current: Option<CardSettings>) -> Option<CardSettings> {
+    let c_opt = parent.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(cc) = c_opt else { return current.clone() }
+    let kind = cc.kind() catch { std.json.Bad { .. } => return current.clone() }
+    match kind {
+        .Bool => {
+            let on = cc.as_bool() catch { std.json.Bad { .. } => false }
+            if !on { .None } else { current.clone() }
+        }
+        .Null => .None
+        .Object => {
+            let .Some(title) = opt_str_field(cc, "title") else { return current.clone() }
+            if title.is_empty() { return current.clone() }
+            let sub = cc.opt_str("subtitle") catch { std.json.Bad { .. } => .None }
+            let sub_clean: Option<str> = if sub is .Some(sv) && !sv.is_empty() { .Some(sv) } else { .None }
+            let dur = cc.f64_or("duration", 2400.0) catch { std.json.Bad { .. } => 2400.0 }
+            .Some(CardSettings {
+                title,
+                subtitle: sub_clean,
+                duration_ms: std.num.max<f64>(0.0, dur)
+            })
+        }
+        _ => current.clone()
+    }
+}
+
+priv fn apply_cards_field(cfg: std.json.Cursor, mut cards: CardsSettings) {
+    let c_opt = cfg.opt_field("cards") catch { std.json.Bad { .. } => .None }
+    let .Some(cc) = c_opt else { return }
+    let kind = cc.kind() catch { std.json.Bad { .. } => return }
+    if !(kind is .Object) { return }
+    cards.intro = parse_one_card(cc, "intro", cards.intro)
+    cards.outro = parse_one_card(cc, "outro", cards.outro)
+}
+
+priv fn apply_redact_field(cfg: std.json.Cursor, mut redact: RedactSettings) {
+    let r_opt = cfg.opt_field("redact") catch { std.json.Bad { .. } => .None }
+    let .Some(rc) = r_opt else { return }
+    let kind = rc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Bool => {
+            let on = rc.as_bool() catch { std.json.Bad { .. } => true }
+            if !on { redact.enabled = false }
+        }
+        .Null => {
+            redact.enabled = false
+        }
+        .Object => {
+            redact.enabled = true
+            let st_opt = rc.opt_str("style") catch { std.json.Bad { .. } => .None }
+            if st_opt is .Some(sv) {
+                redact.style = parse_redact_style(sv)
+            }
+            let am_opt = rc.opt_f64("amount") catch { std.json.Bad { .. } => .None }
+            if am_opt is .Some(av) && av > 0.0 {
+                redact.amount = av
+            }
+            let boxes_opt = rc.opt_field("boxes") catch { std.json.Bad { .. } => .None }
+            if boxes_opt is .Some(arr_val) {
+                let arr_kind = arr_val.kind() catch { std.json.Bad { .. } => .Null }
+                if arr_kind is .Array {
+                    let parsed: Vec<RedactBox> = []
+                    let arr = arr_val
+                    while (try { arr.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+                        let b_opt = elem.opt_field("box") catch { std.json.Bad { .. } => .None }
+                        if b_opt is .Some(bc) {
+                            if parse_vp_rect(bc) is .Some(vr) {
+                                let from_s = elem.opt_f64("from") catch { std.json.Bad { .. } => .None }
+                                let until_s = elem.opt_f64("until") catch { std.json.Bad { .. } => .None }
+                                let from_ms = if from_s is .Some(fs) { fs * 1000.0 } else { -1_000_000_000.0 }
+                                let until_ms = if until_s is .Some(us) { us * 1000.0 } else { 1_000_000_000_000.0 }
+                                parsed.push(RedactBox { rect: vr, from_ms, until_ms })
+                            }
+                        }
+                    }
+                    redact.boxes = parsed
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn apply_callouts_field(cfg: std.json.Cursor, mut callout_cfg: CalloutSettings) {
+    let c_opt = cfg.opt_field("callouts") catch { std.json.Bad { .. } => .None }
+    let .Some(cc) = c_opt else { return }
+    let kind = cc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Bool => {
+            callout_cfg.enabled = cc.as_bool() catch { std.json.Bad { .. } => true }
+        }
+        .Null => {
+            callout_cfg.enabled = false
+        }
+        .Object => {
+            callout_cfg.enabled = true
+            let st_opt = cc.opt_str("style") catch { std.json.Bad { .. } => .None }
+            if st_opt is .Some(sv) { callout_cfg.style = parse_callout_style(sv) }
+            let col_opt = cc.opt_str("color") catch { std.json.Bad { .. } => .None }
+            if col_opt is .Some(cv) && !cv.is_empty() { callout_cfg.color = .Some(cv) }
+            let fs_opt = cc.opt_f64("fontSize") catch { std.json.Bad { .. } => .None }
+            if fs_opt is .Some(fv) && fv > 0.0 { callout_cfg.font_size = fv.to_f32() }
+        }
+        _ => ()
+    }
+}
+
+priv fn apply_keys_field(cfg: std.json.Cursor, mut key_cfg: KeySettings) {
+    let k_opt = cfg.opt_field("keys") catch { std.json.Bad { .. } => .None }
+    let .Some(kc) = k_opt else { return }
+    let kind = kc.kind() catch { std.json.Bad { .. } => return }
+    if !(kind is .Object) { return }
+    let mode_opt = kc.opt_str("mode") catch { std.json.Bad { .. } => .None }
+    if mode_opt is .Some(mv) { key_cfg.mode = parse_key_mode(mv) }
+    let hold_opt = kc.opt_f64("hold") catch { std.json.Bad { .. } => .None }
+    if hold_opt is .Some(hv) && hv >= 0.0 { key_cfg.hold_ms = hv }
+    let gap_opt = kc.opt_f64("gap") catch { std.json.Bad { .. } => .None }
+    if gap_opt is .Some(gv) && gv >= 0.0 { key_cfg.gap_ms = gv }
+    let plat_opt = kc.opt_str("platform") catch { std.json.Bad { .. } => .None }
+    if plat_opt is .Some(pv) { key_cfg.mac = pv != "windows" }
+    let pos_opt = kc.opt_str("position") catch { std.json.Bad { .. } => .None }
+    if pos_opt is .Some(pv) { key_cfg.position_top = pv == "top" }
+    let off_opt = kc.opt_f64("offset") catch { std.json.Bad { .. } => .None }
+    if off_opt is .Some(ov) && ov >= 0.0 { key_cfg.offset = ov.to_f32() }
+    let fs_opt = kc.opt_f64("fontSize") catch { std.json.Bad { .. } => .None }
+    if fs_opt is .Some(fv) && fv > 0.0 { key_cfg.font_size = fv.to_f32() }
+}
+
+priv fn apply_captions_field(cfg: std.json.Cursor, mut cap_cfg: CaptionSettings) {
+    let c_opt = cfg.opt_field("captions") catch { std.json.Bad { .. } => .None }
+    let .Some(cc) = c_opt else { return }
+    let kind = cc.kind() catch { std.json.Bad { .. } => return }
+    if !(kind is .Object) { return }
+    let fs_opt = cc.opt_f64("fontSize") catch { std.json.Bad { .. } => .None }
+    if fs_opt is .Some(fv) && fv > 0.0 { cap_cfg.font_size = fv.to_f32() }
+    let pos_opt = cc.opt_str("position") catch { std.json.Bad { .. } => .None }
+    if pos_opt is .Some(pv) { cap_cfg.position_top = pv == "top" }
+    let off_opt = cc.opt_f64("offset") catch { std.json.Bad { .. } => .None }
+    if off_opt is .Some(ov) && ov >= 0.0 { cap_cfg.offset = ov.to_f32() }
+    let mw_opt = cc.opt_f64("maxWidth") catch { std.json.Bad { .. } => .None }
+    if mw_opt is .Some(mv) && mv > 0.0 { cap_cfg.max_width = std.num.clamp<f32>(mv.to_f32(), 0.1, 1.0) }
+}
+
+priv fn apply_config_layer(
+    cfg: std.json.Cursor,
+    is_override: bool,
+    mut fps: u32,
+    mut padding: f32,
+    mut border_radius: f32,
+    mut background: str,
+    mut shadow_enabled: bool,
+    mut shadow_blur: f32,
+    mut shadow_offset_y: f32,
+    mut shadow_color: str,
+    mut device: DeviceSettings,
+    mut window: WindowSettings,
+    mut theme: ThemeSettings,
+    mut cards: CardsSettings,
+    mut redact_cfg: RedactSettings,
+    mut callout_cfg: CalloutSettings,
+    mut key_cfg: KeySettings,
+    mut caption_cfg: CaptionSettings
+) {
+    let out_opt = cfg.opt_field("output") catch { std.json.Bad { .. } => .None }
+    if out_opt is .Some(out_c) {
+        if is_override {
+            let raw_fps = out_c.opt_u64("fps") catch { std.json.Bad { .. } => .None }
+            if raw_fps is .Some(rf) { fps = clamp_fps(rf) }
+        } else {
+            let raw_fps = out_c.u64_or("fps", 60) catch { std.json.Bad { .. } => 60 }
+            fps = clamp_fps(raw_fps)
+        }
+    }
+    let frame_opt = cfg.opt_field("frame") catch { std.json.Bad { .. } => .None }
+    if frame_opt is .Some(fc) {
+        if is_override {
+            let pad_opt = fc.opt_f64("padding") catch { std.json.Bad { .. } => .None }
+            if pad_opt is .Some(p) { padding = std.num.clamp<f32>((p * 0.45).to_f32(), 0.0, 96.0) }
+            let rad_opt = fc.opt_f64("borderRadius") catch { std.json.Bad { .. } => .None }
+            if rad_opt is .Some(r) { border_radius = std.num.clamp<f32>(r.to_f32(), 0.0, 32.0) }
+            let bg_opt = fc.opt_str("background") catch { std.json.Bad { .. } => .None }
+            if bg_opt is .Some(bg) { background = bg }
+        } else {
+            let pad_f = fc.f64_or("padding", 76.0) catch { std.json.Bad { .. } => 76.0 }
+            padding = std.num.clamp<f32>((pad_f * 0.45).to_f32(), 0.0, 96.0)
+            let rad_f = fc.f64_or("borderRadius", 16.0) catch { std.json.Bad { .. } => 16.0 }
+            border_radius = std.num.clamp<f32>(rad_f.to_f32(), 0.0, 32.0)
+            let bg_opt = fc.opt_str("background") catch { std.json.Bad { .. } => .None }
+            if bg_opt is .Some(bg) { background = bg }
+        }
+        apply_shadow_field(fc, mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color)
+        apply_device_field(fc, mut device)
+        apply_window_field(fc, mut window)
+    }
+    apply_theme_field(cfg, mut theme)
+    apply_cards_field(cfg, mut cards)
+    apply_redact_field(cfg, mut redact_cfg)
+    apply_callouts_field(cfg, mut callout_cfg)
+    apply_keys_field(cfg, mut key_cfg)
+    apply_captions_field(cfg, mut caption_cfg)
+}
+
 /// Parses a `screenplay` v1 `manifest.json` buffer into a [[Take]].
 pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
     let root = std.json.Cursor.new(json_bytes)
@@ -245,44 +850,36 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
     let shadow_blur: f32 = 40.0
     let shadow_offset_y: f32 = 16.0
     let shadow_color: str = "rgba(0,0,0,0.48)"
+    let device = DeviceSettings {}
+    let window = WindowSettings {}
+    let theme = ThemeSettings {}
+    let cards = CardsSettings {}
+    let redact_cfg = RedactSettings {}
+    let callout_cfg = CalloutSettings {}
+    let key_cfg = KeySettings {}
+    let caption_cfg = CaptionSettings {}
 
     let cfg_opt = root.opt_field("config") catch { std.json.Bad { .. } => .None }
     if cfg_opt is .Some(cfg) {
-        let out_opt = cfg.opt_field("output") catch { std.json.Bad { .. } => .None }
-        if out_opt is .Some(out_c) {
-            let raw_fps = out_c.u64_or("fps", 60) catch { std.json.Bad { .. } => 60 }
-            fps = clamp_fps(raw_fps)
-        }
-        let frame_opt = cfg.opt_field("frame") catch { std.json.Bad { .. } => .None }
-        if frame_opt is .Some(fc) {
-            let pad_f = fc.f64_or("padding", 76.0) catch { std.json.Bad { .. } => 76.0 }
-            padding = std.num.clamp<f32>((pad_f * 0.45).to_f32(), 0.0, 96.0)
-            let rad_f = fc.f64_or("borderRadius", 16.0) catch { std.json.Bad { .. } => 16.0 }
-            border_radius = std.num.clamp<f32>(rad_f.to_f32(), 0.0, 32.0)
-            let bg_opt = fc.opt_str("background") catch { std.json.Bad { .. } => .None }
-            if bg_opt is .Some(bg) { background = bg }
-            apply_shadow_field(fc, mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color)
-        }
+        apply_config_layer(
+            cfg, false,
+            mut fps, mut padding, mut border_radius, mut background,
+            mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color,
+            mut device, mut window, mut theme, mut cards,
+            mut redact_cfg, mut callout_cfg, mut key_cfg, mut caption_cfg
+        )
     }
 
     // Apply `renderConfig` look overrides when present.
     let rc_opt = root.opt_field("renderConfig") catch { std.json.Bad { .. } => .None }
     if rc_opt is .Some(rc) {
-        let out_opt = rc.opt_field("output") catch { std.json.Bad { .. } => .None }
-        if out_opt is .Some(out_c) {
-            let raw_fps = out_c.opt_u64("fps") catch { std.json.Bad { .. } => .None }
-            if raw_fps is .Some(rf) { fps = clamp_fps(rf) }
-        }
-        let frame_opt = rc.opt_field("frame") catch { std.json.Bad { .. } => .None }
-        if frame_opt is .Some(fc) {
-            let pad_opt = fc.opt_f64("padding") catch { std.json.Bad { .. } => .None }
-            if pad_opt is .Some(p) { padding = std.num.clamp<f32>((p * 0.45).to_f32(), 0.0, 96.0) }
-            let rad_opt = fc.opt_f64("borderRadius") catch { std.json.Bad { .. } => .None }
-            if rad_opt is .Some(r) { border_radius = std.num.clamp<f32>(r.to_f32(), 0.0, 32.0) }
-            let bg_opt = fc.opt_str("background") catch { std.json.Bad { .. } => .None }
-            if bg_opt is .Some(bg) { background = bg }
-            apply_shadow_field(fc, mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color)
-        }
+        apply_config_layer(
+            rc, true,
+            mut fps, mut padding, mut border_radius, mut background,
+            mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color,
+            mut device, mut window, mut theme, mut cards,
+            mut redact_cfg, mut callout_cfg, mut key_cfg, mut caption_cfg
+        )
     }
 
     let frames: Vec<FrameEntry> = []
@@ -312,7 +909,16 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
     let cursor_samples: Vec<CursorSample> = []
     let clicks: Vec<ClickSpan> = []
     let captions: Vec<CaptionSpan> = []
+    let raw_spotlights: Vec<RawSpotlightEvent> = []
+    let redact_rules: Vec<RedactRule> = []
+    let unredact_events: Vec<(str, f64)> = []
+    let callouts: Vec<CalloutSpan> = []
+    let callout_offs: Vec<(str, f64)> = []
+    let track_events: Vec<RawTrackEvent> = []
+    let key_events: Vec<KeyEvent> = []
+    let urls: Vec<UrlSample> = []
 
+    let inf_ms: f64 = 1_000_000_000_000.0
     let ev_arr_opt = root.opt_field("events") catch { std.json.Bad { .. } => .None }
     if ev_arr_opt is .Some(ev_arr_val) {
         let ev_arr = ev_arr_val
@@ -425,17 +1031,176 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
                 }
                 "key" => {
                     let k = ev.str_or("key", "") catch { std.json.Bad { .. } => fail .Parse { detail: "invalid key event in manifest" } }
-                    let show = ev.bool_or("show", false) catch { std.json.Bad { .. } => false }
-                    if show && !k.is_empty() {
+                    let src_opt = ev.opt_str("source") catch { std.json.Bad { .. } => .None }
+                    let from_press = if src_opt is .Some(sv) { sv != "type" } else { true }
+                    let show_opt = ev.opt_bool("show") catch { std.json.Bad { .. } => .None }
+                    if !k.is_empty() {
+                        key_events.push(KeyEvent { t_ms: t, key: k.clone(), from_press, show: show_opt })
+                        if (show_opt ?? false) {
+                            push_marker_if_room(mut markers, TimelineMarker {
+                                t_ms: t,
+                                end_ms: t + key_cfg.hold_ms,
+                                kind: .Key,
+                                label: k
+                            })
+                        }
+                    }
+                }
+                "url" => {
+                    if opt_str_field(ev, "url") is .Some(u) && !u.is_empty() {
+                        urls.push(UrlSample { t_ms: t, url: u })
+                    }
+                }
+                "spotlight" => {
+                    let r_opt = ev.opt_field("rect") catch { std.json.Bad { .. } => .None }
+                    let rect: Option<VpRect> = if r_opt is .Some(rc) { parse_vp_rect(rc) } else { .None }
+                    raw_spotlights.push(RawSpotlightEvent { t_ms: t, rect })
+                    if rect is .Some(_) {
                         push_marker_if_room(mut markers, TimelineMarker {
                             t_ms: t,
-                            end_ms: t + 800.0,
-                            kind: .Key,
-                            label: k
+                            end_ms: t + 1000.0,
+                            kind: .Spotlight,
+                            label: "spotlight"
                         })
                     }
                 }
+                "spotlightOff" => {
+                    raw_spotlights.push(RawSpotlightEvent { t_ms: t, rect: .None })
+                }
+                "redact" => {
+                    if opt_str_field(ev, "id") is .Some(id) && !id.is_empty() {
+                        let st_opt = ev.opt_str("style") catch { std.json.Bad { .. } => .None }
+                        let am_opt = ev.opt_f64("amount") catch { std.json.Bad { .. } => .None }
+                        let has_style = st_opt is .Some(_)
+                        let style = if st_opt is .Some(sv) { parse_redact_style(sv) } else { redact_cfg.style }
+                        let has_amount = am_opt is .Some(av) && av > 0.0
+                        let amount = if am_opt is .Some(av) && av > 0.0 { av } else { redact_cfg.amount }
+                        redact_rules.push(RedactRule {
+                            id,
+                            t_ms: t,
+                            end_ms: inf_ms,
+                            has_style,
+                            style,
+                            has_amount,
+                            amount
+                        })
+                    }
+                }
+                "unredact" => {
+                    if opt_str_field(ev, "id") is .Some(id) && !id.is_empty() {
+                        unredact_events.push((id, t))
+                    }
+                }
+                "callout" => {
+                    let id_opt = opt_str_field(ev, "id")
+                    let text_opt = opt_str_field(ev, "text")
+                    if id_opt is .Some(id) && text_opt is .Some(text) && !id.is_empty() && !text.is_empty() {
+                        let st_opt = ev.opt_str("style") catch { std.json.Bad { .. } => .None }
+                        let sd_opt = ev.opt_str("side") catch { std.json.Bad { .. } => .None }
+                        let style = if st_opt is .Some(sv) { parse_callout_style(sv) } else { callout_cfg.style }
+                        let side = if sd_opt is .Some(sv) { parse_callout_side(sv) } else { CalloutSideKind.Auto }
+                        callouts.push(CalloutSpan {
+                            id,
+                            t_ms: t,
+                            end_ms: inf_ms,
+                            text: text.clone(),
+                            style,
+                            side
+                        })
+                        push_marker_if_room(mut markers, TimelineMarker {
+                            t_ms: t,
+                            end_ms: t + 1200.0,
+                            kind: .Callout,
+                            label: text
+                        })
+                    }
+                }
+                "calloutOff" => {
+                    if opt_str_field(ev, "id") is .Some(id) && !id.is_empty() {
+                        callout_offs.push((id, t))
+                    }
+                }
+                "track" => {
+                    if opt_str_field(ev, "id") is .Some(id) && !id.is_empty() {
+                        let rects: Vec<VpRect> = []
+                        let arr_opt = ev.opt_field("rects") catch { std.json.Bad { .. } => .None }
+                        if arr_opt is .Some(arr_val) {
+                            let arr_kind = arr_val.kind() catch { std.json.Bad { .. } => .Null }
+                            if arr_kind is .Array {
+                                let arr = arr_val
+                                while (try { arr.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(rc) {
+                                    if parse_vp_rect(rc) is .Some(vr) {
+                                        rects.push(vr)
+                                    }
+                                }
+                            }
+                        }
+                        track_events.push(RawTrackEvent { id, t_ms: t, rects })
+                    }
+                }
                 _ => ()
+            }
+        }
+    }
+
+    // Build ordered spotlight spans with smooth hand-off between adjacent spotlights.
+    raw_spotlights.sort_by { a, b =>
+        if a.t_ms < b.t_ms { .Less }
+        else if a.t_ms > b.t_ms { .Greater }
+        else { .Equal }
+    }
+    let spotlights: Vec<SpotlightSpan> = []
+    for sp_ev in raw_spotlights {
+        if !spotlights.is_empty() {
+            let last_i = spotlights.len() - 1
+            if spotlights[last_i].end_ms > sp_ev.t_ms {
+                spotlights[last_i].end_ms = sp_ev.t_ms
+            }
+        }
+        if sp_ev.rect is .Some(r) {
+            let prev_rect: Option<VpRect> = if !spotlights.is_empty() {
+                let last_i = spotlights.len() - 1
+                if spotlights[last_i].end_ms == sp_ev.t_ms {
+                    .Some(spotlights[last_i].rect)
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
+            spotlights.push(SpotlightSpan { t_ms: sp_ev.t_ms, end_ms: inf_ms, rect: r, from_rect: prev_rect })
+        }
+    }
+
+    // Apply `unredact` and `calloutOff` end times, then attach sorted `track` samples by id.
+    for pair in unredact_events {
+        for i in 0..redact_rules.len() {
+            if redact_rules[i].id == pair.0 && pair.1 >= redact_rules[i].t_ms && pair.1 < redact_rules[i].end_ms {
+                redact_rules[i].end_ms = pair.1
+            }
+        }
+    }
+    for pair in callout_offs {
+        for i in 0..callouts.len() {
+            if callouts[i].id == pair.0 && pair.1 >= callouts[i].t_ms && pair.1 < callouts[i].end_ms {
+                callouts[i].end_ms = pair.1
+            }
+        }
+    }
+    track_events.sort_by { a, b =>
+        if a.t_ms < b.t_ms { .Less }
+        else if a.t_ms > b.t_ms { .Greater }
+        else { .Equal }
+    }
+    for te in track_events {
+        for i in 0..redact_rules.len() {
+            if redact_rules[i].id == te.id {
+                redact_rules[i].samples.push(TrackSample { t_ms: te.t_ms, rects: te.rects.clone() })
+            }
+        }
+        for i in 0..callouts.len() {
+            if callouts[i].id == te.id {
+                callouts[i].samples.push(TrackSample { t_ms: te.t_ms, rects: te.rects.clone() })
             }
         }
     }
@@ -446,6 +1211,16 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         else { .Equal }
     }
     cursor_samples.sort_by { a, b =>
+        if a.t_ms < b.t_ms { .Less }
+        else if a.t_ms > b.t_ms { .Greater }
+        else { .Equal }
+    }
+    key_events.sort_by { a, b =>
+        if a.t_ms < b.t_ms { .Less }
+        else if a.t_ms > b.t_ms { .Greater }
+        else { .Equal }
+    }
+    urls.sort_by { a, b =>
         if a.t_ms < b.t_ms { .Less }
         else if a.t_ms > b.t_ms { .Greater }
         else { .Equal }
@@ -477,12 +1252,25 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         shadow_blur,
         shadow_offset_y,
         shadow_color,
+        device,
+        window,
+        theme,
+        cards,
+        redact_cfg,
+        callout_cfg,
+        key_cfg,
+        caption_cfg,
         frames,
         zoom_keys,
         markers,
         cursor_samples,
         clicks,
-        captions
+        captions,
+        spotlights,
+        redact_rules,
+        callouts,
+        key_events,
+        urls
     }
 }
 
@@ -743,6 +1531,13 @@ pub fn demo_take() -> Take {
         shadow_blur: 40.0,
         shadow_offset_y: 16.0,
         shadow_color: "rgba(0,0,0,0.48)",
+        window: WindowSettings {
+            enabled: true,
+            native_chrome: false,
+            style_macos: true,
+            dark: true,
+            show_url: true
+        },
         frames,
         zoom_keys,
         markers,

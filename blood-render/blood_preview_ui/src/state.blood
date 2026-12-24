@@ -22,11 +22,17 @@ pub enum Msg {
     SetPadding { pt_x10: i64 }
     SetRadius { pt_x10: i64 }
     SetZoomMult { x100: i64 }
+    SetDeviceMode { mode: DeviceMode }
     ToggleChrome
     ToggleCursor
     ToggleShadow
     ToggleAutoZoom
     ToggleGrid
+    ToggleCaptions
+    ToggleCallouts
+    ToggleSpotlights
+    ToggleRedactions
+    ToggleKeyHud
     ResetLook
     SaveLook
     ExportMp4
@@ -46,11 +52,17 @@ pub struct AppState {
     pub shadow_blur: f32 = 40.0
     pub shadow_offset_y: f32 = 16.0
     pub shadow_color: str = "rgba(0,0,0,0.48)"
+    pub device_mode: DeviceMode = .None
     pub show_chrome: bool = true
     pub show_cursor: bool = true
     pub show_shadow: bool = true
     pub auto_zoom: bool = true
     pub show_grid: bool = false
+    pub show_captions: bool = true
+    pub show_callouts: bool = true
+    pub show_spotlights: bool = true
+    pub show_redactions: bool = true
+    pub show_key_hud: bool = true
     pub zoom_mult: f32 = 1.0
     pub last_tick_ns: u64 = 0
     pub frame_dirty: bool = true
@@ -62,6 +74,7 @@ pub struct AppState {
     pub upload_rgba: Vec<u8> = []
     pub last_backdrop_ms: f64 = 0.0
     pub last_gpu_ms: f64 = 0.0
+    pub last_decode_ms: f64 = 0.0
     pub status_msg: str = ""
     pub toast_msg: str = ""
     pub toast_is_err: bool = false
@@ -77,6 +90,11 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
     let sh_col = take.shadow_color.clone()
     let use_take_bg = !take.is_demo && !take.background.is_empty()
     let bg_theme = match_bg_theme(take.background)
+    let device_mode = take.device.mode
+    let show_chrome = if device_mode is .None { take.window.enabled } else { false }
+    let show_callouts = take.callout_cfg.enabled
+    let show_redactions = take.redact_cfg.enabled
+    let show_key_hud = !(take.key_cfg.mode is .Off)
     AppState {
         take: move take,
         bg_theme,
@@ -86,7 +104,12 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
         shadow_blur: sh_blur,
         shadow_offset_y: sh_y,
         shadow_color: sh_col,
+        device_mode,
+        show_chrome,
         show_shadow: sh_on,
+        show_callouts,
+        show_redactions,
+        show_key_hud,
         tex_w: tw,
         tex_h: th,
         frame_dirty: true,
@@ -123,6 +146,26 @@ pub fn AppState.look_settings(s: AppState) -> LookSettings {
     }
 }
 
+pub fn AppState.intro_ms(s: AppState) -> f64 {
+    if s.take.cards.intro is .Some(ic) { ic.duration_ms } else { 0.0 }
+}
+
+pub fn AppState.outro_ms(s: AppState) -> f64 {
+    if s.take.cards.outro is .Some(oc) { oc.duration_ms } else { 0.0 }
+}
+
+pub fn AppState.total_duration_ms(s: AppState) -> f64 {
+    s.intro_ms() + std.num.max<f64>(0.0, s.take.duration_ms) + s.outro_ms()
+}
+
+pub fn AppState.source_time_ms(s: AppState) -> f64 {
+    std.num.clamp<f64>(s.t_ms - s.intro_ms(), 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+}
+
+pub fn AppState.effective_chrome(s: AppState) -> bool {
+    s.show_chrome && s.device_mode is .None
+}
+
 pub fn AppState.current_layout(s: AppState) -> CompLayout {
     composition_layout(
         s.tex_w,
@@ -131,25 +174,26 @@ pub fn AppState.current_layout(s: AppState) -> CompLayout {
         s.take.viewport_h,
         s.padding,
         s.corner_radius,
-        s.show_chrome
+        s.effective_chrome()
     )
 }
 
 pub fn AppState.current_camera(s: AppState) -> CameraState {
     if s.auto_zoom {
-        camera_at(s.take.zoom_keys.view_of(), s.take.viewport_w, s.take.viewport_h, s.t_ms)
+        camera_at(s.take.zoom_keys.view_of(), s.take.viewport_w, s.take.viewport_h, s.source_time_ms())
     } else {
         CameraState { cx: s.take.viewport_w * 0.5, cy: s.take.viewport_h * 0.5, scale: 1.0, follow: false }
     }
 }
 
 pub fn AppState.progress_ratio(s: AppState) -> f32 {
-    if !(s.take.duration_ms > 0.0) { return 0.0 }
-    std.num.clamp<f32>((s.t_ms / s.take.duration_ms).to_f32(), 0.0, 1.0)
+    let total = s.total_duration_ms()
+    if !(total > 0.0) { return 0.0 }
+    std.num.clamp<f32>((s.t_ms / total).to_f32(), 0.0, 1.0)
 }
 
 pub fn AppState.sync_frame_index(mut s: AppState) {
-    let idx_opt = frame_index_at(s.take.frames.view_of(), s.t_ms)
+    let idx_opt = frame_index_at(s.take.frames.view_of(), s.source_time_ms())
     let next_idx = idx_opt ?? 0
     if next_idx != s.current_frame_idx {
         s.current_frame_idx = next_idx
@@ -158,7 +202,7 @@ pub fn AppState.sync_frame_index(mut s: AppState) {
 }
 
 pub fn AppState.seek_ms(mut s: AppState, target_ms: f64) {
-    let clamped = std.num.clamp<f64>(target_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+    let clamped = std.num.clamp<f64>(target_ms, 0.0, std.num.max<f64>(0.0, s.total_duration_ms()))
     if clamped != s.t_ms {
         s.t_ms = clamped
         s.frame_dirty = true
@@ -168,7 +212,7 @@ pub fn AppState.seek_ms(mut s: AppState, target_ms: f64) {
 
 pub fn AppState.scrub_to_ratio(mut s: AppState, ratio: f32) {
     let r = std.num.clamp<f32>(ratio, 0.0, 1.0).to_f64()
-    s.seek_ms(r * s.take.duration_ms)
+    s.seek_ms(r * s.total_duration_ms())
 }
 
 pub fn AppState.step_frames(mut s: AppState, delta: i64) {
@@ -178,15 +222,16 @@ pub fn AppState.step_frames(mut s: AppState, delta: i64) {
     let cur = s.current_frame_idx.to_i64()
     let next = std.num.clamp<i64>(cur + delta, 0, (count - 1).to_i64()).to_u64()
     s.current_frame_idx = next
-    s.t_ms = s.take.frames[next].t_ms
+    s.t_ms = s.intro_ms() + s.take.frames[next].t_ms
     s.frame_dirty = true
 }
 
 pub fn AppState.advance_playback(mut s: AppState, dt_ms: f64) {
-    if !s.playing || !(dt_ms > 0.0) || !(s.take.duration_ms > 0.0) { return }
+    let total = s.total_duration_ms()
+    if !s.playing || !(dt_ms > 0.0) || !(total > 0.0) { return }
     let next = s.t_ms + std.num.min<f64>(dt_ms, 100.0)
-    if next >= s.take.duration_ms {
-        s.t_ms = next - s.take.duration_ms
+    if next >= total {
+        s.t_ms = next - total
     } else {
         s.t_ms = next
     }
@@ -199,7 +244,8 @@ pub fn AppState.reset_look(mut s: AppState) {
     s.use_take_bg = !s.take.is_demo && !s.take.background.is_empty()
     s.padding = std.num.clamp<f32>(s.take.padding, 0.0, 80.0)
     s.corner_radius = std.num.clamp<f32>(s.take.border_radius, 0.0, 32.0)
-    s.show_chrome = true
+    s.device_mode = s.take.device.mode
+    s.show_chrome = if s.device_mode is .None { s.take.window.enabled } else { false }
     s.show_cursor = true
     s.show_shadow = s.take.shadow_enabled
     s.shadow_blur = s.take.shadow_blur
@@ -207,6 +253,11 @@ pub fn AppState.reset_look(mut s: AppState) {
     s.shadow_color = s.take.shadow_color.clone()
     s.auto_zoom = true
     s.show_grid = false
+    s.show_captions = true
+    s.show_callouts = s.take.callout_cfg.enabled
+    s.show_spotlights = true
+    s.show_redactions = s.take.redact_cfg.enabled
+    s.show_key_hud = !(s.take.key_cfg.mode is .Off)
     s.zoom_mult = 1.0
     s.frame_dirty = true
 }
@@ -241,7 +292,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .JumpEnd => {
             s.playing = false
-            s.seek_ms(s.take.duration_ms)
+            s.seek_ms(s.total_duration_ms())
         }
         .ScrubRatio { ratio_milli } => {
             s.playing = false
@@ -251,7 +302,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .JumpMarker { index } => {
             if index < s.take.markers.len() {
                 s.playing = false
-                s.seek_ms(s.take.markers[index].t_ms)
+                s.seek_ms(s.intro_ms() + s.take.markers[index].t_ms)
             }
         }
         .SetBgTheme { theme } => {
@@ -280,6 +331,12 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.frame_dirty = true
             }
         }
+        .SetDeviceMode { mode } => {
+            if !(s.device_mode == mode) {
+                s.device_mode = mode
+                s.frame_dirty = true
+            }
+        }
         .ToggleChrome => {
             s.show_chrome = !s.show_chrome
             s.frame_dirty = true
@@ -298,6 +355,26 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ToggleGrid => {
             s.show_grid = !s.show_grid
+        }
+        .ToggleCaptions => {
+            s.show_captions = !s.show_captions
+            s.frame_dirty = true
+        }
+        .ToggleCallouts => {
+            s.show_callouts = !s.show_callouts
+            s.frame_dirty = true
+        }
+        .ToggleSpotlights => {
+            s.show_spotlights = !s.show_spotlights
+            s.frame_dirty = true
+        }
+        .ToggleRedactions => {
+            s.show_redactions = !s.show_redactions
+            s.frame_dirty = true
+        }
+        .ToggleKeyHud => {
+            s.show_key_hud = !s.show_key_hud
+            s.frame_dirty = true
         }
         .ResetLook => s.reset_look()
         .SaveLook => {

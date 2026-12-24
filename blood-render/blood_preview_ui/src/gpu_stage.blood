@@ -1,12 +1,18 @@
 /// GPU-backed preview renderer using `blood_metal`, `blood_backdrops`, `blood_overlays`, and `blood_encode`.
 namespace blood_preview_ui
 
+// Slot zero holds crossfades; keep full-frame layer textures out of the sprite LRU.
+priv const DEVICE_SLOT: u32 = 1
+priv const CARD_SLOT: u32 = 2
+priv const CACHE_BASE: u32 = 3
+priv const THEME_FONT_FAMILY: str = "Screenplay Theme Preview"
+
 /// Error returned by the GPU preview pipeline or VideoToolbox exporter.
 pub struct StageError {
     pub message: str
 }
 
-/// Cache key for `blood_backdrops.render_backdrop_css` so CoreGraphics only re-bakes on look changes.
+/// Cache key for `blood_backdrops` baking so CoreGraphics only re-bakes on look/device changes.
 @derive(Eq)
 pub struct BackdropCacheKey {
     pub css: str
@@ -21,6 +27,14 @@ pub struct BackdropCacheKey {
     pub shadow_blur_x10: i64
     pub shadow_y_x10: i64
     pub shadow_color: str
+    pub device_mode: DeviceMode
+    pub device_color_light: bool
+    pub device_status_bar: bool
+    pub device_time: str
+    pub device_camera_pill: bool
+    pub device_home_indicator: bool
+    pub has_cards: bool
+    pub padding_x10: i64
 }
 
 /// Summary of an MP4 hardware export run.
@@ -33,13 +47,18 @@ pub struct ExportStats {
     pub avg_gpu_ms: f64
 }
 
-/// Summary of the headless `--bench` micro-benchmark.
+/// Summary of the headless `--bench` micro-benchmark (Phase 4 GUI metrics).
 pub struct BenchReport {
     pub width: u32
     pub height: u32
     pub take_title: str
     pub is_demo: bool
+    pub init_ms: f64
     pub backdrop_bake_ms: f64
+    pub source_decode_ms: f64
+    pub source_decode_w: u32
+    pub source_decode_h: u32
+    pub source_decode_label: str
     pub scrub_frames: u64
     pub scrub_p50_ms: f64
     pub scrub_p95_ms: f64
@@ -50,23 +69,34 @@ pub struct BenchReport {
     pub blur_samples: u64
     pub blur_gpu_p50_ms: f64
     pub blur_gpu_p95_ms: f64
+    pub peak_rss_mb: f64
     pub export_frames: u64
     pub export_bytes: u64
     pub export_wall_ms: u64
     pub export_fps: f64
 }
 
-/// Reusable GPU preview pipeline owning the Metal renderer, backdrop cache key, and overlay sprite cache.
+/// Reusable GPU preview pipeline owning the Metal renderer, backdrop/device caches, and overlay sprite cache.
 pub linear struct PreviewPipeline {
     pub renderer: blood_metal.MetalRenderer
     pub width: u32
     pub height: u32
     pub sprites: blood_overlays.SpriteCache
     pub backdrop_key: Option<BackdropCacheKey>
+    pub device_spec: Option<blood_backdrops.DeviceSpec>
+    pub device_layout: Option<blood_backdrops.DeviceLayout>
+    pub device_body: Vec<u8>
+    pub device_page_rgba: Vec<u8>
+    pub device_last_source: str
+    pub card_slot_uploaded: bool
+    pub font_list: str
+    pub inter_registered: bool
+    pub registered_theme_font: str
     pub demo_uploaded_idx: u64
     pub demo_rgba: Vec<u8>
     pub last_backdrop_ms: f64
     pub last_gpu_ms: f64
+    pub last_decode_ms: f64
     pub bake_count: u64
 }
 
@@ -81,12 +111,22 @@ pub fn PreviewPipeline.new(width: u32, height: u32) -> PreviewPipeline
         renderer,
         width: ew,
         height: eh,
-        sprites: blood_overlays.SpriteCache.new(32),
+        sprites: blood_overlays.SpriteCache.new(64),
         backdrop_key: .None,
+        device_spec: .None,
+        device_layout: .None,
+        device_body: [],
+        device_page_rgba: [],
+        device_last_source: "",
+        card_slot_uploaded: false,
+        font_list: blood_overlays.DEFAULT_FONT,
+        inter_registered: false,
+        registered_theme_font: "",
         demo_uploaded_idx: 999_999_999u64,
         demo_rgba: [],
         last_backdrop_ms: 0.0,
         last_gpu_ms: 0.0,
+        last_decode_ms: 0.0,
         bake_count: 0
     }
 }
@@ -94,6 +134,76 @@ pub fn PreviewPipeline.new(width: u32, height: u32) -> PreviewPipeline
 pub fn PreviewPipeline.close(move p: PreviewPipeline) needs { blood_metal.Metal } {
     let PreviewPipeline { renderer, .. } = move p
     renderer.close()
+}
+
+priv fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+priv fn find_fonts_dir() -> Option<str> needs { std.sys.Fs } {
+    let candidates: [str] = ["assets/fonts", "../assets/fonts", "../../assets/fonts"]
+    for i in 0..candidates.len() {
+        let dir = candidates[i]
+        let probe = std.path.join(dir, "Inter-SemiBold.woff2")
+        if fs_exists(probe) {
+            return .Some(dir.clone())
+        }
+    }
+    .None
+}
+
+priv fn try_register_cg_font(path: str, family: str) -> bool needs { blood_backdrops.CoreGraphics } {
+    try {
+        blood_backdrops.register_font(path, family)?
+        true
+    } catch {
+        blood_backdrops.BackdropError.FontUnreadable { .. } => false
+        blood_backdrops.BackdropError.Native { .. } => false
+        blood_backdrops.BackdropError.UnsupportedCss { .. } => false
+        blood_backdrops.BackdropError.BadSize { .. } => false
+        blood_backdrops.BackdropError.ImageUnreadable { .. } => false
+    }
+}
+
+/// Registers bundled Inter fonts (from `assets/fonts/` or parent dirs) and optional `theme.font`.
+pub fn register_fonts(mut p: PreviewPipeline, theme_font: Option<str>)
+    needs { blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Fs } {
+    if !p.inter_registered {
+        if find_fonts_dir() is .Some(dir) {
+            let faces: [(str, str)] = [
+                ("Inter-Medium.woff2", "500"),
+                ("Inter-SemiBold.woff2", "600"),
+                ("Inter-Bold.woff2", "700")
+            ]
+            for i in 0..faces.len() {
+                let path = std.path.join(dir, faces[i].0)
+                if fs_exists(path) {
+                    let _ = blood_overlays.register_font(path, "Screenplay Inter", faces[i].1)
+                    let _ = try_register_cg_font(path, "Screenplay Inter")
+                }
+            }
+        }
+        p.inter_registered = true
+    }
+    if theme_font is .Some(fp) && !fp.is_empty() {
+        if fp != p.registered_theme_font {
+            if fs_exists(fp) {
+                let ok_ct = blood_overlays.register_font(fp, THEME_FONT_FAMILY, "1 1000")
+                let ok_cg = try_register_cg_font(fp, THEME_FONT_FAMILY)
+                if ok_ct || ok_cg {
+                    p.registered_theme_font = fp.clone()
+                    p.font_list = "\"${THEME_FONT_FAMILY}\", ${blood_overlays.DEFAULT_FONT}"
+                } else {
+                    p.font_list = blood_overlays.DEFAULT_FONT
+                }
+            } else {
+                p.font_list = blood_overlays.DEFAULT_FONT
+            }
+        }
+    } else if !p.registered_theme_font.is_empty() {
+        p.registered_theme_font = ""
+        p.font_list = blood_overlays.DEFAULT_FONT
+    }
 }
 
 priv fn ensure_rgba_buf(mut buf: Vec<u8>, w: u32, h: u32) {
@@ -291,6 +401,10 @@ pub fn render_demo_source_frame(
     }
 }
 
+priv fn has_cards(s: AppState) -> bool {
+    s.take.cards.intro.is_some() || s.take.cards.outro.is_some()
+}
+
 priv fn make_backdrop_key(s: AppState, layout: CompLayout) -> BackdropCacheKey {
     BackdropCacheKey {
         css: s.active_background_css(),
@@ -304,7 +418,15 @@ priv fn make_backdrop_key(s: AppState, layout: CompLayout) -> BackdropCacheKey {
         show_shadow: s.show_shadow,
         shadow_blur_x10: std.f32.round(s.shadow_blur * 10.0).to_i64(),
         shadow_y_x10: std.f32.round(s.shadow_offset_y * 10.0).to_i64(),
-        shadow_color: s.shadow_color.clone()
+        shadow_color: s.shadow_color.clone(),
+        device_mode: s.device_mode,
+        device_color_light: s.take.device.color_light,
+        device_status_bar: s.take.device.status_bar,
+        device_time: s.take.device.time.clone(),
+        device_camera_pill: s.take.device.camera_pill,
+        device_home_indicator: s.take.device.home_indicator,
+        has_cards: has_cards(s),
+        padding_x10: std.f32.round(s.padding * 10.0).to_i64()
     }
 }
 
@@ -313,7 +435,47 @@ priv fn key_matches(cached: Option<BackdropCacheKey>, next: BackdropCacheKey) ->
     prev == next
 }
 
-/// Ensures the GPU backdrop texture matches the current theme/padding/radius/shadow via `blood_backdrops`.
+priv fn build_device_spec(s: AppState, comp_w: u32, shadow_opt: Option<blood_backdrops.Shadow>) -> blood_backdrops.DeviceSpec {
+    let scale_ref = std.num.clamp<f64>(comp_w.to_f64() / 960.0, 0.25, 4.0)
+    blood_backdrops.DeviceSpec {
+        kind: if s.device_mode is .Tablet { .Tablet } else { .Phone },
+        color: if s.take.device.color_light { .Light } else { .Dark },
+        status_bar: s.take.device.status_bar,
+        time: s.take.device.time.clone(),
+        camera: if s.take.device.camera_pill { .Pill } else { .Hole },
+        home_indicator: s.take.device.home_indicator,
+        page_width: std.num.max<f64>(1.0, s.take.viewport_w),
+        page_height: std.num.max<f64>(1.0, s.take.viewport_h),
+        padding: s.padding.to_f64() * scale_ref,
+        shadow: shadow_opt.clone()
+    }
+}
+
+priv fn raster_css_or_fallback(
+    css: str,
+    width: u32,
+    height: u32,
+    shadow_opt: Option<blood_backdrops.Shadow>,
+    win: blood_backdrops.Rect,
+    radius: f64
+) -> Vec<u8> needs { blood_backdrops.CoreGraphics } fails { StageError } {
+    blood_backdrops.render_backdrop_css(css, width, height, shadow_opt, win, radius) catch {
+        _ => {
+            blood_backdrops.render_backdrop_css(
+                bg_theme_css(.Midnight),
+                width,
+                height,
+                .None,
+                win,
+                radius
+            ) catch {
+                e => fail StageError { message: "Backdrop render failed: ${e}" }
+            }
+        }
+    }
+}
+
+/// Ensures the GPU backdrop (and optional phone/tablet device layers + card backdrop) matches the current look.
 pub fn ensure_backdrop(mut p: PreviewPipeline, s: AppState, layout: CompLayout, force: bool) -> bool
     needs { blood_metal.Metal, blood_backdrops.CoreGraphics, std.sys.Clock } fails { StageError } {
     let key = make_backdrop_key(s, layout)
@@ -338,31 +500,58 @@ pub fn ensure_backdrop(mut p: PreviewPipeline, s: AppState, layout: CompLayout, 
         .None
     }
     let css = s.active_background_css()
-    let rgba = blood_backdrops.render_backdrop_css(
-        css,
-        layout.comp_w,
-        layout.comp_h,
-        shadow_opt,
-        win,
-        layout.radius.to_f64()
-    ) catch {
-        _ => {
-            // Fallback to Midnight preset CSS if a custom manifest background is unsupported.
-            blood_backdrops.render_backdrop_css(
-                bg_theme_css(.Midnight),
-                layout.comp_w,
-                layout.comp_h,
-                shadow_opt,
-                win,
-                layout.radius.to_f64()
-            ) catch {
-                e => fail StageError { message: "Backdrop render failed: ${e}" }
+    let in_device = !(s.device_mode is .None)
+    let caster: Option<blood_backdrops.Shadow> = if in_device { .None } else { shadow_opt }
+    let rgba = raster_css_or_fallback(css, layout.comp_w, layout.comp_h, caster, win, layout.radius.to_f64())?
+
+    // Upload shadow-free backdrop into CARD_SLOT for intro/outro title cards.
+    if has_cards(s) {
+        if caster.is_some() {
+            let plain = raster_css_or_fallback(css, layout.comp_w, layout.comp_h, .None, win, layout.radius.to_f64())?
+            p.renderer.upload_sprite_rgba(CARD_SLOT, plain.view_of(), layout.comp_w, layout.comp_h) catch {
+                blood_metal.MetalError { code } => fail StageError { message: "Card backdrop upload failed (code $code)" }
+            }
+        } else {
+            p.renderer.upload_sprite_rgba(CARD_SLOT, rgba.view_of(), layout.comp_w, layout.comp_h) catch {
+                blood_metal.MetalError { code } => fail StageError { message: "Card backdrop upload failed (code $code)" }
             }
         }
+        p.card_slot_uploaded = true
+    } else {
+        p.card_slot_uploaded = false
     }
-    p.renderer.set_backdrop_rgba(rgba.view_of(), layout.comp_w, layout.comp_h) catch {
-        blood_metal.MetalError { code } => fail StageError { message: "Backdrop GPU upload failed (code $code)" }
+
+    if in_device {
+        let spec = build_device_spec(s, layout.comp_w, shadow_opt)
+        let layers = blood_backdrops.render_device_layers(
+            rgba.view_of(),
+            spec,
+            layout.comp_w,
+            layout.comp_h,
+            p.font_list
+        ) catch {
+            e => fail StageError { message: "Device layer render failed: ${e}" }
+        }
+        p.renderer.set_backdrop_rgba(layers.backdrop_with_body.view_of(), layout.comp_w, layout.comp_h) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Device backdrop upload failed (code $code)" }
+        }
+        p.renderer.upload_sprite_rgba(DEVICE_SLOT, layers.foreground_overlay.view_of(), layout.comp_w, layout.comp_h) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Device overlay upload failed (code $code)" }
+        }
+        p.device_layout = .Some(layers.layout)
+        p.device_spec = .Some(move spec)
+        p.device_body = move layers.backdrop_with_body
+        p.device_last_source = ""
+    } else {
+        p.renderer.set_backdrop_rgba(rgba.view_of(), layout.comp_w, layout.comp_h) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Backdrop GPU upload failed (code $code)" }
+        }
+        p.device_spec = .None
+        p.device_layout = .None
+        p.device_body = []
+        p.device_last_source = ""
     }
+
     let elapsed_ms = (std.sys.Clock.now() - start).to_f64() / 1_000_000.0
     p.last_backdrop_ms = elapsed_ms
     p.backdrop_key = .Some(move key)
@@ -370,91 +559,300 @@ pub fn ensure_backdrop(mut p: PreviewPipeline, s: AppState, layout: CompLayout, 
     true
 }
 
-priv fn ensure_source_uploaded(mut p: PreviewPipeline, s: AppState, t_ms: f64, frame_idx: u64) -> str
-    needs { blood_metal.Metal } fails { StageError } {
+priv fn ensure_source_uploaded(
+    mut p: PreviewPipeline,
+    s: AppState,
+    t_src_ms: f64,
+    frame_idx: u64
+) -> (str, u32, u32) needs { blood_metal.Metal, std.sys.Clock } fails { StageError } {
     if s.take.is_demo {
         let key = "demo:source"
+        let sw = std.num.max<u32>(16u32, p.width)
+        let sh = std.num.max<u32>(16u32, p.height)
         if p.demo_uploaded_idx != frame_idx {
-            let sw = std.num.max<u32>(16u32, p.width)
-            let sh = std.num.max<u32>(16u32, p.height)
-            render_demo_source_frame(t_ms, s.take.duration_ms, sw, sh, mut p.demo_rgba)
+            let t0 = std.sys.Clock.now()
+            render_demo_source_frame(t_src_ms, s.take.duration_ms, sw, sh, mut p.demo_rgba)
             p.renderer.upload_source_rgba(key, p.demo_rgba.view_of(), sw, sh) catch {
                 blood_metal.MetalError { code } => fail StageError { message: "Demo source upload failed (code $code)" }
             }
+            p.last_decode_ms = (std.sys.Clock.now() - t0).to_f64() / 1_000_000.0
             p.demo_uploaded_idx = frame_idx
         }
-        return key
+        return (key, sw, sh)
     }
-    if frame_idx >= s.take.frames.len() { return "" }
+    if frame_idx >= s.take.frames.len() { return ("", p.width, p.height) }
     let file = s.take.frames[frame_idx].file
     let path = std.path.join(std.path.join(s.take.dir, "frames"), file)
-    p.renderer.load_source_image(path) catch {
+    let t0 = std.sys.Clock.now()
+    let info = p.renderer.load_source_info(path) catch {
         blood_metal.MetalError { code } => fail StageError { message: "Cannot load $path (Metal error $code)" }
     }
-    path
+    if info.decoded {
+        p.last_decode_ms = (std.sys.Clock.now() - t0).to_f64() / 1_000_000.0
+    }
+    (path, info.width, info.height)
 }
 
-priv fn upload_cached_sprite(mut p: PreviewPipeline, res: blood_overlays.CacheResult)
+priv fn update_device_tint(
+    mut p: PreviewPipeline,
+    s: AppState,
+    source_key: str,
+    src_w: u32,
+    src_h: u32
+) needs { blood_metal.Metal, blood_backdrops.CoreGraphics } fails { StageError } {
+    if source_key.is_empty() || source_key == p.device_last_source { return }
+    let .Some(spec) = p.device_spec else { return }
+    let .Some(dev_layout) = p.device_layout else { return }
+    if src_w == 0 || src_h == 0 || p.device_body.is_empty() { return }
+
+    let tint_res: Result<blood_backdrops.PageTint, blood_backdrops.BackdropError> = if s.take.is_demo {
+        try {
+            Result.Ok(blood_backdrops.page_tint(p.demo_rgba.view_of(), src_w, src_h, dev_layout)?)
+        } catch {
+            e => Result.Err(e)
+        }
+    } else {
+        let size = src_w.to_u64() * src_h.to_u64() * 4
+        if p.device_page_rgba.len() != size {
+            p.device_page_rgba = Vec.filled(size, 0u8)
+        }
+        p.renderer.read_source_rgba(source_key, mut p.device_page_rgba) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Device tint readback failed (code $code)" }
+        }
+        try {
+            Result.Ok(blood_backdrops.page_tint(p.device_page_rgba.view_of(), src_w, src_h, dev_layout)?)
+        } catch {
+            e => Result.Err(e)
+        }
+    }
+    let .Ok(tint) = tint_res else { return }
+    p.device_last_source = source_key.clone()
+    if tint == spec.tint { return }
+    let updated = spec.clone()
+    updated.tint = tint
+    let overlay = blood_backdrops.render_device_overlay(
+        p.device_body.view_of(),
+        updated,
+        p.width,
+        p.height,
+        p.font_list
+    ) catch {
+        e => fail StageError { message: "Device overlay re-render failed: ${e}" }
+    }
+    p.renderer.upload_sprite_rgba(DEVICE_SLOT, overlay.view_of(), p.width, p.height) catch {
+        blood_metal.MetalError { code } => fail StageError { message: "Device overlay upload failed (code $code)" }
+    }
+    p.device_spec = .Some(move updated)
+}
+
+priv fn upload_cached_sprite(mut p: PreviewPipeline, res: blood_overlays.CacheResult) -> u32
     needs { blood_metal.Metal } fails { StageError } {
+    let slot = CACHE_BASE + res.slot_id
     if res.is_new && res.width > 0 && res.height > 0 && !res.rgba.is_empty() {
-        p.renderer.upload_sprite_rgba(res.slot_id, res.rgba.view_of(), res.width, res.height) catch {
+        p.renderer.upload_sprite_rgba(slot, res.rgba.view_of(), res.width, res.height) catch {
             blood_metal.MetalError { code } => fail StageError { message: "Overlay sprite upload failed (code $code)" }
         }
     }
+    slot
+}
+
+priv fn parse_overlay_color(css: str, fallback: blood_overlays.Color) -> blood_overlays.Color {
+    let .Some(c) = blood_backdrops.parse_color(css) else { return fallback }
+    blood_overlays.Color.rgba8(c.r, c.g, c.b, c.a.to_f32() / 255.0)
+}
+
+priv fn build_label_look(theme: ThemeSettings, comp_h: u32) -> blood_overlays.LabelLook {
+    let look = blood_overlays.LabelLook.default()
+    if theme.surface is .Some(bg) {
+        if blood_backdrops.parse_color(bg) is .Some(c) {
+            look.surface = .Some(blood_overlays.Color.rgba8(c.r, c.g, c.b, c.a.to_f32() / 255.0))
+        }
+    }
+    if theme.text is .Some(fg) {
+        if blood_backdrops.parse_color(fg) is .Some(c) {
+            look.text = .Some(blood_overlays.Color.rgba8(c.r, c.g, c.b, c.a.to_f32() / 255.0))
+        }
+    }
+    if theme.radius is .Some(rad) {
+        look.radius = .Some(rad * (comp_h.to_f32() / 1080.0))
+    }
+    look
+}
+
+priv fn pick_callout_side(
+    hint: CalloutSideKind,
+    ex: f32,
+    ey: f32,
+    ew: f32,
+    eh: f32,
+    frame_w: f32,
+    frame_h: f32,
+    fs: f32
+) -> blood_overlays.CalloutSide {
+    match hint {
+        .Top => return .Top
+        .Bottom => return .Bottom
+        .Left => return .Left
+        .Right => return .Right
+        .Auto => ()
+    }
+    let need_v = fs * 3.8
+    if ey >= need_v { return .Top }
+    if frame_h - (ey + eh) >= need_v { return .Bottom }
+    if frame_w - (ex + ew) >= fs * 6.0 { return .Right }
+    if ex >= fs * 6.0 { return .Left }
+    .Top
 }
 
 priv fn build_frame_at(
     mut p: PreviewPipeline,
     s: AppState,
-    layout: CompLayout,
-    t_ms: f64,
+    window_layout: CompLayout,
+    t_out_ms: f64,
     frame_idx: u64,
     motion_blur_samples: u64
-) -> blood_metal.Frame needs { blood_metal.Metal, blood_overlays.CoreTextBridge } fails { StageError } {
-    let source = ensure_source_uploaded(mut p, s, t_ms, frame_idx)?
+) -> blood_metal.Frame
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock }
+    fails { StageError } {
+    let comp_w = window_layout.comp_w
+    let comp_h = window_layout.comp_h
+    let comp_w_f = comp_w.to_f32()
+    let comp_h_f = comp_h.to_f32()
+    let h_scale = comp_h_f / 1080.0
+
+    let intro_ms = s.intro_ms()
+    let t_src_ms = std.num.clamp<f64>(t_out_ms - intro_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+    let frame_t_ms = if frame_idx < s.take.frames.len() { s.take.frames[frame_idx].t_ms } else { t_src_ms }
+
+    // Title card evaluation (if fully opaque, skip decoding and page compositing).
+    let card_opt = card_at(s.take.cards, s.take.duration_ms, t_out_ms)
+    if card_opt is .Some(full_card) && full_card.alpha >= 0.999 && p.card_slot_uploaded {
+        let out = blood_metal.Frame {
+            scene: blood_metal.Scene {
+                window: blood_metal.Rect { x: window_layout.win_x, y: window_layout.win_y, w: window_layout.win_w, h: window_layout.win_h },
+                content: blood_metal.Rect { x: window_layout.content_x, y: window_layout.content_y, w: window_layout.content_w, h: window_layout.content_h }
+            }
+        }
+        let area = blood_metal.Rect { x: 0.0, y: 0.0, w: comp_w_f, h: comp_h_f }
+        out.sprites.push(blood_metal.Sprite { slot_id: CARD_SLOT, rect: area, alpha: 1.0 })
+        let title_res = p.sprites.get_or_render_title_card(blood_overlays.TitleCardSpec {
+            frame_w: comp_w_f,
+            frame_h: comp_h_f,
+            font: p.font_list.clone(),
+            title: full_card.title.clone(),
+            subtitle: full_card.subtitle.clone(),
+            alpha: full_card.alpha
+        })
+        if title_res.width > 0 && title_res.height > 0 {
+            let slot = upload_cached_sprite(mut p, title_res)?
+            out.sprites.push(blood_metal.Sprite {
+                stage: blood_metal.OUTPUT,
+                slot_id: slot,
+                rect: blood_metal.Rect { x: title_res.x, y: title_res.y, w: title_res.width.to_f32(), h: title_res.height.to_f32() },
+                alpha: 1.0
+            })
+        }
+        return out
+    }
+
+    let (source, src_w, src_h) = ensure_source_uploaded(mut p, s, t_src_ms, frame_idx)?
+
+    let in_device = !(s.device_mode is .None) && p.device_layout.is_some()
+    let eff_layout = if in_device {
+        if p.device_layout is .Some(dl) {
+            CompLayout {
+                comp_w,
+                comp_h,
+                win_x: dl.page.x.to_f32(),
+                win_y: dl.page.y.to_f32(),
+                win_w: dl.page.w.to_f32(),
+                win_h: dl.page.h.to_f32(),
+                chrome_h: 0.0,
+                content_x: dl.page.x.to_f32(),
+                content_y: dl.page.y.to_f32(),
+                content_w: dl.page.w.to_f32(),
+                content_h: dl.page.h.to_f32(),
+                radius: 0.0
+            }
+        } else {
+            window_layout
+        }
+    } else {
+        window_layout
+    }
+
+    if in_device {
+        update_device_tint(mut p, s, source, src_w, src_h)?
+    }
+
     let window = blood_metal.Rect {
-        x: layout.win_x,
-        y: layout.win_y,
-        w: layout.win_w,
-        h: layout.win_h
+        x: eff_layout.win_x,
+        y: eff_layout.win_y,
+        w: eff_layout.win_w,
+        h: eff_layout.win_h
     }
     let content = blood_metal.Rect {
-        x: layout.content_x,
-        y: layout.content_y,
-        w: layout.content_w,
-        h: layout.content_h
+        x: eff_layout.content_x,
+        y: eff_layout.content_y,
+        w: eff_layout.content_w,
+        h: eff_layout.content_h
     }
+    let vw = std.num.max<f64>(1.0, s.take.viewport_w)
+    let vh = std.num.max<f64>(1.0, s.take.viewport_h)
+    let ui_base = eff_layout.content_w.to_f64() / vw
+
     let scene = blood_metal.Scene {
         window,
         content,
-        radius: layout.radius,
-        window_color: 0x161922ff
+        radius: eff_layout.radius,
+        window_color: if in_device { 0x000000ff } else { 0x161922ff },
+        device: if in_device { 1u32 } else { 0u32 }
     }
+
+    // Active spotlight cutout (camera-space composition rect).
+    if s.show_spotlights {
+        if active_spotlight(s.take.spotlights.view_of(), t_src_ms) is .Some(sp) && sp.alpha > 0.001 {
+            let pad = 10.0 * ui_base
+            scene.spotlight = blood_metal.Rect {
+                x: (eff_layout.content_x.to_f64() + sp.x * ui_base - pad).to_f32(),
+                y: (eff_layout.content_y.to_f64() + sp.y * ui_base - pad).to_f32(),
+                w: (sp.w * ui_base + 2.0 * pad).to_f32(),
+                h: (sp.h * ui_base + 2.0 * pad).to_f32()
+            }
+            scene.spotlight_radius = (12.0 * ui_base).to_f32()
+            scene.spotlight_alpha = sp.alpha
+        }
+    }
+
     let out = blood_metal.Frame { source: move source, scene }
+
+    // Camera view rectangle: full output normally, or device.page inside a phone/tablet bezel.
+    let view_x = if in_device { eff_layout.content_x } else { 0.0 }
+    let view_y = if in_device { eff_layout.content_y } else { 0.0 }
+    let view_w = if in_device { eff_layout.content_w } else { comp_w_f }
+    let view_h = if in_device { eff_layout.content_h } else { comp_h_f }
 
     let sample_count = std.num.clamp<u64>(motion_blur_samples, 1, 16)
     let shutter_ms: f64 = 14.0
-    let vw = std.num.max<f64>(1.0, s.take.viewport_w)
-    let vh = std.num.max<f64>(1.0, s.take.viewport_h)
-    let scale_ref = std.num.clamp<f32>(layout.comp_w.to_f32() / 960.0, 0.25, 4.0)
+    let scale_ref = std.num.clamp<f32>(comp_w_f / 960.0, 0.25, 4.0)
 
-    let center_cam_px = layout.comp_w.to_f32() * 0.5
-    let center_cam_py = layout.comp_h.to_f32() * 0.5
+    let center_cam_px = view_x + view_w * 0.5
+    let center_cam_py = view_y + view_h * 0.5
     let center_scale: f32 = 1.0
 
     for si in 0..sample_count {
         let st_ms = if sample_count == 1 {
-            t_ms
+            t_src_ms
         } else {
             let frac = si.to_f64() / (sample_count - 1).to_f64() - 0.5
-            std.num.clamp<f64>(t_ms + frac * shutter_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+            std.num.clamp<f64>(t_src_ms + frac * shutter_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
         }
         let cam_state = if s.auto_zoom {
             camera_at(s.take.zoom_keys.view_of(), vw, vh, st_ms)
         } else {
             CameraState { cx: vw * 0.5, cy: vh * 0.5, scale: 1.0, follow: false }
         }
-        let (px, py, sc) = composition_camera(cam_state, vw, vh, s.zoom_mult.to_f64(), layout)
+        let (px, py, sc) = composition_camera_in_view(cam_state, vw, vh, s.zoom_mult.to_f64(), eff_layout, in_device)
         if si == sample_count / 2 {
             center_cam_px = px
             center_cam_py = py
@@ -463,9 +861,9 @@ priv fn build_frame_at(
         let cur_gpu = blood_metal.Cursor {}
         if s.show_cursor && !s.take.cursor_samples.is_empty() {
             let cur_vp = cursor_at(s.take.cursor_samples.view_of(), st_ms)
-            let comp_x = layout.content_x + (cur_vp.0 / vw).to_f32() * layout.content_w
-            let comp_y = layout.content_y + (cur_vp.1 / vh).to_f32() * layout.content_h
-            let (ox, oy) = comp_to_output(comp_x, comp_y, px, py, sc, layout.comp_w, layout.comp_h)
+            let comp_x = eff_layout.content_x + (cur_vp.0 / vw).to_f32() * eff_layout.content_w
+            let comp_y = eff_layout.content_y + (cur_vp.1 / vh).to_f32() * eff_layout.content_h
+            let (ox, oy) = comp_to_output_in_view(comp_x, comp_y, px, py, sc, view_x, view_y, view_w, view_h)
             cur_gpu = blood_metal.Cursor {
                 x: ox,
                 y: oy,
@@ -478,13 +876,37 @@ priv fn build_frame_at(
         out.cameras.push(blood_metal.Camera { px, py, scale: sc, cursor: cur_gpu })
     }
 
+    // Active redactions converted from viewport CSS pixels to source pixels.
+    if s.show_redactions && src_w > 0 && src_h > 0 {
+        let reds = active_redactions(s.take.redact_cfg, s.take.redact_rules.view_of(), frame_t_ms, t_src_ms)
+        let fx = src_w.to_f64() / vw
+        let fy = src_h.to_f64() / vh
+        for red in reds {
+            let style_u = match red.style {
+                .Blur => blood_metal.BLUR
+                .Pixelate => blood_metal.PIXELATE
+                .Solid => blood_metal.SOLID
+            }
+            out.redactions.push(blood_metal.Redaction {
+                rect: blood_metal.Rect {
+                    x: (red.rect.x * fx).to_f32(),
+                    y: (red.rect.y * fy).to_f32(),
+                    w: (red.rect.w * fx).to_f32(),
+                    h: (red.rect.h * fy).to_f32()
+                },
+                style: style_u,
+                amount: (red.amount * fx).to_f32()
+            })
+        }
+    }
+
     // Active click ripple mapped into output pixels.
     if s.show_cursor {
-        let rip_opt = active_click_ripple(s.take.clicks.view_of(), t_ms)
+        let rip_opt = active_click_ripple(s.take.clicks.view_of(), t_src_ms)
         if rip_opt is .Some(rip) {
-            let comp_x = layout.content_x + (rip.0 / vw).to_f32() * layout.content_w
-            let comp_y = layout.content_y + (rip.1 / vh).to_f32() * layout.content_h
-            let (rx, ry) = comp_to_output(comp_x, comp_y, center_cam_px, center_cam_py, center_scale, layout.comp_w, layout.comp_h)
+            let comp_x = eff_layout.content_x + (rip.0 / vw).to_f32() * eff_layout.content_w
+            let comp_y = eff_layout.content_y + (rip.1 / vh).to_f32() * eff_layout.content_h
+            let (rx, ry) = comp_to_output_in_view(comp_x, comp_y, center_cam_px, center_cam_py, center_scale, view_x, view_y, view_w, view_h)
             out.ripples.push(blood_metal.Ripple {
                 x: rx,
                 y: ry,
@@ -496,63 +918,211 @@ priv fn build_frame_at(
         }
     }
 
-    // Optional macOS browser chrome bar rasterized via `blood_overlays` and LRU-cached.
-    if s.show_chrome && layout.chrome_h >= 8.0 {
-        let url_str = if s.take.is_demo { "app.screenplay.local/overview" } else { s.take.title.clone() }
+    // Optional browser chrome bar rasterized via `blood_overlays` in stage BAR (camera-relative).
+    if s.effective_chrome() && eff_layout.chrome_h >= 8.0 {
+        let url_opt: Option<str> = if s.take.window.show_url {
+            if active_url(s.take.urls.view_of(), t_src_ms) is .Some(u) {
+                .Some(u)
+            } else if s.take.is_demo {
+                .Some("app.screenplay.local/overview")
+            } else {
+                .Some(s.take.title.clone())
+            }
+        } else {
+            .None
+        }
         let bar_spec = blood_overlays.BrowserBarSpec {
-            width: layout.win_w,
-            height: layout.chrome_h,
-            style: .Macos,
-            dark: true,
-            url: .Some(url_str.clone()),
-            border_radius: layout.radius,
-            font: blood_overlays.DEFAULT_FONT
+            width: eff_layout.win_w,
+            height: eff_layout.chrome_h,
+            style: if s.take.window.style_macos { .Macos } else { .Minimal },
+            dark: s.take.window.dark,
+            url: url_opt,
+            border_radius: eff_layout.radius,
+            font: p.font_list.clone()
         }
         let bar_res = p.sprites.get_or_render_browser_bar(bar_spec)
         if bar_res.width > 0 && bar_res.height > 0 {
-            let is_new = bar_res.is_new
-            let slot_id = bar_res.slot_id
-            upload_cached_sprite(mut p, bar_res)?
-            let (bx, by) = comp_to_output(layout.win_x, layout.win_y, center_cam_px, center_cam_py, center_scale, layout.comp_w, layout.comp_h)
-            let bw = layout.win_w * center_scale
-            let bh = layout.chrome_h * center_scale
-            if by + bh > 0.0 && by < layout.comp_h.to_f32() {
-                let _ = is_new
+            let slot = upload_cached_sprite(mut p, bar_res)?
+            out.sprites.push(blood_metal.Sprite {
+                stage: blood_metal.BAR,
+                slot_id: slot,
+                rect: blood_metal.Rect {
+                    x: eff_layout.win_x + bar_res.x,
+                    y: eff_layout.win_y + bar_res.y,
+                    w: bar_res.width.to_f32(),
+                    h: bar_res.height.to_f32()
+                },
+                alpha: 1.0
+            })
+        }
+    }
+
+    // Device foreground overlay (bezel corners, status bar, camera cutout, home indicator).
+    if in_device {
+        out.sprites.push(blood_metal.Sprite {
+            stage: blood_metal.DEVICE,
+            slot_id: DEVICE_SLOT,
+            rect: blood_metal.Rect { x: 0.0, y: 0.0, w: comp_w_f, h: comp_h_f },
+            alpha: 1.0
+        })
+    }
+
+    let label_look = build_label_look(s.take.theme, comp_h)
+
+    // Active callouts rasterized via CoreText (`blood_overlays`).
+    if s.show_callouts {
+        let active_co = active_callouts(s.take.callouts.view_of(), frame_t_ms, t_src_ms)
+        if !active_co.is_empty() {
+            let accent_css = if s.take.callout_cfg.color is .Some(cc) {
+                cc.clone()
+            } else if s.take.theme.accent is .Some(ta) {
+                ta.clone()
+            } else {
+                "#ffb020"
+            }
+            let accent_col = parse_overlay_color(accent_css, blood_overlays.default_callout_color())
+            let co_fs = std.num.max<f32>(10.0, s.take.callout_cfg.font_size * h_scale)
+            let co_max_w = comp_w_f * 0.32
+            for co in active_co {
+                let comp_x0 = eff_layout.content_x + (co.rect.x / vw).to_f32() * eff_layout.content_w
+                let comp_y0 = eff_layout.content_y + (co.rect.y / vh).to_f32() * eff_layout.content_h
+                let comp_x1 = eff_layout.content_x + ((co.rect.x + co.rect.w) / vw).to_f32() * eff_layout.content_w
+                let comp_y1 = eff_layout.content_y + ((co.rect.y + co.rect.h) / vh).to_f32() * eff_layout.content_h
+                let (ox0, oy0) = comp_to_output_in_view(comp_x0, comp_y0, center_cam_px, center_cam_py, center_scale, view_x, view_y, view_w, view_h)
+                let (ox1, oy1) = comp_to_output_in_view(comp_x1, comp_y1, center_cam_px, center_cam_py, center_scale, view_x, view_y, view_w, view_h)
+                let ew = std.num.max<f32>(1.0, ox1 - ox0)
+                let eh = std.num.max<f32>(1.0, oy1 - oy0)
+                let side = pick_callout_side(co.side, ox0, oy0, ew, eh, comp_w_f, comp_h_f, co_fs)
+                let co_res = p.sprites.get_or_render_callout(blood_overlays.CalloutSpec {
+                    text: co.text.clone(),
+                    font: p.font_list.clone(),
+                    frame_w: comp_w_f,
+                    frame_h: comp_h_f,
+                    x: ox0,
+                    y: oy0,
+                    w: ew,
+                    h: eh,
+                    color: accent_col,
+                    font_size: co_fs,
+                    max_width: co_max_w,
+                    shift: 0.0,
+                    alpha: co.alpha,
+                    label: label_look,
+                    style: if co.style is .Box { .Box } else { .Arrow },
+                    side
+                })
+                if co_res.width > 0 && co_res.height > 0 {
+                    let slot = upload_cached_sprite(mut p, co_res)?
+                    out.sprites.push(blood_metal.Sprite {
+                        stage: blood_metal.CALLOUT,
+                        slot_id: slot,
+                        rect: blood_metal.Rect { x: co_res.x, y: co_res.y, w: co_res.width.to_f32(), h: co_res.height.to_f32() },
+                        alpha: 1.0
+                    })
+                }
+            }
+        }
+    }
+
+    // Live caption pill rasterized via CoreText (`blood_overlays`) and LRU-cached.
+    let cap_top: Option<f32> = .None
+    if s.show_captions {
+        if active_caption_with_alpha(s.take.captions.view_of(), t_src_ms) is .Some(cap_pair) && !cap_pair.0.is_empty() {
+            let cap_spec = blood_overlays.CaptionSpec {
+                text: cap_pair.0.clone(),
+                font: p.font_list.clone(),
+                frame_w: comp_w_f,
+                frame_h: comp_h_f,
+                font_size: std.num.max<f32>(11.0, s.take.caption_cfg.font_size * h_scale),
+                position: if s.take.caption_cfg.position_top { .Top } else { .Bottom },
+                offset: s.take.caption_cfg.offset,
+                max_width: s.take.caption_cfg.max_width,
+                alpha: cap_pair.1,
+                label: label_look
+            }
+            let cap_res = p.sprites.get_or_render_caption(cap_spec)
+            cap_top = cap_res.cap_top
+            if cap_res.width > 0 && cap_res.height > 0 {
+                let cx = cap_res.x
+                let cy = cap_res.y
+                let cw = cap_res.width.to_f32()
+                let ch = cap_res.height.to_f32()
+                let slot = upload_cached_sprite(mut p, cap_res)?
                 out.sprites.push(blood_metal.Sprite {
-                    slot_id,
-                    rect: blood_metal.Rect { x: bx, y: by, w: bw, h: bh },
+                    stage: blood_metal.OUTPUT,
+                    slot_id: slot,
+                    rect: blood_metal.Rect { x: cx, y: cy, w: cw, h: ch },
                     alpha: 1.0
                 })
             }
         }
     }
 
-    // Live caption pill rasterized via CoreText (`blood_overlays`) and LRU-cached.
-    let cap_opt = active_caption(s.take.captions.view_of(), t_ms)
-    if cap_opt is .Some(cap_text) && !cap_text.is_empty() {
-        let cap_spec = blood_overlays.CaptionSpec {
-            text: cap_text,
-            font: blood_overlays.DEFAULT_FONT,
-            frame_w: layout.comp_w.to_f32(),
-            frame_h: layout.comp_h.to_f32(),
-            font_size: std.num.max<f32>(12.0, 18.0 * scale_ref),
-            position: .Bottom,
-            offset: 22.0 * scale_ref,
-            max_width: 0.78,
-            alpha: 1.0,
-            label: blood_overlays.LabelLook.default()
+    // Key shortcut / typed-text HUD stacked cleanly above any bottom caption.
+    if s.show_key_hud && !s.take.key_events.is_empty() {
+        let toasts = plan_key_toasts(
+            s.take.key_events.view_of(),
+            s.take.key_cfg,
+            s.take.redact_cfg,
+            s.take.redact_rules.view_of()
+        )
+        if active_key_hud(toasts.view_of(), t_src_ms) is .Some(hud) {
+            let hud_res = p.sprites.get_or_render_hud(blood_overlays.HudSpec {
+                kind: if hud.is_shortcut { .Shortcut } else { .Text },
+                groups: hud.groups.clone(),
+                font: p.font_list.clone(),
+                frame_w: comp_w_f,
+                frame_h: comp_h_f,
+                font_size: std.num.max<f32>(10.0, s.take.key_cfg.font_size * h_scale),
+                position: if s.take.key_cfg.position_top { .Top } else { .Bottom },
+                offset: s.take.key_cfg.offset,
+                cap_top,
+                alpha: hud.alpha,
+                label: label_look
+            })
+            if hud_res.width > 0 && hud_res.height > 0 {
+                let hx = hud_res.x
+                let hy = hud_res.y
+                let hw = hud_res.width.to_f32()
+                let hh = hud_res.height.to_f32()
+                let slot = upload_cached_sprite(mut p, hud_res)?
+                out.sprites.push(blood_metal.Sprite {
+                    stage: blood_metal.OUTPUT,
+                    slot_id: slot,
+                    rect: blood_metal.Rect { x: hx, y: hy, w: hw, h: hh },
+                    alpha: 1.0
+                })
+            }
         }
-        let cap_res = p.sprites.get_or_render_caption(cap_spec)
-        if cap_res.width > 0 && cap_res.height > 0 {
-            let slot_id = cap_res.slot_id
-            let cx = cap_res.x
-            let cy = cap_res.y
-            let cw = cap_res.width.to_f32()
-            let ch = cap_res.height.to_f32()
-            upload_cached_sprite(mut p, cap_res)?
+    }
+
+    // Partial intro/outro title card crossfading over the composed frame.
+    if card_opt is .Some(card) && card.alpha > 0.001 && p.card_slot_uploaded {
+        let area = blood_metal.Rect { x: 0.0, y: 0.0, w: comp_w_f, h: comp_h_f }
+        out.sprites.push(blood_metal.Sprite {
+            stage: blood_metal.OUTPUT,
+            slot_id: CARD_SLOT,
+            rect: area,
+            alpha: card.alpha
+        })
+        let title_res = p.sprites.get_or_render_title_card(blood_overlays.TitleCardSpec {
+            frame_w: comp_w_f,
+            frame_h: comp_h_f,
+            font: p.font_list.clone(),
+            title: card.title.clone(),
+            subtitle: card.subtitle.clone(),
+            alpha: card.alpha
+        })
+        if title_res.width > 0 && title_res.height > 0 {
+            let tx = title_res.x
+            let ty = title_res.y
+            let tw = title_res.width.to_f32()
+            let th = title_res.height.to_f32()
+            let slot = upload_cached_sprite(mut p, title_res)?
             out.sprites.push(blood_metal.Sprite {
-                slot_id,
-                rect: blood_metal.Rect { x: cx, y: cy, w: cw, h: ch },
+                stage: blood_metal.OUTPUT,
+                slot_id: slot,
+                rect: blood_metal.Rect { x: tx, y: ty, w: tw, h: th },
                 alpha: 1.0
             })
         }
@@ -576,7 +1146,7 @@ pub fn render_preview_rgba(
         s.take.viewport_h,
         s.padding,
         s.corner_radius,
-        s.show_chrome
+        s.effective_chrome()
     )
     let _ = ensure_backdrop(mut p, s, layout, false)?
     let frame = build_frame_at(mut p, s, layout, s.t_ms, s.current_frame_idx, 1)?
@@ -596,23 +1166,25 @@ pub fn export_take_mp4(
     fps_override: u32,
     motion_blur_samples: u64
 ) -> ExportStats
-  needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, std.sys.Clock }
+  needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, std.sys.Clock, std.sys.Fs }
   fails { StageError } {
     let start_all = std.sys.Clock.now()
     let ew = if width % 2 != 0 { std.num.max<u32>(16u32, width - 1) } else { std.num.max<u32>(16u32, width) }
     let eh = if height % 2 != 0 { std.num.max<u32>(16u32, height - 1) } else { std.num.max<u32>(16u32, height) }
     let fps = if fps_override > 0 { std.num.clamp<u32>(fps_override, 1u32, 120u32) }
         else { std.num.clamp<u32>(if s.take.fps > 0 { s.take.fps } else { 30u32 }, 1u32, 120u32) }
+    let total_dur_ms = s.total_duration_ms()
     let frame_count: u64 = if max_frames > 0 {
         max_frames
-    } else if s.take.duration_ms > 0.0 {
-        std.num.clamp<u64>(std.f64.round((s.take.duration_ms / 1000.0) * fps.to_f64()).to_u64(), 1, 3600)
+    } else if total_dur_ms > 0.0 {
+        std.num.clamp<u64>(std.f64.round((total_dur_ms / 1000.0) * fps.to_f64()).to_u64(), 1, 3600)
     } else {
         std.num.max<u64>(1, s.take.frames.len())
     }
 
     let pipeline = PreviewPipeline.new(ew, eh)?
     defer pipeline.close()
+    register_fonts(mut pipeline, s.take.theme.font)
 
     let layout = composition_layout(
         ew,
@@ -621,7 +1193,7 @@ pub fn export_take_mp4(
         s.take.viewport_h,
         s.padding,
         s.corner_radius,
-        s.show_chrome
+        s.effective_chrome()
     )
     let _ = ensure_backdrop(mut pipeline, s, layout, true)?
     let backdrop_ms = pipeline.last_backdrop_ms
@@ -644,18 +1216,20 @@ pub fn export_take_mp4(
     }
 
     let gpu_ns_sum: u64 = 0
-    let dur_ms = std.num.max<f64>(1.0, s.take.duration_ms)
+    let dur_ms = std.num.max<f64>(1.0, total_dur_ms)
+    let intro_ms = s.intro_ms()
     let ns_per_frame: i64 = (1_000_000_000 / fps.to_u64()).to_i64()
 
     try {
         for fi in 0..frame_count {
-            let t_ms = if frame_count <= 1 {
+            let t_out_ms = if frame_count <= 1 {
                 0.0
             } else {
                 std.num.min<f64>(dur_ms, (fi.to_f64() / fps.to_f64()) * 1000.0)
             }
-            let src_idx = frame_index_at(s.take.frames.view_of(), t_ms) ?? 0
-            let frame = build_frame_at(mut pipeline, s, layout, t_ms, src_idx, motion_blur_samples)?
+            let t_src_ms = std.num.clamp<f64>(t_out_ms - intro_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+            let src_idx = frame_index_at(s.take.frames.view_of(), t_src_ms) ?? 0
+            let frame = build_frame_at(mut pipeline, s, layout, t_out_ms, src_idx, motion_blur_samples)?
             let pb = pool.acquire() catch {
                 blood_encode.EncodeError { message } => fail StageError { message }
             }
@@ -710,14 +1284,56 @@ priv fn sort_f64(mut xs: Vec<f64>) {
     }
 }
 
-/// Runs headless micro-benchmarks for backdrop bake, 60-timestamp GPU scrub (plus motion blur), and 60-frame VideoToolbox export.
+priv fn write_synthetic_4k_jpeg(path: str) -> (u32, u32) needs { std.sys.Fs } fails { StageError } {
+    let jw: u32 = 3840
+    let jh: u32 = 2160
+    let n = jw.to_u64() * jh.to_u64() * 4
+    let pixels: Vec<u8> = Vec.filled(n, 255u8)
+    // Fill smooth gradient rows quickly so ImageIO decodes a realistic non-constant 4K JPEG.
+    for y in 0..jh {
+        let g = ((y * 255) / jh).to_u8()
+        let row = y.to_u64() * jw.to_u64() * 4
+        let step: u64 = 16
+        let x: u64 = 0
+        while x < jw.to_u64() {
+            let r = ((x * 255) / jw.to_u64()).to_u8()
+            let b = ((r.to_u64() + g.to_u64()) / 2).to_u8()
+            let end = std.num.min<u64>(jw.to_u64(), x + step)
+            let xx = x
+            while xx < end {
+                let off = row + xx * 4
+                pixels[off] = r
+                pixels[off + 1] = g
+                pixels[off + 2] = b
+                xx += 1
+            }
+            x += step
+        }
+    }
+    let img = image.Image { w: jw, h: jh, pixels }
+    let jpeg = image.jpeg_encode_420(img, 80u32) catch {
+        _ => fail StageError { message: "Failed to encode synthetic 4K JPEG" }
+    }
+    std.sys.Fs.write(path, jpeg) catch {
+        std.sys.IoError { .. } => fail StageError { message: "Failed to write synthetic 4K JPEG to $path" }
+    }
+    (jw, jh)
+}
+
+/// Runs Phase 4 GUI micro-benchmarks: cold Metal init, backdrop bake, source decode + GPU upload
+/// (real frame or synthetic 4K JPEG), 120-frame GPU+wall scrub, 8x motion blur, peak RSS, and VideoToolbox MP4 export.
 pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
-  needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, std.sys.Clock }
+  needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, std.sys.Clock, std.sys.Fs }
   fails { StageError } {
     let w = s.tex_w
     let h = s.tex_h
+
+    let t_init0 = std.sys.Clock.now()
     let pipeline = PreviewPipeline.new(w, h)?
+    let init_ms = (std.sys.Clock.now() - t_init0).to_f64() / 1_000_000.0
     defer pipeline.close()
+
+    register_fonts(mut pipeline, s.take.theme.font)
 
     let layout = composition_layout(
         w,
@@ -726,13 +1342,41 @@ pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
         s.take.viewport_h,
         s.padding,
         s.corner_radius,
-        s.show_chrome
+        s.effective_chrome()
     )
     let _ = ensure_backdrop(mut pipeline, s, layout, true)?
     let backdrop_bake_ms = pipeline.last_backdrop_ms
 
+    // Measure cold ImageIO source decode + GPU upload on real frame or synthetic 4K JPEG.
+    let source_decode_ms: f64 = 0.0
+    let source_decode_w: u32 = w
+    let source_decode_h: u32 = h
+    let source_decode_label: str = "real_frame"
+    if !s.take.is_demo && !s.take.frames.is_empty() {
+        let fpath = std.path.join(std.path.join(s.take.dir, "frames"), s.take.frames[0].file)
+        let td0 = std.sys.Clock.now()
+        let info = pipeline.renderer.load_source_info(fpath) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Benchmark source decode failed (code $code)" }
+        }
+        source_decode_ms = (std.sys.Clock.now() - td0).to_f64() / 1_000_000.0
+        source_decode_w = info.width
+        source_decode_h = info.height
+    } else {
+        let jpg_path = "${temp_mp4_path}.4k.jpg"
+        let (jw, jh) = write_synthetic_4k_jpeg(jpg_path)?
+        let td0 = std.sys.Clock.now()
+        let info = pipeline.renderer.load_source_info(jpg_path) catch {
+            blood_metal.MetalError { code } => fail StageError { message: "Benchmark 4K JPEG decode failed (code $code)" }
+        }
+        source_decode_ms = (std.sys.Clock.now() - td0).to_f64() / 1_000_000.0
+        source_decode_w = if info.width > 0 { info.width } else { jw }
+        source_decode_h = if info.height > 0 { info.height } else { jh }
+        source_decode_label = "synthetic_4k_jpeg"
+    }
+
     let out_rgba: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
-    let dur_ms = std.num.max<f64>(1.0, s.take.duration_ms)
+    let dur_ms = std.num.max<f64>(1.0, s.total_duration_ms())
+    let intro_ms = s.intro_ms()
 
     // Warmup 1 frame to prime shaders & initial source texture.
     let warm_frame = build_frame_at(mut pipeline, s, layout, 0.0, 0, 1)?
@@ -740,15 +1384,16 @@ pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
         blood_metal.MetalError { code } => fail StageError { message: "Benchmark warmup failed (code $code)" }
     }
 
-    // 60 scrub timestamps across the timeline (including zoom keyframes).
-    let scrub_count: u64 = 60
+    // 120 scrub timestamps across the timeline (including zoom keyframes & overlays).
+    let scrub_count: u64 = 120
     let gpu_times: Vec<f64> = []
     let wall_times: Vec<f64> = []
     for i in 0..scrub_count {
-        let t_ms = (i.to_f64() / (scrub_count - 1).to_f64()) * dur_ms
-        let src_idx = frame_index_at(s.take.frames.view_of(), t_ms) ?? 0
+        let t_out_ms = (i.to_f64() / (scrub_count - 1).to_f64()) * dur_ms
+        let t_src_ms = std.num.clamp<f64>(t_out_ms - intro_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+        let src_idx = frame_index_at(s.take.frames.view_of(), t_src_ms) ?? 0
         let t0 = std.sys.Clock.now()
-        let frame = build_frame_at(mut pipeline, s, layout, t_ms, src_idx, 1)?
+        let frame = build_frame_at(mut pipeline, s, layout, t_out_ms, src_idx, 1)?
         pipeline.renderer.render_to_rgba(frame, mut out_rgba) catch {
             blood_metal.MetalError { code } => fail StageError { message: "Benchmark scrub render failed (code $code)" }
         }
@@ -763,9 +1408,10 @@ pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
     let blur_samples: u64 = 8
     let blur_times: Vec<f64> = []
     for i in 0..16u64 {
-        let t_ms = (0.18 + (i.to_f64() / 15.0) * 0.35) * dur_ms
-        let src_idx = frame_index_at(s.take.frames.view_of(), t_ms) ?? 0
-        let frame = build_frame_at(mut pipeline, s, layout, t_ms, src_idx, blur_samples)?
+        let t_out_ms = (0.18 + (i.to_f64() / 15.0) * 0.35) * dur_ms
+        let t_src_ms = std.num.clamp<f64>(t_out_ms - intro_ms, 0.0, std.num.max<f64>(0.0, s.take.duration_ms))
+        let src_idx = frame_index_at(s.take.frames.view_of(), t_src_ms) ?? 0
+        let frame = build_frame_at(mut pipeline, s, layout, t_out_ms, src_idx, blur_samples)?
         pipeline.renderer.render_to_rgba(frame, mut out_rgba) catch {
             blood_metal.MetalError { code } => fail StageError { message: "Benchmark blur render failed (code $code)" }
         }
@@ -781,12 +1427,20 @@ pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
         0.0
     }
 
+    let peak_bytes = std.perf.peak_rss_bytes() ?? (std.perf.rss_bytes() ?? 0u64)
+    let peak_rss_mb = peak_bytes.to_f64() / (1024.0 * 1024.0)
+
     BenchReport {
         width: w,
         height: h,
         take_title: s.take.title.clone(),
         is_demo: s.take.is_demo,
+        init_ms,
         backdrop_bake_ms,
+        source_decode_ms,
+        source_decode_w,
+        source_decode_h,
+        source_decode_label,
         scrub_frames: scrub_count,
         scrub_p50_ms: percentile(gpu_times.view_of(), 0.50),
         scrub_p95_ms: percentile(gpu_times.view_of(), 0.95),
@@ -797,6 +1451,7 @@ pub fn run_benchmark(s: AppState, temp_mp4_path: str) -> BenchReport
         blur_samples,
         blur_gpu_p50_ms: percentile(blur_times.view_of(), 0.50),
         blur_gpu_p95_ms: percentile(blur_times.view_of(), 0.95),
+        peak_rss_mb,
         export_frames: exp.frames,
         export_bytes: exp.bytes,
         export_wall_ms: exp.wall_ms,

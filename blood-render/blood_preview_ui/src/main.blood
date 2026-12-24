@@ -31,6 +31,7 @@ priv fn refresh_gpu_frame(mut pipeline: PreviewPipeline, mut s: AppState)
         .Ok(()) => {
             s.last_backdrop_ms = pipeline.last_backdrop_ms
             s.last_gpu_ms = pipeline.last_gpu_ms
+            s.last_decode_ms = pipeline.last_decode_ms
             s.frame_dirty = false
         }
         .Err(err) => {
@@ -117,9 +118,10 @@ priv fn handle_export_mp4(mut s: AppState)
     }
 }
 
-priv fn parse_args(args: [str]) -> (bool, bool, Option<str>) {
+priv fn parse_args(args: [str]) -> (bool, bool, bool, Option<str>) {
     let smoke = false
     let bench = false
+    let json_only = false
     let take_dir: Option<str> = .None
     for i in 0..args.len() {
         let a = args[i]
@@ -127,11 +129,13 @@ priv fn parse_args(args: [str]) -> (bool, bool, Option<str>) {
             smoke = true
         } else if a == "--bench" {
             bench = true
+        } else if a == "--json" {
+            json_only = true
         } else if take_dir is .None && !a.starts_with("--") {
             take_dir = .Some(a.clone())
         }
     }
-    (smoke, bench, take_dir)
+    (smoke, bench, json_only, take_dir)
 }
 
 priv fn load_initial_state(take_dir: Option<str>) -> AppState needs { std.sys.Fs } {
@@ -171,7 +175,7 @@ priv fn shell_decl(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
 }
 
 priv fn run_headless_smoke(mut state: AppState) -> u8
-    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock, std.sys.Stdio } {
+    needs { blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let pipe_res: Result<PreviewPipeline, StageError> = try {
         Result.Ok(PreviewPipeline.new(state.tex_w, state.tex_h)?)
     } catch {
@@ -182,6 +186,7 @@ priv fn run_headless_smoke(mut state: AppState) -> u8
         return 1u8
     }
     defer pipeline.close()
+    register_fonts(mut pipeline, state.take.theme.font)
 
     refresh_gpu_frame(mut pipeline, mut state)
     let scene = ui.Scene.new<Msg>(1340.0, 820.0)
@@ -208,8 +213,18 @@ priv fn format_bench_json(r: BenchReport) -> str {
     std.json.push_str(mut b, r.take_title)
     b.push_str(",\"is_demo\":")
     b.push_str(if r.is_demo { "true" } else { "false" })
+    b.push_str(",\"init_ms\":")
+    b.push_str("${r.init_ms}")
     b.push_str(",\"backdrop_bake_ms\":")
     b.push_str("${r.backdrop_bake_ms}")
+    b.push_str(",\"source_decode_ms\":")
+    b.push_str("${r.source_decode_ms}")
+    b.push_str(",\"source_decode_w\":")
+    b.push_u64(r.source_decode_w.to_u64())
+    b.push_str(",\"source_decode_h\":")
+    b.push_u64(r.source_decode_h.to_u64())
+    b.push_str(",\"source_decode_label\":")
+    std.json.push_str(mut b, r.source_decode_label)
     b.push_str(",\"scrub_frames\":")
     b.push_u64(r.scrub_frames)
     b.push_str(",\"scrub_gpu_p50_ms\":")
@@ -230,6 +245,8 @@ priv fn format_bench_json(r: BenchReport) -> str {
     b.push_str("${r.blur_gpu_p50_ms}")
     b.push_str(",\"blur_gpu_p95_ms\":")
     b.push_str("${r.blur_gpu_p95_ms}")
+    b.push_str(",\"peak_rss_mb\":")
+    b.push_str("${r.peak_rss_mb}")
     b.push_str(",\"export_frames\":")
     b.push_u64(r.export_frames)
     b.push_str(",\"export_bytes\":")
@@ -245,7 +262,7 @@ priv fn format_bench_json(r: BenchReport) -> str {
 /// Runs the headless GPU preview & VideoToolbox export micro-benchmark.
 pub fn run_bench(args: [str]) -> u8
     needs { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox } {
-    let (_, _, take_dir) = parse_args(args)
+    let (_, _, json_only, take_dir) = parse_args(args)
     let state = load_initial_state(take_dir)
     let temp = std.r#test.TempDir.with_prefix("screenplay-gpu-bench") catch {
         std.sys.IoError { .. } => {
@@ -281,23 +298,28 @@ pub fn run_bench(args: [str]) -> u8
         let _ = std.sys.Stdio.eprintln("bench: failed writing JSON output")
         return 1u8
     }
-    let summary = "Summary (${r.width}x${r.height}, ${r.take_title}):\n"
-    summary.push("  Backdrop CoreGraphics bake: ${format_ms_2(r.backdrop_bake_ms)}\n")
-    summary.push("  Metal GPU scrub (${r.scrub_frames}f): p50=${format_ms_2(r.scrub_p50_ms)} p95=${format_ms_2(r.scrub_p95_ms)} p99=${format_ms_2(r.scrub_p99_ms)}\n")
-    summary.push("  CPU+GPU wall scrub (${r.scrub_frames}f): p50=${format_ms_2(r.scrub_wall_p50_ms)} p95=${format_ms_2(r.scrub_wall_p95_ms)} p99=${format_ms_2(r.scrub_wall_p99_ms)}\n")
-    summary.push("  Motion blur (${r.blur_samples}x): p50=${format_ms_2(r.blur_gpu_p50_ms)} p95=${format_ms_2(r.blur_gpu_p95_ms)}\n")
-    let fps_x100 = std.f64.round(std.num.max<f64>(0.0, r.export_fps) * 100.0).to_u64()
-    let fps_frac = fps_x100 % 100
-    let fps_pad = if fps_frac < 10 { "0" } else { "" }
-    summary.push("  VideoToolbox H.264 (${r.export_frames}f): ${r.export_wall_ms} ms (${fps_x100 / 100}.${fps_pad}${fps_frac} fps, ${format_bytes(r.export_bytes)})\n")
-    let _ = std.sys.Stdio.eprintln(summary)
+    if !json_only {
+        let summary = "Summary (${r.width}x${r.height}, ${r.take_title}):\n"
+        summary.push("  Cold Metal + pipeline init: ${format_ms_2(r.init_ms)}\n")
+        summary.push("  Backdrop CoreGraphics bake: ${format_ms_2(r.backdrop_bake_ms)}\n")
+        summary.push("  Source decode + GPU upload (${r.source_decode_label}, ${r.source_decode_w}x${r.source_decode_h}): ${format_ms_2(r.source_decode_ms)}\n")
+        summary.push("  Metal GPU scrub (${r.scrub_frames}f): p50=${format_ms_2(r.scrub_p50_ms)} p95=${format_ms_2(r.scrub_p95_ms)} p99=${format_ms_2(r.scrub_p99_ms)}\n")
+        summary.push("  CPU+GPU wall scrub (${r.scrub_frames}f): p50=${format_ms_2(r.scrub_wall_p50_ms)} p95=${format_ms_2(r.scrub_wall_p95_ms)} p99=${format_ms_2(r.scrub_wall_p99_ms)}\n")
+        summary.push("  Motion blur (${r.blur_samples}x): p50=${format_ms_2(r.blur_gpu_p50_ms)} p95=${format_ms_2(r.blur_gpu_p95_ms)}\n")
+        summary.push("  Peak RSS: ${format_mb(r.peak_rss_mb)}\n")
+        let fps_x100 = std.f64.round(std.num.max<f64>(0.0, r.export_fps) * 100.0).to_u64()
+        let fps_frac = fps_x100 % 100
+        let fps_pad = if fps_frac < 10 { "0" } else { "" }
+        summary.push("  VideoToolbox H.264 (${r.export_frames}f): ${r.export_wall_ms} ms (${fps_x100 / 100}.${fps_pad}${fps_frac} fps, ${format_bytes(r.export_bytes)})\n")
+        let _ = std.sys.Stdio.eprintln(summary)
+    }
     0u8
 }
 
 /// Launches the native Metal GPU preview UI (or runs `--smoke` / `--bench` if passed in `args`).
 pub fn run_preview(args: [str]) -> u8
     needs { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox, ui.WindowHost } {
-    let (smoke, bench, take_dir) = parse_args(args)
+    let (smoke, bench, _, take_dir) = parse_args(args)
     if bench {
         return run_bench(args)
     }
@@ -318,6 +340,7 @@ pub fn run_preview(args: [str]) -> u8
         }
     }
     defer pipeline.close()
+    register_fonts(mut pipeline, state.take.theme.font)
 
     let runner = ui.app.Runner.open<WinId, Msg>()
     defer runner.close()

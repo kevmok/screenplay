@@ -299,3 +299,281 @@ test "headless UI draw builds complete tree without errors" {
     assert shell.quads > 10
     assert shell.runs > 5
 }
+
+priv fn rich_parity_manifest_json() -> str {
+    "{\"version\":1,\"viewport\":{\"width\":1280,\"height\":720,\"deviceScaleFactor\":2},\"frameSize\":{\"width\":2560,\"height\":1440},\"duration\":5000,\"config\":{\"output\":{\"fps\":30},\"frame\":{\"padding\":80,\"borderRadius\":16,\"background\":\"#0f172a\",\"window\":\"minimal\",\"device\":{\"kind\":\"tablet\",\"color\":\"light\",\"statusBar\":true,\"time\":\"10:42\",\"camera\":\"pill\",\"homeIndicator\":false}},\"theme\":{\"font\":\"/tmp/brand.woff2\",\"accent\":\"#22c55e\",\"surface\":\"rgba(15,23,42,0.92)\",\"text\":\"#f8fafc\",\"radius\":10},\"cards\":{\"intro\":{\"title\":\"Launch Demo\",\"subtitle\":\"Powered by Blood GPU\",\"duration\":1200},\"outro\":{\"title\":\"Thanks\",\"duration\":900}},\"redact\":{\"style\":\"pixelate\",\"amount\":14,\"boxes\":[{\"box\":{\"x\":20,\"y\":30,\"width\":120,\"height\":40},\"from\":0.5,\"until\":2.0}]},\"callouts\":{\"style\":\"box\",\"fontSize\":30},\"keys\":{\"mode\":\"shortcuts\",\"hold\":1000,\"platform\":\"mac\",\"position\":\"bottom\",\"offset\":0.1,\"fontSize\":32},\"captions\":{\"fontSize\":34,\"position\":\"top\",\"offset\":0.05,\"maxWidth\":0.8}},\"renderConfig\":{\"frame\":{\"window\":{\"style\":\"macos\",\"dark\":true,\"url\":true},\"device\":{\"color\":\"dark\"}},\"theme\":{\"accent\":\"#38bdf8\"}},\"frames\":[{\"t\":0,\"file\":\"0000.jpg\"},{\"t\":1000,\"file\":\"0001.jpg\"},{\"t\":2500,\"file\":\"0002.jpg\"}],\"events\":[{\"type\":\"track\",\"t\":500,\"id\":\"r1\",\"rects\":[{\"x\":100,\"y\":120,\"width\":180,\"height\":32}]},{\"type\":\"redact\",\"t\":400,\"id\":\"r1\",\"style\":\"solid\",\"amount\":16},{\"type\":\"unredact\",\"t\":2200,\"id\":\"r1\"},{\"type\":\"track\",\"t\":600,\"id\":\"c1\",\"rects\":[{\"x\":300,\"y\":200,\"width\":140,\"height\":48}]},{\"type\":\"callout\",\"t\":500,\"id\":\"c1\",\"text\":\"Click here\",\"side\":\"right\"},{\"type\":\"calloutOff\",\"t\":2600,\"id\":\"c1\"},{\"type\":\"spotlight\",\"t\":400,\"rect\":{\"x\":260,\"y\":180,\"width\":220,\"height\":90}},{\"type\":\"spotlight\",\"t\":1200,\"rect\":{\"x\":500,\"y\":220,\"width\":240,\"height\":100}},{\"type\":\"spotlight\",\"t\":2400,\"rect\":null},{\"type\":\"key\",\"t\":800,\"key\":\"Meta+k\",\"source\":\"press\",\"show\":true},{\"type\":\"key\",\"t\":900,\"key\":\"a\",\"source\":\"type\"},{\"type\":\"url\",\"t\":0,\"url\":\"https://example.com/start\"},{\"type\":\"url\",\"t\":1500,\"url\":\"https://example.com/done\"}]}"
+}
+
+test "manifest parser decodes device, window, theme, cards, redact, callouts, keys, captions, spotlight, track, and url" {
+    let json = rich_parity_manifest_json()
+    let take = parse_manifest(std.bytes.of_str(json).view_of(), "/tmp/rich-take")?
+    // Device merged from config + renderConfig override.
+    assert take.device.mode is .Tablet
+    assert !take.device.color_light
+    assert take.device.status_bar
+    assert take.device.time == "10:42"
+    assert take.device.camera_pill
+    assert !take.device.home_indicator
+    // Window overridden by renderConfig object.
+    assert take.window.enabled
+    assert take.window.style_macos
+    assert take.window.dark
+    assert take.window.show_url
+    // Theme merged from config + renderConfig override.
+    assert (take.theme.font ?? "") == "/tmp/brand.woff2"
+    assert (take.theme.accent ?? "") == "#38bdf8"
+    assert (take.theme.surface ?? "") == "rgba(15,23,42,0.92)"
+    assert (take.theme.text ?? "") == "#f8fafc"
+    assert (take.theme.radius ?? 0.0) == 10.0
+    // Cards.
+    assert take.cards.intro is .Some(_)
+    assert take.cards.outro is .Some(_)
+    if take.cards.intro is .Some(ic) {
+        assert ic.title == "Launch Demo"
+        assert (ic.subtitle ?? "") == "Powered by Blood GPU"
+        assert ic.duration_ms == 1200.0
+    }
+    if take.cards.outro is .Some(oc) {
+        assert oc.title == "Thanks"
+        assert oc.duration_ms == 900.0
+    }
+    // Redact config + out-of-order track event attached to rule.
+    assert take.redact_cfg.enabled
+    assert take.redact_cfg.style is .Pixelate
+    assert take.redact_cfg.amount == 14.0
+    assert take.redact_cfg.boxes.len() == 1
+    assert take.redact_cfg.boxes[0].from_ms == 500.0
+    assert take.redact_cfg.boxes[0].until_ms == 2000.0
+    assert take.redact_rules.len() == 1
+    assert take.redact_rules[0].style is .Solid
+    assert take.redact_rules[0].end_ms == 2200.0
+    assert take.redact_rules[0].samples.len() == 1
+    // Callouts + track event.
+    assert take.callout_cfg.enabled
+    assert take.callout_cfg.style is .Box
+    assert take.callout_cfg.font_size == 30.0
+    assert take.callouts.len() == 1
+    assert take.callouts[0].text == "Click here"
+    assert take.callouts[0].side is .Right
+    assert take.callouts[0].end_ms == 2600.0
+    assert take.callouts[0].samples.len() == 1
+    // Spotlights (two contiguous spans with hand-off).
+    assert take.spotlights.len() == 2
+    assert take.spotlights[0].end_ms == 1200.0
+    assert take.spotlights[1].from_rect.is_some()
+    assert take.spotlights[1].end_ms == 2400.0
+    // Key & caption configs + events.
+    assert take.key_cfg.mode is .Shortcuts
+    assert take.key_cfg.hold_ms == 1000.0
+    assert take.key_cfg.mac
+    assert take.caption_cfg.position_top
+    assert take.caption_cfg.offset == 0.05f32
+    assert take.key_events.len() == 2
+    assert take.urls.len() == 2
+}
+
+test "overlay evaluators cover spotlight handoff, redactions, callouts, key HUD hiding, cards, and URLs" {
+    let take = parse_manifest(std.bytes.of_str(rich_parity_manifest_json()).view_of(), "/tmp/rich-take")?
+
+    // Spotlight fade-in, handoff, and fade-out.
+    assert active_spotlight(take.spotlights.view_of(), 100.0) is .None
+    if active_spotlight(take.spotlights.view_of(), 900.0) is .Some(sp0) {
+        assert sp0.alpha > 0.99
+        assert std.f64.abs(sp0.x - 260.0) < 0.1
+    } else {
+        assert false
+    }
+    if active_spotlight(take.spotlights.view_of(), 1260.0) is .Some(sp_mid) {
+        assert sp_mid.alpha > 0.99
+        assert sp_mid.x > 260.0 && sp_mid.x < 500.0
+    } else {
+        assert false
+    }
+    assert active_spotlight(take.spotlights.view_of(), 3000.0) is .None
+
+    // Dynamic redact rule + static redact box at t=700ms (with 3px PAD).
+    let reds = active_redactions(take.redact_cfg, take.redact_rules.view_of(), 510.0, 700.0)
+    assert reds.len() == 2
+    assert reds[0].style is .Solid
+    assert std.f64.abs(reds[0].rect.x - 97.0) < 0.01
+    assert reds[1].style is .Pixelate
+    assert std.f64.abs(reds[1].rect.x - 17.0) < 0.01
+
+    // Callout active with fade.
+    let cos = active_callouts(take.callouts.view_of(), 620.0, 900.0)
+    assert cos.len() == 1
+    assert cos[0].alpha > 0.99
+    assert cos[0].text == "Click here"
+
+    // Key HUD: Meta+k renders macOS glyphs, typed 'a' suppressed during redaction.
+    let toasts = plan_key_toasts(take.key_events.view_of(), take.key_cfg, take.redact_cfg, take.redact_rules.view_of())
+    assert toasts.len() == 1
+    if active_key_hud(toasts.view_of(), 1100.0) is .Some(hud) {
+        assert hud.is_shortcut
+        assert hud.groups.len() == 1
+        assert hud.groups[0][0] == "⌘"
+        assert hud.groups[0][1] == "K"
+    } else {
+        assert false
+    }
+
+    // URL lookup.
+    assert (active_url(take.urls.view_of(), 500.0) ?? "") == "https://example.com/start"
+    assert (active_url(take.urls.view_of(), 2000.0) ?? "") == "https://example.com/done"
+
+    // Title cards: intro opaque at 0ms, fading near 1200ms, outro fading in after 6200ms.
+    if card_at(take.cards, take.duration_ms, 0.0) is .Some(c_in) {
+        assert c_in.alpha >= 0.999
+        assert c_in.title == "Launch Demo"
+    } else {
+        assert false
+    }
+    if card_at(take.cards, take.duration_ms, 900.0) is .Some(c_fade) {
+        assert c_fade.alpha > 0.1 && c_fade.alpha < 0.9
+    } else {
+        assert false
+    }
+    assert card_at(take.cards, take.duration_ms, 3000.0) is .None
+    if card_at(take.cards, take.duration_ms, 6500.0) is .Some(c_out) {
+        assert c_out.title == "Thanks"
+        assert c_out.alpha > 0.1 && c_out.alpha < 0.9
+    } else {
+        assert false
+    }
+}
+
+test "GPU Metal preview renders phone device, spotlight, redaction, callout, key HUD, theme, and intro card" {
+    provide { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge } {
+        let take = demo_take()
+        take.device = DeviceSettings {
+            mode: .Phone,
+            color_light: false,
+            status_bar: true,
+            time: "9:41",
+            camera_pill: true,
+            home_indicator: true
+        }
+        take.theme = ThemeSettings {
+            accent: .Some("#22c55e"),
+            surface: .Some("rgba(15,23,42,0.9)"),
+            text: .Some("#f8fafc"),
+            radius: .Some(8.0)
+        }
+        take.cards = CardsSettings {
+            intro: .Some(CardSettings { title: "Preview Card", subtitle: .Some("Parity Check"), duration_ms: 800.0 })
+        }
+        take.spotlights.push(SpotlightSpan {
+            t_ms: 200.0,
+            end_ms: 4000.0,
+            rect: VpRect { x: 300.0, y: 180.0, w: 320.0, h: 160.0 }
+        })
+        take.redact_cfg.boxes.push(RedactBox {
+            rect: VpRect { x: 100.0, y: 100.0, w: 120.0, h: 40.0 },
+            from_ms: 0.0,
+            until_ms: 5000.0
+        })
+        take.callouts.push(CalloutSpan {
+            id: "demo_co",
+            t_ms: 200.0,
+            end_ms: 4000.0,
+            text: "Metrics",
+            style: .Arrow,
+            side: .Top,
+            samples: [TrackSample { t_ms: 200.0, rects: [VpRect { x: 520.0, y: 260.0, w: 160.0, h: 50.0 }] }]
+        })
+        take.key_events.push(KeyEvent { t_ms: 400.0, key: "Meta+K", from_press: true, show: .Some(true) })
+
+        let state = AppState.from_take(move take, "parity-test")
+        state.tex_w = 320u32
+        state.tex_h = 180u32
+
+        let pipeline = PreviewPipeline.new(320u32, 180u32)?
+        defer pipeline.close()
+        register_fonts(mut pipeline, state.take.theme.font)
+
+        let rgba: Vec<u8> = []
+        // Frame at t=0 renders opaque intro card over shadow-free CARD_SLOT.
+        state.t_ms = 0.0
+        render_preview_rgba(mut pipeline, state, mut rgba)?
+        assert pipeline.card_slot_uploaded
+        assert rgba.len() == 320 * 180 * 4
+        assert rgba[3] == 255u8
+
+        // Frame inside body renders phone device + spotlight + redaction + callout + key HUD + caption.
+        state.t_ms = 800.0 + 700.0
+        state.current_frame_idx = 14
+        render_preview_rgba(mut pipeline, state, mut rgba)?
+        assert pipeline.device_layout.is_some()
+        assert rgba[3] == 255u8
+        assert pipeline.sprites.len() >= 4
+
+        // Switching to Tablet triggers a fresh CoreGraphics device bake.
+        let bakes_before = pipeline.bake_count
+        state.device_mode = .Tablet
+        render_preview_rgba(mut pipeline, state, mut rgba)?
+        assert pipeline.bake_count == bakes_before + 1
+    }
+}
+
+test "state transitions cover device mode and overlay visibility toggles" {
+    let state = AppState.from_take(demo_take(), "ok")
+    let cmds = ui.Cmds.new<Msg>()
+
+    update(mut state, .SetDeviceMode { mode: .Phone }, mut cmds)
+    assert state.device_mode is .Phone
+    assert !state.effective_chrome()
+
+    update(mut state, .SetDeviceMode { mode: .Tablet }, mut cmds)
+    assert state.device_mode is .Tablet
+
+    update(mut state, .ToggleCaptions, mut cmds)
+    update(mut state, .ToggleCallouts, mut cmds)
+    update(mut state, .ToggleSpotlights, mut cmds)
+    update(mut state, .ToggleRedactions, mut cmds)
+    update(mut state, .ToggleKeyHud, mut cmds)
+    assert !state.show_captions
+    assert !state.show_callouts
+    assert !state.show_spotlights
+    assert !state.show_redactions
+    assert !state.show_key_hud
+
+    update(mut state, .ResetLook, mut cmds)
+    assert state.device_mode is .None
+    assert state.show_captions
+    assert state.show_callouts
+    assert state.show_spotlights
+    assert state.show_redactions
+    assert state.show_key_hud
+}
+
+test "benchmark runner produces Phase 4 GUI metrics and valid JSON" {
+    provide { std.sys.Host, blood_metal.Metal, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, blood_encode.VideoToolbox } {
+        let state = AppState.from_take(demo_take(), "bench-test")
+        state.tex_w = 320u32
+        state.tex_h = 180u32
+        let temp = std.r#test.TempDir.with_prefix("preview-ui-bench-test")?
+        defer temp.close_quiet()
+        let mp4 = temp.join("bench.mp4")?
+        let r = run_benchmark(state, mp4)?
+        assert r.init_ms >= 0.0
+        assert r.backdrop_bake_ms >= 0.0
+        assert r.source_decode_ms >= 0.0
+        assert r.source_decode_w == 3840u32
+        assert r.source_decode_h == 2160u32
+        assert r.source_decode_label == "synthetic_4k_jpeg"
+        assert r.scrub_frames == 120
+        assert r.scrub_p95_ms >= r.scrub_p50_ms
+        assert r.scrub_wall_p95_ms >= r.scrub_wall_p50_ms
+        assert r.blur_samples == 8
+        assert r.blur_gpu_p95_ms >= r.blur_gpu_p50_ms
+        assert r.peak_rss_mb > 0.0
+        assert r.export_frames == 60
+        assert r.export_bytes > 0
+
+        let j = format_bench_json(r)
+        assert j.contains("\"init_ms\":")
+        assert j.contains("\"source_decode_ms\":")
+        assert j.contains("\"scrub_frames\":120")
+        assert j.contains("\"peak_rss_mb\":")
+    }
+}
