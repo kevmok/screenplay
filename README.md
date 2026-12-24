@@ -484,7 +484,7 @@ export default defineScenario(
 
 ## The look
 
-![Aurora preset, 3D perspective tilt, dark macOS window, corner logo watermark, and circular PiP overlay rendered on Metal](docs/media/showcase-v07.gif)
+![Aurora preset, 3D perspective tilt, dark macOS window, corner logo watermark, and circular PiP overlay rendered on Metal](docs/media/showcase.gif)
 
 The dark macOS window tilts over the `aurora` background as the camera moves. The logo and picture-in-picture video stay in their corners.
 
