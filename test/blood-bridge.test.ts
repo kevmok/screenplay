@@ -513,9 +513,11 @@ describe("SCREENPLAY_RENDERER", () => {
       expect(
         choose(renderer, FAKE_GPU, [cfg({ format: "webm" }), cfg({ format: "webp" })]).gpu,
       ).toBe(FAKE_GPU);
-      expect(choose(renderer, FAKE_GPU, [cfg({ lossless: true })])).toEqual({
+      expect(
+        choose(renderer, FAKE_GPU, [cfg({ lossless: true }), cfg({ maxBytes: "1MB" })]),
+      ).toEqual({
         lines: [],
-        gpu: null,
+        gpu: FAKE_GPU,
         error: undefined,
       });
       expect(choose(renderer, join(root, "gone"))).toEqual({
@@ -529,10 +531,10 @@ describe("SCREENPLAY_RENDERER", () => {
 
   it("blood falls back to Skia, saying why, for an unsupported setting or a machine without it", () => {
     expect(choose("blood", FAKE_GPU)).toEqual({ lines: [], gpu: FAKE_GPU, error: undefined });
-    const lossless = choose("blood", FAKE_GPU, [cfg(), cfg({ lossless: true })]);
-    expect(lossless.gpu).toBe(null);
-    expect(lossless.lines).toEqual([
-      "! The Blood renderer can't draw this: lossless writes through ffmpeg directly. Drawing with Skia instead.",
+    const oversized = choose("blood", FAKE_GPU, [cfg(), cfg({ width: 18000 })]);
+    expect(oversized.gpu).toBe(null);
+    expect(oversized.lines).toEqual([
+      "! The Blood renderer can't draw this: Metal textures are at most 16384 px wide or tall. Drawing with Skia instead.",
     ]);
     const gone = choose("blood", join(root, "gone"));
     expect(gone.gpu).toBe(null);
@@ -542,7 +544,7 @@ describe("SCREENPLAY_RENDERER", () => {
   it("blood-only fails where blood would fall back", () => {
     expect(choose("blood-only", FAKE_GPU).gpu).toBe(FAKE_GPU);
     expect(choose("blood-only", join(root, "gone")).error).toContain("does not exist");
-    expect(choose("blood-only", FAKE_GPU, [cfg({ lossless: true })]).error).toContain("lossless");
+    expect(choose("blood-only", FAKE_GPU, [cfg({ width: 18000 })]).error).toContain("Metal");
   });
 
   it("refuses a name it does not know", () => {
@@ -556,7 +558,7 @@ describe("SCREENPLAY_RENDERER", () => {
     expect(gif({ loop: false })).toBeUndefined();
     expect(gif({ colors: 64 })).toBeUndefined();
     expect(unsupportedByBlood(cfg({ fps: 0.5 }))).toContain("0.5");
-    expect(unsupportedByBlood(cfg({ lossless: true }))).toContain("lossless");
+    expect(unsupportedByBlood(cfg({ lossless: true }))).toBeUndefined();
     expect(
       unsupportedByBlood(
         resolveConfig({
@@ -696,7 +698,7 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
         recordingDir: take(),
         config,
         outputs: files.map((file) => ({ file: join(take(), file) })),
-        contactSheet: false,
+        contactSheet: files[0] === "demo.mp4",
         profile,
         log: (l) => lines.push(l),
         onProgress: (done, total) => progress.push([done, total]),
@@ -715,6 +717,8 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
 
   it("writes every output with the GPU renderer, and says so", () => {
     expect(result.renderer).toBe("blood");
+    for (const output of result.outputs)
+      expect(readFileSync(output.contactSheet!).toString("hex", 0, 2)).toBe("ffd8");
     expect(result.outputs.map((o) => [o.format, o.width, o.height, o.fps])).toEqual([
       ["mp4", 320, 180, 30],
       ["gif", 960 / 3, 540 / 3, 20],

@@ -19,6 +19,7 @@ import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import {
   render,
+  logoDimensions,
   RenderLayer,
   type RenderedOutput,
   type RenderResult,
@@ -90,10 +91,31 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe("render", () => {
+  it("reads PNG and JPEG logo headers and rejects incomplete segments", () => {
+    const canvas = createCanvas(321, 123);
+    for (const bytes of [canvas.toBuffer("image/jpeg"), canvas.toBuffer("image/png")]) {
+      assert.deepEqual(logoDimensions(bytes), { width: 321, height: 123 });
+      assert.isUndefined(logoDimensions(bytes.subarray(0, 16)));
+    }
+    assert.isUndefined(logoDimensions(Buffer.from([255, 216, 255, 224, 0, 0])));
+  });
+
   it.live("renders a recording to a video and a keyframe sheet", () =>
     Effect.gen(function* () {
       const dir = recording("small", 2);
-      const res = yield* render({ recordingDir: dir, log: () => {} });
+      const ffmpeg = yield* Ffmpeg;
+      const calls: string[][] = [];
+      const res = yield* render({ recordingDir: dir, log: () => {} }).pipe(
+        Effect.provideService(Ffmpeg, {
+          run(args, input, onStderr) {
+            calls.push([...args]);
+            return ffmpeg.run(args, input, onStderr);
+          },
+        }),
+      );
+      assert.isFalse(
+        calls.some((args) => args.includes("-i") && args[args.indexOf("-i") + 1] === res.outFile),
+      );
       assert.strictEqual(res.frames, 60);
       assert.ok(existsSync(res.outFile));
       assert.ok(res.contactSheet && existsSync(res.contactSheet));

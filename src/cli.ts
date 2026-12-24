@@ -312,6 +312,7 @@ const renderedJson = (res: RenderResult) => ({
       : {}),
   ...(res.subtitles.length ? { subtitles: res.subtitles } : {}),
   // Numbered and timed as edits name them, so a wrong zoom, caption, spotlight or callout is fixed at render time.
+  ...(res.temporal && { temporal: res.temporal }),
   ...(res.zooms.length ? { zooms: res.zooms } : {}),
   ...(res.captions.length ? { captions: res.captions } : {}),
   ...(res.spotlights.length ? { spotlights: res.spotlights } : {}),
@@ -1175,6 +1176,38 @@ const render = command(
     }),
 );
 
+const previewSheetCommand = command(
+  "preview-sheet",
+  "Draw selected moments as a labelled JPEG without encoding a video or saving the look",
+  {
+    recordingDir: Argument.String("recordingDir"),
+    config: shared.config,
+    out: value("out", "file", "JPEG path (default <recordingDir>/preview-sheet.jpg)", "o"),
+    count: numeric("count", "n", "number of frames (default 9, maximum 16)", Count).pipe(
+      Flag.optional,
+    ),
+    at: value("at", "seconds", "comma-separated video timestamps"),
+    width: shared.width,
+    columns: numeric("columns", "n", "tiles per row", Count).pipe(Flag.optional),
+    grid: on("grid", "show a rule-of-thirds grid"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { previewSheet } = yield* Effect.promise(() => import("./compositor/preview-sheet.js"));
+      const result = yield* previewSheet({
+        recordingDir: o.recordingDir,
+        outFile: o.out,
+        config: o.config ? yield* parseConfigFlag(o.config) : undefined,
+        timestamps: o.at?.split(",").map((t) => (t.trim() ? Number(t) : NaN)),
+        count: o.count,
+        width: o.width,
+        columns: o.columns,
+        grid: o.grid,
+      });
+      console.log(JSON.stringify(result, null, 2));
+    }),
+);
+
 const frame = command(
   "frame",
   "Write one moment of a captured recording as the page was captured, with a grid in CSS pixels, the camera's view, the spotlight and the cursor, and list the named elements on screen then: what an edit names",
@@ -1908,6 +1941,7 @@ const cli = Command.make("screenplay").pipe(
     render,
     preview,
     frame,
+    previewSheetCommand,
     dryRun,
     login,
     doctor,
