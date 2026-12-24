@@ -23,6 +23,7 @@ import {
   buildTimeline,
   cameraBusyWindows,
   planZooms,
+  planSizeError,
   retime,
   sourceToOut,
   outToSource,
@@ -302,26 +303,44 @@ function edit(manifest: RecordingManifest, cfg: ScenarioConfig, layout: LayoutLo
   }
   if (!spans.length) return { manifest: edited, ...lists };
   const cut = (t: number) => spans.some((s) => s.kind === "cut" && t >= s.start && t < s.end);
+  // A clear or replacement inside a cut still ends the preceding caption.
+  // Resolve holds on the original clock before removing any events.
+  const caps = events.filter((e) => e.type === "caption").sort((a, b) => a.t - b.t);
+  const originalTime = (t: number) =>
+    sourceToOut(ctx.ref.ranges, t) ?? (t < ctx.ref.ranges[0].srcStart ? 0 : ctx.ref.body);
+  const intervals = caps.flatMap((e, i) => {
+    if (!e.text) return [];
+    const end = Math.min(
+      originalTime(e.t) + (e.hold ?? readingTime(e.text)),
+      caps[i + 1] ? originalTime(caps[i + 1].t) : ctx.ref.body,
+      ctx.ref.body,
+    );
+    return [{ event: e, srcEnd: outToSource(ctx.ref.ranges, end) }];
+  });
   // Do not replay discarded cues at the splice, or auto-zoom onto a deleted click.
   edited.events = events.filter(
-    (e) => !cut(e.t) || !["sound", "say", "caption", "key", "mousedown"].includes(e.type),
+    (e) =>
+      e.type !== "caption" && (!cut(e.t) || !["sound", "say", "key", "mousedown"].includes(e.type)),
   );
   const base = buildTimeline(edited, cfg, cameraBusyWindows(planZooms(edited, cfg, layout).keys));
   const timing = retime(base, spans);
   if (!timing.ranges.length)
     throw new EditError("The cuts remove the entire recording. Keep at least one frame.");
-  // A caption's hold is in seconds on the original video clock. Map both endpoints
-  // so an explicit freeze extends it and a speed edit scales it with the picture.
-  edited.events = edited.events.map((e) => {
-    if (e.type !== "caption" || !e.text) return e;
-    const at = sourceToOut(timing.ranges, e.t) ?? 0;
-    const end = (sourceToOut(ctx.ref.ranges, e.t) ?? 0) + (e.hold ?? readingTime(e.text));
-    const srcEnd = outToSource(ctx.ref.ranges, Math.min(end, ctx.ref.body));
-    const until =
-      sourceToOut(timing.ranges, srcEnd) ??
-      (srcEnd < timing.ranges[0].srcStart ? 0 : timing.outDuration);
-    return { ...e, hold: Math.max(0, until - at) };
-  });
+  const sizeError = planSizeError(timing.outDuration, cfg.output.fps);
+  if (sizeError) throw new EditError(sizeError);
+  const editedTime = (t: number) =>
+    sourceToOut(timing.ranges, t) ?? (t < timing.ranges[0].srcStart ? 0 : timing.outDuration);
+  for (const { event, srcEnd } of intervals) {
+    const at = editedTime(event.t);
+    const hold = editedTime(srcEnd) - at;
+    if (hold > 0)
+      edited.events.push({
+        ...event,
+        t: cut(event.t) ? outToSource(timing.ranges, at) : event.t,
+        hold,
+      });
+  }
+  edited.events.sort((a, b) => a.t - b.t);
   return { manifest: edited, ...lists, temporal, timing };
 }
 

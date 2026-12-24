@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
+  statSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -10,11 +12,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createCanvas } from "@napi-rs/canvas";
+import { join, resolve } from "node:path";
+import { createCanvas, Image } from "@napi-rs/canvas";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   backgroundCachePath,
+  backgroundKey,
+  outputCodecKey,
+  segmentCacheKey,
+  touchCacheFile,
   isRenderCacheEnabled,
   partitionChunks,
   pruneRenderCache,
@@ -24,7 +30,7 @@ import {
   writeAtomicFile,
 } from "../src/compositor/cache.js";
 import type { FrameInstruction } from "../src/compositor/draw.js";
-import { renderRecording } from "../src/compositor/render.js";
+import { planRender, renderRecording } from "../src/compositor/render.js";
 import { resolveGpuBinary } from "../src/gpu-binary.js";
 import type { TakeManifest } from "../src/schema/take.js";
 import { manifest } from "./helpers.js";
@@ -122,6 +128,7 @@ describe("render cache primitives", () => {
     const dst = join(dir, "out.mp4");
     writeAtomicFile(src, "original-bytes");
     storeCacheFile(cached, src);
+    writeFileSync(src, "changed after storage");
     expect(restoreCacheFile(cached, dst)).toBe(true);
     expect(readFileSync(dst, "utf8")).toBe("original-bytes");
     // Mutating the restored file must not corrupt the cached entry.
@@ -377,3 +384,139 @@ describe("background cache path stability", () => {
     expect(a).toContain(".render-cache/bg-");
   });
 });
+
+it("invalidates drawings on same-size, same-mtime asset replacements, including fonts and source frames", () => {
+  const dir = join(root, "assets");
+  const files = ["theme.ttf", "logo.png", "bg.png", "pip.mp4", "still.jpg", "gpu"].map((f) =>
+    join(dir, f),
+  );
+  const [font, logo, bg, pipVideo, frame, gpu] = files;
+  const write = (file: string, bytes: string) => {
+    writeAtomicFile(file, bytes);
+    utimesSync(file, 100, 100);
+  };
+  for (const file of files) write(file, "aaa");
+  const m = manifest([], { config: { theme: { font } } });
+  const { setup, instructions } = planRender(m, m.config);
+  setup.logo = { path: logo, x: 0, y: 0, w: 1, h: 1, opacity: 1 };
+  const key = () => {
+    const memo = new Map<string, string>();
+    const codecKey = outputCodecKey(m.config, "blood", gpu, memo);
+    const input = {
+      setup,
+      instructions: [{ ...instructions[0], file: "still.jpg", pipVideo }],
+      framesDir: dir,
+      background: { image: bg },
+      codecKey,
+      memo,
+    };
+    const hash = segmentCacheKey(input);
+    expect(memo.has(frame)).toBe(true);
+    expect(segmentCacheKey(input)).toBe(hash);
+    return hash;
+  };
+  const original = key();
+  for (const file of files) {
+    write(file, "bbb");
+    expect(key(), file).not.toBe(original);
+    write(file, "aaa");
+  }
+});
+
+it("uses the CSS and geometry hash across background LRU touches", () => {
+  const image = backgroundCachePath(root, "conic-gradient(red, blue)", 320, 180);
+  writeAtomicFile(image, "raster");
+  utimesSync(image, 100, 100);
+  const key = backgroundKey({ image });
+  touchCacheFile(image);
+  expect(backgroundKey({ image })).toBe(key);
+  expect(key).toBe(`raster:${image.split("bg-").at(-1)!.slice(0, -4)}`);
+});
+
+it.each(["skia", "blood-only"])(
+  "isolates %s output and restores only matching full and partial sheets",
+  async (renderer) => {
+    vi.stubEnv("SCREENPLAY_RENDERER", renderer);
+    vi.stubEnv("SCREENPLAY_RENDER_CACHE", "");
+    if (renderer === "blood-only")
+      vi.stubEnv("SCREENPLAY_GPU_BINARY", resolve("test/fixtures/fake-screenplay-gpu.mjs"));
+    const dir = join(root, `masks-${renderer}`);
+    const m = manifest(
+      [
+        { type: "redact", id: "r", t: 0, target: ".account", style: "solid" },
+        { type: "track", id: "r", t: 0, rects: [{ x: 0, y: 0, width: 320, height: 180 }] },
+        { type: "unredact", id: "r", t: 1800 },
+      ],
+      {
+        duration: 6500,
+        config: {
+          viewport: { width: 320, height: 180 },
+          output: { width: 320, height: 180, fps: 10 },
+          frame: { padding: 0, shadow: false, borderRadius: 0 },
+        },
+      },
+    );
+    m.frames = [
+      { file: "still.jpg", t: 0 },
+      { file: "other.jpg", t: 2000 },
+    ];
+    writeAtomicFile(join(dir, "frames", "other.jpg"), makeJpeg(320, 180, "#555555"));
+    writeAtomicFile(join(dir, "frames", "still.jpg"), makeJpeg(320, 180, "#000000"));
+    writeAtomicFile(join(dir, "manifest.json"), JSON.stringify(m));
+    const logs: string[] = [];
+    const run = (reveal = false) =>
+      renderRecording({
+        recordingDir: dir,
+        config: reveal ? { redact: false } : {},
+        log: (line) => logs.push(line),
+      });
+    const { outFile, contactSheet } = await run();
+    const sheet = contactSheet!;
+    const cache = renderCacheDir(dir);
+    const entries = (prefix: string) =>
+      readdirSync(cache)
+        .filter((f) => f.startsWith(prefix))
+        .map((f) => join(cache, f));
+    const cached = entries("full-")[0];
+    const redactedVideo = readFileSync(outFile);
+    const redactedSheet = readFileSync(sheet);
+    const sheetEntry = entries("sheet-")[0];
+    expect(statSync(outFile).ino).not.toBe(statSync(cached).ino);
+    expect(statSync(sheet).ino).not.toBe(statSync(sheetEntry).ino);
+    const oldInode = join(dir, "old.mp4");
+    linkSync(outFile, oldInode);
+    await run(true);
+    expect(
+      logs.some((l) => l.includes("2/3 segments hit")),
+      logs.join("\n"),
+    ).toBe(true);
+    expect(statSync(outFile).ino).not.toBe(statSync(oldInode).ino);
+    expect(readFileSync(oldInode).equals(redactedVideo)).toBe(true);
+    expect(readFileSync(cached).equals(redactedVideo)).toBe(true);
+    const exposed = readFileSync(sheet);
+    expect(exposed.equals(redactedSheet)).toBe(false);
+    // The white mark on the first frame is averaged into the dark page by the mask.
+    const mark = (bytes: Buffer) => {
+      const img = new Image();
+      img.src = bytes;
+      const ctx = createCanvas(1, 1).getContext("2d");
+      ctx.drawImage(img, -80, -60);
+      return ctx.getImageData(0, 0, 1, 1).data[0];
+    };
+    expect(mark(redactedSheet)).toBeLessThan(60);
+    expect(mark(exposed)).toBeGreaterThan(220);
+    const img = new Image();
+    img.src = exposed;
+    expect([img.width, img.height]).toEqual([1980, 942]);
+    await run();
+    expect(logs.some((l) => l.includes("Cache HIT (full)"))).toBe(true);
+    expect(readFileSync(sheet).equals(redactedSheet)).toBe(true);
+    expect(readFileSync(outFile).equals(redactedVideo)).toBe(true);
+    rmSync(sheetEntry);
+    writeFileSync(sheet, exposed);
+    await run();
+    expect(existsSync(sheetEntry)).toBe(true);
+    expect(mark(readFileSync(sheet))).toBeLessThan(60);
+    expect(readdirSync(dir).some((f) => f.startsWith(".out-") || f.endsWith(".part"))).toBe(false);
+  },
+);

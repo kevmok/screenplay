@@ -391,8 +391,9 @@ function makeFixtureTake(dir: string) {
 
 describe("MCP screenshot forwarding & 1-pass record schemas", () => {
   it.live(
-    "screenplay_run, screenplay_do, and screenplay_look forward screenshot: false to the daemon",
+    "forwards screenshot: false and chooses a fresh export for each unnamed session recording",
     () => {
+      const exports: string[] = [];
       const received: Array<{ rpc: string; view?: boolean }> = [];
       const handlers = SessionRpcs.toLayer(
         Effect.gen(function* () {
@@ -430,7 +431,11 @@ describe("MCP screenshot forwarding & 1-pass record schemas", () => {
               queue.run(
                 "export",
                 45_000,
-                Effect.succeed({ ok: true, lines: [`Wrote ${req.file}`] }),
+                Effect.sync(() => {
+                  exports.push(req.file);
+                  // Stop after export so this protocol test never starts a browser.
+                  return { ok: false, lines: ["Stopped after export"] };
+                }),
               ),
             Mark: () => queue.run("mark", 45_000, Effect.succeed({ ok: true, lines: [] })),
             CaptureStart: () => Effect.succeed({ id: "1", origin: Date.now() }),
@@ -485,6 +490,19 @@ describe("MCP screenshot forwarding & 1-pass record schemas", () => {
           assert.isFalse(looked.isError);
           assert.strictEqual(looked.content.filter((c) => c.type === "image").length, 0);
 
+          for (const file of [undefined, undefined, join(studioRoot, "explicit.ts")]) {
+            const result = yield* callTool(tool("screenplay_record"), {
+              fromSession: true,
+              ...(file && { file }),
+            });
+            assert.include((result.content[0] as { text: string }).text, "Stopped after export");
+          }
+          assert.notEqual(exports[0], exports[1]);
+          for (const file of exports.slice(0, 2)) {
+            assert.match(file, /\.screenplay\/session-[\da-f-]+\.ts$/);
+            assert.isFalse(existsSync(file));
+          }
+          assert.equal(exports[2], join(studioRoot, "explicit.ts"));
           assert.deepStrictEqual(received, [
             { rpc: "Do", view: false },
             { rpc: "Look", view: false },
@@ -775,6 +793,94 @@ describe("MCP studio tools (preview_sheet, edits, frame, render)", () => {
         // Config override must not modify manifest.json.
         assert.strictEqual(readFileSync(join(dir, "manifest.json"), "utf8"), json);
       }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live("hides tracked and manually boxed names and free text with either frame option set", () =>
+    Effect.gen(function* () {
+      const dir = join(studioRoot, "frame-masks");
+      const m = JSON.parse(makeFixtureTake(dir).json);
+      m.events.push(
+        { type: "redact", t: 0, id: "r1", target: ".account" },
+        { type: "track", t: 0, id: "r1", rects: [{ x: 20, y: 10, width: 10, height: 10 }] },
+        { type: "unredact", t: 2000, id: "r1" },
+      );
+      m.renderConfig = {
+        redact: { boxes: [{ from: 1, until: 2, box: { x: 100, y: 60, width: 40, height: 20 } }] },
+      };
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify(m));
+      writeFileSync(
+        join(dir, "layout.jsonl"),
+        [
+          JSON.stringify({ layout: 1, viewport: m.viewport }),
+          JSON.stringify({
+            t: 0,
+            why: "start",
+            gone: [],
+            set: [
+              ["button", "Checkout", 1, 10, 10, 50, 20],
+              ["button", "Review", 1, 105, 70, 50, 20],
+              ["button", "Public", 1, 200, 80, 60, 20],
+            ],
+          }),
+        ].join("\n"),
+      );
+      for (const options of [
+        {},
+        { grid: false, boxes: false, config: { frame: { padding: 5 } } },
+      ]) {
+        const res = yield* callTool(tool("screenplay_frame"), { dir, at: 1.5, ...options });
+        const reply = (res.content[0] as { text: string }).text;
+        assert.isNotTrue(res.isError, reply);
+        assert.include(reply, "Public");
+        assert.notInclude(reply, "Checkout");
+        assert.notInclude(reply, "Review");
+        assert.include(reply, "[redacted]");
+      }
+      const after = yield* callTool(tool("screenplay_frame"), { dir, at: 3 });
+      assert.include((after.content[0] as { text: string }).text, "Checkout");
+    }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live("reports saved edits with a warning if the optional preview cannot be drawn", () =>
+    Effect.gen(function* () {
+      const dir = join(studioRoot, "missing-preview");
+      makeFixtureTake(dir);
+      rmSync(join(dir, "frames"), { recursive: true });
+      const add = [{ cut: true, at: 1, until: 2 }];
+      const res = yield* callTool(tool("screenplay_edits"), { dir, add });
+      const reply = (res.content[0] as { text: string }).text;
+      assert.isFalse(res.isError, reply);
+      const data = JSON.parse(reply);
+      assert.isTrue(data.saved);
+      assert.match(data.warnings.join(" "), /Edits saved.*Preview failed/);
+      assert.isUndefined(data.previewSheet);
+      assert.deepStrictEqual(
+        JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig.edits,
+        add,
+      );
+    }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live("saving a draft look cannot disable redaction or persist capture overrides", () =>
+    Effect.gen(function* () {
+      const dir = join(studioRoot, "draft-look");
+      const m = JSON.parse(makeFixtureTake(dir).json);
+      const redact = { style: "solid", boxes: [{ box: { x: 10, y: 20, width: 40, height: 20 } }] };
+      m.renderConfig = { redact };
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify(m));
+      const res = yield* callTool(tool("screenplay_render"), {
+        dir,
+        draft: true,
+        saveLook: true,
+        contactSheet: false,
+        config: { redact: false, frame: { padding: 15 }, viewport: { width: 640, height: 360 } },
+      });
+      assert.isNotTrue(res.isError, (res.content[0] as { text: string }).text);
+      assert.deepStrictEqual(
+        JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).renderConfig,
+        { redact, frame: { padding: 15 } },
+      );
+    }).pipe(Effect.provide(RenderLayer)),
   );
 
   it.live(

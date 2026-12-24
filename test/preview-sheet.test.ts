@@ -6,6 +6,7 @@ import { createCanvas, Image } from "@napi-rs/canvas";
 import { Effect } from "effect";
 import { afterAll, expect, it, vi } from "vitest";
 import * as compositor from "../src/compositor/draw.js";
+import { backgroundCachePath, writeAtomicFile } from "../src/compositor/cache.js";
 import { frameAt } from "../src/compositor/frame.js";
 import { renderPreviewSheet } from "../src/compositor/preview-sheet.js";
 import { manifest } from "./helpers.js";
@@ -112,6 +113,12 @@ it("keeps chapter edits on their own clocks", async () => {
     timestamps: [1.5, 5.5],
     config: { edits: [{ chapter: "two", speed: 2, at: 0, until: 4 }] },
   });
+  await expect(
+    renderPreviewSheet({
+      recordingDir: dir,
+      config: { chapters: { transition: "fade", duration: 1e306 } },
+    }),
+  ).rejects.toThrow(/600000 frames/);
   expect(preview.duration).toBe(6);
   expect(preview.frames[0].label).toContain("Review");
   expect(preview.frames[1].label).not.toContain("Review");
@@ -133,4 +140,26 @@ it("inspects a frame in the extended part of a saved freeze", async () => {
   const ctx = createCanvas(1, 1).getContext("2d");
   ctx.drawImage(img, -25, -25);
   expect(ctx.getImageData(0, 0, 1, 1).data[2]).toBeGreaterThan(240);
+});
+
+it("reuses the compositor's Chromium raster for a complex CSS preview", async () => {
+  const recordingDir = join(root, "complex-css");
+  take(recordingDir);
+  const css = "conic-gradient(red, blue)";
+  const cached = backgroundCachePath(recordingDir, css, 480, 270);
+  const bg = createCanvas(480, 270);
+  const ctx = bg.getContext("2d");
+  ctx.fillStyle = "#00ff00";
+  ctx.fillRect(0, 0, 480, 270);
+  writeAtomicFile(cached, bg.toBuffer("image/png"));
+  const preview = await renderPreviewSheet({
+    recordingDir,
+    count: 1,
+    config: { frame: { background: css, padding: 180, shadow: false } },
+  });
+  const img = new Image();
+  img.src = readFileSync(preview.path);
+  const pixel = createCanvas(1, 1).getContext("2d");
+  pixel.drawImage(img, -30, -30);
+  expect(pixel.getImageData(0, 0, 1, 1).data[1]).toBeGreaterThan(220);
 });

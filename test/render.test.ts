@@ -25,6 +25,7 @@ import {
   type RenderResult,
 } from "../src/compositor/render.js";
 import { frameAt } from "../src/compositor/frame.js";
+import { FfmpegError } from "../src/errors.js";
 import { Ffmpeg, resolveFfmpeg } from "../src/ffmpeg.js";
 import { manifest } from "./helpers.js";
 
@@ -120,6 +121,27 @@ describe("render", () => {
       assert.ok(existsSync(res.outFile));
       assert.ok(res.contactSheet && existsSync(res.contactSheet));
       assert.isFalse(existsSync(join(dir, ".segments")));
+    }).pipe(Effect.provide(RenderLayer)),
+  );
+
+  it.live("a failed encoder leaves the previous output intact and removes the staged file", () =>
+    Effect.gen(function* () {
+      const dir = recording("atomic-output", 1);
+      const outFile = join(dir, "demo.mp4");
+      writeFileSync(outFile, "previous");
+      const failure = yield* render({ recordingDir: dir, outFile, contactSheet: false }).pipe(
+        Effect.provideService(Ffmpeg, {
+          run(args) {
+            const staged = args.at(-1)!;
+            writeFileSync(staged, "partial");
+            return Effect.fail(new FfmpegError({ message: "interrupted encode" }));
+          },
+        }),
+        Effect.flip,
+      );
+      assert.equal(failure.message, "interrupted encode");
+      assert.equal(readFileSync(outFile, "utf8"), "previous");
+      assert.isFalse(readdirSync(dir).some((f) => f.startsWith(".out-")));
     }).pipe(Effect.provide(RenderLayer)),
   );
 
