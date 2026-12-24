@@ -225,6 +225,8 @@ priv fn video(plan: blood_plan.RenderPlan, mut state: RenderState)
         e => { encoder.abort(); fail e }
     }
     defer r.close()
+    // Batch rendering is forward-only; keep only the active/crossfade sources resident.
+    r.set_source_cache_limit(2, 64 * 1024 * 1024)
     fill_window(mut r, plan, mut state.next_source)
     let queue: Vec<Pending> = []
     try {
@@ -372,6 +374,7 @@ priv fn render(move plan: blood_plan.RenderPlan, started: u64) -> blood_plan.Sta
     } else {
         let r = blood_metal.MetalRenderer.new(plan.setup.width.to_u32(), plan.setup.height.to_u32())?
         defer r.close()
+        r.set_source_cache_limit(2, 64 * 1024 * 1024)
         fill_window(mut r, plan, mut state.next_source)
         match plan.format {
             .Gif if plan.encoder is .BloodGif => {

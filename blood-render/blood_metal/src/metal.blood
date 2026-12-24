@@ -123,6 +123,8 @@ pub extern service Metal {
     fn create(w: u32, h: u32) -> u64 = "bm_create"
     fn last_gpu_ns(handle: u64) -> u64 = "bm_last_gpu_ns"
     fn destroy(handle: u64) = "bm_destroy"
+    fn set_source_cache(handle: u64, max_entries: u32, max_bytes: u64) = "bm_set_source_cache"
+    fn prefetch_limit(handle: u64) -> u32 = "bm_prefetch_limit"
     fn prefetch(handle: u64, path: [u8]) -> i32 = "bm_prefetch"
     fn wait_submission(handle: u64) -> i32 = "bm_wait_submission"
     fn load(handle: u64, path: [u8]) -> i32 = "bm_load"
@@ -156,6 +158,17 @@ pub fn MetalRenderer.close(move renderer: MetalRenderer) needs { Metal } {
 /// Errors are reported by load_source_info only when the image is needed.
 pub fn MetalRenderer.prefetch_source(mut r: MetalRenderer, path: str) -> bool needs { Metal } {
     Metal.prefetch(r.handle, path) != 0
+}
+
+/// Cap decoded source textures retained in the LRU cache by entry count and byte budget.
+/// Pass 0 to keep the current value for either limit. At least two entries are always kept.
+pub fn MetalRenderer.set_source_cache_limit(mut r: MetalRenderer, max_entries: u32, max_bytes: u64) needs { Metal } {
+    Metal.set_source_cache(r.handle, max_entries, max_bytes)
+}
+
+/// Current adaptive prefetch queue cap for the renderer's source resolution.
+pub fn MetalRenderer.prefetch_limit(r: MetalRenderer) -> u32 needs { Metal } {
+    Metal.prefetch_limit(r.handle)
 }
 
 pub fn MetalRenderer.load_source_image(mut r: MetalRenderer, path: str) needs { Metal } fails { MetalError } {

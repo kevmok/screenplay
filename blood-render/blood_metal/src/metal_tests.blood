@@ -376,3 +376,85 @@ test "prefetch deduplicates paths and frees a slot after a failed out-of-order l
         assert r.prefetch_source(next)
     }
 }
+
+test "prefetch limit scales down for large sources and honors byte-budgeted source LRU" {
+    provide { Metal } {
+        let small = MetalRenderer.new(64, 64)?
+        defer small.close()
+        assert small.prefetch_limit() == 16
+
+        let uhd = MetalRenderer.new(3840, 2160)?
+        defer uhd.close()
+        let uhd_limit = uhd.prefetch_limit()
+        assert uhd_limit >= 1 && uhd_limit <= 8
+
+        // A small draft renderer adapts as soon as a large source texture arrives.
+        let draft = MetalRenderer.new(960, 540)?
+        defer draft.close()
+        assert draft.prefetch_limit() == 16
+        let big: Vec<u8> = Vec.filled(3840 * 2160 * 4, 255)
+        draft.upload_source_rgba("uhd", big, 3840, 2160)?
+        assert draft.prefetch_limit() == uhd_limit
+
+        // Byte-budgeted LRU keeps at least two entries (for crossfades) and evicts older ones.
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_source_cache_limit(24, 200)
+        let tile: Vec<u8> = Vec.filled(64, 255) // 4x4 RGBA = 64 bytes
+        r.upload_source_rgba("a", tile, 4, 4)?
+        r.upload_source_rgba("b", tile, 4, 4)?
+        r.upload_source_rgba("c", tile, 4, 4)?
+        r.upload_source_rgba("d", tile, 4, 4)?
+        // 4 * 64 = 256 > 200 -> "a" evicted, "b", "c", "d" (192 <= 200) kept.
+        let pixels = buffer(64 * 64 * 4)
+        let evicted = try r.render_to_rgba(Frame { scene: full(), source: "a" }, mut pixels)
+        assert evicted.is_err()
+        r.render_to_rgba(Frame { scene: full(), source: "b" }, mut pixels)?
+        r.render_to_rgba(Frame { scene: full(), source: "d" }, mut pixels)?
+
+        // Even with a 1-byte cap, two entries remain resident.
+        r.set_source_cache_limit(2, 1)
+        let dropped = try r.render_to_rgba(Frame { scene: full(), source: "c" }, mut pixels)
+        assert dropped.is_err()
+        r.render_to_rgba(Frame { scene: full(), source: "b" }, mut pixels)?
+        r.render_to_rgba(Frame { scene: full(), source: "d" }, mut pixels)?
+    }
+}
+
+test "async NV12 submissions safely retire and recycle decoded source buffers" {
+    provide { Metal, Targets, std.sys.Host } {
+        let r = MetalRenderer.new(8, 8)?
+        defer r.close()
+        r.set_source_cache_limit(2, 64)
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        // 1x2 PNGs with distinct top/bottom colors (reuse valid PNG encoding from ImageIO test).
+        let red_blue: Vec<u8> = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+            0, 0, 0, 1, 0, 0, 0, 2, 8, 2, 0, 0, 0, 22, 227, 33, 112, 0, 0,
+            0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 0, 2, 255, 1, 8,
+            0, 1, 255, 217, 144, 187, 53, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+        ]
+        let paths: Vec<str> = []
+        for i in 0..8 {
+            let p = dir.join("f$i.png")?
+            std.sys.Fs.write(p, red_blue)?
+            paths.push(p)
+        }
+        let pb0 = Targets.nv12(8, 8)
+        defer Targets.release(pb0)
+        let pb1 = Targets.nv12(8, 8)
+        defer Targets.release(pb1)
+        let pb2 = Targets.nv12(8, 8)
+        defer Targets.release(pb2)
+        let scene = Scene { window: Rect { w: 8.0, h: 8.0 }, content: Rect { w: 8.0, h: 8.0 } }
+        for i in 0..8 {
+            let pb = if i % 3 == 0 { pb0 } else if i % 3 == 1 { pb1 } else { pb2 }
+            r.load_source_image(paths[i])?
+            r.submit_to_cvpixelbuffer(Frame { scene, source: paths[i].clone() }, pb)?
+            if i >= 2 { r.wait_submission()? }
+        }
+        r.wait_submission()?
+        r.wait_submission()?
+    }
+}

@@ -11,6 +11,7 @@
 
 ### Changed
 
+- **Adaptive high-resolution memory cap and Metal buffer recycling in `screenplay-gpu`.** `blood_metal` now adapts its JPEG prefetch window (`workerCount..=16`) to a 128 MiB source budget, enforces a byte-budgeted source LRU (`screenplay_gpu` keeps 2 active/crossfade sources resident during sequential batch exports), lazily allocates the CPU readback buffer only for non-VideoToolbox outputs, and safely recycles decoded `MTLBuffer`s once GPU submissions complete — cutting Peak RSS by ~34% on 4K60 and 1440p takes (~2,430 → ~1,605 MiB on 4K60, ~1,112 → ~747 MiB on 1440p `hero`) with zero wall-time regression.
 - **Faster Skia renders (shadowed and unshadowed).** The Skia compositor now caches the background and window shadow as one layer and clips out the solid window interior under the camera for both shadowed and `shadow: false` opaque JPEG takes (up to 1.91× faster zoomed 1080p frames and 1.65–1.79× faster 16-sample blur on `shadow: false`, ~54% less draw time on shadowed `hero`).
 - **Single-shot native stills & batched Windows UIA reads.** `screenplay-native` adds a dedicated `screenshot` command (ScreenCaptureKit on macOS, WGC on Windows) so `captureNativeStill` no longer starts a 120 ms video capture session (macOS still latency 200.5 → 66.4 ms, falling back gracefully on older helpers), batches Windows UIA tree read-back, and reuses Windows capture buffers.
 

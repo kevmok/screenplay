@@ -239,9 +239,22 @@ STRINGIFY(
 
 enum { OK, InitFailed, Invalid, Missing, ResourceFailed, GPUFailed };
 enum { RGBA, I420, NV12, External, AsyncNV12 };
-enum { PrefetchLimit = 16, SubmissionLimit = 3 };
+enum {
+    MaxPrefetch = 16,
+    MaxSourceEntries = 24,
+    MinSourceEntries = 2,
+    SubmissionLimit = 3,
+    MaxRecycledBuffers = 2,
+};
+static const size_t PrefetchByteBudget = 128UL * 1024 * 1024;
+static const size_t DefaultSourceByteBudget = 128UL * 1024 * 1024;
 typedef id<MTLTexture> Texture;
 typedef id<MTLComputePipelineState> Compute;
+
+static size_t textureBytes(Texture t) {
+    if (!t) return 0;
+    return t.buffer ? t.buffer.length : (size_t)t.width * t.height * 4;
+}
 
 // Only the render thread touches the dictionaries and LRU. Each worker publishes
 // one result to its reader via the dispatch group, even on an ImageIO failure.
@@ -265,13 +278,21 @@ typedef id<MTLComputePipelineState> Compute;
     Uniforms uniforms;
     id<MTLBuffer> readback;
     NSMutableArray<id<MTLCommandBuffer>> *submissions;
+    NSMutableArray<NSMutableArray<id<MTLBuffer>> *> *retiredPerSubmission;
+    NSMutableArray<id<MTLBuffer>> *freeBuffers;
+    NSUInteger freeBufferLength;
     dispatch_queue_t decodeQueue;
     dispatch_semaphore_t workers;
+    NSUInteger workerCount;
     NSMutableDictionary<NSString *, BMDecode *> *prefetched;
     CVMetalTextureCacheRef cache;
     uint64_t lastGPUTime;
     NSMutableDictionary<NSString *, id<MTLTexture>> *sources;
     NSMutableOrderedSet<NSString *> *recent;
+    NSUInteger maxSourceEntries;
+    size_t maxSourceBytes;
+    size_t sourceBytes;
+    size_t sourceBytesEstimate;
     NSMutableDictionary<NSNumber *, id<MTLTexture>> *sprites;
 }
 @end
@@ -326,21 +347,79 @@ static BOOL dimensions(size_t w, size_t h) {
 
     sources = [NSMutableDictionary dictionary];
     recent = [NSMutableOrderedSet orderedSet];
+    maxSourceEntries = MaxSourceEntries;
+    maxSourceBytes = DefaultSourceByteBudget;
     sprites = [NSMutableDictionary dictionary];
     submissions = [NSMutableArray array];
+    retiredPerSubmission = [NSMutableArray array];
+    freeBuffers = [NSMutableArray array];
     prefetched = [NSMutableDictionary dictionary];
     decodeQueue = dispatch_queue_create("screenplay.imageio", DISPATCH_QUEUE_CONCURRENT);
-    workers = dispatch_semaphore_create(MIN(8, NSProcessInfo.processInfo.activeProcessorCount));
-    readback = [device newBufferWithLength:4*w*h options:MTLResourceStorageModeShared];
+    workerCount = MAX((NSUInteger)1, MIN((NSUInteger)8, NSProcessInfo.processInfo.activeProcessorCount));
+    workers = dispatch_semaphore_create(workerCount);
     target = texture(self,w,h,MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     background = texture(self,1,1,MTLTextureUsageShaderRead);
-    if (!readback || !target || !background) return nil;
+    if (!target || !background) return nil;
     uint black = 0xff000000;
     [background replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&black bytesPerRow:4];
     return self;
 }
 - (void)dealloc {
     if (cache) CFRelease(cache);
+}
+- (id<MTLBuffer>)acquireBuffer:(NSUInteger)length {
+    @synchronized(freeBuffers) {
+        if (freeBufferLength == length && freeBuffers.count > 0) {
+            id<MTLBuffer> buf = freeBuffers.lastObject;
+            [freeBuffers removeLastObject];
+            return buf;
+        }
+    }
+    return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
+}
+- (void)recycleBuffer:(id<MTLBuffer>)buf {
+    if (!buf) return;
+    NSUInteger len = buf.length;
+    @synchronized(freeBuffers) {
+        if (freeBufferLength != len) {
+            [freeBuffers removeAllObjects];
+            freeBufferLength = len;
+        }
+        if (freeBuffers.count < MaxRecycledBuffers) {
+            [freeBuffers addObject:buf];
+        }
+    }
+}
+- (void)retireBuffer:(id<MTLBuffer>)buf {
+    if (!buf) return;
+    if (retiredPerSubmission.count > 0) {
+        [retiredPerSubmission.lastObject addObject:buf];
+    } else {
+        [self recycleBuffer:buf];
+    }
+}
+- (NSUInteger)prefetchLimit {
+    size_t unit = sourceBytesEstimate ?: (size_t)target.width * target.height * 4;
+    if (!unit) return MaxPrefetch;
+    NSUInteger limit = (NSUInteger)(PrefetchByteBudget / unit);
+    if (limit < workerCount) return workerCount;
+    if (limit > MaxPrefetch) return MaxPrefetch;
+    return limit;
+}
+- (void)evictSources {
+    while (recent.count > maxSourceEntries ||
+           (recent.count > MinSourceEntries && sourceBytes > maxSourceBytes)) {
+        id<MTLBuffer> buf = nil;
+        @autoreleasepool {
+            NSString *evictedKey = recent.firstObject;
+            Texture evicted = sources[evictedKey];
+            sourceBytes -= textureBytes(evicted);
+            buf = evicted.buffer;
+            [sources removeObjectForKey:evictedKey];
+            [recent removeObjectAtIndex:0];
+        }
+        [self retireBuffer:buf];
+    }
 }
 - (BMDecode *)takePrefetched:(NSString *)key {
     BMDecode *job = prefetched[key];
@@ -359,13 +438,23 @@ static BOOL dimensions(size_t w, size_t h) {
     return t;
 }
 - (void)store:(Texture)t key:(NSString *)key {
+    size_t bytes = textureBytes(t);
+    if (bytes) sourceBytesEstimate = bytes;
+    id<MTLBuffer> replacedBuf = nil;
+    @autoreleasepool {
+        Texture previous = sources[key];
+        if (previous) {
+            sourceBytes -= textureBytes(previous);
+            replacedBuf = previous.buffer;
+            [sources removeObjectForKey:key];
+        }
+    }
+    [self retireBuffer:replacedBuf];
     sources[key] = t;
+    sourceBytes += bytes;
     [recent removeObject:key];
     [recent addObject:key];
-    if (recent.count > 24) {
-        [sources removeObjectForKey:recent.firstObject];
-        [recent removeObjectAtIndex:0];
-    }
+    [self evictSources];
 }
 @end
 
@@ -381,6 +470,27 @@ void bm_destroy(void *ptr) {
         if (!r) return;
         for (id<MTLCommandBuffer> cmd in r->submissions) [cmd waitUntilCompleted];
         dispatch_barrier_sync(r->decodeQueue, ^{});
+    }
+}
+
+void bm_set_source_cache(void *ptr, uint maxEntries, uint64_t maxBytes) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        if (!r) return;
+        if (maxEntries) {
+            if (maxEntries < MinSourceEntries) maxEntries = MinSourceEntries;
+            if (maxEntries > MaxSourceEntries) maxEntries = MaxSourceEntries;
+            r->maxSourceEntries = maxEntries;
+        }
+        if (maxBytes) r->maxSourceBytes = (size_t)maxBytes;
+        [r evictSources];
+    }
+}
+
+uint bm_prefetch_limit(void *ptr) {
+    @autoreleasepool {
+        BMRenderer *r = (__bridge BMRenderer *)ptr;
+        return r ? (uint)[r prefetchLimit] : 0;
     }
 }
 
@@ -421,6 +531,20 @@ static CGContextRef bitmap(size_t w, size_t h, void *pixels, size_t stride) {
     return ctx;
 }
 
+static size_t probeSourceBytes(NSString *path) {
+    NSURL *url = [NSURL fileURLWithPath:path];
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (!src) return 0;
+    CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+    CFRelease(src);
+    if (!props) return 0;
+    NSNumber *pw = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+    NSNumber *ph = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+    size_t w = pw.unsignedLongValue, h = ph.unsignedLongValue;
+    CFRelease(props);
+    return dimensions(w, h) ? w * h * 4 : 0;
+}
+
 static int decodeImage(BMRenderer *r, NSString *path, Texture __strong *result) {
     NSURL *url = [NSURL fileURLWithPath:path];
     CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
@@ -437,7 +561,7 @@ static int decodeImage(BMRenderer *r, NSString *path, Texture __strong *result) 
     MTLPixelFormat format = MTLPixelFormatRGBA8Unorm;
     NSUInteger alignment = [r->device minimumLinearTextureAlignmentForPixelFormat:format];
     NSUInteger stride = (w*4 + alignment-1) / alignment * alignment;
-    id<MTLBuffer> buffer = [r->device newBufferWithLength:stride*h options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buffer = [r acquireBuffer:stride*h];
     CGContextRef ctx = buffer ? bitmap(w,h,buffer.contents,stride) : NULL;
     if (ctx) CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);
     CGImageRelease(img);
@@ -459,7 +583,11 @@ int bm_prefetch(void *ptr, const void *bytes, size_t len) {
         BMRenderer *r = (__bridge BMRenderer *)ptr;
         NSString *path = stringKey(bytes,len);
         if (!path || r->sources[path] || r->prefetched[path]) return 1;
-        if (r->prefetched.count >= PrefetchLimit) return 0;
+        if (!r->sourceBytesEstimate) {
+            size_t probed = probeSourceBytes(path);
+            if (probed) r->sourceBytesEstimate = probed;
+        }
+        if (r->prefetched.count >= [r prefetchLimit]) return 0;
         BMDecode *job = [BMDecode new];
         job->ready = dispatch_group_create();
         r->prefetched[path] = job;
@@ -687,16 +815,27 @@ static int waitForGPU(BMRenderer *r, id<MTLCommandBuffer> cmd) {
 int bm_wait_submission(void *ptr) {
     @autoreleasepool {
         BMRenderer *r = (__bridge BMRenderer *)ptr;
-        id<MTLCommandBuffer> cmd = r->submissions.firstObject;
-        if (!cmd) return Invalid;
-        [r->submissions removeObjectAtIndex:0];
-        return waitForGPU(r,cmd);
+        if (!r->submissions.count) return Invalid;
+        NSMutableArray<id<MTLBuffer>> *retired = r->retiredPerSubmission.firstObject;
+        [r->retiredPerSubmission removeObjectAtIndex:0];
+        int status;
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = r->submissions.firstObject;
+            [r->submissions removeObjectAtIndex:0];
+            status = waitForGPU(r,cmd);
+        }
+        for (id<MTLBuffer> buf in retired) [r recycleBuffer:buf];
+        return status;
     }
 }
 
 static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTextureRef planes[2],
                   void *out, size_t length, BOOL async) {
     NSUInteger w = r->target.width, h = r->target.height;
+    if ((mode == RGBA || mode == I420) && (!r->readback || r->readback.length < length)) {
+        r->readback = [r->device newBufferWithLength:length options:MTLResourceStorageModeShared];
+        if (!r->readback) return ResourceFailed;
+    }
     if (mode == RGBA) {
         id<MTLBlitCommandEncoder> e = [cmd blitCommandEncoder];
         if (!e) return ResourceFailed;
@@ -730,6 +869,7 @@ static int finish(BMRenderer *r, id<MTLCommandBuffer> cmd, uint mode, CVMetalTex
     [cmd commit];
     if (async) {
         [r->submissions addObject:cmd];
+        [r->retiredPerSubmission addObject:[NSMutableArray array]];
         return OK;
     }
     int status = waitForGPU(r,cmd);
