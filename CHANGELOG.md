@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.0
+
 ### Added
 
 - **Native Metal GPU renderer & hardware VideoToolbox encoder (`screenplay-gpu`, default on macOS Apple Silicon).** Built in Blood (`v0.0.21`) under `blood-render/` as a unified 9-package workspace (`blood_plan`, `blood_metal`, `blood_backdrops`, `blood_overlays`, `blood_yuv`, `blood_encode`, `blood_gif`, `blood_preview_ui`, `screenplay_gpu`) and shipped alongside `screenplay-native` inside `@screenplay-video/native-darwin-arm64` (preserving the 4-package npm layout). Performs single-pass 1–16× Metal motion blur, GPU redactions, GCD-accelerated CoreGraphics CSS/device backdrops, CoreText text/chrome overlays, parallel 8-thread GCD JPEG prefetching, zero-copy `IOSurface` NV12 → pipelined VideoToolbox H.264/HEVC encoding, and pure-Blood SIMD animated GIF89a encoding (`blood_gif`, up to 0.996 SSIM / 50 dB PSNR on gradients). Automatically falls back silently to Skia on other platforms or for WebM, WebP, lossless masters, `gif.loop: false`, custom GIF palette counts, or CSS Color 4 functions; `SCREENPLAY_RENDERER=auto|blood|blood-only|skia` and `SCREENPLAY_GPU_BINARY` override selection.
