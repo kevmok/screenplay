@@ -5,6 +5,8 @@ Workspace {
         "blood_encode",
         "blood_plan",
         "blood_metal",
+        "blood_overlays",
+        "blood_backdrops",
         "screenplay_gpu",
     ]
 }

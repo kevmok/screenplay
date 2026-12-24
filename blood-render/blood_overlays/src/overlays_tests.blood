@@ -1,9 +1,14 @@
 namespace blood_overlays
 
+fn register_font_any(rel: str, family: str, weight: str) -> bool needs { CoreTextBridge } {
+    register_font("../assets/fonts/$rel", family, weight)
+        || register_font("../../assets/fonts/$rel", family, weight)
+}
+
 fn register_inter() -> bool needs { CoreTextBridge } {
-    let m = register_font("../../assets/fonts/Inter-Medium.woff2", "Screenplay Inter", "500")
-    let s = register_font("../../assets/fonts/Inter-SemiBold.woff2", "Screenplay Inter", "600")
-    let b = register_font("../../assets/fonts/Inter-Bold.woff2", "Screenplay Inter", "700")
+    let m = register_font_any("Inter-Medium.woff2", "Screenplay Inter", "500")
+    let s = register_font_any("Inter-SemiBold.woff2", "Screenplay Inter", "600")
+    let b = register_font_any("Inter-Bold.woff2", "Screenplay Inter", "700")
     m && s && b
 }
 
@@ -108,9 +113,9 @@ test "register bundled Inter fonts and reject missing file" {
         // Allow fallback pass only if bundled assets were stripped; on this checkout they exist.
         assert ok
         // Re-registration is idempotent.
-        assert register_font("../../assets/fonts/Inter-SemiBold.woff2", "Screenplay Inter", "600")
+        assert register_font_any("Inter-SemiBold.woff2", "Screenplay Inter", "600")
         // Missing font returns false cleanly.
-        assert !register_font("../../assets/fonts/DoesNotExist.woff2", "Missing", "400")
+        assert !register_font_any("DoesNotExist.woff2", "Missing", "400")
     }
 }
 

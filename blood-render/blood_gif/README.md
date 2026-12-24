@@ -63,13 +63,13 @@ enc.finish_into(mut out)
 
 Observed with `blood run --release` on Apple Silicon (macOS arm64), synthetic 960×540 RGBA8 sequences:
 
-| Workload | Mode | Time | Size |
-|---|---|---|---|
-| 30f 960×540 UI (moving cursor + button) | `PerFrame`, `delta_crop: true` | 7 ms | 7,717 B |
-| 30f 960×540 UI (moving cursor + button) | `PerFrame`, `delta_crop: false` | 85 ms | 139,802 B |
-| 30f 960×540 UI (moving cursor + button) | `GlobalFirst`, `delta_crop: true` | 5 ms | 7,427 B |
-| 30f 960×540 shifting RGB gradient | `PerFrame`, `Ordered4x4`, `delta_crop: true` | 173 ms | 3,983,073 B |
-| 10f 960×540 UI delta-crop vs full | `PerFrame` | — | 5,591 B vs 46,589 B (88.0% smaller) |
+| Workload                                | Mode                                         | Time   | Size                                |
+| --------------------------------------- | -------------------------------------------- | ------ | ----------------------------------- |
+| 30f 960×540 UI (moving cursor + button) | `PerFrame`, `delta_crop: true`               | 7 ms   | 7,717 B                             |
+| 30f 960×540 UI (moving cursor + button) | `PerFrame`, `delta_crop: false`              | 85 ms  | 139,802 B                           |
+| 30f 960×540 UI (moving cursor + button) | `GlobalFirst`, `delta_crop: true`            | 5 ms   | 7,427 B                             |
+| 30f 960×540 shifting RGB gradient       | `PerFrame`, `Ordered4x4`, `delta_crop: true` | 173 ms | 3,983,073 B                         |
+| 10f 960×540 UI delta-crop vs full       | `PerFrame`                                   | —      | 5,591 B vs 46,589 B (88.0% smaller) |
 
 All three 30-frame outputs were verified by `ffprobe` (`codec_name=gif`, `960×540`, `nb_read_frames=30`) and decoded cleanly with `ffmpeg`.
 

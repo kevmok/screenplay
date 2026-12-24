@@ -32,11 +32,11 @@ provide { blood_metal.Metal } {
 
 All calls wait for GPU completion. Keep external objects live through the call. Raw handles must be valid native pointers.
 
-| Method | Destination |
-| --- | --- |
-| `render_to_rgba` | At least `4 * width * height` writable bytes |
-| `render_to_yuv420p` | Contiguous Y, U, V planes totaling `3 * width * height / 2` bytes |
-| `render_to_cvpixelbuffer` | Same-size, Metal-compatible IOSurface-backed 420v buffer, written directly on the GPU |
+| Method                    | Destination                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `render_to_rgba`          | At least `4 * width * height` writable bytes                                                                |
+| `render_to_yuv420p`       | Contiguous Y, U, V planes totaling `3 * width * height / 2` bytes                                           |
+| `render_to_cvpixelbuffer` | Same-size, Metal-compatible IOSurface-backed 420v buffer, written directly on the GPU                       |
 | `render_to_metal_texture` | Same-size 2D RGBA8Unorm or BGRA8Unorm render target on the default device. The caller presents the drawable |
 
 Both YUV paths require even dimensions and use BT.709 limited range. The caller owns encoder color metadata. `last_gpu_ns()` measures the last completed command buffer.

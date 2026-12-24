@@ -24,10 +24,10 @@ The range for `crf_equiv` is 0 through 51. The bridge sets VideoToolbox Quality 
 The calibration used FFmpeg's `testsrc2` at 640×360, 60 fps, for 120 frames. Both hardware codecs and libx264's default preset encoded the same NV12 bytes without a rate cap. FFmpeg measured decoded SSIM against the source with matching BT.709 color tags. The results below describe one clip on Apple silicon. Screen content and encoder hardware can change the relationship.
 
 | CRF | libx264 | H.264 hardware | HEVC hardware |
-| --- | ---: | ---: | ---: |
-| 18 | 0.99735 | 0.99653 | 0.99725 |
-| 23 | 0.99258 | 0.99355 | 0.99254 |
-| 28 | 0.98286 | 0.98487 | 0.98368 |
+| --- | ------: | -------------: | ------------: |
+| 18  | 0.99735 |        0.99653 |       0.99725 |
+| 23  | 0.99258 |        0.99355 |       0.99254 |
+| 28  | 0.98286 |        0.98487 |       0.98368 |
 
 ## Pipe writers
 

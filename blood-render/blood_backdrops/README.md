@@ -8,16 +8,16 @@ Every texture is `width * height * 4` bytes: rows from the top, sRGB RGBA8, **pr
 
 Provide `blood_backdrops.CoreGraphics` around the calls. They fail with `BackdropError`.
 
-| Function | Returns |
-|---|---|
-| `render_backdrop_css(css, width, height, shadow, window, border_radius)` | A CSS background, with the window's shadow on it when `shadow` is `.Some` |
-| `render_backdrop_image(path, fit, width, height, shadow, window, border_radius)` | The same over an image file, `.Cover` or `.Contain` |
-| `render_device_layers(backdrop, device, width, height, font_family)` | `DeviceLayers`: `layout`, `backdrop_with_body`, `foreground_overlay` |
-| `render_device_overlay(body, device, width, height, font_family)` | Only the overlay, for when `device.tint` changed |
-| `device_layout(device, width, height)` | `DeviceLayout`: where the body, screen, page and the rest sit |
-| `page_tint(page, page_width, page_height, layout)` | `PageTint`: the status bar's colour and the home indicator's contrast, read from a captured page |
-| `register_font(path, family)` | Loads a font file under a family name of your choice |
-| `parse_background(css, width, height)`, `parse_color(css)` | The parsed layers or colour, without drawing |
+| Function                                                                         | Returns                                                                                          |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `render_backdrop_css(css, width, height, shadow, window, border_radius)`         | A CSS background, with the window's shadow on it when `shadow` is `.Some`                        |
+| `render_backdrop_image(path, fit, width, height, shadow, window, border_radius)` | The same over an image file, `.Cover` or `.Contain`                                              |
+| `render_device_layers(backdrop, device, width, height, font_family)`             | `DeviceLayers`: `layout`, `backdrop_with_body`, `foreground_overlay`                             |
+| `render_device_overlay(body, device, width, height, font_family)`                | Only the overlay, for when `device.tint` changed                                                 |
+| `device_layout(device, width, height)`                                           | `DeviceLayout`: where the body, screen, page and the rest sit                                    |
+| `page_tint(page, page_width, page_height, layout)`                               | `PageTint`: the status bar's colour and the home indicator's contrast, read from a captured page |
+| `register_font(path, family)`                                                    | Loads a font file under a family name of your choice                                             |
+| `parse_background(css, width, height)`, `parse_color(css)`                       | The parsed layers or colour, without drawing                                                     |
 
 ```blood
 provide { blood_backdrops.CoreGraphics } {

@@ -34,6 +34,7 @@ Constants and geometry match `screenplay`'s compositor sources:
 - `src/compositor/fonts.ts` (`Screenplay Inter` family alias + CSS fallback list)
 
 Key macOS/GPU details:
+
 - CoreGraphics uses a Y-flipped CTM with `CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1, -1))` and negated shadow `offsetY` in device space to match Canvas2D (`+Y` down).
 - `render_title_card` renders transparent-background text so the GPU compositor blends it directly over the GPU-rendered backdrop.
 - `SpriteCache.lookup` returns `is_new: false` with empty `rgba` on cache hits so callers reuse the existing GPU texture in `slot_id` without re-uploading.
