@@ -11,7 +11,7 @@ npx skills add kevmok/screenplay                          # teach your agent to 
 claude mcp add screenplay -- npx -y screenplay-video mcp  # optional MCP server
 ```
 
-An agent that records live puts model pauses on camera. screenplay splits the work into two steps. First, the agent rehearses in the app and exports a TypeScript scenario. Next, screenplay replays that scenario on its own clock and draws the cursor, zooms, and overlays afterwards. You can change the look later without recording again.
+An agent that records live puts model pauses on camera. screenplay splits the work into two steps. First, the agent rehearses in a live browser or desktop app over MCP or CLI. Next, screenplay replays that scenario with virtual-timeline fast capture and draws the cursor, zooms, and overlays in post. After capture, inspect frames in milliseconds with `preview-sheet`, adjust zooms, overlays, or timing (`cut`, `freeze`, `speed`) without re-recording, and render on GPU.
 
 ## Benchmarks and the Blood GPU engine
 
@@ -23,11 +23,11 @@ Video rendering used to be the slowest step in screenplay. On Apple silicon Macs
 
 Why Blood matters here:
 
-- **One-pass Metal compositing.** Blood drives Metal shaders directly. The GPU draws the backdrop, rounded window, 3D tilt, redactions, and 16-sample motion blur in one pass.
-- **Zero-copy VideoToolbox encoding.** Metal writes NV12 frames straight into Apple hardware buffers for H.264 and HEVC encoding. The pixels never copy back to CPU memory.
+- **One-pass Metal compositing.** Blood drives Metal shaders directly. The GPU draws the backdrop, rounded window, 3D tilt, GPU-masked PiP video, chapter progress bar, redactions, and 16-sample motion blur in one pass.
+- **Zero-copy VideoToolbox encoding and direct audio.** Metal writes NV12 frames straight into Apple hardware buffers for H.264 and HEVC encoding and muxes AAC audio directly in `AVAssetWriter` with no extra remux pass. Lossless MP4 masters also composite on Metal.
 - **Pure-Blood SIMD GIFs.** `blood_gif` encodes animated GIFs in pure Blood with SIMD instructions and no FFmpeg process. The files are 25% to 35% smaller than FFmpeg GIFs and score higher on SSIM.
-- **Lower memory use.** Parallel JPEG prefetching and static-hold collapse decode only unique frames and hold still stretches once. Peak memory drops by 64% to 90%.
-- **Automatic Skia fallback.** Intel Macs, Windows, Linux, and lossless MP4 masters run on Skia worker threads and FFmpeg without extra config.
+- **Fast capture and incremental render cache.** Scenarios record with virtual-timeline fast pacing by default (skipping idle synthetic waits and cursor travel while keeping live animations and spinners real-time) and support parallel chapter recording (`s.chapters([...])`). Localized caption, zoom, timing, and chapter edits re-render only dirty segments from `<take>/.render-cache/`.
+- **Automatic Skia fallback.** Intel Macs, Windows, and Linux run on Skia worker threads and FFmpeg without extra config.
 
 Measured on an Apple M5 Pro (median of 3 fresh-process runs, startup and encoding included):
 
@@ -144,9 +144,10 @@ Read [docs/desktop-apps.md](docs/desktop-apps.md) for Electron and native deskto
 Key look and export features:
 
 - **Backgrounds and brand themes.** Pick from 10 built-in presets (`midnight`, `sunset`, `ocean`, `emerald`, `graphite`, `aurora`, `paper`, `slate`, `cobalt`, `amber`), CSS Color 4 (`oklch`, `oklab`, `color-mix`), images, and custom fonts.
-- **Camera and framing.** Add opt-in smart auto-zoom (`--auto-zoom`), 3D perspective tilt (`frame.tilt`), macOS or minimal browser bars, and phone or tablet device frames.
-- **Overlays and privacy.** Draw spotlights, auto-placed callouts, captions, keystroke HUDs, corner logos (`frame.logo`), chapter progress bars (`chapters.progressBar`), circular or squircle PiP video (`frame.pip`), and live CSS/text redactions.
-- **Interactive Metal preview.** Run `npx screenplay preview [take]` on Apple silicon to scrub in real time, edit looks, aim zooms, and time captions. Save changes to `manifest.json` or export an MP4 in one click.
+- **Camera, timing, and framing.** Add opt-in smart auto-zoom (`--auto-zoom`), 3D perspective tilt (`frame.tilt`), macOS or minimal browser bars, phone or tablet device frames, and post-capture temporal edits (`cut`, `freeze`, `speed`) without re-recording.
+- **Overlays and privacy.** Draw spotlights, auto-placed callouts, captions, keystroke HUDs, corner logos (`frame.logo`), GPU-rendered chapter progress bars (`chapters.progressBar`), circular or squircle PiP video (`frame.pip`), and live CSS/text redactions.
+- **Instant visual QA and interactive Metal preview.** Run `npx screenplay preview-sheet <take>` for a sub-second multi-frame JPEG sheet with no video encode, or open `npx screenplay preview [take]` on Apple silicon to scrub in real time, edit looks, aim zooms, adjust cuts/freezes/speeds, and export with VideoToolbox in one click.
+- **Full MCP studio toolset.** Coding agents rehearse in code mode, record directly from the active session (`fromSession: true`), inspect frames (`screenplay_preview_sheet`, `screenplay_frame`), patch overlays and timing (`screenplay_edits`), and render final outputs (`screenplay_render`).
 - **Audio with zero setup.** Turn on pure-code click and keystroke SFX (`audio.clicks`, `audio.keys`), mix PiP audio, add background music, or generate offline local voiceovers (`--voiceover`).
 - **One render, many formats.** Export H.264 or HEVC MP4 (`--codec hevc`), VP9 WebM, pure-Blood GIF, animated WebP, fast `--draft` clips, and `.vtt` or `.srt` subtitles. Eight presets cover READMEs and social sizes (`readme`, `webp`, `github`, `landscape`, `vertical`, `square`, `portrait`, `phone`).
 

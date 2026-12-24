@@ -70,12 +70,12 @@ npx screenplay mark start                # start the video here
 npx screenplay mark setup                # mark unrecorded setup steps
 npx screenplay journal                   # inspect, keep, or drop recorded steps
 npx screenplay session export demo.ts    # replay to verify, then write demo.ts
-npx screenplay record demo.ts            # write recordings/demo-<time>/output.mp4
+npx screenplay record demo.ts            # fast-capture & render recordings/demo-<time>/output.mp4
 ```
 
 Steps that cancel each other out, such as opening and closing a menu, drop automatically on export.
 
-If a session is running, `record` and `dry-run` reuse a tab in that browser so login state and cache carry over. Pass `--no-session` to launch a fresh browser.
+If a session is running, `record` and `dry-run` reuse a tab in that browser so login state and cache carry over. Over MCP, pass `screenplay_record { fromSession: true }` to export without an extra verification pass and record immediately on the warm browser. Pass `--no-session` to launch a fresh browser.
 
 ## Self-checking review sheets
 
@@ -99,14 +99,18 @@ codex mcp add screenplay -- npx -y screenplay-video mcp
 
 For other MCP clients, configure `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and CLI share one active session.
 
-Default code-mode tools (`screenplay mcp`):
+Default studio tools (`screenplay mcp`):
 
-| Tool                                                                            | Purpose                                                                                               |
-| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `screenplay_run {code, timeout, screenshot}`                                    | Runs a script against `s`, `journal`, and persistent `state`. With no code, returns the current view. |
-| `screenplay_record {file, render, presets, chapter, from, take, draft}`         | Records, renders, and reviews a take. Supports presets, partial chapter re-recording, and drafts.     |
-| `screenplay_dry_run {file, fast, scale}`                                        | Replays a scenario at recording pace without capturing frames.                                        |
-| `screenplay_start {scenario, url, headed, viewport, app, appArgs, driver, cua}` | Starts a browser session, hidden Electron app, or native desktop session.                             |
-| `screenplay_stop`                                                               | Closes the session and clears `state`.                                                                |
+| Tool                                                                                   | Purpose                                                                                                            |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `screenplay_run {code, timeout, screenshot}`                                           | Runs a script against `s`, `journal`, and persistent `state` on a warm worker. With no code, returns current view. |
+| `screenplay_record {file, fromSession, render, presets, chapter, from, take, draft}`   | Records, renders, and reviews a take (or exports & records in one pass with `fromSession: true`).                  |
+| `screenplay_preview_sheet {dir, config, count, timestamps, width, columns, grid}`      | Renders a 6–12 tile JPEG visual QA sheet in milliseconds with no video encode (supports unsaved overrides).        |
+| `screenplay_edits {dir, add, replace, removeIndices, clear, preview}`                  | Lists or mutates render-time zoom, caption, spotlight, callout, and timing (`cut`, `freeze`, `speed`) edits.       |
+| `screenplay_frame {dir, at, config, grid, boxes, chapter}`                             | Renders an annotated single frame at an exact timestamp with redacted metadata masked.                             |
+| `screenplay_render {dir, out, preset, outputs, draft, config, contactSheet, saveLook}` | Renders an existing take to MP4, WebM, GIF, WebP, or presets using incremental segment caching.                    |
+| `screenplay_dry_run {file, fast, scale}`                                               | Replays a scenario at recording pace without capturing frames.                                                     |
+| `screenplay_start {scenario, url, headed, viewport, app, appArgs, driver, cua}`        | Starts a browser session, hidden Electron app, or native desktop session.                                          |
+| `screenplay_stop`                                                                      | Closes the session and clears `state`.                                                                             |
 
 Pass `screenplay mcp --tools all` to expose per-step tools (`screenplay_do`, `screenplay_look`, `screenplay_mark`, `screenplay_journal`, `screenplay_export`) for hosts that run their own code mode.

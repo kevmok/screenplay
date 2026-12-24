@@ -151,9 +151,48 @@ export default defineScenario(
 
 Taps appear as touch indicators. Zooms happen inside the device screen while the device body stays still.
 
+## Fast capture pacing
+
+Web and Electron scenarios record with virtual-timeline fast pacing by default (`capture: { pacing: "fast" }`):
+
+- Pure compositor steps (`s.zoom`, `s.zoomOut`, `s.spotlight`, `s.callout`) and settled `s.wait()` beats advance the video timeline without waiting in wall time, while live loading indicators and finite UI transitions still capture in real time.
+- Cursor glides emit the full 120 Hz curved path synthetically and fire a single real pointer move at the target to trigger `:hover` styles (`s.drag` and `{ live: true }` keep stepped pointer moves).
+- Typing drives the browser at high speed and stretches frame and keystroke timestamps to natural `motion.wpm` cadence.
+- Explicit physical click holds (`s.click(target, { hold: 800 })`) stay on the wall clock for long-press controls.
+
+Set `capture: { pacing: "realtime" }` if your app synchronizes against an external live clock or WebRTC stream.
+
 ## Chapters and progress bars
 
-Split long scenarios into independent chapters so a failure in chapter 4 does not force a full re-record:
+Split long scenarios into independent chapters so a failure in chapter 4 does not force a full re-record. Pass an array to `s.chapters([...])` to record setup-isolated chapters concurrently across up to four browser tabs (`chapters: { parallel: true }` by default):
+
+```ts
+await s.chapters([
+  {
+    name: "Overview",
+    setup: async (ch) => {
+      await ch.goto(DASHBOARD);
+      await ch.ready();
+    },
+    body: async (ch) => {
+      await ch.zoom({ role: "group", name: "Live deployment" });
+      await ch.wait(1200);
+    },
+  },
+  {
+    name: "Promote a preview",
+    setup: async (ch) => {
+      await ch.goto(DASHBOARD);
+      await ch.ready();
+    },
+    body: async (ch) => {
+      await ch.click({ role: "button", name: "Promote dark-mode" });
+    },
+  },
+]);
+```
+
+Sequential `await s.chapter(name, { setup }, body)` calls continue to work for dependent flows:
 
 ```ts
 await s.chapter("Find the project", async () => {
@@ -174,8 +213,8 @@ await s.chapter(
 );
 ```
 
-- Re-record one chapter with `npx screenplay record demo.ts --chapter 3`, or from chapter 3 onward with `--from 3`.
-- Stitch chapters with `chapters: { transition: "cut" | "card" | "fade" }`.
+- Re-record one chapter with `npx screenplay record demo.ts --chapter 3`, or from chapter 3 onward with `--from 3`. Off-camera replay of preceding chapters skips decorative pacing while preserving keyboard events.
+- Stitch chapters with `chapters: { transition: "cut" | "card" | "fade" }`. With `"cut"`, unchanged chapters reuse cached MP4 segments on re-render.
 - Enable a segmented progress bar with `chapters: { progressBar: true }` or `{ position: "top", height: 6, color: "#3b82f6", trackColor: "rgba(255,255,255,0.2)", labels: true }`.
 - When a take has at least 3 chapters of 10 seconds or more, render writes YouTube timestamps to `chapters.txt`.
 

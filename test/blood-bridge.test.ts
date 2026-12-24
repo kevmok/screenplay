@@ -690,6 +690,7 @@ describe("runBloodRender", () => {
 
 describe("a render with SCREENPLAY_RENDERER=blood", () => {
   let result: RenderResult;
+  let demoMp4Plan: RenderPlanV1;
   let webm: RenderResult;
   let software: { result: RenderResult; plan: RenderPlanV1 };
   let capped: RenderResult;
@@ -748,6 +749,10 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     recordProgress = true;
     result = await Effect.runPromise(run(["demo.mp4", "demo.gif"]));
     recordProgress = false;
+    // macOS uses VideoToolbox direct audioFile mux directly to the staged MP4; Linux/Windows
+    // resolve encoder "auto" to x264, which writes picture.mp4 before FFmpeg muxing.
+    demoMp4Plan =
+      process.platform === "darwin" ? stagedPlan("mp4").plan : asked("picture.mp4").plan;
     webm = await Effect.runPromise(run(["demo.webm"]));
     software = {
       result: await Effect.runPromise(run(["soft.mp4"], { output: { encoder: "x264" } })),
@@ -773,13 +778,14 @@ describe("a render with SCREENPLAY_RENDERER=blood", () => {
     expect(profile.decodeMs).toBeGreaterThanOrEqual(170);
   });
 
-  it("mixes the sound under the picture using direct audioFile for VideoToolbox MP4", () => {
-    const { plan } = stagedPlan("mp4");
+  it("mixes the sound under the picture (direct audioFile on VideoToolbox MP4, FFmpeg mux on x264)", () => {
     expect(result.outFile).toBe(join(take(), "demo.mp4"));
-    expect(plan.fastStart).toBe(true);
-    expect(plan.audioFile).toMatch(/audio-[0-9a-f]+\.wav$/);
-    expect(plan.keyframeSheet).toMatch(/keyframes-[\da-f-]+\.jpg$/);
-    expect(existsSync(plan.keyframeSheet!)).toBe(false);
+    const darwin = process.platform === "darwin";
+    expect(demoMp4Plan.encoder).toBe(darwin ? "videotoolbox" : "x264");
+    expect(demoMp4Plan.fastStart).toBe(darwin);
+    expect(demoMp4Plan.audioFile ?? "").toMatch(darwin ? /audio-[0-9a-f]+\.wav$/ : /^$/);
+    expect(demoMp4Plan.keyframeSheet).toMatch(/keyframes-[\da-f-]+\.jpg$/);
+    expect(existsSync(demoMp4Plan.keyframeSheet!)).toBe(false);
     expect(result.outputs[0].contactSheet).toBe(join(take(), "demo-mp4-keyframes.jpg"));
     const mp4 = readFileSync(result.outFile);
     // A track each for the picture and the sound.

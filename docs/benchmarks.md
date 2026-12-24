@@ -28,12 +28,13 @@ Blood gives screenplay native machine code, explicit SIMD, zero-overhead Objecti
 
 1. TypeScript plans every frame from `manifest.json` and writes a JSON render plan. CSS Color 4 values (`oklch`, `oklab`, `color-mix`) resolve to sRGB here.
 2. `screenplay-gpu` decodes unique source JPEGs on 8 concurrent GCD workers straight into recycled shared Metal buffers. Drafts decode at thumbnail resolution through ImageIO.
-3. Metal composites the page, 3D tilt, motion blur, redactions, logos, chapter bars, and PiP in one pass.
+3. Metal composites the page, 3D tilt, motion blur, redactions, logos, GPU-rendered chapter progress bars, GPU-masked `AVAssetReader` PiP, and GPU-faded overlays in one pass, and captures keyframe thumbnails in pass.
 4. Output encoding runs directly from the GPU stage:
-   - **H.264 and HEVC MP4:** Metal renders NV12 directly into a VideoToolbox pixel buffer with zero CPU copy. Software `x264` and `x265` keep the Metal compositor.
+   - **H.264 and HEVC MP4:** Metal renders NV12 directly into a VideoToolbox pixel buffer with zero CPU copy and muxes AAC audio directly in `AVAssetWriter`. Lossless MP4 and software `x264`/`x265` keep the Metal compositor.
    - **GIF:** `blood_gif` encodes RGBA frames in process without spawning FFmpeg. Size-limit retries reuse cached frames.
    - **VP9 WebM and animated WebP:** Metal supplies frames to FFmpeg.
-5. On Intel Macs, Windows, Linux, or lossless MP4 masters, screenplay falls back automatically to Skia worker threads and FFmpeg.
+   - **Incremental segment cache:** Localized caption, zoom, timing, or single-chapter edits re-render only dirty segments and stream-copy unchanged segments from `<take>/.render-cache/`.
+5. On Intel Macs, Windows, and Linux, screenplay falls back automatically to Skia worker threads and FFmpeg.
 
 Set `SCREENPLAY_RENDERER=auto|blood|blood-only|skia` to override renderer choice. Use `--encoder auto|videotoolbox|x264` to choose hardware or software MP4 encoding. Run `npx screenplay doctor` to check which renderer is active.
 
@@ -76,9 +77,26 @@ Hardware: Apple M5 Pro (18 CPU cores, 24 GiB RAM, Darwin 25.6.0, Node 22.22.2, B
 | `hero` (1080p60, 630f)     | WebM VP9 | `skia`          |     8,847 |      71.2 |   1,947 MiB |                       4.86 MB |             - |
 | `hero` (1080p60, 630f)     | WebM VP9 | **`blood`**     | **8,471** |  **74.4** | **695 MiB** |                   **4.75 MB** |             - |
 
+### Fast capture and editing-loop latency
+
+Measured on an Apple M1 Pro with fresh Chromium processes (`--no-session --no-render`) and `screenplay-gpu` (`0.7.0`):
+
+| Workload                                            | `capture.pacing: "realtime"` | Default `capture.pacing: "fast"` |          Speedup / Savings |
+| --------------------------------------------------- | ---------------------------: | -------------------------------: | -------------------------: |
+| `spotlight.ts` (9.2 s video)                        |                      11.04 s |                       **3.21 s** |           **3.44× faster** |
+| `secrets.ts` (13.2 s video, redactions + callouts)  |                      16.21 s |                       **8.06 s** |           **2.01× faster** |
+| `hero.ts` (28.6 s video incl. 18 s simulated build) |                      30.76 s |                      **24.56 s** | **−6.2 s** scenario pacing |
+| `settings.ts` (36.1 s multi-step form)              |                      39.64 s |                      **30.08 s** | **−9.6 s** scenario pacing |
+
+Editing-moment loop (`Apple M1 Pro`, Blood GPU):
+
+- **9-tile 1080p `preview-sheet`:** **47–63 ms** in-process / **987 ms** cold CLI (zero video encode)
+- **Single-caption incremental re-render (10 s 720p30):** **241 ms** in-process (4/5 segments cached) / **3 ms** exact cache hit
+- **Preview Studio 4K decode + upload (`preview --bench`):** **6.6–7.0 ms** via thumbnail-sized decode + prefetch; **Peak RSS 117–119 MiB** (−35% vs pre-0.7)
+
 ### Interactive Metal preview
 
-Measured with `screenplay-gpu preview --bench` on the built-in 4K synthetic demo (960x540 stage):
+Measured with `screenplay-gpu preview --bench` on the built-in 4K synthetic demo (960x540 stage, Apple M5 Pro baseline):
 
 - **Cold Metal init:** 28.5 ms
 - **CoreGraphics backdrop bake:** 2.6 ms

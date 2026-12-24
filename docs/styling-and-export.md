@@ -90,29 +90,40 @@ npx screenplay preview recordings/demo-<time>
 ```
 
 - **Look tab:** Adjust background presets, padding, corner radius, shadow, and device frames (Desktop, Phone Dark, Phone Light, Tablet Dark, Tablet Light).
-- **Cam & Trim tab.** Press `K` to add a zoom keyframe, then click the stage to aim it. Tune start time, duration, and scale, and set trim points with `[` and `]`.
+- **Cam & Trim tab.** Press `K` to add a zoom keyframe, then click the stage to aim it. Tune start time, duration, and scale, add temporal `cut`, `freeze`, or `speed` edits, and set trim points with `[` and `]`.
 - **Overlays tab.** Add, edit, remove, retime, and reposition captions.
-- **Save Look.** Writes frame, zoom, and caption edits atomically into `manifest.json` while keeping all other fields intact.
-- **Export MP4.** Encodes `preview-export.mp4` with VideoToolbox in one click. Trim applies to preview playback and this export only. Use `screenplay render` for full audio mixes.
+- **Save Look.** Writes frame, zoom, caption, and temporal edits atomically into `manifest.json` while preserving untouched and step-anchored edits verbatim.
+- **Export MP4.** Encodes `preview-export.mp4` with pipelined VideoToolbox in one click, honoring trim and temporal edits. Use `screenplay render` for full audio mixes.
 
-## Render-time edits
+## Render-time edits and instant preview sheets
 
-Inspect any timestamp with a CSS pixel grid and list of named elements:
+Generate a quick multi-frame JPEG sheet for any look or edit change without encoding a video:
+
+```bash
+npx screenplay preview-sheet recordings/demo-<time> -c '{"edits":[{"caption":"Shipped fast","at":2,"hold":2}]}'
+```
+
+Inspect any single timestamp with a CSS pixel grid and list of named elements:
 
 ```bash
 npx screenplay frame recordings/demo-<time> --at 4.5
 ```
 
-Then remove, move, retime, or add zooms, captions, spotlights, and callouts without re-recording:
+Then remove, move, retime, or add zooms, captions, spotlights, callouts, and temporal edits (`cut`, `freeze`, `speed`) without re-recording:
 
 ```bash
 npx screenplay render recordings/demo-<time> --config '{"edits":[
   {"zoom":2,"remove":true},
   {"zoom":{"role":"group","name":"Live deployment"},"step":3,"hold":2},
   {"caption":1,"text":"Every branch gets a preview"},
-  {"callout":{"role":"button","name":"Redeploy"},"text":"Ship it again","step":4,"hold":2,"style":"box"}
+  {"callout":{"role":"button","name":"Redeploy"},"text":"Ship it again","step":4,"hold":2,"style":"box"},
+  {"cut":true,"at":1.0,"until":2.2},
+  {"freeze":true,"at":5.4,"hold":1.2},
+  {"speed":3,"at":6.0,"until":9.0,"ramp":0.25}
 ]}'
 ```
+
+Renders cache per-chapter and GOP segments in `<take>/.render-cache/`, so localized edits re-render only dirty ranges and stream-copy the rest. Set `SCREENPLAY_RENDER_CACHE=0` to disable caching.
 
 ## Audio: SFX, music, and local voiceover
 
@@ -149,4 +160,4 @@ npx screenplay render recordings/demo-<time> -o demo.mp4 --preset readme --prese
 - **MP4 codecs and encoders:** MP4 defaults to H.264. Pass `--codec hevc` (or `output.codec: "hevc"`) for H.265 with `hvc1` tags. Pass `--encoder auto|videotoolbox|x264` to choose hardware or software encoding (`x264` uses `libx264` for H.264 and `libx265` for HEVC).
 - **WebM, GIF, and WebP:** `.webm` encodes VP9. GIFs default to pure-Blood `blood_gif` on Apple silicon (`output.gif.loop`, `output.gif.colors`, or `output.gif.encoder: "gifski"`). GIF and WebP default to a 10 MB `output.maxBytes` cap and automatically step down FPS and size to fit. Set `maxBytes: false` to disable the cap.
 - **Subtitles:** Export `-o captions.vtt` or `-o captions.srt` without drawing frames, or set `output.subtitles: ["vtt", "srt"]` alongside video outputs.
-- **Lossless masters.** Set `output.lossless: true` for archival editing. Lossless renders use Skia. QuickTime and Safari cannot play lossless H.264.
+- **Lossless masters.** Set `output.lossless: true` for archival editing. Lossless MP4 composites on Metal (with `x264`/`x265` lossless encoding) and on Skia elsewhere. QuickTime and Safari cannot play lossless H.264.
