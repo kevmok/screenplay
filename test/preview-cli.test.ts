@@ -1,0 +1,118 @@
+import { afterAll, afterEach, describe, test, vi } from "vitest";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Effect } from "effect";
+import { GPU_PACKAGE, resolveGpuBinary, runPreview } from "../src/gpu-binary.js";
+
+/*
+ * `runPreview` is all that `screenplay preview` does with its parsed arguments. The CLI itself is
+ * not started here: a test file that starts it is named *.e2e.test.ts (docs/ci.md).
+ */
+const dir = mkdtempSync(join(tmpdir(), "screenplay-preview-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => void vi.unstubAllEnvs());
+
+const file = (rel: string, text = "") => {
+  const path = join(dir, rel);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+  chmodSync(path, 0o755);
+  return path;
+};
+const errorOf = (found: ReturnType<typeof resolveGpuBinary>) =>
+  "error" in found ? found.error : assert.fail(`found ${found.path}`);
+
+describe("resolveGpuBinary", () => {
+  const fromEnv = file("env/screenplay-gpu");
+  const fromPackage = file("package/screenplay-gpu");
+  const root = join(dir, "repo");
+  const local = file("repo/blood-render/target/screenplay-gpu");
+  const mac = { platform: "darwin", arch: "arm64", env: {}, root } as const;
+  const installed = (id: string) => {
+    assert.equal(id, `${GPU_PACKAGE}/bin/screenplay-gpu`);
+    return fromPackage;
+  };
+  const notInstalled = () => {
+    throw new Error("Cannot find module");
+  };
+
+  test("takes SCREENPLAY_GPU_BINARY, then the package, then the local build", () => {
+    const env = { SCREENPLAY_GPU_BINARY: fromEnv };
+    assert.deepEqual(resolveGpuBinary({ ...mac, env, resolveModule: installed }), {
+      path: fromEnv,
+      source: "env",
+    });
+    assert.deepEqual(resolveGpuBinary({ ...mac, resolveModule: installed }), {
+      path: fromPackage,
+      source: "package",
+    });
+    assert.deepEqual(resolveGpuBinary({ ...mac, resolveModule: notInstalled }), {
+      path: local,
+      source: "local",
+    });
+  });
+
+  test("does not fall back from an override that does not exist", () => {
+    const env = { SCREENPLAY_GPU_BINARY: join(dir, "nowhere") };
+    assert.match(
+      errorOf(resolveGpuBinary({ ...mac, env, resolveModule: installed })),
+      /SCREENPLAY_GPU_BINARY points to .*nowhere, which does not exist/,
+    );
+  });
+
+  test("looks for the package only on darwin-arm64, and says what to do without it", () => {
+    const empty = join(dir, "empty");
+    assert.match(
+      errorOf(resolveGpuBinary({ ...mac, root: empty, resolveModule: notInstalled })),
+      /not installed.*blood build screenplay_gpu\.main/,
+    );
+    for (const [platform, arch] of [
+      ["darwin", "x64"],
+      ["linux", "x64"],
+      ["win32", "x64"],
+    ] as const) {
+      const opts = { platform, arch, env: {}, root: empty, resolveModule: installed };
+      assert.match(
+        errorOf(resolveGpuBinary(opts)),
+        new RegExp(`only for macOS on Apple Silicon, not ${platform}-${arch}`),
+      );
+    }
+  });
+});
+
+describe("runPreview", () => {
+  const log = join(dir, "args.txt");
+  const fake = (name: string, end: string) =>
+    file(name, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n${end}\n`);
+  const args = () => readFileSync(log, "utf8").trim().split("\n");
+
+  test.skipIf(process.platform === "win32")(
+    "starts the binary with the take and flags, and gives its exit code",
+    async () => {
+      vi.stubEnv("SCREENPLAY_GPU_BINARY", fake("ok", "exit 0"));
+      assert.equal(await Effect.runPromise(runPreview({})), 0);
+      assert.deepEqual(args(), ["preview"]);
+
+      vi.stubEnv("SCREENPLAY_GPU_BINARY", fake("seven", "exit 7"));
+      const all = { take: "my take", smoke: true, bench: true };
+      assert.equal(await Effect.runPromise(runPreview(all)), 7);
+      assert.deepEqual(args(), ["preview", "my take", "--smoke", "--bench"]);
+
+      vi.stubEnv("SCREENPLAY_GPU_BINARY", fake("killed", "kill -TERM $$"));
+      assert.equal(await Effect.runPromise(runPreview({})), 143);
+    },
+  );
+
+  test("fails with what to do when the binary is missing or does not start", async () => {
+    vi.stubEnv("SCREENPLAY_GPU_BINARY", join(dir, "nowhere"));
+    const missing = await Effect.runPromise(Effect.flip(runPreview({})));
+    assert.equal(missing._tag, "GpuBinaryError");
+    assert.match(missing.message, /which does not exist/);
+
+    vi.stubEnv("SCREENPLAY_GPU_BINARY", dir);
+    const unstartable = await Effect.runPromise(Effect.flip(runPreview({})));
+    assert.match(unstartable.message, /^Could not start /);
+  });
+});

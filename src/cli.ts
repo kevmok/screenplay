@@ -1658,6 +1658,24 @@ const setup = command(
     }),
 );
 
+const preview = command(
+  "preview",
+  "Open a take in the native GPU preview (screenplay-gpu; prebuilt for macOS on Apple Silicon)",
+  {
+    take: Argument.String("take-dir").pipe(
+      Argument.withDescription("recording directory (a take)"),
+      Argument.optional,
+    ),
+    smoke: on("smoke", "passed on to screenplay-gpu preview"),
+    bench: on("bench", "passed on to screenplay-gpu preview"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { runPreview } = yield* Effect.promise(() => import("./gpu-binary.js"));
+      process.exitCode = yield* runPreview(o);
+    }),
+);
+
 const init = command(
   "init",
   "Write an example scenario file",
@@ -1788,6 +1806,7 @@ THE LOOK (after the export works)
   fps), frame (padding, background, radius), cursor, zoom, keys. \`screenplay render <dir>\` restyles
   an existing capture without recording again, and the capture keeps that look for later renders
   (--reset-look drops it). For a sharp 4K output, capture at dpr 3.
+  \`screenplay preview <dir>\` opens a take in the native GPU preview (macOS on Apple Silicon).
   Several files from one render: repeat -o (demo.mp4, demo.gif), and add --preset readme, webp, github,
   landscape, vertical, square, portrait or phone for a file shaped for where it goes. output.maxBytes
   ("10MB") keeps a file under a size limit; a GIF or WebP has 10 MB unless it says otherwise, and
@@ -1855,6 +1874,7 @@ const cli = Command.make("screenplay").pipe(
     find,
     explore,
     render,
+    preview,
     frame,
     dryRun,
     login,

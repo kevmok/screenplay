@@ -63,7 +63,8 @@ jobs:
             rust_target: ""
             bin: native/target/release/screenplay-native.exe
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Up to 10 of these are the optional screenplay-gpu step's, which has its own limit.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,11 +88,58 @@ jobs:
           codesign --force --sign - "${{ matrix.bin }}"
           codesign --verify "${{ matrix.bin }}"
 
+      # Optional: without screenplay-gpu in the package, screenplay renders with Skia. So nothing
+      # that goes wrong here fails the job, and `binary` is set only once every check has passed.
+      - name: Build screenplay-gpu with Blood (optional)
+        id: gpu
+        if: matrix.target == 'darwin-arm64' && hashFiles('blood-render/workspace.blood') != ''
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        env:
+          BLOOD_VERSION: 0.0.19
+          # The commit v0.0.19 tags, and the SHA-256 of its blood-0.0.19-macos-arm64.tar.gz.
+          BLOOD_COMMIT: 2d107f137191b2c89b36998034017627a48fbf34
+          BLOOD_ARCHIVE_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+        run: |
+          installer="$RUNNER_TEMP/blood-install.sh"
+          curl -fsSL --proto '=https' --retry 3 -o "$installer" \
+            "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
+          sh "$installer" --version "$BLOOD_VERSION" --root "$HOME/.blood"
+          toolchain="$HOME/.blood/toolchains/v$BLOOD_VERSION"
+          if [ "$(cat "$toolchain/.archive-sha256")" != "$BLOOD_ARCHIVE_SHA256" ]; then
+            echo "::error::The Blood $BLOOD_VERSION archive is not the one pinned here."
+            exit 1
+          fi
+
+          # Absolute, because `blood build -o` is relative to blood-render/.
+          gpu="$GITHUB_WORKSPACE/blood-render/target/screenplay-gpu"
+          (cd blood-render && "$toolchain/blood" build screenplay_gpu.main -o "$gpu")
+          codesign --force --sign - "$gpu"
+          codesign --verify "$gpu"
+          "$gpu" --version
+
+          # The project's own notices when it has them, and otherwise the toolchain's.
+          notices=blood-render/THIRD-PARTY-NOTICES-BLOOD.md
+          [ -f "$notices" ] || notices="$toolchain/THIRD-PARTY-NOTICES.md"
+          test -f "$notices"
+          echo "notices=$notices" >> "$GITHUB_OUTPUT"
+          echo "binary=$gpu" >> "$GITHUB_OUTPUT"
+
       - name: Stage platform npm package
         shell: bash
+        env:
+          GPU_BINARY: ${{ steps.gpu.outputs.binary }}
+          GPU_NOTICES: ${{ steps.gpu.outputs.notices }}
         run: |
           version=$(node -p "require('./package.json').version")
-          node scripts/native-packages.mjs stage "${{ matrix.target }}" "${{ matrix.bin }}" "staged/${{ matrix.target }}" "$version"
+          stage=(node scripts/native-packages.mjs stage "${{ matrix.target }}" "${{ matrix.bin }}" "staged/${{ matrix.target }}" "$version")
+          if [ -n "$GPU_BINARY" ]; then
+            stage+=(--gpu "$GPU_BINARY" --blood-notices "$GPU_NOTICES")
+          elif [ "${{ steps.gpu.outcome }}" = failure ]; then
+            echo "::warning::screenplay-gpu did not build, so this release ships without it."
+          fi
+          "${stage[@]}"
 
       - name: Smoke test staged binary
         if: matrix.rust_target == ''
@@ -139,22 +187,26 @@ jobs:
       - name: Restore executable permissions and verify staged packages
         run: |
           for dir in staged/native-*; do
-            bin="$dir/bin/screenplay-native"
-            if [ -f "$bin" ]; then
-              # actions/upload-artifact strips Unix execute bits; restore 0755 before packing.
-              chmod 0755 "$bin"
-              test -x "$bin"
-            fi
+            for name in screenplay-native screenplay-gpu; do
+              bin="$dir/bin/$name"
+              if [ -f "$bin" ]; then
+                # actions/upload-artifact strips Unix execute bits; restore 0755 before packing.
+                chmod 0755 "$bin"
+                test -x "$bin"
+              fi
+            done
             tgz=$(cd "$dir" && npm pack --silent)
-            if [ -f "$bin" ]; then
-              mode=$(tar -tvzf "$dir/$tgz" package/bin/screenplay-native | awk '{print $1}')
-              echo "$dir: package/bin/screenplay-native mode=$mode"
-              case "$mode" in
-                *x*) ;;
-                *) echo "::error::$dir binary is not executable in packed tarball ($mode)"; exit 1 ;;
-              esac
-            fi
-            rm -f "$dir/$tgz"
+            for name in screenplay-native screenplay-gpu; do
+              if [ -f "$dir/bin/$name" ]; then
+                mode=$(tar -tvzf "$dir/$tgz" "package/bin/$name" | awk '{print $1}')
+                echo "$dir: package/bin/$name mode=$mode"
+                case "$mode" in
+                  *x*) ;;
+                  *) echo "::error::$dir $name is not executable in packed tarball ($mode)"; exit 1 ;;
+                esac
+              fi
+            done
+            rm -f "${dir:?}/${tgz:?}"
           done
 
       - name: Publish @screenplay-video/native-* packages to npm
