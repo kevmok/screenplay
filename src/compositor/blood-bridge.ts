@@ -20,6 +20,7 @@ import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
 import { capBps, isExportFormat, isImage, sizeLimit, type MediaFormat } from "./outputs.js";
+import { hasComposableCardFields } from "../brand/cards.js";
 import { resolveBackgroundPreset } from "./presets.js";
 import { collapseRepeats } from "./repeats.js";
 import { canvasColor } from "./theme.js";
@@ -224,6 +225,12 @@ export function unsupportedByBlood(
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))
     return "the padding leaves no room for the page";
   if (cannotNormalizeColors(cfg)) return "it does not parse that CSS colour function yet";
+  if (
+    hasComposableCardFields(cfg.cards.intro || null) ||
+    hasComposableCardFields(cfg.cards.outro || null)
+  ) {
+    return "composable brand CTA title cards render on Skia";
+  }
   return undefined;
 }
 

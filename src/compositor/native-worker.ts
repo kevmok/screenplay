@@ -156,6 +156,16 @@ function start(
     logo.src = readFileSync(init.setup.logo.path);
   }
 
+  let cardLogos: Record<string, Image> | undefined;
+  if (init.setup.cardLogos) {
+    cardLogos = {};
+    for (const [key, absPath] of Object.entries(init.setup.cardLogos)) {
+      const im = new Image();
+      im.src = readFileSync(absPath);
+      cardLogos[key] = im;
+    }
+  }
+
   let pip: { file: string; image: Image } | undefined;
   const env: DrawEnv = {
     ctx,
@@ -171,6 +181,7 @@ function start(
     },
     bg,
     ...(logo ? { logo } : {}),
+    ...(cardLogos ? { cardLogos } : {}),
     makeCanvas: (w, h) => createCanvas(w, h),
     makePath: (d) => new Path2D(d),
     cache: {},
