@@ -86,12 +86,26 @@ export interface CursorDraw {
   trail?: { x: number; y: number }[];
 }
 
+export interface TouchIndicatorDraw {
+  id: number;
+  x: number;
+  y: number;
+  pressed: boolean;
+  alpha: number;
+  /** Earlier contact positions within the trailing window, for a velocity trail. */
+  trail?: { x: number; y: number }[];
+  /** Optional expanding contact ring progress 0..1. */
+  ripple?: number | null;
+}
+
 export interface FrameInstruction {
   file: string;
   /** Absolute path of the square picture-in-picture frame while the clip is playing. */
   pipFile?: string;
   cam: { px: number; py: number; scale: number; tilt?: Tilt };
   cursor: CursorDraw | null;
+  /** Simultaneous multi-finger touch indicators with velocity trails and ring ripples. */
+  touches?: TouchIndicatorDraw[];
   ripples: { x: number; y: number; p: number }[];
   uiScale: number;
   hud: { kind: "shortcut" | "text"; alpha: number; groups: string[][] } | null;
@@ -480,7 +494,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   // density where possible, so every shutter sample has the full scene beyond its flat crop.
   let plane: Plane | undefined;
   const drawScene = (cam: FrameInstruction["cam"]) => {
-    if (!cam.tilt || (!cam.tilt.rx && !cam.tilt.ry) || cfg.device) {
+    if (!cam.tilt || (!cam.tilt.rx && !cam.tilt.ry)) {
       drawPlane(ctx, cam, cfg.device ? cfg.device.page : { x: 0, y: 0, w: W, h: H });
       return;
     }
@@ -813,6 +827,76 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.stroke();
       ctx.fillStyle = `rgba(255,255,255,${0.25 * (1 - p)})`;
       ctx.fill();
+    }
+    if (f.touches?.length) {
+      const grow = f.uiScale / cfg.uiBase;
+      for (const touch of f.touches) {
+        if (touch.alpha <= 0.001) continue;
+        // Velocity trail showing sweep direction and momentum behind each moving finger.
+        const trail = touch.trail ?? [];
+        if (trail.length > 0) {
+          for (let ti = 0; ti < trail.length; ti++) {
+            const tp = trail[ti];
+            const ratio = (ti + 1) / (trail.length + 1);
+            const tr = cfg.cursor.size * 0.44 * grow * (0.45 + 0.55 * ratio);
+            ctx.save();
+            ctx.globalAlpha = touch.alpha * 0.34 * ratio;
+            ctx.beginPath();
+            ctx.arc(tp.x, tp.y, tr, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(255,255,255,0.85)";
+            ctx.fill();
+            ctx.restore();
+          }
+          if (trail.length >= 1) {
+            ctx.save();
+            ctx.globalAlpha = touch.alpha * 0.32;
+            ctx.beginPath();
+            ctx.moveTo(trail[0].x, trail[0].y);
+            for (let ti = 1; ti < trail.length; ti++) ctx.lineTo(trail[ti].x, trail[ti].y);
+            ctx.lineTo(touch.x, touch.y);
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.lineWidth = Math.max(2, cfg.cursor.size * 0.24 * grow);
+            ctx.strokeStyle = "rgba(255,255,255,0.8)";
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        // Contact ring ripple per finger.
+        if (touch.ripple !== undefined && touch.ripple !== null && touch.ripple < 1) {
+          const p = touch.ripple;
+          const radius = (10 + 36 * p) * f.uiScale;
+          ctx.save();
+          ctx.globalAlpha = touch.alpha;
+          ctx.beginPath();
+          ctx.arc(touch.x, touch.y, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(255,255,255,${0.85 * (1 - p)})`;
+          ctx.lineWidth = 3 * f.uiScale * (1 - p * 0.6);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(255,255,255,${0.22 * (1 - p)})`;
+          ctx.fill();
+          ctx.restore();
+        }
+        // Fingertip contact disc with crisp rim ring.
+        const r =
+          cfg.cursor.size * 0.62 * grow * (touch.pressed && cfg.cursor.clickScale ? 0.9 : 1);
+        ctx.save();
+        ctx.globalAlpha = touch.alpha;
+        ctx.translate(touch.x, touch.y);
+        ctx.shadowBlur = r * 0.35;
+        ctx.shadowOffsetY = r * 0.08;
+        ctx.shadowColor = "rgba(0,0,0,0.28)";
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(120,120,128,0.42)";
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.lineWidth = Math.max(1.5, r * 0.09);
+        ctx.strokeStyle = "rgba(255,255,255,0.9)";
+        ctx.stroke();
+        ctx.restore();
+      }
     }
     if (f.callouts?.length && cfg.callouts)
       drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);

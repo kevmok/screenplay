@@ -78,6 +78,12 @@ export const PresetName = Schema.Literals([
   "square",
   "portrait",
   "phone",
+  "appstore-iphone-69",
+  "appstore-iphone-55",
+  "appstore-iphone-47",
+  "appstore-ipad-13",
+  "play-promo",
+  "play-feature-graphic",
 ]);
 export type PresetName = typeof PresetName.Type;
 
@@ -222,15 +228,16 @@ export const OutputConfig = Schema.Struct({
   /** Output frames per second. Default 60. A GIF uses `gif.fps` instead, and a WebP `webp.fps`. */
   fps: Schema.Finite,
   /**
-   * Container/codec or interactive export format. Default mp4 (H.264). `webm` is VP9. `gif` is a
-   * silent GIF, shaped by `gif`, and `webp` a silent animated WebP, shaped by `webp`. `tour`,
-   * `mdx`, `md`, and `player` emit interactive non-video outputs and bypass ffmpeg/GPU encoding.
-   * An output file ending in `.mp4`, `.webm`, `.gif`, `.webp`, `.html`, `.mdx` or `.md` picks the
-   * format itself.
+   * Container/codec or interactive export format. Default mp4 (H.264). `webm` is VP9. `mov` is
+   * QuickTime (ProRes 422 HQ when `codec: "prores"`, otherwise H.264/HEVC). `gif` is a silent GIF,
+   * shaped by `gif`, and `webp` a silent animated WebP, shaped by `webp`. `tour`, `mdx`, `md`,
+   * and `player` emit interactive non-video outputs and bypass ffmpeg/GPU encoding. An output file
+   * ending in `.mp4`, `.mov`, `.webm`, `.gif`, `.webp`, `.html`, `.mdx` or `.md` picks the format
+   * itself.
    */
-  format: Schema.Literals(["mp4", "webm", "gif", "webp", "tour", "mdx", "md", "player"]),
-  /** MP4 video codec. Default H.264. HEVC uses H.265 with the hvc1 sample entry. */
-  codec: Schema.Literals(["h264", "hevc"]),
+  format: Schema.Literals(["mp4", "mov", "webm", "gif", "webp", "tour", "mdx", "md", "player"]),
+  /** Video codec. Default H.264. HEVC uses H.265 with the hvc1 sample entry. `prores` writes ProRes 422 HQ in `.mov`. */
+  codec: Schema.Literals(["h264", "hevc", "prores"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
   crf: Schema.Finite,
   /**
@@ -304,13 +311,23 @@ export const DeviceConfig = Schema.Struct({
   /** The body: a graphite rim with a black bezel, or a silver rim with a white one. Default "dark". */
   color: Schema.Literals(["dark", "light"]),
   /**
-   * A status bar above the page with the time, signal and battery, in the colour of the page's top
-   * edge. `false` leaves it out, for a page that draws its own. A phone on its side has none,
-   * as a phone in landscape hides it. Default true.
+   * A status bar with the time, signal and battery, in the colour of the page's top edge. `false`
+   * leaves it out, for a page that draws its own. A phone on its side has none, as a phone in
+   * landscape hides it. Default true.
    */
   statusBar: Schema.Boolean,
-  /** The time in the status bar. Default "9:30". */
+  /**
+   * How the status bar sits relative to the page: `"above"` (default) places it in its own strip
+   * above the page; `"overlay"` draws it over the top of a full-screen page that respects
+   * `env(safe-area-inset-*)`.
+   */
+  statusBarMode: Schema.optional(Schema.Literals(["above", "overlay"])),
+  /** Status bar icon style: `"ios"` (default) or `"android"`. */
+  platform: Schema.optional(Schema.Literals(["ios", "android"])),
+  /** The time in the status bar. Default "9:30". Use "9:41" for clean store screenshots/videos. */
   time: Schema.String,
+  /** Battery fill percentage, 0 to 100. Default 80 (pass 100 for store-ready chrome). */
+  battery: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
   /** A phone's camera cutout: a round `hole` or a `pill`. A tablet's camera sits in its bezel. Default "hole". */
   camera: Schema.Literals(["hole", "pill"]),
   /** The bar along the bottom of the screen. Default true. */
@@ -388,7 +405,7 @@ export const FrameConfig = Schema.Struct({
   /** Drop shadow behind the content. `false` disables. */
   shadow: FrameShadow,
   /**
-   * Tilt the page with zooms and pans. Fixed device frames stay flat. Default false.
+   * Tilt the page (or device frame, when `frame.device` is set) with zooms and pans. Default false.
    * `true` uses up to 5 degrees and a perspective distance of 1400 output pixels.
    */
   tilt: Schema.optional(
@@ -976,6 +993,32 @@ export const AppConfig = Schema.Struct({
 });
 export interface AppConfig extends Types.DeepMutable<typeof AppConfig.Type> {}
 
+/** Platform for native mobile simulator/emulator recording. */
+export const MobilePlatform = Schema.Literals(["ios", "android"]);
+export type MobilePlatform = typeof MobilePlatform.Type;
+
+/**
+ * An iOS Simulator or Android Emulator to drive and capture via `xcrun simctl` / `idb` or `adb` /
+ * `uiautomator`.
+ */
+export const MobileConfig = Schema.Struct({
+  /** Target mobile platform: `"ios"` Simulator or `"android"` Emulator/device. */
+  platform: MobilePlatform,
+  /** Simulator/emulator device name (e.g. `"iPhone 16 Pro Max"` or `"Pixel_8_API_35"`). */
+  device: Schema.optional(Schema.String),
+  /** Explicit iOS simulator UDID or Android adb serial. */
+  udid: Schema.optional(Schema.String),
+  /** Path to `.app` bundle (iOS) or `.apk` (Android) to install before launching. */
+  app: Schema.optional(Schema.String),
+  /** iOS bundle identifier or Android package name to launch. */
+  bundleId: Schema.optional(Schema.String),
+  /** Override iOS status bar to clean 9:41 / 100% battery / full signal during the take. Default true. */
+  cleanStatusBar: Schema.optional(Schema.Boolean),
+  /** Enable Android SystemUI demo mode (09:41 / 100% battery / full wifi) during the take. Default true. */
+  demoMode: Schema.optional(Schema.Boolean),
+});
+export interface MobileConfig extends Types.DeepMutable<typeof MobileConfig.Type> {}
+
 export const ScenarioConfig = Schema.Struct({
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
@@ -985,6 +1028,10 @@ export const ScenarioConfig = Schema.Struct({
    * app's window.
    */
   app: Schema.optional(AppConfig),
+  /**
+   * A native iOS Simulator or Android Emulator to record via `xcrun simctl` / `adb`.
+   */
+  mobile: Schema.optional(MobileConfig),
   viewport: ViewportConfig,
   output: OutputConfig,
   frame: FrameConfig,

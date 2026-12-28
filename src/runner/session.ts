@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { basename, resolve as resolvePath } from "node:path";
 import {
   errors as playwrightErrors,
+  type CDPSession,
   type ElementHandle,
   type Locator,
   type Page,
@@ -16,6 +17,7 @@ import type {
   RecordedEvent,
   RedactStyle,
   ScenarioConfig,
+  TouchContact,
   WaitEdit,
 } from "../types.js";
 import { PagePrivacy } from "../privacy/page.js";
@@ -74,6 +76,7 @@ import {
 } from "../menu-layout.js";
 import { UNSAFE_ROLES, type ElectronApp, type NativeMenuItem } from "../electron/launch.js";
 import type { NativeAppHandle } from "../native/driver.js";
+import type { MobileDriverHandle } from "../mobile/driver.js";
 import type { NativeTarget } from "../native/client.js";
 import {
   durableNativeSelector,
@@ -201,6 +204,91 @@ export interface CheckpointOptions {
   note?: string;
 }
 
+export interface TapOptions {
+  /** Press duration in ms. Default 80. */
+  duration?: number;
+  /** Pause after the tap, ms. Default 150. */
+  settle?: number;
+  /** Offset from element centre, in CSS px or fractions (-0.5..0.5). */
+  offset?: Point;
+  /** Number of consecutive taps (e.g. 2 for double-tap). Default 1. */
+  count?: number;
+}
+
+export interface LongPressOptions {
+  /** Hold duration in ms. Default 600. */
+  duration?: number;
+  /** Pause after release, ms. Default 150. */
+  settle?: number;
+  /** Offset from element centre, in CSS px or fractions (-0.5..0.5). */
+  offset?: Point;
+}
+
+export interface SwipeOptions {
+  /** Swipe travel duration in ms. Default 350. */
+  duration?: number;
+  /** Number of interpolated touchMove steps. Default 12. */
+  steps?: number;
+  /** Path easing curve. Default "easeOut". */
+  easing?: Easing;
+  /** Pause after lift, ms. Default 180. */
+  settle?: number;
+  /** Offset applied to element targets, in CSS px or fractions. */
+  offset?: Point;
+}
+
+export type FlingDirection = "up" | "down" | "left" | "right";
+
+export interface FlingOptions {
+  /** Fling travel distance in viewport CSS px. Default 60% of the relevant viewport side. */
+  distance?: number;
+  /** Fling duration in ms. Default 180. */
+  duration?: number;
+  /** Starting target for the fling. Default viewport centre. */
+  from?: Target;
+  /** Pause after lift, ms. Default 220. */
+  settle?: number;
+}
+
+export interface PinchOptions {
+  /** Zoom factor: > 1 spreads fingers apart (zoom in), < 1 pinches together (zoom out). */
+  scale: number;
+  /** Gesture duration in ms. Default 450. */
+  duration?: number;
+  /** Initial half-distance between the two fingers in CSS px. Default 70. */
+  spread?: number;
+  /** Number of interpolated touchMove steps. Default 16. */
+  steps?: number;
+  /** Pause after lift, ms. Default 200. */
+  settle?: number;
+  /** Offset from element centre, in CSS px or fractions. */
+  offset?: Point;
+}
+
+export interface RotateOptions {
+  /** Rotation angle in degrees (positive = clockwise). */
+  degrees: number;
+  /** Gesture duration in ms. Default 450. */
+  duration?: number;
+  /** Finger orbit radius around target centre in CSS px. Default 80. */
+  radius?: number;
+  /** Number of interpolated touchMove steps. Default 16. */
+  steps?: number;
+  /** Pause after lift, ms. Default 200. */
+  settle?: number;
+  /** Offset from element centre, in CSS px or fractions. */
+  offset?: Point;
+}
+
+export interface ShakeOptions {
+  /** Peak acceleration magnitude (m/s^2) for synthetic web `devicemotion` events. Default 18. */
+  intensity?: number;
+  /** Duration of the shake beat in ms. Default 350. */
+  duration?: number;
+  /** Pause after the shake, ms. Default 200. */
+  settle?: number;
+}
+
 export interface SessionHooks {
   /** Called after each user-visible action. Used by dry runs to capture screenshots. */
   onStep?: (name: string, detail?: string) => Promise<void>;
@@ -263,6 +351,10 @@ export interface SessionMode {
    * The native desktop app window driven through `screenplay-native` (macOS AX / Windows UIA).
    */
   native?: NativeAppHandle;
+  /**
+   * The iOS Simulator or Android Emulator driven through `xcrun simctl`/`idb` or `adb`/`uiautomator`.
+   */
+  mobile?: MobileDriverHandle;
 }
 
 type GotoOptions = {
@@ -439,6 +531,9 @@ export class Session {
   /** Periodic poller for native redactions and callouts while recording. */
   private nativePoll: NodeJS.Timeout | null = null;
   private nativePollBusy = false;
+  /** Lazily opened CDP session used for multi-touch `Input.dispatchTouchEvent` calls. */
+  private touchCdp: CDPSession | null = null;
+  private nextTouchId = 1;
 
   /**
    * `pace` is the clock the steps' pauses and waits run on, when it is not the wall clock: a
@@ -1707,6 +1802,55 @@ export class Session {
       target: Target,
       opts: { scrollIntoView?: boolean } = {},
     ): Effect.fn.Return<Rect, Failure> {
+      const mobile = this.mode.mobile;
+      if (mobile) {
+        if (
+          typeof target === "string" ||
+          isIdTarget(target) ||
+          isRoleTarget(target) ||
+          isTextTarget(target)
+        ) {
+          const inv = yield* mobile.inventory;
+          const needle = (
+            isIdTarget(target)
+              ? target.id
+              : isTextTarget(target)
+                ? String(target.text)
+                : isRoleTarget(target)
+                  ? String(target.name ?? target.role)
+                  : target
+          ).toLowerCase();
+          const match = inv.nodes.find((n) => {
+            if (isIdTarget(target))
+              return n.resourceId?.toLowerCase() === needle || n.id.toLowerCase() === needle;
+            if (isRoleTarget(target)) {
+              const roleOk = n.role.toLowerCase() === target.role.toLowerCase();
+              return target.name
+                ? roleOk && n.name.toLowerCase().includes(String(target.name).toLowerCase())
+                : roleOk;
+            }
+            return n.name.toLowerCase().includes(needle) || n.value?.toLowerCase().includes(needle);
+          });
+          if (!match) {
+            return yield* new TargetNotFound({
+              message: `No mobile element matching ${describe(target)} on ${mobile.label}.`,
+            });
+          }
+          return match.bounds;
+        }
+        if (isLocator(target)) {
+          return yield* new TargetNotFound({
+            message:
+              "Playwright locators cannot be used with a mobile simulator: pass { id }, { role, name }, { text } or coordinates.",
+          });
+        }
+        const misnamed = notAPlace(target);
+        if (misnamed) return yield* new TargetNotFound({ message: misnamed });
+        if ("width" in target && "height" in target) return target as Rect;
+        const vp = this.config.viewport;
+        const p = { x: resolveCoord(target.x, vp.width), y: resolveCoord(target.y, vp.height) };
+        return { x: p.x, y: p.y, width: 0, height: 0 };
+      }
       const native = this.mode.native;
       if (native) {
         if (
@@ -2037,6 +2181,360 @@ export class Session {
   /** Press and hold the mouse, drag to a target, release. */
   async drag(from: Target, to: Target, opts: MoveOptions = {}) {
     return this.runtime.runPromise(this.dragEffect(from, to, opts));
+  }
+
+  // ----------------------------------------------------------------------
+  // Multi-touch gestures (CDP `Input.dispatchTouchEvent` & mobile drivers)
+  // ----------------------------------------------------------------------
+
+  private readonly getTouchCdp = Effect.fnUntraced({ self: this }, function* () {
+    if (this.touchCdp) return this.touchCdp;
+    const cdp = yield* tryPage(() => this.page.context().newCDPSession(this.page));
+    this.touchCdp = cdp;
+    return cdp;
+  });
+
+  private readonly dispatchTouch = Effect.fnUntraced(
+    { self: this },
+    function* (
+      type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+      points: readonly TouchContact[],
+    ) {
+      const phase: "start" | "move" | "end" | "cancel" =
+        type === "touchStart"
+          ? "start"
+          : type === "touchMove"
+            ? "move"
+            : type === "touchEnd"
+              ? "end"
+              : "cancel";
+      this.log({
+        type: "touch",
+        t: this.now(),
+        phase,
+        points: points.map((p) => ({ ...p })),
+      });
+      if (!this.page || this.mode.mobile) return;
+      const cdp = yield* this.getTouchCdp();
+      // CDP lifts all active fingers when `touchPoints` is empty on touchEnd/touchCancel.
+      const touchPoints =
+        type === "touchEnd" || type === "touchCancel"
+          ? []
+          : points.map((p) => ({
+              x: Math.round(p.x * 100) / 100,
+              y: Math.round(p.y * 100) / 100,
+              radiusX: p.radius ?? 8,
+              radiusY: p.radius ?? 8,
+              force: p.force ?? 1,
+              id: p.id,
+            }));
+      yield* tryPage(() => cdp.send("Input.dispatchTouchEvent", { type, touchPoints }));
+    },
+  );
+
+  private allocTouchId(): number {
+    return this.nextTouchId++;
+  }
+
+  readonly tapEffect = Effect.fn("Session.tap")(
+    { self: this },
+    function* (target: Target, opts: TapOptions = {}): Effect.fn.Return<void, Failure> {
+      const pt = yield* this.resolvePoint(target, opts.offset);
+      const count = Math.max(1, Math.round(opts.count ?? 1));
+      const hold = Math.max(10, opts.duration ?? 80);
+      this.cursor = { ...pt };
+      if (this.mode.mobile) {
+        for (let i = 0; i < count; i++) {
+          const id = this.allocTouchId();
+          this.log({ type: "touch", t: this.now(), phase: "start", points: [{ id, ...pt }] });
+          yield* this.mode.mobile.tap(pt.x, pt.y, hold);
+          if (!this.skipsPacing) yield* pause(hold);
+          this.log({ type: "touch", t: this.now(), phase: "end", points: [{ id, ...pt }] });
+          if (i + 1 < count && !this.skipsPacing) yield* pause(90);
+        }
+      } else {
+        for (let i = 0; i < count; i++) {
+          const id = this.allocTouchId();
+          yield* this.dispatchTouch("touchStart", [{ id, x: pt.x, y: pt.y }]);
+          if (!this.skipsPacing) yield* pause(hold);
+          yield* this.dispatchTouch("touchEnd", [{ id, x: pt.x, y: pt.y }]);
+          if (i + 1 < count && !this.skipsPacing) yield* pause(90);
+        }
+      }
+      if (!this.skipsPacing) yield* this.waitVideo(opts.settle ?? 150, { quietMs: 120 });
+      yield* this.step("tap", describe(target));
+    },
+    (effect, ...[target]) => asStep(effect, `tap ${describe(target)}`),
+  );
+
+  /** Tap a target with a touch contact (CDP `Input.dispatchTouchEvent` or native mobile driver). */
+  async tap(target: Target, opts: TapOptions = {}) {
+    return this.runtime.runPromise(this.tapEffect(target, opts));
+  }
+
+  readonly longPressEffect = Effect.fn("Session.longPress")(
+    { self: this },
+    function* (target: Target, opts: LongPressOptions = {}): Effect.fn.Return<void, Failure> {
+      const pt = yield* this.resolvePoint(target, opts.offset);
+      const hold = Math.max(200, opts.duration ?? 600);
+      this.cursor = { ...pt };
+      const id = this.allocTouchId();
+      if (this.mode.mobile) {
+        this.log({ type: "touch", t: this.now(), phase: "start", points: [{ id, ...pt }] });
+        yield* this.mode.mobile.longPress(pt.x, pt.y, hold);
+        if (!this.skipsPacing) yield* pause(hold);
+        this.log({ type: "touch", t: this.now(), phase: "end", points: [{ id, ...pt }] });
+      } else {
+        yield* this.dispatchTouch("touchStart", [{ id, x: pt.x, y: pt.y }]);
+        yield* pause(hold);
+        yield* this.dispatchTouch("touchEnd", [{ id, x: pt.x, y: pt.y }]);
+      }
+      if (!this.skipsPacing) yield* this.waitVideo(opts.settle ?? 150, { quietMs: 120 });
+      yield* this.step("longPress", describe(target));
+    },
+    (effect, ...[target]) => asStep(effect, `longPress ${describe(target)}`),
+  );
+
+  /** Press and hold a touch contact on a target. */
+  async longPress(target: Target, opts: LongPressOptions = {}) {
+    return this.runtime.runPromise(this.longPressEffect(target, opts));
+  }
+
+  readonly swipeEffect = Effect.fn("Session.swipe")(
+    { self: this },
+    function* (from: Target, to: Target, opts: SwipeOptions = {}): Effect.fn.Return<void, Failure> {
+      const a = yield* this.resolvePoint(from, opts.offset);
+      const b = yield* this.resolvePoint(to, opts.offset);
+      const duration = Math.max(40, opts.duration ?? 350);
+      const steps = Math.max(2, opts.steps ?? 12);
+      const ease = resolveEasing(opts.easing ?? "easeOut");
+      const id = this.allocTouchId();
+      const stepDelay = this.skipsPacing ? 0 : Math.max(8, Math.round(duration / steps));
+
+      if (this.mode.mobile) {
+        this.log({ type: "touch", t: this.now(), phase: "start", points: [{ id, ...a }] });
+        yield* this.mode.mobile.swipe(a.x, a.y, b.x, b.y, duration);
+        for (let i = 1; i <= steps; i++) {
+          const p = ease(i / steps);
+          const x = a.x + (b.x - a.x) * p;
+          const y = a.y + (b.y - a.y) * p;
+          if (stepDelay) yield* pause(stepDelay);
+          this.log({ type: "touch", t: this.now(), phase: "move", points: [{ id, x, y }] });
+        }
+        this.log({ type: "touch", t: this.now(), phase: "end", points: [{ id, ...b }] });
+      } else {
+        yield* this.dispatchTouch("touchStart", [{ id, x: a.x, y: a.y }]);
+        for (let i = 1; i <= steps; i++) {
+          const p = ease(i / steps);
+          const x = a.x + (b.x - a.x) * p;
+          const y = a.y + (b.y - a.y) * p;
+          if (stepDelay) yield* pause(stepDelay);
+          yield* this.dispatchTouch("touchMove", [{ id, x, y }]);
+        }
+        yield* this.dispatchTouch("touchEnd", [{ id, x: b.x, y: b.y }]);
+      }
+      this.cursor = { ...b };
+      if (!this.skipsPacing) yield* this.waitVideo(opts.settle ?? 180, { quietMs: 120 });
+      yield* this.step("swipe", `${describe(from)} -> ${describe(to)}`);
+    },
+    (effect, ...[from, to]) => asStep(effect, `swipe ${describe(from)} -> ${describe(to)}`),
+  );
+
+  /** Swipe a single touch contact from `from` to `to`. */
+  async swipe(from: Target, to: Target, opts: SwipeOptions = {}) {
+    return this.runtime.runPromise(this.swipeEffect(from, to, opts));
+  }
+
+  readonly flingEffect = Effect.fn("Session.fling")(
+    { self: this },
+    function* (
+      direction: FlingDirection,
+      opts: FlingOptions = {},
+    ): Effect.fn.Return<void, Failure> {
+      const vp = this.config.viewport;
+      const start = opts.from
+        ? yield* this.resolvePoint(opts.from)
+        : { x: vp.width / 2, y: vp.height / 2 };
+      const vertical = direction === "up" || direction === "down";
+      const dist = opts.distance ?? (vertical ? vp.height * 0.55 : vp.width * 0.55);
+      const end: Point =
+        direction === "up"
+          ? { x: start.x, y: Math.max(12, start.y - dist / 2) }
+          : direction === "down"
+            ? { x: start.x, y: Math.min(vp.height - 12, start.y + dist / 2) }
+            : direction === "left"
+              ? { x: Math.max(12, start.x - dist / 2), y: start.y }
+              : { x: Math.min(vp.width - 12, start.x + dist / 2), y: start.y };
+      const fromPt: Point =
+        direction === "up"
+          ? { x: start.x, y: Math.min(vp.height - 12, start.y + dist / 2) }
+          : direction === "down"
+            ? { x: start.x, y: Math.max(12, start.y - dist / 2) }
+            : direction === "left"
+              ? { x: Math.min(vp.width - 12, start.x + dist / 2), y: start.y }
+              : { x: Math.max(12, start.x - dist / 2), y: start.y };
+      yield* this.swipeEffect(fromPt, end, {
+        duration: opts.duration ?? 180,
+        steps: 8,
+        easing: "easeOut",
+        settle: opts.settle ?? 220,
+      });
+    },
+    (effect, ...[direction]) => asStep(effect, `fling ${direction}`),
+  );
+
+  /** Perform a fast flick/fling gesture in one of four cardinal directions. */
+  async fling(direction: FlingDirection, opts: FlingOptions = {}) {
+    return this.runtime.runPromise(this.flingEffect(direction, opts));
+  }
+
+  readonly pinchEffect = Effect.fn("Session.pinch")(
+    { self: this },
+    function* (target: Target, opts: PinchOptions): Effect.fn.Return<void, Failure> {
+      const center = yield* this.resolvePoint(target, opts.offset);
+      const scale = Math.max(0.1, opts.scale);
+      const duration = Math.max(60, opts.duration ?? 450);
+      const steps = Math.max(4, opts.steps ?? 16);
+      const startSpread = Math.max(12, opts.spread ?? 70);
+      const endSpread = clamp(
+        startSpread * scale,
+        12,
+        Math.min(this.config.viewport.width, this.config.viewport.height) * 0.45,
+      );
+      const id1 = this.allocTouchId();
+      const id2 = this.allocTouchId();
+      const pair = (r: number): TouchContact[] => [
+        { id: id1, x: center.x - r, y: center.y },
+        { id: id2, x: center.x + r, y: center.y },
+      ];
+      const stepDelay = this.skipsPacing ? 0 : Math.max(8, Math.round(duration / steps));
+
+      if (this.mode.mobile) {
+        this.log({ type: "touch", t: this.now(), phase: "start", points: pair(startSpread) });
+        yield* this.mode.mobile.pinch(center.x, center.y, scale, duration);
+        for (let i = 1; i <= steps; i++) {
+          const r = startSpread + (endSpread - startSpread) * (i / steps);
+          if (stepDelay) yield* pause(stepDelay);
+          this.log({ type: "touch", t: this.now(), phase: "move", points: pair(r) });
+        }
+        this.log({ type: "touch", t: this.now(), phase: "end", points: pair(endSpread) });
+      } else {
+        yield* this.dispatchTouch("touchStart", pair(startSpread));
+        for (let i = 1; i <= steps; i++) {
+          const r = startSpread + (endSpread - startSpread) * (i / steps);
+          if (stepDelay) yield* pause(stepDelay);
+          yield* this.dispatchTouch("touchMove", pair(r));
+        }
+        yield* this.dispatchTouch("touchEnd", pair(endSpread));
+      }
+      this.cursor = { ...center };
+      if (!this.skipsPacing) yield* this.waitVideo(opts.settle ?? 200, { quietMs: 120 });
+      yield* this.step("pinch", `${describe(target)} (${scale}x)`);
+    },
+    (effect, ...[target]) => asStep(effect, `pinch ${describe(target)}`),
+  );
+
+  /** Perform a two-finger pinch/spread gesture centred on `target`. */
+  async pinch(target: Target, opts: PinchOptions) {
+    return this.runtime.runPromise(this.pinchEffect(target, opts));
+  }
+
+  readonly rotateEffect = Effect.fn("Session.rotate")(
+    { self: this },
+    function* (target: Target, opts: RotateOptions): Effect.fn.Return<void, Failure> {
+      const center = yield* this.resolvePoint(target, opts.offset);
+      const duration = Math.max(60, opts.duration ?? 450);
+      const steps = Math.max(4, opts.steps ?? 16);
+      const radius = Math.max(16, opts.radius ?? 80);
+      const totalRad = (opts.degrees * Math.PI) / 180;
+      const id1 = this.allocTouchId();
+      const id2 = this.allocTouchId();
+      const pair = (angle: number): TouchContact[] => [
+        { id: id1, x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) },
+        {
+          id: id2,
+          x: center.x - radius * Math.cos(angle),
+          y: center.y - radius * Math.sin(angle),
+        },
+      ];
+      const stepDelay = this.skipsPacing ? 0 : Math.max(8, Math.round(duration / steps));
+
+      if (this.mode.mobile) {
+        this.log({ type: "touch", t: this.now(), phase: "start", points: pair(0) });
+        yield* this.mode.mobile.rotate(center.x, center.y, opts.degrees, duration);
+        for (let i = 1; i <= steps; i++) {
+          const angle = totalRad * (i / steps);
+          if (stepDelay) yield* pause(stepDelay);
+          this.log({ type: "touch", t: this.now(), phase: "move", points: pair(angle) });
+        }
+        this.log({ type: "touch", t: this.now(), phase: "end", points: pair(totalRad) });
+      } else {
+        yield* this.dispatchTouch("touchStart", pair(0));
+        for (let i = 1; i <= steps; i++) {
+          const angle = totalRad * (i / steps);
+          if (stepDelay) yield* pause(stepDelay);
+          yield* this.dispatchTouch("touchMove", pair(angle));
+        }
+        yield* this.dispatchTouch("touchEnd", pair(totalRad));
+      }
+      this.cursor = { ...center };
+      if (!this.skipsPacing) yield* this.waitVideo(opts.settle ?? 200, { quietMs: 120 });
+      yield* this.step("rotate", `${describe(target)} (${opts.degrees}deg)`);
+    },
+    (effect, ...[target]) => asStep(effect, `rotate ${describe(target)}`),
+  );
+
+  /** Perform a two-finger rotation gesture around `target`. */
+  async rotate(target: Target, opts: RotateOptions) {
+    return this.runtime.runPromise(this.rotateEffect(target, opts));
+  }
+
+  readonly shakeEffect = Effect.fn("Session.shake")(
+    { self: this },
+    function* (opts: ShakeOptions = {}): Effect.fn.Return<void, Failure> {
+      const intensity = opts.intensity ?? 18;
+      if (this.mode.mobile) {
+        yield* this.mode.mobile.shake;
+      } else if (this.page) {
+        yield* tryPage(() =>
+          this.page.evaluate((strength) => {
+            const win = globalThis as unknown as {
+              dispatchEvent?: (e: Event) => boolean;
+              DeviceMotionEvent?: new (type: string, init?: Record<string, unknown>) => Event;
+              Event?: new (type: string) => Event;
+            };
+            const samples = [
+              { x: strength, y: 2, z: 0 },
+              { x: -strength, y: -3, z: 1 },
+              { x: strength * 0.7, y: 1, z: -1 },
+              { x: 0, y: 0, z: 0 },
+            ];
+            for (const acc of samples) {
+              const ev =
+                typeof win.DeviceMotionEvent === "function"
+                  ? new win.DeviceMotionEvent("devicemotion", {
+                      acceleration: acc,
+                      accelerationIncludingGravity: { x: acc.x, y: acc.y + 9.81, z: acc.z },
+                      interval: 16,
+                    })
+                  : typeof win.Event === "function"
+                    ? new win.Event("devicemotion")
+                    : null;
+              if (ev) win.dispatchEvent?.(ev);
+            }
+          }, intensity),
+        );
+      }
+      if (!this.skipsPacing) yield* pause(opts.duration ?? 350);
+      if (!this.skipsPacing) yield* this.waitVideo(opts.settle ?? 200, { quietMs: 120 });
+      yield* this.step("shake", `${intensity}m/s^2`);
+    },
+    (effect, ...[_opts]) => asStep(effect, "shake"),
+  );
+
+  /** Simulate shaking the device (`devicemotion` on web, simulator/broadcast shake on mobile). */
+  async shake(opts: ShakeOptions = {}) {
+    return this.runtime.runPromise(this.shakeEffect(opts));
   }
 
   // ----------------------------------------------------------------------

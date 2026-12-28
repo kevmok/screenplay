@@ -172,7 +172,9 @@ import {
   planCamera,
   makeCameraEvaluator,
   extractCursor,
+  extractTouches,
   cursorAt,
+  touchesAt,
   frameIndexAt,
   crossesCut,
   planSizeError,
@@ -609,6 +611,7 @@ export function planRender(
   const totalFrames = Math.max(1, Math.ceil((outDuration / 1000) * fps));
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
+  const touchTracks = extractTouches(manifest.events);
   // Typing stays off the overlay while the take or a box redacted anything, the boxes timed as planRedactions times them.
   // A pick from an app's menu bar is a label among the key overlay's pills.
   const keyToasts = withMenuPicks(
@@ -724,6 +727,17 @@ export function planRender(
           .filter((d) => tSrc >= d.t && tSrc - d.t < 450)
           .map((d) => ({ ...toOut(toComp(d)), p: (tSrc - d.t) / 450 }))
       : [];
+    const activeTouches =
+      cfg.cursor.enabled && touchTracks.length
+        ? touchesAt(touchTracks, tSrc, cfg.cursor.clickRipple).map((touch) => ({
+            id: touch.id,
+            ...toOut(toComp(touch)),
+            pressed: touch.pressed,
+            alpha: touch.alpha,
+            ...(touch.trail.length ? { trail: touch.trail.map((tp) => toOut(toComp(tp))) } : {}),
+            ...(touch.ripple !== null ? { ripple: touch.ripple } : {}),
+          }))
+        : [];
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
     const cap = captionAt(captions, tBody);
@@ -775,8 +789,11 @@ export function planRender(
       cursor: !cfg.cursor.enabled
         ? null
         : cursorStyle === "touch"
-          ? touchCursor(tSrc, toOut)
+          ? activeTouches.length
+            ? null
+            : touchCursor(tSrc, toOut)
           : { ...toOut(cur), pressed, visible: samples.length > 0 },
+      ...(activeTouches.length ? { touches: activeTouches } : {}),
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
       hud,
@@ -801,7 +818,7 @@ export function planRender(
     });
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
-  const tilt = !device && resolveTilt(cfg.frame.tilt);
+  const tilt = resolveTilt(cfg.frame.tilt);
   if (tilt) addTilt(instructions, cuts, cfg.output, tilt);
 
   const sounds: RenderPlan["sounds"] = events
@@ -1545,11 +1562,13 @@ export const render = Effect.fn("render.render")(function* (
     clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
   // The screenplay-gpu to draw each look with, or null for Skia.
   const gpus = yield* Effect.forEach(plans, ({ group, plan }) =>
-    bloodRenderer(
-      group.map((t) => t.cfg),
-      log,
-      plan.setup,
-    ),
+    plan.instructions.some((f) => f.touches && f.touches.length > 0)
+      ? Effect.succeed(null)
+      : bloodRenderer(
+          group.map((t) => t.cfg),
+          log,
+          plan.setup,
+        ),
   );
   // Asked for by name, the hardware encoder is not swapped for x264 without a word.
   for (const [g, { group }] of plans.entries())

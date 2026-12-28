@@ -22,6 +22,19 @@ import { describeIssue } from "./issue.js";
 export const Point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
 export type Point = Types.DeepMutable<typeof Point.Type>;
 
+/** One active finger contact point in a multi-touch gesture event. */
+export const TouchContact = Schema.Struct({
+  /** Stable contact identifier within a gesture sequence. */
+  id: Schema.Finite,
+  x: Schema.Finite,
+  y: Schema.Finite,
+  /** Contact radius in viewport CSS px, when known. */
+  radius: Schema.optional(Schema.Finite),
+  /** Normalized pressure / force in 0..1, when known. */
+  force: Schema.optional(Schema.Finite),
+});
+export type TouchContact = Types.DeepMutable<typeof TouchContact.Type>;
+
 export const Rect = Schema.Struct({
   x: Schema.Finite,
   y: Schema.Finite,
@@ -82,6 +95,11 @@ export const RecordedEvent = Schema.Union([
   event("mouse", { x: Schema.Finite, y: Schema.Finite }),
   event("mousedown", { x: Schema.Finite, y: Schema.Finite, button: Schema.String }),
   event("mouseup", { x: Schema.Finite, y: Schema.Finite, button: Schema.String }),
+  /** Multi-touch contact points for tap, long-press, swipe, fling, pinch, and rotate gestures. */
+  event("touch", {
+    phase: Schema.Literals(["start", "move", "end", "cancel"]),
+    points: Schema.mutable(Schema.Array(TouchContact)),
+  }),
   event("key", {
     key: Schema.String,
     x: Schema.optional(Schema.Finite),
