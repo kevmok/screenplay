@@ -72,4 +72,23 @@ export {
 } from "./compositor/render.js";
 export { presets, presetNames, type Preset } from "./presets.js";
 export { defaultConfig, resolveConfig, viewports } from "./config.js";
+export {
+  withScreenplay,
+  isScreenplayRecordEnabled,
+  demo,
+  isDemoActive,
+  compileTraceToScenario,
+  importTraceFile,
+  ScreenplayReporter,
+  createScreenplayReporter,
+  type WithScreenplayOptions,
+  type ScreenplayHandle,
+  type ScreenplayStopResult,
+  type DemoController,
+  type DemoHelper,
+  type TraceImportOptions,
+  type TraceImportResult,
+  type ScreenplayReporterOptions,
+  type ScreenplaySummaryReport,
+} from "./playwright/index.js";
 export * from "./types.js";
