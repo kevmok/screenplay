@@ -831,7 +831,7 @@ export async function withScreenplay(
       const manifest: RecordingManifest = {
         version: 1,
         createdAt: new Date().toISOString(),
-        config,
+        config: { ...config, terminal: undefined },
         viewport: config.viewport,
         frameSize: capture.frameSize ?? {
           width: config.viewport.width * config.viewport.deviceScaleFactor,

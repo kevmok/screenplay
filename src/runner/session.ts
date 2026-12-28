@@ -18,9 +18,17 @@ import type {
   ScenarioConfig,
   WaitEdit,
 } from "../types.js";
+import { Terminal, type SurfaceHost } from "../surfaces/terminal.js";
+import { showCode, type CodeOptions } from "../surfaces/code-diff.js";
 import { PagePrivacy } from "../privacy/page.js";
 import type { SubstituteRule } from "../privacy/synthetic.js";
-import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
+import {
+  messageOf,
+  BrowserError,
+  StepError,
+  TargetNotFound,
+  type TargetAmbiguous,
+} from "../errors.js";
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
 
@@ -474,10 +482,44 @@ export class Session {
     // The address the title bar shows. History API navigations count: they fire framenavigated too.
     page?.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
+        this.shell?.hide();
         this.navigationAt = this.wallNow();
         this.noteUrl(frame.url());
       }
     });
+  }
+
+  private get surfaceHost(): SurfaceHost {
+    return {
+      page: this.page,
+      baseDir: this.mode.baseDir,
+      wait: (ms) => this.runtime.runPromise(this.waitVideo(ms, { minRealMs: 20, maxRealMs: 25 })),
+      step: (name) => this.runtime.runPromise(this.step(name)),
+    };
+  }
+
+  private shell?: Terminal;
+  get terminal() {
+    return (this.shell ??= new Terminal(
+      this.surfaceHost,
+      this.config.terminal ?? {},
+      this.viewport,
+    ));
+  }
+  readonly closeSurfaces = Effect.suspend(() => this.shell?.close ?? Effect.void);
+
+  readonly codeEffect = Effect.fn("Session.code")({ self: this }, function* (options: CodeOptions) {
+    this.shell?.hide();
+    yield* Effect.tryPromise({
+      try: () => showCode(this.surfaceHost, options),
+      catch: (cause) =>
+        cause instanceof StepError
+          ? cause
+          : new StepError({ step: "code", message: messageOf(cause), cause }),
+    });
+  });
+  code(options: CodeOptions) {
+    return this.runtime.runPromise(this.codeEffect(options));
   }
 
   readonly page: Page;

@@ -536,7 +536,7 @@ const recordedChapters = Effect.fnUntraced(function* (
 const emptyManifest = (config: ScenarioConfig): RecordingManifest => ({
   version: 1,
   createdAt: new Date().toISOString(),
-  config,
+  config: storedConfig(config),
   viewport: config.viewport,
   frameSize: {
     width: config.viewport.width * config.viewport.deviceScaleFactor,
@@ -836,6 +836,7 @@ const startTake = Effect.fnUntraced(function* (
     },
     capture.clock,
   );
+  yield* Effect.acquireRelease(Effect.succeed(session), (s) => s.closeSurfaces);
   if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
   if (waitingForStep) capture.setWriting(false);
   hooks.chapter = chapters.hook(session, () => capture.now(), log);
@@ -1203,6 +1204,8 @@ function save(
  * one hid; a RegExp among them would not survive JSON.
  */
 function storedConfig(config: ScenarioConfig): ScenarioConfig {
+  // The PTY environment and masking rules can themselves contain credentials.
+  if (config.terminal) config = { ...config, terminal: undefined };
   const out =
     typeof config.browser.storageState === "object"
       ? { ...config, browser: { ...config.browser, storageState: undefined } }
@@ -1463,7 +1466,10 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
   const stepsFile = join(shotsDir, "steps.json");
   let stepsWritten = false;
   const writeSteps = (ran: DryRunResult["steps"], warnings: string[]) => {
-    writeFileSync(stepsFile, JSON.stringify({ steps: ran, error, warnings, config }, null, 2));
+    writeFileSync(
+      stepsFile,
+      JSON.stringify({ steps: ran, error, warnings, config: storedConfig(config) }, null, 2),
+    );
     stepsWritten = true;
   };
   const drawSheet = Effect.fnUntraced(function* (ran: DryRunResult["steps"]) {
@@ -1549,6 +1555,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         },
       );
 
+      yield* Effect.acquireRelease(Effect.succeed(session), (s) => s.closeSurfaces);
       if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
       const finishNetwork =
         target.page && config.network && config.network.mode !== "passthrough"

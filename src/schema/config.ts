@@ -5,6 +5,7 @@
 import { Effect, Predicate, Schema, SchemaAST, Struct } from "effect";
 import type { Types } from "effect";
 import { AutoPii, Network } from "../privacy/config.js";
+import { TerminalConfig } from "../surfaces/config.js";
 import { ConfigError } from "../errors.js";
 import { describeIssue } from "./issue.js";
 
@@ -977,6 +978,7 @@ export const AppConfig = Schema.Struct({
 export interface AppConfig extends Types.DeepMutable<typeof AppConfig.Type> {}
 
 export const ScenarioConfig = Schema.Struct({
+  terminal: Schema.optional(TerminalConfig),
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
   /**
