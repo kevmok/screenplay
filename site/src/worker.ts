@@ -6,7 +6,8 @@ interface Env {
   readonly ASSETS: AssetsBinding;
 }
 
-const MP4_CACHE_CONTROL = "public, max-age=86400";
+const MP4_CACHE_REVALIDATE = "public, max-age=0, must-revalidate";
+const MP4_CACHE_VERSIONED = "public, max-age=31536000, immutable";
 
 function parseByteRange(
   header: string,
@@ -46,13 +47,18 @@ export default {
       return env.ASSETS.fetch(request);
     }
 
+    const reqUrl = new URL(request.url);
+    const cacheControl = reqUrl.searchParams.has("v") ? MP4_CACHE_VERSIONED : MP4_CACHE_REVALIDATE;
+    const assetUrl = new URL(request.url);
+    assetUrl.search = "";
+
     const rangeHeader = request.headers.get("range");
     if (!rangeHeader) {
-      const upstream = await env.ASSETS.fetch(request);
+      const upstream = await env.ASSETS.fetch(new Request(assetUrl, { method: request.method }));
       const headers = new Headers(upstream.headers);
       headers.set("accept-ranges", "bytes");
       if (upstream.ok) {
-        headers.set("cache-control", MP4_CACHE_CONTROL);
+        headers.set("cache-control", cacheControl);
       }
       return new Response(request.method === "HEAD" ? null : upstream.body, {
         status: upstream.status,
@@ -61,7 +67,7 @@ export default {
       });
     }
 
-    const upstream = await env.ASSETS.fetch(new Request(request.url, { method: "GET" }));
+    const upstream = await env.ASSETS.fetch(new Request(assetUrl, { method: "GET" }));
     if (!upstream.ok) {
       return upstream;
     }
@@ -85,7 +91,7 @@ export default {
     headers.set("accept-ranges", "bytes");
     headers.set("content-range", `bytes ${start}-${end}/${total}`);
     headers.set("content-length", String(chunk.byteLength));
-    headers.set("cache-control", MP4_CACHE_CONTROL);
+    headers.set("cache-control", cacheControl);
 
     return new Response(request.method === "HEAD" ? null : chunk, {
       status: 206,
