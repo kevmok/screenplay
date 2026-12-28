@@ -12,7 +12,7 @@
  *   node scripts/native-packages.mjs list
  *   node scripts/native-packages.mjs stage <target> <binaryPath> <outDir> [version]
  *     [--gpu <gpuBinaryPath> [--blood-notices <path>]]
- *   node scripts/native-packages.mjs add-optional-deps [version]
+ *   node scripts/native-packages.mjs add-optional-deps [version] [--targets win32-x64,...]
  */
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -116,14 +116,35 @@ if (cmd === "list") {
   writeFileSync(join(dir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   console.log(`Staged ${spec.name}@${version} -> ${dir}`);
 } else if (cmd === "add-optional-deps") {
-  const version = args[0] ?? rootPkg.version;
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { targets: { type: "string" } },
+  });
+  const version = positionals[0] ?? rootPkg.version;
+  const selectedKeys = values.targets
+    ? values.targets
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : Object.keys(TARGETS);
+  const selected = selectedKeys.map((key) => {
+    const spec = TARGETS[key];
+    if (!spec) {
+      console.error(
+        `Unknown target "${key}". Expected one of: ${Object.keys(TARGETS).join(", ")}.`,
+      );
+      process.exit(1);
+    }
+    return spec;
+  });
   const pkgFile = join(root, "package.json");
   const pkg = JSON.parse(readFileSync(pkgFile, "utf8"));
-  pkg.optionalDependencies = Object.fromEntries(
-    Object.values(TARGETS).map((t) => [t.name, version]),
-  );
+  pkg.optionalDependencies = Object.fromEntries(selected.map((t) => [t.name, version]));
   writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`);
-  console.log(`Added optionalDependencies for @screenplay-video/native-*@${version}`);
+  console.log(
+    `Added optionalDependencies for ${selected.map((t) => `${t.name}@${version}`).join(", ")}`,
+  );
 } else {
   console.error("Unknown command. Use: list, stage, or add-optional-deps.");
   process.exit(1);

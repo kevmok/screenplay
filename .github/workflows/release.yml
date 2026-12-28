@@ -4,6 +4,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      skip_macos:
+        description: Skip macOS native and Blood GPU builds when GitHub macOS runners are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,6 +63,8 @@ jobs:
             os: macos-15
           - name: win32-x64
             os: windows-latest
+        exclude:
+          - name: ${{ inputs.skip_macos == true && 'macos' || '' }}
     runs-on: ${{ matrix.os }}
     # Up to 10 of these are the optional screenplay-gpu step's, which has its own limit.
     timeout-minutes: 30
@@ -291,7 +299,11 @@ jobs:
       - name: Wire optional platform binary dependencies
         run: |
           version=$(jq -r .version package.json)
-          node scripts/native-packages.mjs add-optional-deps "$version"
+          if [ "${{ inputs.skip_macos }}" = "true" ]; then
+            node scripts/native-packages.mjs add-optional-deps "$version" --targets win32-x64
+          else
+            node scripts/native-packages.mjs add-optional-deps "$version"
+          fi
 
       - name: Publish to npm
         env:
