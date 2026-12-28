@@ -1113,6 +1113,23 @@ const explore = command(
     }),
 );
 
+const formatFlag = Flag.Literals("format", [
+  "mp4",
+  "webm",
+  "gif",
+  "webp",
+  "tour",
+  "mdx",
+  "md",
+  "player",
+]).pipe(
+  Flag.withMetavar("fmt"),
+  Flag.withDescription(
+    "output format: mp4, webm, gif, webp, tour (interactive HTML), mdx, md, or player (<screenplay-player>)",
+  ),
+  Flag.optional,
+);
+
 const render = command(
   "render",
   "Render (or re-render) a captured recording with the given look. The recording keeps that look for later renders",
@@ -1121,13 +1138,14 @@ const render = command(
       Argument.withDescription("directory containing manifest.json"),
     ),
     ...shared,
+    format: formatFlag,
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
     codec: codecFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(
-        "output file; .mp4, .webm, .gif or .webp picks the format, and .vtt or .srt writes the captions as subtitles. Repeatable: each -o is one more file from the same render",
+        "output file; .mp4, .webm, .gif, .webp, .html, .mdx or .md picks the format, and .vtt or .srt writes the captions as subtitles. Repeatable: each -o is one more file from the same render",
       ),
       Flag.withAlias("o"),
       Flag.atLeast(0),
@@ -1156,6 +1174,7 @@ const render = command(
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
+      if (o.format) config.output = { ...config.output, format: o.format };
       if (o.voiceover || o.voice)
         config.voiceover = {
           ...(typeof config.voiceover === "object" ? config.voiceover : {}),
@@ -1173,6 +1192,79 @@ const render = command(
         onProgress: progress,
       });
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
+    }),
+);
+
+const exportTourCommand = command(
+  "export-tour",
+  "Export a recorded take as a self-contained interactive HTML tour (standalone .html or sidecar folder)",
+  {
+    recordingDir: Argument.String("recordingDir").pipe(
+      Argument.withDescription("directory containing manifest.json"),
+    ),
+    out: value(
+      "out",
+      "path",
+      "output .html file or folder (default <recordingDir>/tour.html, or tour/ with --sidecar)",
+      "o",
+    ),
+    sidecar: on(
+      "sidecar",
+      "emit sidecar folder (index.html, tour.json, images/, audio/) instead of single inlined HTML",
+    ),
+    writeManifest: on(
+      "write-manifest",
+      "also emit a sibling .json manifest alongside a standalone .html file",
+    ),
+    title: value("title", "text", "override tour title"),
+    encoding: Flag.Literals("encoding", ["webp", "jpeg", "png"]).pipe(
+      Flag.withMetavar("webp|jpeg|png"),
+      Flag.withDescription("image format for step frames (default: webp)"),
+      Flag.optional,
+    ),
+    noAudio: off("no-audio", "omit cached voiceover audio clips"),
+    ctaLabel: value("cta-label", "text", "CTA button label shown on the final step"),
+    ctaUrl: value("cta-url", "url", "CTA button URL shown on the final step"),
+    resetLook: on("reset-look", "ignore saved renderConfig overrides"),
+    config: shared.config,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      if ((o.ctaLabel && !o.ctaUrl) || (!o.ctaLabel && o.ctaUrl)) {
+        return yield* new UsageError({
+          message: "Pass both --cta-label and --cta-url together to add a CTA button.",
+        });
+      }
+      const { exportTour } = yield* Effect.promise(() => import("./exporters/tour.js"));
+      const res = yield* exportTour({
+        recordingDir: o.recordingDir,
+        outPath: o.out,
+        sidecar: o.sidecar || undefined,
+        writeManifest: o.writeManifest || undefined,
+        title: o.title,
+        encoding: o.encoding,
+        audio: !o.noAudio,
+        cta: o.ctaLabel && o.ctaUrl ? { label: o.ctaLabel, url: o.ctaUrl } : undefined,
+        config: o.config ? yield* parseConfigFlag(o.config) : undefined,
+        resetLook: o.resetLook || undefined,
+        log,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            html: res.htmlFile,
+            manifest: res.manifestFile,
+            imagesDir: res.imagesDir,
+            audioDir: res.audioDir,
+            steps: res.steps,
+            chapters: res.chapters,
+            bytes: res.bytes,
+            standalone: res.standalone,
+          },
+          null,
+          2,
+        ),
+      );
     }),
 );
 
@@ -1939,6 +2031,7 @@ const cli = Command.make("screenplay").pipe(
     find,
     explore,
     render,
+    exportTourCommand,
     preview,
     frame,
     previewSheetCommand,

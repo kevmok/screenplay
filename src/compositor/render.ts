@@ -8,7 +8,7 @@ import {
   renameSync,
   statSync,
 } from "node:fs";
-import { basename, join, resolve, dirname, isAbsolute } from "node:path";
+import { basename, join, resolve, dirname, isAbsolute, relative } from "node:path";
 import { cpus } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Worker as NodeWorker } from "node:worker_threads";
@@ -66,9 +66,11 @@ import {
   encodeWebp,
   formatBytes,
   formatOfFile,
+  isExportFormat,
   isImage,
   sizeLimit,
   videoEncoder,
+  type ExportFormat,
   type OutputFormat,
 } from "./outputs.js";
 import {
@@ -1166,6 +1168,13 @@ export const render = Effect.fn("render.render")(function* (
       recording: dir,
     });
   const targets: Target[] = [];
+  // Non-video interactive/doc outputs (`tour`, `mdx`, `md`, `player`): bypass ffmpeg and GPU.
+  const exportTargets: {
+    spec: OutputSpec;
+    cfg: ScenarioConfig;
+    format: ExportFormat;
+    file?: string;
+  }[] = [];
   // Subtitle files asked for with `-o x.vtt`: no frames are drawn for them.
   const subtitleTargets: (Omit<Target, "staged"> & { format: SubtitleFormat })[] = [];
   const silentImages: string[] = [];
@@ -1181,24 +1190,39 @@ export const render = Effect.fn("render.render")(function* (
       ),
     );
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
-    const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
-    const drawn = opts.draft
-      ? draftDrawing(resolved)
-      : drawingOf({ ...resolved, output: { ...resolved.output, format } });
-    // A GIF or WebP has no sound, so it plays without the voiceover and without the holds made for it.
-    const cfg =
-      isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
     const subtitles = spec.file && subtitleFormatOfFile(spec.file);
     if (subtitles) {
       subtitleTargets.push({
         spec,
-        cfg,
+        cfg: resolved,
         file: resolve(spec.file!),
         format: subtitles,
         draft: false,
       });
       continue;
     }
+    const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
+    if (isExportFormat(format)) {
+      if (opts.draft) {
+        return yield* new RenderError({
+          message: `A draft is an MP4, so it can't export "${format}": render without --draft.`,
+          recording: dir,
+        });
+      }
+      exportTargets.push({
+        spec,
+        cfg: { ...resolved, output: { ...resolved.output, format } },
+        format,
+        file: spec.file ? resolve(spec.file) : undefined,
+      });
+      continue;
+    }
+    const drawn = opts.draft
+      ? draftDrawing(resolved)
+      : drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    // A GIF or WebP has no sound, so it plays without the voiceover and without the holds made for it.
+    const cfg =
+      isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
     const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
     const voiced = cfg !== drawn;
     if (voiced) silentImages.push(basename(file));
@@ -1224,10 +1248,104 @@ export const render = Effect.fn("render.render")(function* (
     targets.push({ spec, cfg, file, staged, draft: !!opts.draft, ...(voiced ? { voiced } : {}) });
   }
 
+  // Non-video exports bypass ffmpeg, screenplay-gpu, and the Skia frame worker pool entirely.
+  const runExports = (videoFile?: string) =>
+    Effect.gen(function* () {
+      const results: RenderedOutput[] = [];
+      let durationMs = manifest.duration;
+      for (const et of exportTargets) {
+        if (et.format === "tour") {
+          const { exportTour } = yield* Effect.promise(() => import("../exporters/tour.js"));
+          const res = yield* exportTour({
+            recordingDir: dir,
+            outPath: et.file,
+            config: opts.config,
+            resetLook: opts.resetLook,
+            log,
+          });
+          durationMs = res.document.durationMs;
+          results.push({
+            file: res.htmlFile,
+            preset: et.spec.preset,
+            format: "tour",
+            width: res.document.viewport.width,
+            height: res.document.viewport.height,
+            fps: 0,
+            bytes: res.bytes,
+          });
+        } else if (et.format === "mdx" || et.format === "md") {
+          const { exportGuide } = yield* Effect.promise(() => import("../exporters/mdx.js"));
+          const res = yield* exportGuide({
+            recordingDir: dir,
+            outFile: et.file,
+            format: et.format,
+            config: opts.config,
+            resetLook: opts.resetLook,
+            log,
+          });
+          results.push({
+            file: res.file,
+            preset: et.spec.preset,
+            format: et.format,
+            width: et.cfg.viewport.width,
+            height: et.cfg.viewport.height,
+            fps: 0,
+            bytes: res.bytes,
+          });
+        } else {
+          const { exportPlayer } = yield* Effect.promise(() => import("../exporters/player.js"));
+          const targetDir = et.file
+            ? /\.html$/i.test(et.file)
+              ? dirname(et.file)
+              : et.file
+            : join(dir, "player");
+          const videoSrc = videoFile
+            ? relative(targetDir, videoFile).split("\\").join("/")
+            : undefined;
+          const res = yield* exportPlayer({
+            recordingDir: dir,
+            outPath: et.file,
+            videoSrc,
+            config: opts.config,
+            resetLook: opts.resetLook,
+            log,
+          });
+          durationMs = res.timeline.durationMs;
+          results.push({
+            file: res.htmlFile,
+            preset: et.spec.preset,
+            format: "player",
+            width: res.timeline.width,
+            height: res.timeline.height,
+            fps: res.timeline.fps,
+            bytes: statSync(res.htmlFile).size,
+          });
+        }
+      }
+      return { results, durationMs };
+    });
+
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
   // drawn. An edit that names an element finds it in the take's layout log, and a callout's label
   // keeps off what it names.
   const all = [...targets, ...subtitleTargets];
+  if (!all.length && exportTargets.length) {
+    const { results: exported, durationMs } = yield* runExports();
+    return {
+      outFile: exported[0].file,
+      durationMs,
+      frames: 0,
+      renderer: "native",
+      outputs: exported,
+      subtitles: [],
+      warnings: chaptered?.left ?? [],
+      zooms: [],
+      captions: [],
+      spotlights: [],
+      callouts: [],
+      timeline: [],
+    };
+  }
   const layoutLog =
     !chaptered &&
     (all.some((t) => t.cfg.edits?.length || t.cfg.zoom.auto) ||
@@ -2055,7 +2173,11 @@ export const render = Effect.fn("render.render")(function* (
     );
   }
 
-  const outputs = targets.map((t) => written.get(t)!);
+  const videoOutputs = targets.map((t) => written.get(t)!);
+  const { results: exportedOutputs } = exportTargets.length
+    ? yield* runExports(videoOutputs.find((o) => o.format === "mp4" || o.format === "webm")?.file)
+    : { results: [] as RenderedOutput[] };
+  const outputs = [...videoOutputs, ...exportedOutputs];
   for (const w of warnings) log(`! ${w}`);
   const { zooms, captions, spotlights, callouts, timeline } = edits[0];
   const temporal = temporalInfo(all[0].cfg);
@@ -2066,8 +2188,8 @@ export const render = Effect.fn("render.render")(function* (
       ? first.chapterStarts.map((c) => ({ ...c, at: seconds(c.at) }))
       : undefined;
   const youtube =
-    starts && outputs.length
-      ? writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log)
+    starts && videoOutputs.length
+      ? writeYoutubeChapters(videoOutputs[0].file, dir, starts, first.outDuration / 1000, log)
       : undefined;
   return {
     outFile: outputs[0]?.file ?? subtitles[0].file,

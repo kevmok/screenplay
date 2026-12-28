@@ -70,6 +70,47 @@ export {
   type RenderResult,
   type RenderedOutput,
 } from "./compositor/render.js";
+export {
+  compileSteps,
+  toTourDocument,
+  renderStepImage,
+  synthesizeAltText,
+  TourChapter,
+  TourStepTarget,
+  TourStepHotspot,
+  TourStepVoiceover,
+  TourStep,
+  TourDocument,
+  type CompileStepsOptions,
+  type CompiledStep,
+  type CompiledTour,
+  type ImageEncoding,
+} from "./exporters/steps-ir.js";
+export {
+  exportTour,
+  buildTourHtml,
+  type TourExportOptions,
+  type TourExportResult,
+} from "./exporters/tour.js";
+export {
+  exportGuide,
+  exportMarkdown,
+  exportMdx,
+  type GuideFormat,
+  type MdxExportOptions,
+  type MdxExportResult,
+} from "./exporters/mdx.js";
+export {
+  exportPlayer,
+  buildPlayerTimeline,
+  buildPlayerHtml,
+  PlayerCue,
+  PlayerCallout,
+  PlayerTimeline,
+  SCREENPLAY_PLAYER_JS,
+  type PlayerExportOptions,
+  type PlayerExportResult,
+} from "./exporters/player.js";
 export { presets, presetNames, type Preset } from "./presets.js";
 export { defaultConfig, resolveConfig, viewports } from "./config.js";
 export * from "./types.js";

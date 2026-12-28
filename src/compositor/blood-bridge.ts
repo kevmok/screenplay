@@ -19,7 +19,7 @@ import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
-import { capBps, isImage, sizeLimit } from "./outputs.js";
+import { capBps, isExportFormat, isImage, sizeLimit, type MediaFormat } from "./outputs.js";
 import { resolveBackgroundPreset } from "./presets.js";
 import { collapseRepeats } from "./repeats.js";
 import { canvasColor } from "./theme.js";
@@ -42,7 +42,7 @@ export interface RenderPlanV1 {
   framesDir: string;
   outputPath: string;
   /** `yuv420p` and `rgba` are raw frames one after another, for tests that compare pixels. */
-  format: ScenarioConfig["output"]["format"] | "yuv420p" | "rgba";
+  format: MediaFormat | "yuv420p" | "rgba";
   encoder: "videotoolbox" | "x264" | "blood_gif" | "gifski" | "ffmpeg" | "vp9" | "libwebp";
   codec: ScenarioConfig["output"]["codec"];
   webpQuality: number;
@@ -217,7 +217,8 @@ export function unsupportedByBlood(
   cfg: ScenarioConfig,
   setup?: CompositorSetup,
 ): string | undefined {
-  const { fps, width, height } = cfg.output;
+  const { format, fps, width, height } = cfg.output;
+  if (isExportFormat(format)) return `${format} is a non-video export format`;
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
   if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))
@@ -319,6 +320,9 @@ function planEncoder(cfg: ScenarioConfig, platform?: NodeJS.Platform): RenderPla
 export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
   const { cfg, instructions } = input;
   const { format, codec, fps, crf, lossless, gif, webp } = cfg.output;
+  if (isExportFormat(format)) {
+    throw new Error(`Cannot build a Blood GPU render plan for non-video format "${format}".`);
+  }
   const { drawn: rawDrawn, repeats: rawRepeats } = collapseRepeats(instructions, input.framesDir);
   // When chapters.progressBar is GPU-drawn, collapse consecutive frames that differ only by a
   // sub-half-pixel progress bar movement so static holds stay collapsed.
