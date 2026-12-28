@@ -93,6 +93,8 @@ import {
 } from "../signals.js";
 
 export interface RecordOptions {
+  /** Report a completed step without its potentially sensitive arguments. */
+  onStep?: (name: string) => void;
   /** Directory to write frames and manifest into. */
   outDir: string;
   /** Config overrides applied on top of the scenario config. */
@@ -555,6 +557,7 @@ const startTake = Effect.fnUntraced(function* (
   chapters: ChapterRecorder,
   log: (s: string) => void,
   recordTab?: RecordTab | "isolated",
+  onStep?: RecordOptions["onStep"],
   fromStep?: string | number,
   pendingPrefix?: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null,
   prefixCacheDir?: string,
@@ -678,6 +681,7 @@ const startTake = Effect.fnUntraced(function* (
               );
             }
           }
+          onStep?.(name);
         }),
       ),
     onWaited: () => layout.snapshot("wait"),
@@ -930,6 +934,7 @@ const shootTake = Effect.fnUntraced(function* (
                   chapters,
                   log,
                   "isolated",
+                  opts.onStep,
                 );
                 yield* runScenarioCode(() => run(take.session, () => capture.now()));
                 const { events } = ending(take, capture.now());
@@ -955,6 +960,7 @@ const shootTake = Effect.fnUntraced(function* (
     chapters,
     log,
     recordTab,
+    opts.onStep,
     opts.fromStep,
     pendingPrefix,
     resolve(opts.checkpointCacheDir ?? outDir),

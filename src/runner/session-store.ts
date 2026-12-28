@@ -12,10 +12,11 @@ import {
   statSync,
   renameSync,
 } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { spawn } from "node:child_process";
-import { Effect, Predicate } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import type { Scope } from "effect";
 import { chromium } from "playwright";
 import { resolveExecutablePath, installChromium, resolveStorageState } from "../browser.js";
@@ -89,13 +90,22 @@ export function sessionMismatch(
 export const DEFAULT_SESSION_FILE = ".screenplay/session.json";
 export const DEFAULT_SESSION_PORT = 9222;
 
-/** The session's debugging port. SCREENPLAY_SESSION_PORT gives a second agent on the same machine its own browser. */
-export const sessionPort = () =>
-  Number(process.env.SCREENPLAY_SESSION_PORT || DEFAULT_SESSION_PORT);
+/** Use the same workspace boundary as the relative .screenplay directory. Stay below
+ * the usual ephemeral range so a new daemon rarely competes with an outgoing connection. */
+export function sessionPort(
+  workspace = process.cwd(),
+  override = process.env.SCREENPLAY_SESSION_PORT,
+) {
+  const port = override && /^\d+$/.test(override) ? Number(override) : 0;
+  if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
+  const hash = createHash("sha256").update(resolve(workspace)).digest();
+  return 10000 + (hash.readUInt32BE() % 20000);
+}
+
 /**
  * A session on another port gets its own profile and state folder (session file, journal), so a
- * second agent in the same folder never attaches to the first one's browser. The default port
- * keeps the paths it always had.
+ * second agent in the same folder never attaches to the first one's browser. An explicit
+ * 9222 keeps the original paths.
  */
 export const profileFor = (port: number) =>
   port === DEFAULT_SESSION_PORT ? "/tmp/screenplay-session" : `/tmp/screenplay-session-${port}`;
@@ -104,6 +114,44 @@ const sessionFileFor = (port: number) =>
 
 export function sessionFile(path?: string): string {
   return resolve(path ?? process.env.SCREENPLAY_SESSION_FILE ?? sessionFileFor(sessionPort()));
+}
+
+// The daemon republishes session.json after each step. Keep script data separate so
+// neither process can overwrite the other's updates, even as an MCP client reconnects.
+const stateFile = (path?: string) => `${sessionFile(path)}.state.json`;
+const decodeState = Schema.decodeSync(Schema.fromJsonString(Schema.JsonObject));
+
+export function readScriptState(path?: string) {
+  const file = stateFile(path);
+  if (!existsSync(file)) return {};
+  try {
+    return decodeState(readFileSync(file, "utf8"));
+  } catch (cause) {
+    throw new SessionError({
+      reason: new SessionFileInvalid({
+        file,
+        message: `Cannot load script state from ${file}: ${messageOf(cause)}. Use screenplay_stop to reset it.`,
+      }),
+    });
+  }
+}
+
+export function writeScriptState(state: unknown, path?: string) {
+  const file = stateFile(path);
+  const json = JSON.stringify(state);
+  decodeState(json);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, json, { mode: 0o600, flag: "wx" });
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+export function clearScriptState(path?: string) {
+  rmSync(stateFile(path), { force: true });
 }
 
 const notRunning = (message: string, port?: number) =>

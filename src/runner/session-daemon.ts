@@ -59,6 +59,8 @@ import type { ScenarioConfig } from "../types.js";
 import {
   clearSession,
   daemonBuild,
+  profileFor,
+  sessionPort,
   loadSessionSetup,
   readSessionInfo,
   writeSession,
@@ -118,8 +120,8 @@ function arg(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
-const port = Number(arg("port") ?? 9222);
-const userDataDir = arg("user-data-dir") ?? "/tmp/screenplay-session";
+const port = Number(arg("port") ?? sessionPort());
+const userDataDir = arg("user-data-dir") ?? profileFor(port);
 const sessionPath = arg("session") ?? join(tmpdir(), `screenplay-session-${port}`, "session.json");
 const setupFile = arg("setup");
 const startUrl = arg("url");

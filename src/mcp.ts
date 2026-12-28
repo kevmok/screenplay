@@ -23,6 +23,9 @@ import { Writable } from "node:stream";
 import { NodeSink, NodeStdio } from "@effect/platform-node";
 import {
   Cause,
+  Fiber,
+  Predicate,
+  Queue,
   Context,
   Effect,
   Layer,
@@ -36,9 +39,12 @@ import {
 } from "effect";
 import type * as Worker from "effect/workers/Worker";
 import type { ChildProcessSpawner } from "effect/process";
-import { McpProtocol, McpSchema, McpServer } from "effect/ai";
+import { McpProtocol, McpSchema, McpServer, Tool as AiTool } from "effect/ai";
 import {
   clearSession,
+  clearScriptState,
+  readScriptState,
+  writeScriptState,
   currentSession,
   ensureSessionInfo,
   isSessionAlive,
@@ -46,12 +52,26 @@ import {
   stopDaemon,
   type CommandReply,
 } from "./runner/session-store.js";
+import { outputSchema, type StudioReport } from "./mcp-reports.js";
+import { failureFrame, takeTemplate, TakeResources } from "./mcp-resources.js";
 import type { Edit, UserScenarioConfig } from "./types.js";
 import { deepMerge, resolveConfig, viewports, withLogoFrom, withThemeFontFrom } from "./config.js";
-import { OutputSpec, PresetName, decodeUserConfig } from "./schema/config.js";
+import {
+  OutputSpec,
+  PresetName,
+  decodeUserConfig,
+  UserScenarioConfig as Look,
+} from "./schema/config.js";
 import { presetNames, presets } from "./presets.js";
 import type { Ffmpeg } from "./ffmpeg.js";
-import { ConfigError, RenderError, UsageError, failureText, messageOf } from "./errors.js";
+import {
+  ConfigError,
+  RenderError,
+  StepError,
+  UsageError,
+  failureText,
+  messageOf,
+} from "./errors.js";
 import { packageRoot } from "./paths.js";
 import { describeIssue } from "./schema/issue.js";
 import { exportRequest } from "./package-import.js";
@@ -84,7 +104,7 @@ type Content =
 interface ToolResult {
   content: Content[];
   /** The reply in fields, for a tool that declares an outputSchema. */
-  structuredContent?: RunReport;
+  structuredContent?: (RunReport & { resources?: string[] }) | StudioReport;
   isError?: boolean;
 }
 
@@ -109,7 +129,7 @@ TARGETS: a number from the last view ("12"), plain words ("new project"), role:n
 Zooms are camera moves only: s.zoom(7), s.zoomOut(). Overlays are drawn in post too: s.spotlight(7) dims everything else until s.spotlightOff(); s.callout(7, "Your balance") points at an element with a label until s.calloutOff(); s.caption("Deploys in seconds") puts text over the video.
 A slow step goes inside await s.lapse(8, async () => { … }), a time-lapse, or s.trim(async () => { … }), cut short; the export writes the same wrapper. s.select and s.upload work a select and a file input.
 REDACT any real customer data on screen: s.redact("css=.customer-name") or s.redact("text=Acme Corp") hides every match in the video, the sheets and the screenshots, following it as it moves, until s.unredact().
-state keeps plain data between runs, until screenplay_stop. Nothing hangs: every call gives up with an error instead.`;
+state keeps JSON data in the workspace across runs and server restarts, until screenplay_stop. Nothing hangs: every call gives up with an error instead.`;
 
 /** The instructions for a host that drives the classic per-step tools. */
 export const CLASSIC_INSTRUCTIONS = `screenplay records Screen Studio style videos of web apps. You rehearse in a live browser, capture a fast first cut on its own clock (so your latency never shows), and then slow down and edit the take in post without re-recording.
@@ -233,6 +253,7 @@ const RUN_OUTPUT_SCHEMA = {
       required: ["url", "title"],
     },
     truncated: { type: "boolean" },
+    resources: { type: "array", items: { type: "string" } },
   },
   required: ["ok", "steps", "output"],
 } as const;
@@ -286,16 +307,37 @@ const FrameSeconds = Schema.Union([
   ),
 ]).annotate({ expected: 'seconds, such as 4.2 or "4.2s"' });
 
+const inlineImages = {
+  type: "boolean",
+  description:
+    "Include image bytes (default true). Set false to fetch images later with resources/read using the returned resources URIs.",
+};
+const inspect = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+const interact = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+const modify = { ...interact, openWorldHint: false };
+
 // Each tool's inputSchema, as the client sees it, next to the schema its arguments are decoded
 // with. Unknown keys are ignored, as they always were. Code mode's nine (rehearsal + studio) come
 // first; the classic per-step tools after them are listed only with `--tools all`.
 export const TOOLS = [
   {
     name: "screenplay_run",
+    annotations: interact,
     description: RUN_DESCRIPTION,
     inputSchema: {
       type: "object",
       properties: {
+        inlineImages,
         code: { type: "string", description: "The script. Omit it to only look." },
         timeout: {
           type: "integer",
@@ -308,6 +350,7 @@ export const TOOLS = [
     },
     outputSchema: RUN_OUTPUT_SCHEMA,
     input: Schema.Struct({
+      inlineImages: opt(Schema.Boolean),
       code: opt(Schema.String),
       screenshot: opt(Schema.Boolean),
       timeout: opt(Schema.Finite),
@@ -315,6 +358,8 @@ export const TOOLS = [
   },
   {
     name: "screenplay_dry_run",
+    annotations: interact,
+    outputSchema: outputSchema("dry_run"),
     description:
       "Run a scenario at recording pace without capturing, and return the contact sheet of every step. A dry run that passes is a recording that will pass. screenplay_record reviews a take the same way, so use this only when a take is expensive to repeat.",
     inputSchema: {
@@ -336,11 +381,14 @@ export const TOOLS = [
   },
   {
     name: "screenplay_record",
+    annotations: interact,
+    outputSchema: outputSchema("record"),
     description:
       "Record a scenario (or export and record the active session in 1 pass with fromSession:true), optionally render the video or a fast draft, and review the take. Returns the take folder, video path, warnings, step sheet, and keyframe sheet.",
     inputSchema: {
       type: "object",
       properties: {
+        inlineImages,
         file: {
           type: "string",
           description:
@@ -387,6 +435,7 @@ export const TOOLS = [
       },
     },
     input: Schema.Struct({
+      inlineImages: opt(Schema.Boolean),
       file: opt(Text),
       fromSession: opt(Schema.Boolean),
       render: opt(Schema.Boolean),
@@ -399,6 +448,8 @@ export const TOOLS = [
   },
   {
     name: "screenplay_preview_sheet",
+    annotations: inspect,
+    outputSchema: outputSchema("preview_sheet"),
     description:
       "Render a labelled multi-frame visual QA JPEG sheet of a take in ~60-150ms with zero video encoding. Accepts optional unsaved config overrides (look, zooms, overlays, cut/freeze/speed edits) to iterate rapidly before running screenplay_render.",
     inputSchema: {
@@ -453,11 +504,14 @@ export const TOOLS = [
   },
   {
     name: "screenplay_edits",
+    annotations: modify,
+    outputSchema: outputSchema("edits"),
     description:
       "Inspect, add, replace, remove, or clear render-time edits saved on a take (zooms, captions, spotlights, callouts, plus timing edits: cut, freeze, speed). Validates with the config schema and take timeline before saving to manifest.json (or take.json), and returns an instant ~60ms preview sheet when mutating.",
     inputSchema: {
       type: "object",
       properties: {
+        inlineImages,
         dir: {
           type: "string",
           description: "Take folder path containing manifest.json or take.json",
@@ -491,6 +545,7 @@ export const TOOLS = [
       required: ["dir"],
     },
     input: Schema.Struct({
+      inlineImages: opt(Schema.Boolean),
       dir: Text,
       add: opt(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
       replace: opt(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
@@ -501,6 +556,8 @@ export const TOOLS = [
   },
   {
     name: "screenplay_frame",
+    annotations: inspect,
+    outputSchema: outputSchema("frame"),
     description:
       "Inspect one exact timestamp of a captured take as the page was captured, with optional CSS pixel grid, camera/spotlight/callout/cursor boxes, and the list of named elements and active overlays at that moment. Useful for aiming zooms, callouts, redaction boxes, and temporal cuts.",
     inputSchema: {
@@ -546,11 +603,14 @@ export const TOOLS = [
   },
   {
     name: "screenplay_render",
+    annotations: modify,
+    outputSchema: outputSchema("render"),
     description:
       "Render (or re-render) a captured take into final MP4/WebM/GIF/WebP video(s), subtitles, or a fast draft without re-recording. Returns output file paths, duration, render time, warnings, active zooms/captions/spotlights/callouts/temporal edits, and the keyframe sheet JPEG.",
     inputSchema: {
       type: "object",
       properties: {
+        inlineImages,
         dir: {
           type: "string",
           description: "Take folder path containing manifest.json or take.json",
@@ -598,6 +658,7 @@ export const TOOLS = [
       required: ["dir"],
     },
     input: Schema.Struct({
+      inlineImages: opt(Schema.Boolean),
       dir: Text,
       out: opt(Text),
       preset: opt(PresetName),
@@ -610,6 +671,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_start",
+    annotations: interact,
     description:
       "Start (or restart) the session. Optional for web: the first step or look starts one on its own. Use it to log in through a scenario's explore.setup, to open a start URL, to watch the browser (headed), or to rehearse an Electron app (launched hidden) or native desktop app (attached in the background via app path, macOS bundleId, or running app name).",
     inputSchema: {
@@ -661,12 +723,15 @@ export const TOOLS = [
   },
   {
     name: "screenplay_stop",
+    annotations: { ...modify, idempotentHint: true },
+    outputSchema: outputSchema("stop"),
     description: "Close the browser session.",
     inputSchema: { type: "object", properties: {} },
     input: Schema.Struct({}),
   },
   {
     name: "screenplay_do",
+    annotations: interact,
     description:
       "Take one step in the live browser, journal it as a scenario line, and see the result: what changed, and the numbered view with its screenshot.",
     inputSchema: {
@@ -709,6 +774,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_look",
+    annotations: { ...inspect, openWorldHint: true },
     description:
       "Show the current page: every on-screen element numbered and grouped by region, what each does, and a screenshot with the same numbers. Off-screen content is summarised as its headings.",
     inputSchema: {
@@ -735,6 +801,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_mark",
+    annotations: { ...modify, destructiveHint: false },
     description:
       'Mark a point in the journal. "start": the recording begins here; steps before it were looking around. "setup": unrecorded preparation begins (before "start"). Any other name is a labelled beat.',
     inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
@@ -742,6 +809,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_journal",
+    annotations: modify,
     description:
       "Show every step taken and where it lands in the export (explore, setup, record, detour, drop, failed), or override: drop/keep/setup step ids, or clear.",
     inputSchema: {
@@ -762,6 +830,7 @@ export const TOOLS = [
   },
   {
     name: "screenplay_export",
+    annotations: interact,
     description:
       "Replay the kept steps in a fresh tab to prove the path, then write them as a scenario file. Into an existing file, only the marked steps block is replaced.",
     inputSchema: {
@@ -812,9 +881,6 @@ type Args<N extends Tool["name"]> = Extract<Tool, { name: N }>["input"]["Type"];
 /** Sessions this server started, so it can close them when the client goes away. */
 let startedPid: number | undefined;
 
-/** What scripts leave on `state`, kept between runs until screenplay_stop. One per server. */
-let scriptState: unknown = {};
-
 const session = Effect.fnUntraced(function* (
   opts: { scenario?: string; url?: string; config?: UserScenarioConfig } = {},
 ) {
@@ -847,7 +913,7 @@ const parseConfigArg = Effect.fnUntraced(function* (
   const parsed =
     typeof input === "string"
       ? yield* Effect.try({
-          try: () => JSON.parse(input) as unknown,
+          try: (): unknown => JSON.parse(input),
           catch: (e) =>
             new ConfigError({ message: `${source} is not valid JSON: ${messageOf(e)}.` }),
         })
@@ -855,11 +921,14 @@ const parseConfigArg = Effect.fnUntraced(function* (
   return yield* decodeUserConfig(parsed, source);
 });
 
+const readRawManifest = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 const saveSingleLook = (manifestPath: string, look: UserScenarioConfig) =>
   Effect.gen(function* () {
     const { decodeManifest } = yield* Effect.promise(() => import("./schema/manifest.js"));
-    const raw = yield* Effect.try({
-      try: () => JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>,
+    const { renderConfig: _old, ...raw } = yield* Effect.try({
+      try: () => readRawManifest(readFileSync(manifestPath, "utf8")),
       catch: (cause) =>
         new RenderError({
           message: `${manifestPath} is not valid JSON: ${messageOf(cause)}`,
@@ -867,7 +936,6 @@ const saveSingleLook = (manifestPath: string, look: UserScenarioConfig) =>
           cause,
         }),
     });
-    delete raw.renderConfig;
     yield* decodeManifest(raw, manifestPath);
     const { version, createdAt, config, ...rest } = raw;
     const next = Object.keys(look).length
@@ -879,14 +947,9 @@ const saveSingleLook = (manifestPath: string, look: UserScenarioConfig) =>
 
 const readSavedLook = (lookFile: string): UserScenarioConfig | undefined => {
   if (!existsSync(lookFile)) return undefined;
-  try {
-    const json = JSON.parse(readFileSync(lookFile, "utf8")) as {
-      renderConfig?: UserScenarioConfig;
-    };
-    return json.renderConfig;
-  } catch {
-    return undefined;
-  }
+  return Schema.decodeSync(Schema.fromJsonString(Schema.Struct({ renderConfig: opt(Look) })))(
+    readFileSync(lookFile, "utf8"),
+  ).renderConfig;
 };
 
 /** A daemon reply as tool content: the text, then the numbered screenshot. */
@@ -920,13 +983,31 @@ const warn = (w: string[]) => (w.length ? { warnings: w } : {});
  * lines, as a terminal would show them: an agent that adds a console.log to its scenario reads it
  * in the reply. The server's stderr has it too (see ProtocolStdio).
  */
-function jobLog() {
+function jobLog(notify?: (message: string) => void) {
+  const take: {
+    dir?: string;
+    sourceFrame?: string;
+    config?: UserScenarioConfig;
+    rendering?: boolean;
+  } = {};
+  let step = 0;
+  let percent = -1;
+  const onFailureFrame = (file: string) => {
+    take.sourceFrame = file;
+  };
+  const onStep = (name: string) => notify?.(`Step ${++step}: ${name}`);
   const lines: string[] = [];
   const say = (s: string) => {
     lines.push(s);
     log(s);
+    notify?.(s);
   };
   const progress = (done: number, total: number) => {
+    if (total <= 0) return;
+    const now = Math.floor((100 * done) / total);
+    if (now <= percent) return;
+    percent = now;
+    notify?.(`Rendering frame ${done}/${total}`);
     if (done === total) lines.push(`  frame ${done}/${total}`);
   };
   let open = "";
@@ -947,7 +1028,7 @@ function jobLog() {
           if (open) keep(open);
         }),
     );
-  return { lines, say, progress, capture };
+  return { lines, say, progress, capture, onStep, onFailureFrame, take };
 }
 
 /** The scenario file, and the runner. Loaded by the tools that run a scenario: they bring in Playwright and tsx. */
@@ -964,6 +1045,8 @@ const scenarioAt = (file: string) =>
 /** What a tool does with its arguments. A failure is the tool's error result, with its message. */
 type Handler<N extends Tool["name"]> = (
   a: Args<N>,
+  resources: TakeResources,
+  job: ReturnType<typeof jobLog>,
 ) => Effect.Effect<
   ToolResult,
   Error,
@@ -1055,22 +1138,41 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       );
       return reply(r, a.screenshot !== false);
     }),
-  screenplay_run: (a) =>
+  screenplay_run: (a, resources) =>
     Effect.gen(function* () {
       const timeoutMs = yield* runBudget(a.timeout, "timeout");
       const info = yield* session();
+      const result = (r: CommandReply, report: RunReport): ToolResult => {
+        const inline = a.screenshot !== false && a.inlineImages !== false;
+        return {
+          ...reply(r, inline),
+          structuredContent:
+            r.view && a.screenshot !== false
+              ? { ...report, resources: resources.view(r.view) }
+              : report,
+        };
+      };
       // No code: only the view, as screenplay_look shows it.
       if (!a.code?.trim()) {
         const r = yield* sessionCommand(info, (daemon) => daemon.Look({ view: a.screenshot }));
-        return { ...reply(r, a.screenshot !== false), structuredContent: lookReport(r) };
+        return result(r, lookReport(r));
       }
       const ran = yield* runCode(a.code, {
         timeoutMs,
-        state: scriptState,
+        state: readScriptState(),
         screenshot: a.screenshot,
       }).pipe(Effect.provide(Rehearsal.layer(info)));
-      scriptState = ran.state;
-      return { ...reply(ran, a.screenshot !== false), structuredContent: ran.report };
+      const saved = yield* Effect.try({
+        try: () => writeScriptState(ran.state),
+        catch: (cause) => new ConfigError({ message: `State was not saved: ${messageOf(cause)}` }),
+      }).pipe(Effect.result);
+      if (Result.isFailure(saved)) {
+        // The steps already ran. Don't invite the client to repeat them on a storage failure.
+        const note = saved.failure.message;
+        ran.lines.push(note);
+        return result(ran, { ...ran.report, output: [...ran.report.output, note] });
+      }
+      return result(ran, ran.report);
     }),
   screenplay_mark: (a) =>
     Effect.gen(function* () {
@@ -1102,9 +1204,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       );
       return reply(r, false);
     }),
-  screenplay_dry_run: (a) =>
+  screenplay_dry_run: (a, resources, job) =>
     Effect.gen(function* () {
-      const job = jobLog();
       const ran = yield* Effect.gen(function* () {
         const { runner, path, scenario } = yield* scenarioAt(a.file);
         const config: UserScenarioConfig = { dryRun: a.scale ? { scale: a.scale } : {} };
@@ -1124,13 +1225,18 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       const sheet = res.contactSheet;
       const summary = `${res.error ? `✗ failed: ${res.error}` : `✓ ${res.steps.length} steps ran`}\n${tail(job.lines.join("\n"), 40)}\ncontact sheet: ${sheet ?? "none"}`;
       return {
+        structuredContent: {
+          ...res,
+          ok: !res.error,
+          error: res.error ? { message: res.error } : undefined,
+          resources: resources.publish(res.outDir, res.warnings, [sheet]),
+        },
         content: [{ type: "text", text: summary }, ...image(sheet)],
         isError: !!res.error,
       } satisfies ToolResult;
     }),
-  screenplay_record: (a) =>
+  screenplay_record: (a, resources, job) =>
     Effect.gen(function* () {
-      const job = jobLog();
       // Said before the take, not after it.
       if (!a.file && !a.fromSession)
         return text(
@@ -1140,7 +1246,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         return text(
           "✗ A draft is one file, so it takes no presets. Record with presets and without draft.",
         );
-      const took = yield* Effect.gen(function* () {
+      const result = yield* Effect.gen(function* () {
         const scenarioFile = a.file ?? `.screenplay/session-${randomUUID()}.ts`;
         if (a.fromSession) {
           const info = yield* session();
@@ -1174,8 +1280,10 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         // The command that records chapters again, in this tool's terms.
         const rerecord = (which: { chapters: number[] } | { from: number }) =>
           `screenplay_record {file: ${JSON.stringify(scenarioFile)}, ${"from" in which ? `from: ${which.from}` : `chapter: [${which.chapters.join(", ")}]`}, take: ${JSON.stringify(outDir)}}`;
+        job.take.dir = resolve(outDir);
         const rec = yield* runner.record(scenario, {
           outDir,
+          onStep: job.onStep,
           log: job.say,
           chapters,
           scenarioFile,
@@ -1209,6 +1317,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         }
         const { render } = yield* Effect.promise(() => import("./compositor/render.js"));
         const extra = (a.presets ?? []).map((preset) => ({ preset }));
+        job.take.rendering = true;
         const res = yield* render({
           recordingDir: rec.outDir,
           outputs: extra.length ? [...(scenario.config.outputs ?? [{}]), ...extra] : undefined,
@@ -1216,12 +1325,14 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           contactSheet: true,
           log: job.say,
           onProgress: job.progress,
+          onFailureFrame: job.onFailureFrame,
         });
         const files =
           res.outputs.length > 1
             ? {
                 outputs: res.outputs.map((o) => ({
                   video: o.file,
+                  keyframes: o.contactSheet,
                   preset: o.preset,
                   size: `${o.width}x${o.height}`,
                   fps: o.fps,
@@ -1262,32 +1373,33 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           ...zooms,
           ...warn([...rec.warnings, ...res.warnings]),
         };
-      }).pipe(job.capture, Effect.result);
-      // A take that failed is still saved; its error says so, under what it logged.
-      if (Result.isFailure(took))
-        return text(
-          `✗ record did not finish\n${tail([...job.lines, failureText(took.failure)].join("\n"), 40)}`,
-        );
-      const result = took.success;
+      }).pipe(job.capture);
       const sheets =
-        "sheets" in result
-          ? (result.sheets ?? []).slice(0, 4)
-          : ["steps" in result ? result.steps : undefined];
+        "sheets" in result ? (result.sheets ?? []) : ["steps" in result ? result.steps : undefined];
       const which =
         "sheets" in result
           ? "the step sheet of each chapter recorded (up to 4), each tile numbered chapter.step"
           : "the step sheet (one labelled frame per step)";
-      const hasKeyframes = "keyframes" in result && !!result.keyframes;
-      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\nImages: ${which}${hasKeyframes ? ", then the keyframe sheet of the finished video" : ""}.`;
+      const keyframes = "keyframes" in result ? result.keyframes : undefined;
+      const sheetsByOutput =
+        "outputs" in result ? (result.outputs?.map((o) => o.keyframes) ?? []) : [];
+      const summary = `${JSON.stringify(result, null, 2)}\n${tail(job.lines.join("\n"), 12)}\n${a.inlineImages === false ? "Available via resources/read" : "Images"}: ${which}${keyframes ? ", then the keyframe sheet of the finished video" : ""}.`;
       return {
+        structuredContent: {
+          ok: true,
+          ...result,
+          resources: resources.publish(result.outDir, result.warnings ?? [], [
+            ...sheets,
+            ...new Set([keyframes, ...sheetsByOutput]),
+          ]),
+        },
         content: [
           { type: "text", text: summary },
-          ...sheets.flatMap((s) => image(s)),
-          ...image("keyframes" in result ? result.keyframes : undefined),
+          ...(a.inlineImages === false ? [] : [...sheets.slice(0, 4), keyframes].flatMap(image)),
         ],
       } satisfies ToolResult;
     }),
-  screenplay_preview_sheet: (a) =>
+  screenplay_preview_sheet: (a, resources) =>
     Effect.gen(function* () {
       const started = Date.now();
       const config = yield* parseConfigArg(a.config, "config");
@@ -1315,10 +1427,15 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         ...warn(res.warnings),
       };
       return {
+        structuredContent: {
+          ok: true,
+          ...summary,
+          resources: resources.publish(a.dir, res.warnings, [res.path]),
+        },
         content: [{ type: "text", text: JSON.stringify(summary, null, 2) }, ...image(res.path)],
       } satisfies ToolResult;
     }),
-  screenplay_edits: (a) =>
+  screenplay_edits: (a, resources) =>
     Effect.gen(function* () {
       const dir = resolve(a.dir);
       const manifestPath = join(dir, "manifest.json");
@@ -1404,7 +1521,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
           () => import("./compositor/preview-sheet.js"),
         );
         const res = yield* previewSheet({ recordingDir: dir });
-        return { ...res, images: image(res.path) };
+        return { ...res, images: a.inlineImages === false ? [] : image(res.path) };
       });
       const preview = wantPreview
         ? yield* makePreview.pipe(
@@ -1438,6 +1555,11 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         ...warn([...new Set(warnings)]),
       };
       return {
+        structuredContent: {
+          ok: true,
+          ...summary,
+          resources: resources.publish(dir, warnings, [preview?.path]),
+        },
         content: [
           { type: "text", text: JSON.stringify(summary, null, 2) },
           ...(preview?.images ?? []),
@@ -1445,7 +1567,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         isError: false,
       } satisfies ToolResult;
     }),
-  screenplay_frame: (a) =>
+  screenplay_frame: (a, resources) =>
     Effect.gen(function* () {
       const config = yield* parseConfigArg(a.config, "config");
       const { frameAt } = yield* Effect.promise(() => import("./compositor/frame.js"));
@@ -1471,15 +1593,22 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         ...(res.timeline.length ? { timeline: res.timeline } : {}),
       };
       return {
+        structuredContent: {
+          ok: true,
+          ...summary,
+          resources: resources.publish(a.dir, undefined, [res.image]),
+        },
         content: [{ type: "text", text: JSON.stringify(summary, null, 2) }, ...image(res.image)],
       } satisfies ToolResult;
     }),
-  screenplay_render: (a) =>
+  screenplay_render: (a, resources, job) =>
     Effect.gen(function* () {
       const started = Date.now();
-      const job = jobLog();
-      const config = yield* parseConfigArg(a.config, "config");
       const dir = resolve(a.dir);
+      job.take.dir = dir;
+      const config = yield* parseConfigArg(a.config, "config");
+      job.take.config = config;
+      job.take.rendering = true;
       const manifestPath = join(dir, "manifest.json");
       const [{ render, sanitizeLookForSave }, { openChapters, saveTakeLook }] =
         yield* Effect.promise(() =>
@@ -1497,7 +1626,7 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
       ];
       const outFile = a.out && !(a.preset && !a.outputs) ? a.out : undefined;
 
-      const rendered = yield* render({
+      const res = yield* render({
         recordingDir: dir,
         outFile,
         outputs: outputs.length ? outputs : undefined,
@@ -1506,12 +1635,8 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         contactSheet: a.contactSheet ?? true,
         log: job.say,
         onProgress: job.progress,
-      }).pipe(job.capture, Effect.result);
-
-      if (Result.isFailure(rendered))
-        return text(
-          `✗ render did not finish\n${tail([...job.lines, failureText(rendered.failure)].join("\n"), 40)}`,
-        );
+        onFailureFrame: job.onFailureFrame,
+      }).pipe(job.capture);
 
       // Honor explicit saveLook overrides without changing compositor/render.ts defaults.
       if (a.saveLook === false && !a.draft) {
@@ -1526,7 +1651,6 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
         yield* chaptered ? saveTakeLook(lookFile, merged) : saveSingleLook(manifestPath, merged);
       }
 
-      const res = rendered.success;
       const renderMs = Date.now() - started;
       const summary = {
         dir,
@@ -1561,18 +1685,24 @@ const handlers: { [N in Tool["name"]]: Handler<N> } = {
             (s): s is string => !!s,
           ),
         ),
-      ].slice(0, 4);
+      ];
       return {
+        structuredContent: {
+          ok: true,
+          ...summary,
+          resources: resources.publish(dir, res.warnings, sheets),
+        },
         content: [
           { type: "text", text: JSON.stringify(summary, null, 2) },
-          ...sheets.flatMap((s) => image(s)),
+          ...(a.inlineImages === false ? [] : sheets.slice(0, 4).flatMap(image)),
         ],
       } satisfies ToolResult;
     }),
   screenplay_stop: () =>
     Effect.map(stopSession, (stopped) => {
-      scriptState = {};
+      clearScriptState();
       return {
+        structuredContent: { ok: true, stopped },
         content: [{ type: "text", text: stopped ? "Session stopped." : "No session was running." }],
       } satisfies ToolResult;
     }),
@@ -1583,35 +1713,145 @@ const text = (t: string, isError = true): ToolResult => ({
   isError,
 });
 
-/**
- * One tool call: arguments decoded against the tool's schema, then the handler. A handler that
- * throws becomes an error result with its message, so the agent reads what went wrong.
- */
-export const callTool = Effect.fn("Mcp.callTool")(function* (tool: Tool, args: unknown) {
+/** Keep the original failure even if a partial take is unreadable. */
+const jobFailure = Effect.fnUntraced(function* (
+  tool: "screenplay_record" | "screenplay_render",
+  cause: unknown,
+  job: ReturnType<typeof jobLog>,
+  resources: TakeResources,
+  inline: boolean,
+): Effect.fn.Return<ToolResult> {
+  const { dir, rendering, config, sourceFrame } = job.take;
+  const partialTakeDir =
+    dir && (existsSync(join(dir, "manifest.json")) || existsSync(join(dir, "take.json")))
+      ? dir
+      : null;
+  const logTail = tail([...job.lines, failureText(cause)].join("\n"), 40);
+  const message = `✗ ${tool.slice("screenplay_".length)} did not finish\n${logTail}`;
+  const retry =
+    messageOf(cause).match(/again: (screenplay_record .+)/)?.[1] ??
+    (rendering && partialTakeDir
+      ? `screenplay_render ${JSON.stringify({ dir: partialTakeDir })}`
+      : `Correct the reported error and retry ${tool}.`);
+  const still = partialTakeDir
+    ? yield* failureFrame(partialTakeDir, sourceFrame, config).pipe(
+        Effect.catchCause((error) => {
+          if (Cause.hasInterrupts(error)) return Effect.failCause(error);
+          log(`Could not prepare the failure frame: ${messageOf(Cause.squash(error))}`);
+          return Effect.undefined;
+        }),
+        Effect.orDie,
+      )
+    : undefined;
+  return {
+    isError: true,
+    content: [{ type: "text", text: message }, ...(inline && still ? image(still) : [])],
+    structuredContent: {
+      ok: false,
+      error: { message },
+      code:
+        Predicate.hasProperty(cause, "_tag") && Predicate.isString(cause._tag)
+          ? cause._tag
+          : "InternalError",
+      failedStep: cause instanceof StepError ? cause.step : null,
+      partialTakeDir,
+      logTail,
+      suggestedRetry: retry,
+      ...(still ? { failureFrame: still } : {}),
+      resources: partialTakeDir
+        ? resources.publish(partialTakeDir, undefined, [still || undefined])
+        : [],
+    },
+  };
+});
+
+/** A refusal and a handler failure both travel as tool results. Leave interruption
+ * alone so the server can shut down and save any open take. */
+export const callTool = Effect.fn("Mcp.callTool")(function* (
+  tool: Tool,
+  args: unknown,
+  resources = new TakeResources(),
+  notify?: (message: string) => void,
+) {
   const decoded = SchemaParser.decodeResult(tool.input as Schema.Codec<unknown, unknown>)(
     args ?? {},
     { errors: "all", reportInput: true },
   );
   const run = handlers[tool.name] as Handler<Tool["name"]>;
+  const job = jobLog(notify);
+  const failure = (cause: unknown) => {
+    if (tool.name === "screenplay_record" || tool.name === "screenplay_render")
+      return jobFailure(
+        tool.name,
+        cause,
+        job,
+        resources,
+        !(Predicate.hasProperty(args, "inlineImages") && args.inlineImages === false),
+      );
+    return Effect.succeed(text(`✗ ${messageOf(cause)}`));
+  };
   const result = Result.isFailure(decoded)
     ? text(`✗ ${tool.name}: ${describeIssue(decoded.failure).text}.`)
-    : yield* run(decoded.success as never).pipe(
-        // Every failure is reported to the agent as the tool's result: that is how MCP says a call
-        // failed. A handler that throws is reported the same way. An interruption is not a result:
-        // the server is stopping, and the call's finalizers do the rest.
-        Effect.catch((e) => Effect.succeed(text(`✗ ${e.message}`))),
-        Effect.catchDefect((defect) => Effect.succeed(text(`✗ ${failureText(defect)}`))),
+    : yield* run(decoded.success as never, resources, job).pipe(
+        Effect.catch(failure),
+        Effect.catchDefect(failure),
       );
-  // A tool that declares its output gives it on every reply, a refused call included.
   if ("outputSchema" in tool && !result.structuredContent) {
     const message = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+    if (tool.name === "screenplay_record" || tool.name === "screenplay_render")
+      return yield* failure(new UsageError({ message }));
     return {
       ...result,
-      structuredContent: { ok: false, steps: [], output: [], error: { message } },
+      structuredContent:
+        tool.name === "screenplay_run"
+          ? { ok: false, steps: [], output: [], error: { message } }
+          : { ok: false, error: { message } },
     } satisfies ToolResult;
   }
   return result;
 });
+
+/** Runner callbacks are synchronous. Drain them in a child of this request so the MCP
+ * transport sees the right client and token, and wait for delivery before replying. */
+const invoke = Effect.fnUntraced(function* (
+  server: McpServer.McpServer["Service"],
+  resources: TakeResources,
+  tool: Tool,
+  payload: unknown,
+) {
+  const { requestMetadata } = yield* McpSchema.McpRequestContext;
+  const progressToken = requestMetadata?.progressToken;
+  if (
+    (tool.name !== "screenplay_record" && tool.name !== "screenplay_render") ||
+    !Schema.is(McpSchema.ProgressToken)(progressToken)
+  )
+    return yield* callTool(tool, payload, resources);
+  const messages = yield* Queue.unbounded<string | null>();
+  const delivery = yield* Effect.forkChild(
+    Effect.gen(function* () {
+      let progress = 0;
+      while (true) {
+        const message = yield* Queue.take(messages);
+        if (message === null) return;
+        yield* server.notifications["notifications/progress"]({
+          progressToken,
+          progress: ++progress,
+          message,
+        });
+      }
+    }),
+  );
+  const notify = (message: string) => Queue.offerUnsafe(messages, message);
+  notify(tool.name === "screenplay_record" ? "Preparing recording" : "Preparing render");
+  const result = yield* callTool(tool, payload, resources, notify);
+  notify(result.isError ? "Failed" : "Finished");
+  yield* Queue.offer(messages, null);
+  yield* Fiber.join(delivery);
+  return result;
+});
+
+// MCP checks JSON values before the transport drops undefined optional fields.
+const wireReport = Schema.decodeSync(Schema.fromJsonString(Schema.JsonObject));
 
 /** Registers the set's tools with the McpServer. */
 export const McpTools = (set: ToolSet) =>
@@ -1623,19 +1863,32 @@ export const McpTools = (set: ToolSet) =>
       const services = yield* Effect.context<
         Ffmpeg | Worker.WorkerPlatform | ChildProcessSpawner.ChildProcessSpawner
       >();
+      const resources = new TakeResources();
+      yield* server.addResourceTemplate({
+        template: takeTemplate,
+        routerPath: "screenplay:://take/:0/:1",
+        completions: {},
+        annotations: Context.empty(),
+        handle: (uri) => resources.read(uri),
+      });
       for (const tool of toolsFor(set)) {
         const { input: _input, ...definition } = tool;
         yield* server.addTool({
           tool: new McpSchema.Tool(definition as ConstructorParameters<typeof McpSchema.Tool>[0]),
-          annotations: Context.empty(),
+          annotations: Context.make(AiTool.Readonly, tool.annotations.readOnlyHint).pipe(
+            Context.add(AiTool.Destructive, tool.annotations.destructiveHint),
+            Context.add(AiTool.Idempotent, tool.annotations.idempotentHint),
+            Context.add(AiTool.OpenWorld, tool.annotations.openWorldHint),
+          ),
           handle: (payload: unknown) =>
-            callTool(tool, payload).pipe(
+            invoke(server, resources, tool, payload).pipe(
               Effect.provide(services),
               Effect.map(
                 (r) =>
                   new McpSchema.CallToolResult({
                     content: r.content as McpSchema.CallToolResult["content"],
-                    structuredContent: r.structuredContent,
+                    structuredContent:
+                      r.structuredContent && wireReport(JSON.stringify(r.structuredContent)),
                     isError: r.isError,
                   }),
               ),
@@ -1704,6 +1957,7 @@ export const McpServerLayer = (set: ToolSet) =>
     version: pkg.version,
     instructions: set === "all" ? CLASSIC_INSTRUCTIONS : INSTRUCTIONS,
     protocols: [
+      McpProtocol.v2026_07_28,
       McpProtocol.v2025_11_25,
       McpProtocol.v2025_06_18,
       McpProtocol.v2025_03_26,
