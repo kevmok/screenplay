@@ -231,6 +231,8 @@ export interface RenderOptions {
   contactSheet?: boolean;
   log?: (msg: string) => void;
   onProgress?: (done: number, total: number) => void;
+  /** Source of the first unfinished frame in a failed output, after cuts and retiming. */
+  onFailureFrame?: (file: string) => void;
   /** Filled in with where the render workers' time went. scripts/profile-render.mjs reads it. */
   profile?: DrawStats;
 }
@@ -1957,7 +1959,14 @@ export const render = Effect.fn("render.render")(function* (
         yield* saveSheet(tiles);
       });
       const publishGroup = Effect.fnUntraced(function* (p: (typeof plans)[number], g: number) {
-        yield* runGroup(p, g);
+        yield* runGroup(p, g).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              const frame = p.plan.instructions[groupProgress[g]] ?? p.plan.instructions.at(-1);
+              if (frame) opts.onFailureFrame?.(frame.file);
+            }),
+          ),
+        );
         for (const t of p.group) {
           yield* Effect.try({
             try: () => renameSync(t.staged, t.file),

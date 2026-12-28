@@ -528,7 +528,7 @@ const sessionStart = command(
     port: numeric(
       "port",
       "n",
-      'CDP debug port (or SCREENPLAY_SESSION_PORT) (default: "9222")',
+      "CDP debug port (or SCREENPLAY_SESSION_PORT), defaults to a port per workspace",
       Port,
     ).pipe(Flag.optional),
     profile: value(
@@ -596,7 +596,7 @@ const sessionStart = command(
           : {};
       const { pid } = yield* store.startDaemon({
         port: o.port ?? store.sessionPort(),
-        userDataDir: resolve(o.profile ?? store.profileFor(store.sessionPort())),
+        userDataDir: resolve(o.profile ?? store.profileFor(o.port ?? store.sessionPort())),
         url: o.url,
         setup: o.scenario ? resolve(o.scenario) : undefined,
         config: resolveConfig(scenario?.config, overrides, app, {
@@ -632,6 +632,7 @@ const sessionStop = command("stop", "Stop the session browser", {}, () =>
   Effect.gen(function* () {
     const store = yield* Effect.promise(() => import("./runner/session-store.js"));
     const info = yield* store.currentSession();
+    store.clearScriptState();
     if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
     yield* store.stopDaemon(info.pid, info.controlPort);
     store.clearSession();

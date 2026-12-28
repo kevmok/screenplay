@@ -73,6 +73,8 @@ import {
 } from "../signals.js";
 
 export interface RecordOptions {
+  /** Report a completed step without its potentially sensitive arguments. */
+  onStep?: (name: string) => void;
   /** Directory to write frames and manifest into. */
   outDir: string;
   /** Config overrides applied on top of the scenario config. */
@@ -500,6 +502,7 @@ const startTake = Effect.fnUntraced(function* (
   chapters: ChapterRecorder,
   log: (s: string) => void,
   recordTab?: RecordTab | "isolated",
+  onStep?: RecordOptions["onStep"],
 ) {
   const capture: TakeCapture = target.native
     ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
@@ -598,6 +601,7 @@ const startTake = Effect.fnUntraced(function* (
               ? null
               : yield* loadingNow(target.page);
           steps.push({ t, name, detail, loading: busy ?? undefined });
+          onStep?.(name);
         }),
       ),
     onWaited: () => layout.snapshot("wait"),
@@ -727,6 +731,7 @@ const shootTake = Effect.fnUntraced(function* (
                   chapters,
                   log,
                   "isolated",
+                  opts.onStep,
                 );
                 yield* runScenarioCode(() => run(take.session, () => capture.now()));
                 const { events } = ending(take, capture.now());
@@ -752,6 +757,7 @@ const shootTake = Effect.fnUntraced(function* (
     chapters,
     log,
     recordTab,
+    opts.onStep,
   );
   const { session } = take;
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.

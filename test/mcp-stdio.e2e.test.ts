@@ -54,6 +54,7 @@ function mcpServer(
     env: { ...process.env, SCREENPLAY_SESSION_FILE: join(cwd, "session.json"), ...opts.env },
   });
   const stdout: string[] = [];
+  const progress: string[] = [];
   let stderr = "";
   let open = "";
   const waiting = new Map<number, (reply: Reply, bytes: number) => void>();
@@ -68,6 +69,7 @@ function mcpServer(
       if (at < 0) continue;
       try {
         const reply = JSON.parse(line.slice(at));
+        if (reply.method === "notifications/progress") progress.push(reply.params.message);
         waiting.get(reply.id)?.(reply, Buffer.byteLength(line) + 1);
       } catch {
         // Not JSON-RPC either: strays() reports it.
@@ -82,8 +84,12 @@ function mcpServer(
       waiting.set(++id, (reply, bytes) => done({ ...reply, bytes }));
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
-  const call = async (name: string, args: unknown) => {
-    const reply = await request("tools/call", { name, arguments: args });
+  const call = async (name: string, args: unknown, progressToken?: string) => {
+    const reply = await request("tools/call", {
+      name,
+      arguments: args,
+      _meta: progressToken ? { progressToken } : undefined,
+    });
     tally.calls++;
     tally.bytes += reply.bytes;
     const content = reply.result?.content ?? [];
@@ -109,7 +115,7 @@ function mcpServer(
         }
       })
       .map((line) => line.slice(0, 100));
-  return { request, call, close, strays, tally, stderr: () => stderr };
+  return { request, call, close, strays, tally, progress, stderr: () => stderr };
 }
 
 /** The fixtures over HTTP, as an app would be: a session only opens a full URL. */
@@ -279,7 +285,11 @@ return journal.export("demo.ts");`,
       dry = await server.call("screenplay_dry_run", { file: "demo.ts", fast: true });
       // A draft, at half size and without motion blur: this checks that the tool records what the
       // export wrote, and a full render, which the render tests draw, took most of the file's time.
-      take = await server.call("screenplay_record", { file: "demo.ts", draft: true });
+      take = await server.call(
+        "screenplay_record",
+        { file: "demo.ts", draft: true, inlineImages: false },
+        "demo",
+      );
       await server.call("screenplay_stop", {});
       gate["code, in all"] = { ...server.tally };
       strays = server.strays();
@@ -333,6 +343,11 @@ return journal.export("demo.ts");`,
       assert.equal(dry.isError, false, dry.text);
       assert.match(dry.text, /^✓ \d+ steps ran$/m);
       assert.equal(take.isError, undefined, take.text);
+      assert.equal(dry.structured?.ok, true);
+      assert.equal(take.structured?.ok, true);
+      assert.equal(take.images, 0);
+      assert.ok(take.structured?.resources.some((uri: string) => uri.endsWith("/steps.jpg")));
+      assert.ok(server.progress.some((line) => line.startsWith("Step ")));
       assert.match(take.text, /"video": ".*\.mp4"/);
     });
 
@@ -420,6 +435,8 @@ describe.skipIf(!hasChromium || !built)(
     let refused: Called;
     let after: Called;
     let cleared: Called;
+    let resumed: Called;
+    let partial: Called;
     beforeAll(async () => {
       dir = project();
       server = mcpServer(dir, { env: SESSION, built: true });
@@ -438,6 +455,25 @@ describe.skipIf(!hasChromium || !built)(
         code: "return [(await journal.entries()).length, state.seen];",
         screenshot: false,
       });
+      await server.close();
+      server = mcpServer(dir, { env: SESSION, built: true });
+      await initialize(server);
+      resumed = await server.call("screenplay_run", {
+        code: "return state.seen;",
+        inlineImages: false,
+      });
+      writeFileSync(
+        join(dir, "fail.js"),
+        `export default {
+        config: { name:"partial", viewport:{width:320,height:180,deviceScaleFactor:1} },
+        run: async (s) => {
+          await s.goto("${base}/builds.html");
+          await s.click('a[href="#settings"]');
+          throw new Error("stop after click");
+        }
+      };`,
+      );
+      partial = await server.call("screenplay_record", { file: "fail.js", render: false });
       await server.call("screenplay_stop", {});
       cleared = await server.call("screenplay_run", { code: "return state;", screenshot: false });
       await server.call("screenplay_stop", {});
@@ -450,7 +486,9 @@ describe.skipIf(!hasChromium || !built)(
     test("a run with no code looks at the page", () => {
       fits(schema, look);
       assert.equal(look.images, 1);
-      assert.deepEqual(look.structured, {
+      const { resources, ...report } = look.structured!;
+      assert.ok(resources.some((uri: string) => uri.endsWith(".jpg")));
+      assert.deepEqual(report, {
         ok: true,
         steps: [],
         output: [],
@@ -485,7 +523,19 @@ describe.skipIf(!hasChromium || !built)(
       assert.deepEqual(after.structured!.returned, [1, "Builds"]);
     });
 
-    test("state lasts until screenplay_stop", () => {
+    test("a failed recording keeps the step, take and failure frame", () => {
+      assert.equal(partial.isError, true, partial.text);
+      assert.equal(partial.structured?.code, "StepError");
+      assert.ok(partial.structured?.failedStep);
+      assert.match(partial.structured?.logTail, /stop after click/);
+      assert.ok(existsSync(join(partial.structured?.partialTakeDir, "manifest.json")));
+      assert.equal(partial.images, 1, partial.text);
+    });
+
+    test("state lasts through a server restart until screenplay_stop", () => {
+      assert.equal(resumed.structured?.returned, "Builds", resumed.text);
+      assert.equal(resumed.images, 0);
+      assert.ok(resumed.structured?.resources.some((uri: string) => uri.endsWith(".jpg")));
       assert.equal(after.structured!.returned[1], "Builds");
       fits(schema, cleared);
       assert.deepEqual(cleared.structured!.returned, {});
