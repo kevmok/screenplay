@@ -24,8 +24,14 @@ export interface DeviceSetup {
   screenRadius: number;
   /** The page, on the screen below the status bar. */
   page: Box;
-  /** The status bar's strip at the top of the screen, above the page. */
+  /** The status bar's strip at the top of the screen, above or overlaid on the page. */
   status: { box: Box; fontSize: number; time: string } | null;
+  /** Whether the status bar sits above the page or overlays a full-screen safe-area page. */
+  statusBarMode: "above" | "overlay";
+  /** Chrome icon style: iOS (default) or Android. */
+  platform: "ios" | "android";
+  /** Battery fill percentage, 0..100. */
+  battery: number;
   /** A hole or pill on the screen, or a phone's lens in a tablet's bezel. Centred on x, y. */
   camera: { shape: "hole" | "pill" | "lens"; x: number; y: number; w: number; h: number };
   /** Side buttons, drawn behind the body so only their outer edge shows. */
@@ -97,11 +103,18 @@ export function deviceLayout(
   const p = KINDS[look.kind];
   const side = vw > vh;
   const aspect = vw / vh;
+  const statusBarMode = look.statusBarMode ?? "above";
+  const platform = look.platform ?? "ios";
+  const battery = look.battery ?? 80;
   // A phone on its side hides its status bar, as phones do in landscape.
-  const strip = look.statusBar && !(look.kind === "phone" && side) ? p.status : 0;
+  const hasStatus = look.statusBar && !(look.kind === "phone" && side);
+  const strip = hasStatus ? p.status : 0;
+  // In "above" mode the status bar reserves its own strip; in "overlay" mode the page fills the
+  // entire screen so CSS env(safe-area-inset-*) clears the overlaid chrome.
+  const reserve = statusBarMode === "overlay" ? 0 : strip;
   // The screen and page at a short side of 1.
-  const page = side ? { w: (1 - strip) * aspect, h: 1 - strip } : { w: 1, h: 1 / aspect };
-  const screen = { w: page.w, h: page.h + strip };
+  const page = side ? { w: (1 - reserve) * aspect, h: 1 - reserve } : { w: 1, h: 1 / aspect };
+  const screen = { w: page.w, h: page.h + reserve };
   const edge = p.rim + p.bezel;
   const bw = screen.w + 2 * edge,
     bh = screen.h + 2 * edge;
@@ -172,7 +185,7 @@ export function deviceLayout(
     rim: p.rim * k,
     screen: scr,
     screenRadius,
-    page: { x: scr.x, y: scr.y + strip * k, w: page.w * k, h: page.h * k },
+    page: { x: scr.x, y: scr.y + reserve * k, w: page.w * k, h: page.h * k },
     status: strip
       ? {
           box: { x: scr.x, y: scr.y, w: scr.w, h: strip * k },
@@ -180,6 +193,9 @@ export function deviceLayout(
           time: look.time,
         }
       : null,
+    statusBarMode,
+    platform,
+    battery,
     camera,
     buttons,
     home,
@@ -393,12 +409,13 @@ function topColour(env: DrawEnv, img: any, file: string): [number, number, numbe
   return colour;
 }
 
-/** Time on the left; signal, wifi and battery on the right, in the overlay font. */
+/** Time on the left; platform-appropriate signal, wifi and battery glyphs on the right. */
 function drawStatusBar(c: any, d: DeviceSetup, ink: string, font: string) {
   const { box, fontSize: fs, time } = d.status!;
   const cy = box.y + box.h / 2;
   // Far enough in that nothing touches the screen's rounded corner.
   const margin = d.kind === "phone" ? fs * 1.9 : fs * 1.5;
+  const charge = Math.max(0, Math.min(1, d.battery / 100));
   c.save();
   c.fillStyle = ink;
   c.strokeStyle = ink;
@@ -407,7 +424,46 @@ function drawStatusBar(c: any, d: DeviceSetup, ink: string, font: string) {
   c.textAlign = "left";
   c.fillText(time, box.x + margin, cy + fs * 0.04);
 
-  // Battery, right-aligned: an outline, its charge, and the terminal.
+  if (d.platform === "android") {
+    // Android vertical battery pill with top cap.
+    const bw = fs * 0.62,
+      bh = fs * 0.9;
+    const bx = box.x + box.w - margin - bw;
+    const by = cy - bh / 2 + fs * 0.05;
+    c.globalAlpha = 0.35;
+    rounded(c, { x: bx, y: by, w: bw, h: bh }, fs * 0.12);
+    c.fill();
+    rounded(c, { x: bx + bw * 0.25, y: by - fs * 0.12, w: bw * 0.5, h: fs * 0.12 }, fs * 0.04);
+    c.fill();
+    c.globalAlpha = 1;
+    const fillH = bh * charge;
+    rounded(c, { x: bx, y: by + (bh - fillH), w: bw, h: fillH }, fs * 0.1);
+    c.fill();
+
+    // Android cellular signal triangle (right-aligned filled wedge).
+    const sigRight = bx - fs * 0.45;
+    const sigSize = fs * 0.85;
+    const sigBottom = cy + sigSize / 2;
+    c.beginPath();
+    c.moveTo(sigRight - sigSize, sigBottom);
+    c.lineTo(sigRight, sigBottom);
+    c.lineTo(sigRight, sigBottom - sigSize);
+    c.closePath();
+    c.fill();
+
+    // Android Wi-Fi wedge fan.
+    const wx = sigRight - sigSize - fs * 0.72;
+    const wy = cy + fs * 0.38;
+    c.beginPath();
+    c.moveTo(wx, wy);
+    c.arc(wx, wy, fs * 0.88, -Math.PI * 0.74, -Math.PI * 0.26);
+    c.closePath();
+    c.fill();
+    c.restore();
+    return;
+  }
+
+  // iOS battery, right-aligned: an outline, its charge, and the terminal.
   const bw = fs * 1.5,
     bh = fs * 0.72;
   const bx = box.x + box.w - margin - bw - fs * 0.1,
@@ -421,7 +477,7 @@ function drawStatusBar(c: any, d: DeviceSetup, ink: string, font: string) {
   c.globalAlpha = 1;
   rounded(
     c,
-    { x: bx + fs * 0.12, y: by + fs * 0.12, w: (bw - fs * 0.24) * 0.8, h: bh - fs * 0.24 },
+    { x: bx + fs * 0.12, y: by + fs * 0.12, w: (bw - fs * 0.24) * charge, h: bh - fs * 0.24 },
     fs * 0.1,
   );
   c.fill();
@@ -510,8 +566,10 @@ export function drawDevice(
   let ink = "#000";
   if (d.status && env.img) {
     const colour = topColour(env, env.img, f.file);
-    ctx.fillStyle = `rgb(${colour.map(Math.round).join(",")})`;
-    ctx.fillRect(d.status.box.x, d.status.box.y, d.status.box.w, d.status.box.h + 1);
+    if (d.statusBarMode !== "overlay") {
+      ctx.fillStyle = `rgb(${colour.map(Math.round).join(",")})`;
+      ctx.fillRect(d.status.box.x, d.status.box.y, d.status.box.w, d.status.box.h + 1);
+    }
     ink = luminance(colour) > 0.55 ? "#0b0b0d" : "#ffffff";
   }
   ctx.save();

@@ -1977,6 +1977,10 @@ const doctor = command(
       const native = yield* Effect.scoped(
         nativeMod.describeNativeHelper(wantsNativeApp ? appCfg : undefined),
       );
+      const mobile = yield* Effect.flatMap(
+        Effect.promise(() => import("./mobile/driver.js")),
+        ({ describeMobileTools }) => describeMobileTools(),
+      );
       const app =
         appCfg && !wantsNativeApp && typeof appCfg.path === "string"
           ? yield* Effect.flatMap(
@@ -1991,6 +1995,7 @@ const doctor = command(
           {
             ...(app ? { app } : {}),
             native,
+            mobile,
             chromium,
             ffmpeg: ffmpeg ?? "missing",
             renderer,
@@ -2244,6 +2249,46 @@ const importTrace = command(
             actions: result.actions.length,
             droppedRetries: result.droppedRetries,
             startRecordingAtIndex: result.startRecordingAtIndex,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
+
+const importMaestro = command(
+  "import-maestro",
+  "Compile a Maestro .yaml mobile flow into a screenplay defineScenario file",
+  {
+    flow: Argument.String("flow.yaml").pipe(Argument.withDescription("Maestro YAML flow file")),
+    out: value("out", "file", "output scenario file (default: mobile-demo.ts)", "o"),
+    name: value("name", "name", "scenario name inside defineScenario({ name })"),
+    platform: value("platform", "ios|android", "target mobile platform (default: ios)"),
+    noCaptions: on("no-captions", "omit commented caption slots"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { importMaestroFile } = yield* Effect.promise(() => import("./mobile/maestro.js"));
+      if (o.platform && o.platform !== "ios" && o.platform !== "android") {
+        return yield* new UsageError({
+          message: `--platform must be "ios" or "android", not "${o.platform}".`,
+        });
+      }
+      const outFile = o.out ?? "mobile-demo.ts";
+      const result = importMaestroFile(o.flow, outFile, {
+        name: o.name,
+        platform: o.platform as "ios" | "android" | undefined,
+        captionSlots: !o.noCaptions,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            file: result.outFile,
+            name: result.scenarioName,
+            ...(result.appId ? { appId: result.appId } : {}),
+            steps: result.steps,
+            unsupportedCommands: result.unsupportedCommands,
           },
           null,
           2,
@@ -2571,6 +2616,7 @@ const cli = Command.make("screenplay").pipe(
     find,
     explore,
     importTrace,
+    importMaestro,
     render,
     lintCommand,
     compareCommand,

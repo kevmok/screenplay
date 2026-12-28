@@ -798,6 +798,134 @@ export function touchAt(
   return null;
 }
 
+export interface TouchSample extends Point {
+  t: number;
+  radius?: number;
+  force?: number;
+}
+
+export interface TouchTrack {
+  id: number;
+  start: number;
+  end: number;
+  samples: TouchSample[];
+}
+
+export interface ActiveTouch {
+  id: number;
+  x: number;
+  y: number;
+  alpha: number;
+  pressed: boolean;
+  trail: Point[];
+  ripple: number | null;
+}
+
+const TOUCH_TRAIL_MS = 160;
+const TOUCH_RIPPLE_MS = 450;
+
+/** Group `touch` contact-point events into per-finger tracks for simultaneous multi-touch rendering. */
+export function extractTouches(events: RecordedEvent[]): TouchTrack[] {
+  const open = new Map<number, TouchTrack>();
+  const tracks: TouchTrack[] = [];
+  const sorted = [...events].sort((a, b) => a.t - b.t);
+  for (const ev of sorted) {
+    if (ev.type !== "touch") continue;
+    for (const pt of ev.points) {
+      const sample: TouchSample = {
+        t: ev.t,
+        x: pt.x,
+        y: pt.y,
+        ...(pt.radius !== undefined ? { radius: pt.radius } : {}),
+        ...(pt.force !== undefined ? { force: pt.force } : {}),
+      };
+      if (ev.phase === "start") {
+        // Close any stale contact sharing the same id before opening a new track.
+        const prev = open.get(pt.id);
+        if (prev) {
+          prev.end = ev.t;
+          open.delete(pt.id);
+        }
+        const track: TouchTrack = { id: pt.id, start: ev.t, end: Infinity, samples: [sample] };
+        open.set(pt.id, track);
+        tracks.push(track);
+      } else if (ev.phase === "move") {
+        const track = open.get(pt.id);
+        if (track) track.samples.push(sample);
+      } else {
+        const track = open.get(pt.id);
+        if (track) {
+          track.samples.push(sample);
+          track.end = ev.t;
+          open.delete(pt.id);
+        }
+      }
+    }
+  }
+  return tracks;
+}
+
+const samplePointAt = (samples: TouchSample[], t: number): Point => {
+  if (t <= samples[0].t) return { x: samples[0].x, y: samples[0].y };
+  const last = samples[samples.length - 1];
+  if (t >= last.t) return { x: last.x, y: last.y };
+  let lo = 0;
+  let hi = samples.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid].t <= t) lo = mid;
+    else hi = mid;
+  }
+  const a = samples[lo];
+  const b = samples[hi];
+  const span = b.t - a.t;
+  const k = span === 0 ? 0 : (t - a.t) / span;
+  return { x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) };
+};
+
+/** Evaluate all visible finger contacts, velocity trails, and ring ripples at source time `t`. */
+export function touchesAt(
+  tracks: readonly TouchTrack[],
+  t: number,
+  withRipple = true,
+): ActiveTouch[] {
+  const out: ActiveTouch[] = [];
+  for (const track of tracks) {
+    if (!track.samples.length) continue;
+    const tail = Math.max(track.end + TOUCH_OUT, withRipple ? track.start + TOUCH_RIPPLE_MS : 0);
+    if (t < track.start - TOUCH_IN || t > tail) continue;
+    const activeEnd = Math.min(t, track.end);
+    const pt =
+      t < track.start
+        ? { x: track.samples[0].x, y: track.samples[0].y }
+        : samplePointAt(track.samples, activeEnd);
+    let alpha = 0;
+    let pressed = false;
+    if (t < track.start) {
+      alpha = 1 - (track.start - t) / TOUCH_IN;
+    } else if (t <= track.end) {
+      alpha = 1;
+      pressed = true;
+    } else if (t <= track.end + TOUCH_OUT) {
+      const p = (t - track.end) / TOUCH_OUT;
+      alpha = 1 - p * p;
+    }
+    const trail: Point[] = [];
+    if (t >= track.start) {
+      const fromT = Math.max(track.start, activeEnd - TOUCH_TRAIL_MS);
+      for (const s of track.samples) {
+        if (s.t >= fromT && s.t < activeEnd) trail.push({ x: s.x, y: s.y });
+      }
+    }
+    const ripple =
+      withRipple && t >= track.start && t - track.start < TOUCH_RIPPLE_MS
+        ? (t - track.start) / TOUCH_RIPPLE_MS
+        : null;
+    out.push({ id: track.id, x: pt.x, y: pt.y, alpha, pressed, trail, ripple });
+  }
+  return out;
+}
+
 /** Index of the last frame whose timestamp is <= t. */
 export function frameIndexAt(frames: { t: number }[], t: number): number {
   if (!frames.length) return -1;

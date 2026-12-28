@@ -16,6 +16,7 @@ import { resolveConfig, withLogoFrom, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import type { ElectronApp } from "../electron/launch.js";
 import type { NativeAppHandle } from "../native/driver.js";
+import type { MobileDriverHandle } from "../mobile/driver.js";
 import {
   currentSession,
   isSessionAlive,
@@ -136,8 +137,27 @@ export interface RecordOptions {
  * driven through `screenplay-native`.
  */
 type Target =
-  | (OpenBrowser & { page: Page; session?: SessionInfo; app?: ElectronApp; native?: undefined })
-  | { page: null; session?: undefined; app?: undefined; native: NativeAppHandle };
+  | (OpenBrowser & {
+      page: Page;
+      session?: SessionInfo;
+      app?: ElectronApp;
+      native?: undefined;
+      mobile?: undefined;
+    })
+  | {
+      page: null;
+      session?: undefined;
+      app?: undefined;
+      native: NativeAppHandle;
+      mobile?: undefined;
+    }
+  | {
+      page: null;
+      session?: undefined;
+      app?: undefined;
+      native?: undefined;
+      mobile: MobileDriverHandle;
+    };
 
 const firstPage = (context: BrowserContext) => {
   const pages = context.pages();
@@ -156,6 +176,11 @@ const openTarget = Effect.fnUntraced(function* (
   log: (s: string) => void,
   onAppSpawn?: (pid: number) => void,
 ): Effect.fn.Return<Target, BrowserError | ConfigError, Scope.Scope> {
+  if (config.mobile) {
+    const { openMobileDevice } = yield* Effect.promise(() => import("../mobile/driver.js"));
+    const mobile = yield* openMobileDevice(config.mobile, { log });
+    return { page: null, mobile };
+  }
   if (config.app) {
     const { isNativeAppConfig, openNativeApp } = yield* Effect.promise(
       () => import("../native/driver.js"),
@@ -562,25 +587,31 @@ const startTake = Effect.fnUntraced(function* (
   pendingPrefix?: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null,
   prefixCacheDir?: string,
 ) {
-  const capture: TakeCapture = target.native
-    ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
-        Effect.flatMap(({ nativeCapture }) =>
-          nativeCapture(target.native, framesDir, takeConfig.capture),
+  const capture: TakeCapture = target.mobile
+    ? yield* Effect.promise(() => import("../mobile/driver.js")).pipe(
+        Effect.flatMap(({ mobileCapture }) =>
+          mobileCapture(target.mobile, framesDir, takeConfig.capture),
         ),
       )
-    : target.session
-      ? yield* sessionScreencast(target.session, target.page, framesDir, takeConfig.capture)
-      : takeConfig.capture.mode === "deterministic"
-        ? yield* deterministic(
-            target.page,
-            framesDir,
-            takeConfig.capture,
-            log,
-            cleanPlan(takeConfig)?.clock,
-          )
-        : yield* screencast(target.page, framesDir, takeConfig.capture, {
-            writing: recordTab !== "isolated",
-          });
+    : target.native
+      ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
+          Effect.flatMap(({ nativeCapture }) =>
+            nativeCapture(target.native, framesDir, takeConfig.capture),
+          ),
+        )
+      : target.session
+        ? yield* sessionScreencast(target.session, target.page, framesDir, takeConfig.capture)
+        : takeConfig.capture.mode === "deterministic"
+          ? yield* deterministic(
+              target.page,
+              framesDir,
+              takeConfig.capture,
+              log,
+              cleanPlan(takeConfig)?.clock,
+            )
+          : yield* screencast(target.page, framesDir, takeConfig.capture, {
+              writing: recordTab !== "isolated",
+            });
   // Isolated tabs install their inherited redactions before setup and startRecording.
   if (recordTab === "isolated" && target.session) capture.setWriting(false);
 
@@ -588,25 +619,26 @@ const startTake = Effect.fnUntraced(function* (
   const steps: TakeStep[] = [];
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
-  const loading: LoadingLog = target.native
-    ? { spans: () => [], active: () => false }
-    : yield* (() => {
-        const watching = watchLoading(
-          target.page,
-          (wall) => capture.timeline?.toTake(wall) ?? wall - capture.origin,
-        );
-        return (
-          capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
-        ).pipe(
-          // The spans are an edit the render makes. A take without them renders every spinner in real time.
-          Effect.catchTag("BrowserError", (e) =>
-            Effect.sync((): LoadingLog => {
-              log(`Not watching for loading indicators: ${e.message}`);
-              return { spans: () => [], active: () => false };
-            }),
-          ),
-        );
-      })();
+  const loading: LoadingLog =
+    target.native || target.mobile
+      ? { spans: () => [], active: () => false }
+      : yield* (() => {
+          const watching = watchLoading(
+            target.page,
+            (wall) => capture.timeline?.toTake(wall) ?? wall - capture.origin,
+          );
+          return (
+            capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
+          ).pipe(
+            // The spans are an edit the render makes. A take without them renders every spinner in real time.
+            Effect.catchTag("BrowserError", (e) =>
+              Effect.sync((): LoadingLog => {
+                log(`Not watching for loading indicators: ${e.message}`);
+                return { spans: () => [], active: () => false };
+              }),
+            ),
+          );
+        })();
   if (target.page) {
     target.page.on(
       "pageerror",
@@ -628,23 +660,25 @@ const startTake = Effect.fnUntraced(function* (
   // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
   const services = yield* Effect.context();
   // Where each named element was after each step, so a render can zoom onto one by name.
-  const layout = target.native
-    ? yield* Effect.promise(() => import("../native/session-ops.js")).pipe(
-        Effect.flatMap(({ nativeLayoutWriter }) =>
-          nativeLayoutWriter(
-            target.native,
-            join(outDir, LAYOUT_FILE),
-            () => capture.now(),
-            takeConfig.viewport,
+  const layout = target.mobile
+    ? { snapshot: () => {}, finish: Effect.void }
+    : target.native
+      ? yield* Effect.promise(() => import("../native/session-ops.js")).pipe(
+          Effect.flatMap(({ nativeLayoutWriter }) =>
+            nativeLayoutWriter(
+              target.native,
+              join(outDir, LAYOUT_FILE),
+              () => capture.now(),
+              takeConfig.viewport,
+            ),
           ),
-        ),
-      )
-    : yield* layoutWriter(
-        target.page,
-        join(outDir, LAYOUT_FILE),
-        () => capture.now(),
-        takeConfig.viewport,
-      );
+        )
+      : yield* layoutWriter(
+          target.page,
+          join(outDir, LAYOUT_FILE),
+          () => capture.now(),
+          takeConfig.viewport,
+        );
   let waitingForStep = fromStep !== undefined;
 
   const beginRecordingAtStep = (reason: string, prefix?: PrefixSnapshotData | null) => {
@@ -809,6 +843,7 @@ const startTake = Effect.fnUntraced(function* (
       baseDir: scenario.file && dirname(scenario.file),
       app: target.app,
       native: target.native,
+      mobile: target.mobile,
     },
     hooks,
     async (state) => {
@@ -900,6 +935,7 @@ const shootTake = Effect.fnUntraced(function* (
   const recordTab: RecordTab | undefined =
     takeConfig.chapters.parallel &&
     !target.native &&
+    !target.mobile &&
     !target.app &&
     takeConfig.capture.mode !== "deterministic"
       ? (index, run) =>
@@ -1516,15 +1552,23 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         : viewport;
       const dryConfig: ScenarioConfig = { ...config, viewport: dryViewport };
       const takeShot = (): Effect.Effect<Buffer, BrowserError> =>
-        target.native
-          ? Effect.promise(() => import("../native/session-ops.js")).pipe(
-              Effect.flatMap(({ captureNativeStill }) => captureNativeStill(target.native)),
-              Effect.filterOrFail(
-                (buf): buf is Buffer => buf !== null,
-                () => new BrowserError({ message: "Native window produced no frame for dry-run." }),
-              ),
-            )
-          : stepShot(target.page);
+        target.mobile
+          ? Effect.gen(function* () {
+              const tmp = join(shotsDir, ".mobile-shot.png");
+              yield* target.mobile.captureFrame(tmp, "png");
+              const { readFileSync } = yield* Effect.promise(() => import("node:fs"));
+              return readFileSync(tmp);
+            })
+          : target.native
+            ? Effect.promise(() => import("../native/session-ops.js")).pipe(
+                Effect.flatMap(({ captureNativeStill }) => captureNativeStill(target.native)),
+                Effect.filterOrFail(
+                  (buf): buf is Buffer => buf !== null,
+                  () =>
+                    new BrowserError({ message: "Native window produced no frame for dry-run." }),
+                ),
+              )
+            : stepShot(target.page);
       let index = 0;
       const start = Date.now();
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
@@ -1540,6 +1584,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
           baseDir: scenario.file && dirname(scenario.file),
           app: target.app,
           native: target.native,
+          mobile: target.mobile,
         },
         {
           onStep: (name, detail) =>
@@ -1591,7 +1636,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
             const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
             // Hidden as every other screenshot is. One that cannot be is not kept: it would show what the scenario hid.
             const shot = yield* Effect.exit(
-              (target.native ? takeShot() : screenshot(target.page)).pipe(
+              (target.native || target.mobile ? takeShot() : screenshot(target.page)).pipe(
                 Effect.flatMap((jpeg) => keepShot(session, jpeg, join(shotsDir, file), dryConfig)),
               ),
             );

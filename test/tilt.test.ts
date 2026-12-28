@@ -61,17 +61,19 @@ it("decodes optional tilt, defaults to flat and bounds finite settings", () => {
   expect(() => read({ perspective: "near" })).toThrow();
 });
 
-it("omits tilt completely at rest, on fixed devices and when disabled", () => {
+it("omits tilt completely at rest and when disabled, and enables tilt on devices when requested", () => {
   const still = manifest([], { config, duration: 1000 });
   still.frames = still.frames.slice(0, 1);
   const { instructions } = planRender(still, config);
   expect(instructions[0].cam).not.toHaveProperty("tilt");
   expect(collapseRepeats(instructions, "").repeats).toEqual([30]);
-  for (const frame of [{ device: "phone" }, { tilt: false }, { tilt: { maxDeg: 0 } }] as const) {
+  for (const frame of [{ tilt: false }, { tilt: { maxDeg: 0 } }] as const) {
     const plan = planRender(take, resolveConfig(config, { frame }));
     expect(plan.instructions.some((f) => f.blur)).toBe(true);
     expect(JSON.stringify(plan.instructions)).not.toContain('"tilt"');
   }
+  const tiltedDevice = planRender(take, resolveConfig(config, { frame: { device: "phone" } }));
+  expect(JSON.stringify(tiltedDevice.instructions)).toContain('"tilt"');
 });
 
 it("leans during a pan without carrying velocity across a cut or into a hold", () => {

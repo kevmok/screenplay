@@ -171,11 +171,19 @@ function normalizeColors(css: string): string | undefined {
 function normalizeSetup(setup: CompositorSetup): CompositorSetup {
   const color = (css: string) => normalizeColors(css) ?? css;
   const shadow = (s: CompositorSetup["shadow"]) => s && { ...s, color: color(s.color) };
+  // Omit Slice 2E default device fields (statusBarMode/platform/battery) from the Blood v1 plan
+  // so blood-render's exported plan snapshot stays byte-for-byte compatible.
+  const device = setup.device
+    ? (() => {
+        const { statusBarMode: _m, platform: _p, battery: _b, ...rest } = setup.device;
+        return { ...rest, shadow: shadow(rest.shadow) } as CompositorSetup["device"];
+      })()
+    : setup.device;
   return {
     ...setup,
     shadow: shadow(setup.shadow),
     ...(setup.pip ? { pip: { ...setup.pip, borderColor: color(setup.pip.borderColor) } } : {}),
-    device: setup.device && { ...setup.device, shadow: shadow(setup.device.shadow) },
+    device,
     cursor: { ...setup.cursor, color: color(setup.cursor.color) },
     callouts: setup.callouts && { ...setup.callouts, color: color(setup.callouts.color) },
     label: setup.label && {
@@ -220,6 +228,13 @@ export function unsupportedByBlood(
 ): string | undefined {
   const { format, fps, width, height } = cfg.output;
   if (isExportFormat(format)) return `${format} is a non-video export format`;
+  if (format === "mov" || cfg.output.codec === "prores") return "MOV/ProRes encodes via ffmpeg";
+  if (
+    setup?.device &&
+    (setup.device.statusBarMode === "overlay" || setup.device.platform === "android")
+  )
+    return "Android/overlay device chrome draws with Skia";
+  if (setup?.device && cfg.frame.tilt) return "tilted device frames draw with Skia";
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
   if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))

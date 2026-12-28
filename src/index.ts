@@ -54,6 +54,14 @@ export {
   type ZoomOptions,
   type RedactOptions,
   type CalloutOptions,
+  type TapOptions,
+  type LongPressOptions,
+  type SwipeOptions,
+  type FlingDirection,
+  type FlingOptions,
+  type PinchOptions,
+  type RotateOptions,
+  type ShakeOptions,
   type ChapterOptions,
   type CheckpointOptions,
 } from "./runner/session.js";
@@ -205,6 +213,44 @@ export {
   type ScreenplaySummaryReport,
 } from "./playwright/index.js";
 export * from "./types.js";
+export {
+  describeMobileTools,
+  openMobileDevice,
+  mobileCapture,
+  type MobileDriverHandle,
+  type MobileDoctorReport,
+  type CommandRunner,
+  type CommandOutput,
+  type MobileAccessibilityNode,
+  type MobileInventory,
+} from "./mobile/driver.js";
+export {
+  parseMaestroYaml,
+  compileMaestroToScenario,
+  importMaestroFile,
+  type MaestroFlow,
+  type MaestroStep,
+  type MaestroCompileOptions,
+  type MaestroImportResult,
+} from "./mobile/maestro.js";
+export {
+  STORE_SPECS,
+  APP_STORE_MIN_MS,
+  APP_STORE_MAX_MS,
+  APP_STORE_MAX_FPS,
+  APP_STORE_MAX_BYTES,
+  APP_STORE_MAX_AUDIO_KBPS,
+  isStorePreset,
+  playFeatureSafeZone,
+  storePlanFromConfig,
+  validateStoreDeliverable,
+  type StorePresetName,
+  type StoreSpec,
+  type StoreDeliverablePlan,
+  type StoreAudioMetadata,
+  type StoreCheckResult,
+  type StoreValidationResult,
+} from "./mobile/store-validator.js";
 export { sanitizeTake } from "./privacy/audit.js";
 export type { SubstituteRule, SyntheticKind } from "./privacy/synthetic.js";
 export type { AutoPii, Network } from "./privacy/config.js";

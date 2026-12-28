@@ -51,6 +51,8 @@ export type {
   CleanConfig,
   AppConfig,
   AppPath,
+  MobilePlatform,
+  MobileConfig,
   ScenarioConfig,
   DeepPartial,
   UserScenarioConfig,
@@ -71,6 +73,7 @@ export type {
 
 export type {
   Point,
+  TouchContact,
   Rect,
   CameraTarget,
   RecordedEvent,

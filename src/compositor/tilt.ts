@@ -69,6 +69,10 @@ export function addTilt(
       if (f.cursor.trail) f.cursor.trail = f.cursor.trail.map(project);
     }
     for (const r of f.ripples) Object.assign(r, project(r));
+    for (const touch of f.touches ?? []) {
+      Object.assign(touch, project(touch));
+      if (touch.trail) touch.trail = touch.trail.map(project);
+    }
     for (const box of f.callouts ?? []) {
       const corners = [box.x, box.x + box.w].flatMap((x) =>
         [box.y, box.y + box.h].map((y) => project({ x, y })),
