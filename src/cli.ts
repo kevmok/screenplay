@@ -400,6 +400,11 @@ const record = command(
       "name|n",
       "in a scenario with chapters, record this chapter and every one after it, and keep the ones before",
     ),
+    fromStep: value(
+      "from-step",
+      "name|index",
+      "restore a matching checkpoint from <take>/.capture-cache/ (or fast-replay prefix off-camera) and record only the suffix",
+    ),
   },
   (o) =>
     Effect.gen(function* () {
@@ -442,6 +447,7 @@ const record = command(
         session: !o.noSession,
         chapters,
         scenarioFile: file,
+        ...(o.fromStep !== undefined ? { fromStep: o.fromStep } : {}),
       });
       if (o.sanitizeTake) yield* sanitizeDirectory(rec.outDir);
       // A take in chapters lists each chapter recorded this time with its own step sheet.
@@ -2160,11 +2166,113 @@ function progress(done: number, total: number) {
   if (done === total) process.stderr.write("\n");
 }
 
+const captureHumanCmd = command(
+  "capture-human",
+  "Launch a headed Chromium recorder bar and emit a clean .ts scenario from your walkthrough",
+  {
+    url: Argument.String("url").pipe(Argument.withDescription("starting URL to open")),
+    out: value("out", "file", "output scenario .ts file path", "o"),
+    name: value("name", "name", "scenario name"),
+    ...shared,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ captureHuman }, { packageImport }] = yield* Effect.promise(() =>
+        Promise.all([import("./authoring/capture-human.js"), import("./package-import.js")]),
+      );
+      const overrides = yield* parseOverrides(o);
+      const outFile = o.out ?? `${(o.name ?? "walkthrough").replace(/[^a-z0-9._-]+/gi, "-")}.ts`;
+      const res = yield* captureHuman({
+        url: o.url,
+        outFile,
+        name: o.name,
+        config: overrides,
+        pkg: packageImport(resolve(outFile)),
+        log,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            file: res.outFile,
+            steps: res.steps.length,
+            maskedInputs: res.maskedCount,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
+
+const devCmd = command(
+  "dev",
+  "Watch a scenario and its local imports; fast re-render look edits and re-record from changed steps",
+  {
+    scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
+    ...shared,
+    out: value("out", "dir", "take output directory", "o"),
+    draft: on("draft", "render quick drafts during dev watch"),
+    noRender: off("no-render", "skip rendering after capture"),
+    noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { devWatch } = yield* Effect.promise(() => import("./authoring/dev-watch.js"));
+      const overrides = yield* parseOverrides(o);
+      yield* devWatch({
+        scenarioFile: o.scenario,
+        outDir: o.out,
+        config: overrides,
+        draft: o.draft || undefined,
+        noRender: o.noRender || undefined,
+        session: !o.noSession,
+        log,
+      });
+    }),
+);
+
+const healCmd = command(
+  "heal",
+  "Propose or verify-and-apply safe selector repairs for a broken scenario target",
+  {
+    scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
+    ...shared,
+    apply: on("apply", "verify the repaired scenario replays cleanly, then save the patch"),
+    take: value("take", "dir", "previous take directory containing layout.jsonl"),
+    minConfidence: numeric(
+      "min-confidence",
+      "0..1",
+      "minimum confidence score required to propose a repair (default 0.62)",
+      Positive,
+    ).pipe(Flag.optional),
+    noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { healScenario } = yield* Effect.promise(() => import("./authoring/heal.js"));
+      const overrides = yield* parseOverrides(o);
+      const res = yield* healScenario({
+        scenarioFile: o.scenario,
+        apply: o.apply || undefined,
+        takeDir: o.take,
+        minConfidence: o.minConfidence,
+        config: overrides,
+        session: !o.noSession,
+        log,
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (res.status === "refused") process.exitCode = 1;
+    }),
+);
+
 const cli = Command.make("screenplay").pipe(
   Command.withDescription(pkg.description),
   Command.withSubcommands([
     record,
     sanitizeCommand,
+    captureHumanCmd,
+    devCmd,
+    healCmd,
     sessionCmd,
     doCmd,
     run,

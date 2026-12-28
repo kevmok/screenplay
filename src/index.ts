@@ -55,6 +55,7 @@ export {
   type RedactOptions,
   type CalloutOptions,
   type ChapterOptions,
+  type CheckpointOptions,
 } from "./runner/session.js";
 export type { ChapterSelection } from "./runner/chapters.js";
 export type {

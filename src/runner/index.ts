@@ -32,7 +32,24 @@ import {
   type TakeCapture,
 } from "./capture.js";
 import { applyClean, cleanPlan } from "./clean.js";
-import { Session, type SessionHooks } from "./session.js";
+import {
+  canRestoreCheckpoint,
+  checkpointCacheDir,
+  findCheckpoint,
+  hashPrefixSteps,
+  hashStorageState,
+  loadPrefixSnapshot,
+  matchesFromStep,
+  readCheckpointStore,
+  readCheckpointStorageState,
+  sanitizeCheckpointKey,
+  savePrefixSnapshot,
+  stitchCaptureState,
+  writeCheckpointEntry,
+  type CheckpointEntry,
+  type PrefixSnapshotData,
+} from "../authoring/checkpoints.js";
+import { Session, type CheckpointOptions, type SessionHooks } from "./session.js";
 import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
 import { loadingNow, watchLoading, type LoadingLog } from "./loading.js";
 import { LAYOUT_FILE } from "../layout-log.js";
@@ -96,6 +113,14 @@ export interface RecordOptions {
   scenarioFile?: string;
   /** The command that records chapters again, for a failed or stopped take's message. Default the CLI's. */
   rerecord?: Rerecord;
+  /**
+   * Resume recording from a saved checkpoint name or 1-based step index. Restores a matching
+   * prefix checkpoint from `<take>/.capture-cache/` when URL/storageState/prefix match, or
+   * fast-replays the prefix off-camera without pacing sleeps before recording the suffix.
+   */
+  fromStep?: string | number;
+  /** Optional directory holding `.capture-cache/` to read checkpoints from. Defaults to `outDir`. */
+  checkpointCacheDir?: string;
   /**
    * With an `app` in the config: called with the app's process id as it starts, to watch it from
    * outside, as screenplay's own tests do to check none of its windows ever reaches the screen.
@@ -275,6 +300,12 @@ interface Take extends ChapterReview {
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
   /** What the capture said about itself once it stopped, such as frames it lost. */
   captureNotes?: string[];
+  /** Cached prefix snapshot stitched before the suffix when `--from-step` matched a checkpoint. */
+  prefix?: PrefixSnapshotData | null;
+  /** Directory holding the cached prefix frames for `prefix`. */
+  prefixCacheDir?: string;
+  /** Capture clock timestamp where suffix recording resumed after a cached prefix. */
+  prefixCutAt?: number;
 }
 
 type TakeStep = ChapterReview["steps"][number];
@@ -355,6 +386,23 @@ export const record = Effect.fn("Runner.record")(function* (
   const config = withLogoFrom(withThemeFontFrom(resolveConfig(scenario.config, opts.config)));
   const outDir = resolve(opts.outDir);
   const framesDir = join(outDir, "frames");
+  const cacheSourceDir = resolve(opts.checkpointCacheDir ?? outDir);
+  let pendingPrefix: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null = null;
+  if (opts.fromStep !== undefined) {
+    const store = readCheckpointStore(cacheSourceDir);
+    const entry = findCheckpoint(store, opts.fromStep);
+    if (entry) {
+      const check = canRestoreCheckpoint(entry, {
+        storeDir: checkpointCacheDir(cacheSourceDir),
+      });
+      if (check.ok) {
+        const snapshot = loadPrefixSnapshot(cacheSourceDir, entry);
+        if (snapshot) pendingPrefix = { entry, snapshot };
+      } else {
+        log(`Checkpoint "${opts.fromStep}" skipped: ${check.reason}. Fast-replaying prefix.`);
+      }
+    }
+  }
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
@@ -366,7 +414,7 @@ export const record = Effect.fn("Runner.record")(function* (
     opts.rerecord,
   );
   const take = yield* Effect.scoped(
-    shootTake(scenario, config, opts, outDir, framesDir, chapters, log),
+    shootTake(scenario, config, opts, outDir, framesDir, chapters, log, pendingPrefix),
   );
   // A failed run keeps what it captured: minutes of footage should never vanish with the error.
   const kept = take.saved?.kept ?? 0;
@@ -507,6 +555,9 @@ const startTake = Effect.fnUntraced(function* (
   chapters: ChapterRecorder,
   log: (s: string) => void,
   recordTab?: RecordTab | "isolated",
+  fromStep?: string | number,
+  pendingPrefix?: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null,
+  prefixCacheDir?: string,
 ) {
   const capture: TakeCapture = target.native
     ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
@@ -591,12 +642,27 @@ const startTake = Effect.fnUntraced(function* (
         () => capture.now(),
         takeConfig.viewport,
       );
+  let waitingForStep = fromStep !== undefined;
+
+  const beginRecordingAtStep = (reason: string, prefix?: PrefixSnapshotData | null) => {
+    if (!waitingForStep) return;
+    waitingForStep = false;
+    session.setReplay(false);
+    capture.setWriting(true);
+    if (prefix) {
+      take.prefix = prefix;
+      take.prefixCacheDir = prefixCacheDir;
+      take.prefixCutAt = capture.now();
+    }
+    log(reason);
+  };
+
   const hooks: SessionHooks = {
     onStep: (name, detail) =>
       Effect.runPromiseWith(services)(
         Effect.gen(function* () {
           if (!leavesPageAsItWas(name)) layout.snapshot(name);
-          if (name === "mark") return;
+          if (name === "mark" || name === "checkpoint") return;
           const t = capture.now();
           // A camera move or an overlay leaves the page as it was.
           const busy =
@@ -605,9 +671,126 @@ const startTake = Effect.fnUntraced(function* (
               ? null
               : yield* loadingNow(target.page);
           steps.push({ t, name, detail, loading: busy ?? undefined });
+          if (waitingForStep && fromStep !== undefined) {
+            if (matchesFromStep(fromStep, session.currentStepIndex)) {
+              beginRecordingAtStep(
+                `Reached step ${session.currentStepIndex}; starting live capture.`,
+              );
+            }
+          }
         }),
       ),
     onWaited: () => layout.snapshot("wait"),
+    checkpoint: (name: string, stepIndex: number, cpOpts?: CheckpointOptions) =>
+      Effect.runPromiseWith(services)(
+        Effect.gen(function* () {
+          if (
+            waitingForStep &&
+            fromStep !== undefined &&
+            matchesFromStep(fromStep, stepIndex, name)
+          ) {
+            let canUseCached = false;
+            if (pendingPrefix && pendingPrefix.entry.name === name && target.page) {
+              const prefixHash = hashPrefixSteps(
+                steps.map((s) => ({ name: s.name, detail: s.detail })),
+              );
+              const url = target.page.url();
+              const liveState = yield* Effect.tryPromise({
+                try: () => target.page.context().storageState(),
+                catch: () => new BrowserError({ message: "Could not read storageState." }),
+              }).pipe(Effect.option);
+              const stateHash =
+                liveState._tag === "Some" ? hashStorageState(liveState.value) : undefined;
+              const check = canRestoreCheckpoint(pendingPrefix.entry, {
+                storeDir: checkpointCacheDir(prefixCacheDir ?? outDir),
+                expectedPrefixHash: prefixHash,
+                expectedUrl: url,
+                ...(stateHash ? { expectedStorageStateHash: stateHash } : {}),
+              });
+              if (check.ok) {
+                let hookOk = true;
+                if (cpOpts?.restore) {
+                  const res = yield* Effect.tryPromise({
+                    try: () => cpOpts.restore!(),
+                    catch: () =>
+                      new StepError({ step: `checkpoint ${name}`, message: "restore hook failed" }),
+                  }).pipe(Effect.option);
+                  hookOk = res._tag === "Some" && res.value !== false;
+                }
+                if (hookOk) {
+                  const savedState = readCheckpointStorageState(
+                    prefixCacheDir ?? outDir,
+                    pendingPrefix.entry,
+                  );
+                  if (savedState && typeof savedState === "object") {
+                    const st = savedState as {
+                      cookies?: Parameters<BrowserContext["addCookies"]>[0];
+                    };
+                    if (Array.isArray(st.cookies) && st.cookies.length) {
+                      yield* tryBrowser(() => target.page.context().addCookies(st.cookies!)).pipe(
+                        Effect.ignore,
+                      );
+                    }
+                  }
+                  session.restoreOverlayState(pendingPrefix.entry.overlay);
+                  canUseCached = true;
+                }
+              } else {
+                log(
+                  `Checkpoint "${name}" invalidated (${check.reason}); continuing from replayed state.`,
+                );
+              }
+            } else if (cpOpts?.restore) {
+              yield* Effect.tryPromise({
+                try: () => cpOpts.restore!(),
+                catch: () =>
+                  new StepError({ step: `checkpoint ${name}`, message: "restore hook failed" }),
+              }).pipe(Effect.ignore);
+            }
+            beginRecordingAtStep(
+              canUseCached
+                ? `Restored checkpoint "${name}" (step ${stepIndex}); recording suffix.`
+                : `Reached checkpoint "${name}" (step ${stepIndex}) via fast replay; recording suffix.`,
+              canUseCached ? pendingPrefix?.snapshot : null,
+            );
+            return;
+          }
+          // Save checkpoint metadata opportunistically for future `--from-step` runs.
+          if (!target.page || waitingForStep) return;
+          const t = capture.now();
+          const state = yield* Effect.tryPromise({
+            try: () => target.page.context().storageState(),
+            catch: () =>
+              new BrowserError({ message: "Could not read storageState for checkpoint." }),
+          }).pipe(Effect.option);
+          const frames = yield* capture.written.pipe(Effect.option);
+          const frameList = frames._tag === "Some" ? frames.value : [];
+          const key = sanitizeCheckpointKey(name);
+          const entry: CheckpointEntry = {
+            name,
+            stepIndex,
+            prefixHash: hashPrefixSteps(steps.map((s) => ({ name: s.name, detail: s.detail }))),
+            url: target.page.url(),
+            storageStateFile: `state-${key}.json`,
+            storageStateHash: state._tag === "Some" ? hashStorageState(state.value) : "",
+            timeMs: t,
+            frameIndex: frameList.length,
+            eventIndex: session.events.length,
+            overlay: session.snapshotOverlayState(),
+            createdAt: new Date().toISOString(),
+            ...(cpOpts?.note ? { note: cpOpts.note } : {}),
+          };
+          yield* Effect.try({
+            try: () => {
+              writeCheckpointEntry(outDir, entry, state._tag === "Some" ? state.value : undefined);
+              savePrefixSnapshot(outDir, framesDir, entry, frameList, session.events);
+            },
+            catch: () =>
+              new CaptureError({ message: `Could not persist checkpoint "${name}" to cache.` }),
+          }).pipe(Effect.ignore);
+          log(`Saved checkpoint "${name}" (step ${stepIndex})`);
+        }),
+      ),
   };
   const session: Session = new Session(
     target.page,
@@ -615,6 +798,7 @@ const startTake = Effect.fnUntraced(function* (
     () => capture.now(),
     {
       dry: false,
+      replay: waitingForStep,
       timeline: capture.timeline,
       probeLastFrame: capture.probeLastFrame,
       isLoading: () => loading.active(),
@@ -639,12 +823,17 @@ const startTake = Effect.fnUntraced(function* (
           0,
         );
       }
+      if (waitingForStep) {
+        capture.setWriting(false);
+        return;
+      }
       capture.setWriting(state === "start" || state === "resume");
       log(`Recording ${state}`);
     },
     capture.clock,
   );
   if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
+  if (waitingForStep) capture.setWriting(false);
   hooks.chapter = chapters.hook(session, () => capture.now(), log);
   if (typeof recordTab === "function")
     hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
@@ -661,6 +850,7 @@ const shootTake = Effect.fnUntraced(function* (
   framesDir: string,
   chapters: ChapterRecorder,
   log: (s: string) => void,
+  pendingPrefix?: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null,
 ): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
   // Left first, so a second signal finds it until the browser has closed.
   let lastWord: LastWord = () => "Nothing had been captured yet.";
@@ -765,6 +955,9 @@ const shootTake = Effect.fnUntraced(function* (
     chapters,
     log,
     recordTab,
+    opts.fromStep,
+    pendingPrefix,
+    resolve(opts.checkpointCacheDir ?? outDir),
   );
   const { session } = take;
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
@@ -919,17 +1112,60 @@ function save(
       chapters,
     };
   }
-  const { duration, events } = ended;
+  let duration = ended.duration;
+  let events = ended.events;
   // A single take recorded into a folder that held a take in chapters replaces it.
   clearChapters(outDir);
   // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
   // screen as each segment starts: a page that is not repainting sends no new one.
   const segments = recordingSegments(events, duration);
   const opening = segments.map(([a]) => frames.filter((f) => f.t <= a).pop());
-  const kept = frames.filter(
+  let kept = frames.filter(
     (f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100),
   );
   for (const f of frames) if (!kept.includes(f)) rmSync(join(framesDir, f.file), { force: true });
+
+  if (
+    take.prefix &&
+    loadPrefixSnapshot(
+      take.prefixCacheDir ?? outDir,
+      {
+        name: take.prefix.checkpointName,
+        stepIndex: take.prefix.stepIndex,
+        prefixHash: "",
+        url: "",
+        storageStateFile: "",
+        storageStateHash: "",
+        timeMs: take.prefix.timeMs,
+        frameIndex: take.prefix.frames.length,
+        eventIndex: take.prefix.events.length,
+        overlay: {
+          cursor: { x: 0, y: 0 },
+          manualZoomActive: false,
+          recordingState: "recording",
+          lastUrl: "",
+          stepIndex: take.prefix.stepIndex,
+        },
+        createdAt: "",
+      },
+      framesDir,
+    )
+  ) {
+    const cut = take.prefixCutAt ?? 0;
+    const suffixFrames = kept
+      .filter((f) => f.t >= cut)
+      .map((f) => ({ ...f, t: Math.max(0, f.t - cut) }));
+    const suffixEvents = events
+      .filter((e) => e.t >= cut)
+      .map((e) => ({ ...e, t: Math.max(0, e.t - cut) }));
+    const stitched = stitchCaptureState(
+      { frames: take.prefix.frames, events: take.prefix.events, timeMs: take.prefix.timeMs },
+      { frames: suffixFrames, events: suffixEvents, duration: Math.max(0, duration - cut) },
+    );
+    kept = stitched.frames;
+    events = stitched.events;
+    duration = stitched.duration;
+  }
 
   const manifest: RecordingManifest = {
     version: 1,
