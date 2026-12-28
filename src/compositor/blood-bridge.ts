@@ -16,7 +16,7 @@ import { messageOf, RenderError } from "../errors.js";
 import { findFfmpeg } from "../ffmpeg.js";
 import { askedRenderer, resolveGpuBinary } from "../gpu-binary.js";
 import type { ScenarioConfig } from "../types.js";
-import type { CompositorSetup, FrameInstruction } from "./draw.js";
+import { captionLayout, titleLayout, type CompositorSetup, type FrameInstruction } from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
 import { capBps, isExportFormat, isImage, sizeLimit, type MediaFormat } from "./outputs.js";
@@ -176,6 +176,9 @@ function normalizeSetup(setup: CompositorSetup): CompositorSetup {
     ...(setup.pip ? { pip: { ...setup.pip, borderColor: color(setup.pip.borderColor) } } : {}),
     device: setup.device && { ...setup.device, shadow: shadow(setup.device.shadow) },
     cursor: { ...setup.cursor, color: color(setup.cursor.color) },
+    ...(setup.captions.accent && {
+      captions: { ...setup.captions, accent: color(setup.captions.accent) },
+    }),
     callouts: setup.callouts && { ...setup.callouts, color: color(setup.callouts.color) },
     label: setup.label && {
       ...setup.label,
@@ -316,6 +319,58 @@ function planEncoder(cfg: ScenarioConfig, platform?: NodeJS.Platform): RenderPla
   return encoder === "x264" || noVideotoolbox(cfg, platform) ? "x264" : "videotoolbox";
 }
 
+/** The Metal renderer caches a CoreText sprite for the whole cue. Only the
+ * active region and the two card transforms change as the shutter advances. */
+function measureMotion(input: RenderPlanInput) {
+  const { setup, fonts } = input;
+  let ctx: import("@napi-rs/canvas").SKRSContext2D | undefined;
+  const context = () => {
+    if (!ctx) {
+      const canvas: typeof import("@napi-rs/canvas") = require("@napi-rs/canvas");
+      for (const f of fonts)
+        canvas.GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
+      ctx = canvas.createCanvas(1, 1).getContext("2d");
+    }
+    return ctx;
+  };
+  const captions = new Map<string, ReturnType<typeof captionLayout>>();
+  const splits = new Map<string, number>();
+  const measure = (f: FrameInstruction): FrameInstruction => {
+    let result = f;
+    const cap = f.caption;
+    if (cap?.word) {
+      let layout = captions.get(cap.text);
+      if (!layout) {
+        layout = captionLayout(context(), setup, cap.text);
+        captions.set(cap.text, layout);
+      }
+      const bounds = layout.words[cap.word.index];
+      if (bounds) {
+        const { x, y, w, h } = bounds;
+        const pad = setup.captions.fontSize * 0.1;
+        const box = { x: x - pad, y, w: w + 2 * pad, h };
+        const scale = Math.min(
+          cap.word.scale,
+          1 + (setup.captions.fontSize * 0.22) / Math.max(1, w),
+        );
+        result = { ...result, caption: { ...cap, word: { index: cap.word.index, scale, box } } };
+      }
+    }
+    if (f.card?.entrance) {
+      const key = JSON.stringify([f.card.title, f.card.subtitle]);
+      const split = splits.get(key) ?? titleLayout(context(), setup, f.card).split;
+      splits.set(key, split);
+      result = { ...result, card: { ...f.card, split } };
+    }
+    if (f.fade) {
+      const from = measure(f.fade.from);
+      if (from !== f.fade.from) result = { ...result, fade: { ...f.fade, from } };
+    }
+    return result;
+  };
+  return measure;
+}
+
 /** The plan for one output. Reads the take's frames to find neighbours that are the same picture. */
 export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
   const { cfg, instructions } = input;
@@ -361,12 +416,18 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
       repeats = mergedRepeats;
     }
   }
+  const measure = measureMotion(input);
   let shown = 0;
   const frames = drawn.map((instruction, i): PlannedFrame => {
     const repeat = repeats[i];
     const ptsNs = frameNs(shown, fps);
     shown += repeat;
-    return { repeat, ptsNs, durationNs: frameNs(shown, fps) - ptsNs, instruction };
+    return {
+      repeat,
+      ptsNs,
+      durationNs: frameNs(shown, fps) - ptsNs,
+      instruction: measure(instruction),
+    };
   });
   const limit = sizeLimit(cfg);
   const seconds = input.seconds ?? instructions.length / fps;

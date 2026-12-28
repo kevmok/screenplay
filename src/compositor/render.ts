@@ -167,6 +167,9 @@ import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline,
   cameraBusyWindows,
+  cardEntrance,
+  cursorPose,
+  kineticWord,
   outToSource,
   sourceToOut,
   planCamera,
@@ -726,7 +729,7 @@ export function planRender(
       : [];
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
-    const cap = captionAt(captions, tBody);
+    const cap = captionAt(captions, tBody, cfg.captions.style === "kinetic");
     const hud = keyHudAt(keyToasts, tSrc);
     const menus = menuSpans.length
       ? menusAt(
@@ -771,12 +774,18 @@ export function planRender(
       : [];
     instructions.push({
       file: manifest.frames[fi].file,
+      ...(!device && cfg.frame.backdropMotion?.animatedMesh && { backdropTime: tAll / 1000 }),
       cam: { px, py, scale: s },
       cursor: !cfg.cursor.enabled
         ? null
         : cursorStyle === "touch"
           ? touchCursor(tSrc, toOut)
-          : { ...toOut(cur), pressed, visible: samples.length > 0 },
+          : {
+              ...toOut(cur),
+              pressed,
+              visible: samples.length > 0,
+              ...(cursorStyle === "arrow" && cursorPose(samples, downs, tSrc, cfg.cursor, cut)),
+            },
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
       hud,
@@ -802,7 +811,7 @@ export function planRender(
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
   const tilt = !device && resolveTilt(cfg.frame.tilt);
-  if (tilt) addTilt(instructions, cuts, cfg.output, tilt);
+  if (tilt) addTilt(instructions, cuts, cfg.output, tilt, !!cameraKeys[0]?.spring);
 
   const sounds: RenderPlan["sounds"] = events
     .filter((e): e is Extract<RecordedEvent, { type: "sound" }> => e.type === "sound")
@@ -831,14 +840,20 @@ export function planRender(
     ...(cfg.frame.pip ? { pip: pipLayout(resolvePip(cfg.frame.pip), W, H, uiBase) } : {}),
     // A device draws its own shadow, around its body.
     shadow: fill || device ? false : cfg.frame.shadow,
+    ...(!device && cfg.frame.dynamicShadow && { dynamicShadow: true }),
+    ...(!device && cfg.frame.backdropMotion && { backdropMotion: cfg.frame.backdropMotion }),
     cursor: {
       size: resolveCursorSize(cfg.cursor.size, H),
       style: cursorStyle,
+      ...(cursorStyle === "arrow" && cfg.cursor.variant && { variant: cfg.cursor.variant }),
       color: cfg.cursor.color,
       clickScale: cfg.cursor.clickScale,
     },
     keys: overlayLook.keys,
-    captions: overlayLook.captions,
+    captions: {
+      ...overlayLook.captions,
+      ...(cfg.captions.style === "kinetic" && cfg.theme.accent && { accent: cfg.theme.accent }),
+    },
     callouts: {
       fontSize: calloutFont,
       color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR,
@@ -885,6 +900,7 @@ function rectToComp(
 
 /** A caption's time on screen, in ms of the body of the video. */
 interface CaptionSpan {
+  spokenUntil?: number;
   fadeUntil: number;
   start: number;
   end: number;
@@ -929,6 +945,7 @@ function planCaptions(
     );
     out.push({
       start: c.at,
+      spokenUntil: c.spokenUntil,
       end,
       fadeUntil: Math.min(end + CAPTION_OUT, splice?.outStart ?? Infinity),
       text: c.text,
@@ -937,7 +954,7 @@ function planCaptions(
   return out;
 }
 
-function captionAt(spans: CaptionSpan[], t: number): FrameInstruction["caption"] {
+function captionAt(spans: CaptionSpan[], t: number, kinetic: boolean): FrameInstruction["caption"] {
   for (let i = spans.length - 1; i >= 0; i--) {
     const c = spans[i];
     if (t < c.start || t >= c.fadeUntil) continue;
@@ -947,7 +964,13 @@ function captionAt(spans: CaptionSpan[], t: number): FrameInstruction["caption"]
         : t > c.end
           ? 1 - (t - c.end) / CAPTION_OUT
           : 1;
-    return { text: c.text, alpha: clamp(alpha, 0, 1) };
+    return {
+      text: c.text,
+      alpha: clamp(alpha, 0, 1),
+      ...(kinetic && {
+        word: kineticWord(c.text, (t - c.start) / Math.max(1, (c.spokenUntil ?? c.end) - c.start)),
+      }),
+    };
   }
   return null;
 }
@@ -1010,11 +1033,30 @@ function cardAt(
   const { intro, outro } = cfg.cards;
   if (intro && t < introMs) {
     const alpha = t < introMs - CARD_FADE ? 1 : (introMs - t) / CARD_FADE;
-    return { title: intro.title, subtitle: intro.subtitle, alpha: clamp(alpha, 0, 1) };
+    return {
+      title: intro.title,
+      subtitle: intro.subtitle,
+      alpha: clamp(alpha, 0, 1),
+      ...(cfg.cards.entrance && {
+        entrance: cardEntrance(cfg.cards.entrance, t, introMs, cfg.output.height),
+      }),
+    };
   }
   if (outro && t > introMs + bodyMs) {
     const alpha = Math.min(1, (t - introMs - bodyMs) / Math.min(CARD_FADE, outroMs));
-    return { title: outro.title, subtitle: outro.subtitle, alpha: clamp(alpha, 0, 1) };
+    return {
+      title: outro.title,
+      subtitle: outro.subtitle,
+      alpha: clamp(alpha, 0, 1),
+      ...(cfg.cards.entrance && {
+        entrance: cardEntrance(
+          cfg.cards.entrance,
+          t - introMs - bodyMs,
+          outroMs,
+          cfg.output.height,
+        ),
+      }),
+    };
   }
   return null;
 }

@@ -97,3 +97,59 @@ export function mulberry32(seed: number) {
 }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0, ms)));
+
+export interface SpringState {
+  position: number;
+  /** Units per second, in the same space as position. */
+  velocity: number;
+}
+
+const springs = {
+  snappy: { stiffness: 520, damping: 32, mass: 1 },
+  smooth: { stiffness: 256, damping: 32, mass: 1 },
+  gentle: { stiffness: 144, damping: 26, mass: 1 },
+};
+export type SpringOptions =
+  | keyof typeof springs
+  | {
+      preset?: keyof typeof springs;
+      stiffness?: number;
+      damping?: number;
+      mass?: number;
+    };
+
+/** Exact solution of m x'' + c x' + k (x - target) = 0 over a constant-target interval. */
+export function springStep(
+  state: SpringState,
+  target: number,
+  seconds: number,
+  options: SpringOptions = "smooth",
+): SpringState {
+  if (seconds <= 0) return state;
+  const config = typeof options === "string" ? springs[options] : options;
+  const base = springs[typeof options === "string" ? options : (options.preset ?? "smooth")];
+  const mass = config.mass ?? base.mass;
+  const decay = (config.damping ?? base.damping) / (2 * mass);
+  const frequency2 = (config.stiffness ?? base.stiffness) / mass;
+  const d = frequency2 - decay * decay;
+  const w = Math.sqrt(Math.abs(d));
+  let cosine: number, sine: number;
+  if (d < 0 && w * seconds > 1e-5) {
+    // Use the two decaying modes directly. exp(-decay*t) * cosh(w*t) can be 0 * Infinity.
+    const slow = Math.exp((-frequency2 / (decay + w)) * seconds);
+    const fast = Math.exp(-(decay + w) * seconds);
+    cosine = (slow + fast) / 2;
+    sine = (slow - fast) / (2 * w);
+  } else {
+    const envelope = Math.exp(-decay * seconds);
+    const critical = w * seconds <= 1e-5;
+    cosine = envelope * (critical ? 1 : Math.cos(w * seconds));
+    sine = envelope * (critical ? seconds : Math.sin(w * seconds) / w);
+  }
+  const x = state.position - target;
+  const v = state.velocity;
+  return {
+    position: target + x * cosine + (v + decay * x) * sine,
+    velocity: v * cosine - (decay * v + frequency2 * x) * sine,
+  };
+}

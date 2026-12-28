@@ -499,3 +499,94 @@ test "async NV12 submissions safely retire and recycle decoded source buffers" {
         r.wait_submission()?
     }
 }
+
+test "clean plate decouples from zoom and supports mesh and reproducible triangular grain" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_backdrop_solid_or_linear(Backdrop { color: 0x111111ff, end_color: 0xeeeeeeff, end_x: 64.0 })?
+        let base = buffer(64 * 64 * 4)
+        let pixels = buffer(64 * 64 * 4)
+        let f = Frame { scene: full() }
+        r.render_to_rgba(f, mut base)?
+        f.cameras.push(Camera { px: 32.0, py: 32.0, scale: 2.0 })
+        f.scene.motion = 1
+        f.scene.parallax = 0.0
+        r.render_to_rgba(f, mut pixels)?
+        assert pixels == base
+        f.scene.parallax = 0.7
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 3, 3) > red(base, 3, 3)
+        f.scene.mesh = 1
+        r.render_to_rgba(f, mut base)?
+        f.scene.time = 3.0
+        r.render_to_rgba(f, mut pixels)?
+        assert pixels != base
+        f.scene.grain = 1.0
+        r.render_to_rgba(f, mut base)?
+        assert pixels != base
+        r.render_to_rgba(f, mut pixels)?
+        assert pixels == base
+    }
+}
+
+test "dynamic shadow projects away from the tilted window" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_backdrop_rgba([255, 255, 255, 255], 1, 1)?
+        r.upload_source_rgba("white", [255, 255, 255, 255], 1, 1)?
+        let box = Rect { x: 16.0, y: 16.0, w: 32.0, h: 32.0 }
+        let f = Frame {
+            scene: Scene { window: box, content: box, motion: 1, shadow: 0x000000cc, shadow_blur: 9.0, dynamic_shadow: 1 },
+            cameras: [Camera { px: 32.0, py: 32.0, ry: 0.22, inv_persp: 0.001 }], source: "white"
+        }
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 51, 32) < red(pixels, 12, 32)
+        assert red(pixels, 51, 32) < red(pixels, 55, 32)
+        assert red(pixels, 32, 32) == 255
+    }
+}
+
+test "cursor silhouettes and press pose change the pixels" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.set_backdrop_rgba([180, 180, 180, 255], 1, 1)?
+        let before = buffer(64 * 64 * 4)
+        let pixels = buffer(64 * 64 * 4)
+        let f = Frame { scene: full(), cameras: [Camera { px: 32.0, py: 32.0 }] }
+        r.render_to_rgba(f, mut before)?
+        for style in [ARROW, POINTER, IBEAM, GRAB, GRABBING] {
+            f.cameras[0].cursor = Cursor { x: 28.0, y: 28.0, style, size: 28.0 }
+            r.render_to_rgba(f, mut pixels)?
+            assert pixels != before
+            f.cameras[0].cursor.press = 1.0
+            f.cameras[0].cursor.angle = -0.15
+            r.render_to_rgba(f, mut before)?
+            assert pixels != before
+        }
+    }
+}
+
+test "live pan blurs the seam and zoom samples both completed frames" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        r.upload_source_rgba("red", [255, 0, 0, 255], 1, 1)?
+        r.upload_source_rgba("blue", [0, 0, 255, 255], 1, 1)?
+        r.render_to_sprite(Frame { source: "red", scene: full() }, 0)?
+        let f = Frame { scene: full(), source: "blue", fade_alpha: 0.5 }
+        let pixels = buffer(64 * 64 * 4)
+        f.scene.transition = PAN
+        f.scene.travel_blur = 0.2
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 12, 32) == 255
+        assert red(pixels, 52, 32) == 0
+        assert red(pixels, 31, 32) > 100 && red(pixels, 31, 32) < 170
+        f.scene.transition = ZOOM_THROUGH
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 32) >= 127 && red(pixels, 32, 32) <= 128
+    }
+}

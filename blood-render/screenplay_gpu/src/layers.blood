@@ -72,6 +72,10 @@ priv fn raster(bg: blood_plan.Background, setup: blood_plan.Setup, caster: Optio
     }
 }
 
+priv fn motion_plate(setup: blood_plan.Setup) -> bool {
+    setup.backdrop_motion.is_some() || (setup.dynamic_shadow ?? false)
+}
+
 priv fn has_cards(plan: blood_plan.RenderPlan) -> bool {
     for pf in plan.frames {
         if pf.instruction.card.is_some() { return true }
@@ -92,7 +96,8 @@ priv fn backdrop(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan)
     let s = plan.setup
     let w = s.width.to_u32()
     let h = s.height.to_u32()
-    let caster: Option<blood_backdrops.Shadow> = if s.device.is_some() { .None } else { shadow(s.shadow) }
+    // The motion shader needs a clean plate. A baked shadow would slide with parallax.
+    let caster: Option<blood_backdrops.Shadow> = if s.device.is_some() || motion_plate(s) { .None } else { shadow(s.shadow) }
     let pixels = raster(plan.background, s, caster)?
     if has_cards(plan) {
         if caster.is_some() {

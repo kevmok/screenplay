@@ -183,9 +183,19 @@ pub struct Device {
 @std.Json(rename_all: "lowercase")
 pub enum CursorStyle { Arrow, Dot, Touch }
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum CursorVariant { Arrow, Pointer, Ibeam, Grab, Grabbing }
+
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
-pub struct CursorLook { pub size: f64, pub style: CursorStyle, pub color: str, pub click_scale: bool }
+pub struct CursorLook {
+    pub size: f64
+    pub style: CursorStyle
+    pub color: str
+    pub click_scale: bool
+    @std.Json(omit_empty: true) pub variant: Option<CursorVariant> = .None
+}
 
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "lowercase")
@@ -196,8 +206,19 @@ pub enum Edge { Bottom, Top }
 pub struct KeysLook { pub font_size: f64, pub position: Edge, pub offset: f64 }
 
 @derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum CaptionStyle { Pill, Kinetic }
+
+@derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
-pub struct CaptionsLook { pub font_size: f64, pub position: Edge, pub offset: f64, pub max_width: f64 }
+pub struct CaptionsLook {
+    pub font_size: f64
+    pub position: Edge
+    pub offset: f64
+    pub max_width: f64
+    @std.Json(omit_empty: true) pub style: Option<CaptionStyle> = .None
+    @std.Json(omit_empty: true) pub accent: Option<str> = .None
+}
 
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
@@ -262,6 +283,14 @@ pub struct Pip {
     pub shadow: bool
 }
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct BackdropMotion {
+    @std.Json(omit_empty: true) pub parallax: Option<f64> = .None
+    @std.Json(omit_empty: true) pub grain: Option<f64> = .None
+    @std.Json(omit_empty: true) pub animated_mesh: Option<bool> = .None
+}
+
 /// Everything about the look that is the same for every frame: `CompositorSetup`.
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
@@ -274,6 +303,8 @@ pub struct Setup {
     pub border_radius: f64
     pub ui_base: f64
     pub shadow: Shadow
+    @std.Json(omit_empty: true) pub dynamic_shadow: Option<bool> = .None
+    @std.Json(omit_empty: true) pub backdrop_motion: Option<BackdropMotion> = .None
     @std.Json(omit_empty: true) pub device: Option<Device>
     @std.Json(omit_empty: true) pub pip: Option<Pip>
     pub cursor: CursorLook
@@ -309,6 +340,9 @@ pub struct Cursor {
     pub y: f64
     pub pressed: bool
     pub visible: bool
+    @std.Json(omit_empty: true) pub variant: Option<CursorVariant> = .None
+    @std.Json(omit_empty: true) pub angle: Option<f64> = .None
+    @std.Json(omit_empty: true) pub press: Option<f64> = .None
     @std.Json(omit_empty: true) pub alpha: Option<f64>
     @std.Json(omit_empty: true) pub trail: Vec<Point>
 }
@@ -332,7 +366,19 @@ pub struct Spotlight { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub alpha
 
 @derive(Eq, Show, std.Json)
 @std.Json(deny_unknown_fields: true)
-pub struct Caption { pub text: str, pub alpha: f64 }
+pub struct Caption {
+    pub text: str
+    pub alpha: f64
+    @std.Json(omit_empty: true) pub word: Option<ActiveWord> = .None
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ActiveWord {
+    pub index: u64
+    pub scale: f64
+    @std.Json(omit_empty: true) pub r#box: Option<Rect> = .None
+}
 
 @derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "lowercase")
@@ -403,11 +449,21 @@ pub struct Menu {
     pub rows: Vec<MenuRow>
 }
 
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct LinePose { pub alpha: f64, pub offset: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Entrance { pub title: LinePose, pub subtitle: LinePose }
+
 /// A title card over the frame. `alpha` 1 hides the composition.
 @derive(Eq, Show, std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Card {
     pub title: str
+    @std.Json(omit_empty: true) pub entrance: Option<Entrance> = .None
+    @std.Json(omit_empty: true) pub split: Option<f64> = .None
     @std.Json(omit_empty: true) pub subtitle: Option<str>
     pub alpha: f64
 }
@@ -446,10 +502,25 @@ impl std.Json for Underlay {
     }
 }
 
+@derive(Copy, Eq, Show, std.Json)
+pub enum Transition {
+    @std.Json(rename: "slide") Slide
+    @std.Json(rename: "whip-pan") WhipPan
+    @std.Json(rename: "zoom-through") ZoomThrough
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Travel { pub kind: Transition, pub blur: f64 }
+
 /// A crossfade between chapters: `from` drawn whole, this frame over it at `alpha`.
 @derive(Eq, Show, std.Json)
 @std.Json(deny_unknown_fields: true)
-pub struct Fade { pub from: Underlay, pub alpha: f64 }
+pub struct Fade {
+    pub from: Underlay
+    pub alpha: f64
+    @std.Json(omit_empty: true) pub motion: Option<Travel> = .None
+}
 
 /// Everything drawn on one frame: `FrameInstruction` in `src/compositor/draw.ts`.
 @derive(Eq, Show, std.Json)
@@ -457,6 +528,7 @@ pub struct Fade { pub from: Underlay, pub alpha: f64 }
 pub struct Instruction {
     /// The source frame, from the plan's `frames_dir`.
     pub file: str
+    @std.Json(omit_empty: true) pub backdrop_time: Option<f64> = .None
     /// Absolute path of the square overlay frame, absent when the clip has ended.
     @std.Json(omit_empty: true) pub pip_file: Option<str>
     /// Optional hardware-decoded PiP video file path (uses AVAssetReader/VideoToolbox).

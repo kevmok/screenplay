@@ -11,13 +11,16 @@
 // The first records mirror @repr(C) in metal.blood. Keep scalar alignment on both sides.
 #define BM_RECORDS \
     typedef struct { float x, y, w, h; } BMRect; \
-    typedef struct { float x, y, size, alpha; uint style, color; } Cursor; \
+    typedef struct { float x, y, size, alpha; uint style, color; float angle, press; } Cursor; \
     typedef struct { float px, py, scale; Cursor cursor; float rx, ry, invPersp; } Camera; \
     typedef struct { float x, y, radius, thickness, alpha; uint color; } Ripple; \
     typedef struct { uint stage, slot; BMRect rect; float alpha; } Sprite; \
     typedef struct { BMRect rect; uint style; float amount; } Redaction; \
     typedef struct { BMRect window, content; float radius; uint color; BMRect spot; \
-                     float spotRadius, spotAlpha; uint fixedPage; } Scene; \
+                     float spotRadius, spotAlpha; uint fixedPage, motion; float parallax, grain; uint mesh; float time; \
+                     uint dynamicShadow, shadow; float shadowBlur, shadowY; uint transition; float travelBlur; \
+                     uint wordSlot; BMRect word; float wordScale; uint accent, titleSlot; \
+                     float split, titleY, titleAlpha, subY, subAlpha; } Scene; \
     typedef struct { BMRect box, region; uint blur; } Patch; \
     typedef struct { Scene scene; uint fadeSlot; float fadeAlpha; uint width, height, hasSource; \
                      uint samples, patches, rings, ghosts, quads; uint ends[4]; \
@@ -121,14 +124,11 @@ STRINGIFY(
     }
 )
 STRINGIFY(
-    // Signed distance to Screenplay's seven-edge arrow, with the tip at (0,0).
-    float arrow(float2 p) {
-        const float2 points[] = {float2(0,0), float2(0,17), float2(4.5,13),
-            float2(7.5,19.5), float2(10,18.5), float2(7,12.5), float2(12.5,12.5)};
+    float contour(float2 p, thread const float2 *points, uint n) {
         float d = 1e6;
         bool inPath = false;
-        for (uint i = 0; i < 7; ++i) {
-            float2 a = points[i], b = points[(i+1)%7], edge = b-a, v = p-a;
+        for (uint i = 0; i < n; ++i) {
+            float2 a = points[i], b = points[(i+1)%n], edge = b-a, v = p-a;
             float2 q = v - edge * saturate(dot(v,edge)/dot(edge,edge));
             d = min(d, dot(q,q));
             if ((a.y > p.y) != (b.y > p.y) && v.x < edge.x * v.y / edge.y)
@@ -136,13 +136,63 @@ STRINGIFY(
         }
         return (inPath ? -1.f : 1.f) * sqrt(d);
     }
+    // Hotspot-relative paths in draw.ts. Keep the original arrow for V1 plans.
+    float cursorDistance(float2 p, uint style) {
+        if (style == 1) {
+            const float2 points[] = {
+                float2(0,0), float2(0,17), float2(4.5,13), float2(7.5,19.5),
+                float2(10,18.5), float2(7,12.5), float2(12.5,12.5)};
+            return contour(p, points, 7);
+        }
+        if (style == 4) {
+            const float2 points[] = {
+                float2(-1.5,11), float2(-1.5,1), float2(0,0), float2(1.5,1),
+                float2(1.5,7), float2(3,6), float2(5,7), float2(6.5,6.5),
+                float2(8,8), float2(9.5,8), float2(11,10), float2(11,14),
+                float2(9,19.5), float2(0,19.5), float2(-5.5,12), float2(-5,10),
+                float2(-3.5,10)};
+            return contour(p, points, 17);
+        }
+        if (style == 5) {
+            const float2 points[] = {
+                float2(-4,-9.75), float2(0,-9), float2(4,-9.75), float2(4,-7.75),
+                float2(1,-7), float2(1,7), float2(4,7.75), float2(4,9.75),
+                float2(0,9), float2(-4,9.75), float2(-4,7.75), float2(-1,7),
+                float2(-1,-7), float2(-4,-7.75)};
+            return contour(p, points, 14);
+        }
+        if (style == 6) {
+            const float2 points[] = {
+                float2(-8,3), float2(-10,-2), float2(-9,-3.5), float2(-7,-3),
+                float2(-5,0), float2(-7,-7), float2(-6,-8.5), float2(-4.5,-8),
+                float2(-2,-2), float2(-2,-9), float2(0,-10), float2(1,-9),
+                float2(1,-2), float2(3,-8), float2(5,-8), float2(6,-7),
+                float2(4,-1), float2(7,-5), float2(9,-4), float2(9,-2),
+                float2(6,6), float2(4,9.5), float2(-4,9.5)};
+            return contour(p, points, 23);
+        }
+        if (style == 7) {
+            const float2 points[] = {
+                float2(-7,4), float2(-9,0), float2(-8,-2), float2(-6,-2),
+                float2(-6,-5), float2(-4,-6), float2(-2,-5), float2(-2,-6),
+                float2(0,-7), float2(2,-6), float2(2,-5), float2(4,-6),
+                float2(6,-5), float2(6,-3), float2(8,-3), float2(9,-1),
+                float2(8,5), float2(5,9), float2(-4,9)};
+            return contour(p, points, 19);
+        }
+        return 1e6;
+    }
     float4 cursor(float4 base, float2 p, Cursor c) {
         float2 v = p - float2(c.x, c.y);
-        if (!c.style || c.size <= 0 || any(abs(v) > c.size + 3)) return base;
+        if (!c.style || c.size <= 0 || any(abs(v) > 1.35f*c.size + 3)) return base;
         float4 ink;
-        if (c.style == 1) {
+        if (c.style == 1 || c.style >= 4) {
             float s = c.size / 19.5;
-            float d = arrow(v / s) * s;
+            float co;
+            float si = sincos(c.angle,co);
+            float2 local = float2(co*v.x+si*v.y, co*v.y-si*v.x);
+            local /= float2(1.f+0.08f*c.press,1.f-0.19f*c.press);
+            float d = cursorDistance(local / s, c.style) * s;
             ink = mix(float4(0,0,0,1), float4(1), saturate(d + 0.7*s + 0.5))
                  * saturate(0.5 + 0.7*s - d);
         } else if (c.style == 2) {
@@ -161,7 +211,7 @@ STRINGIFY(
         return over(base, tex.sample(linearClamp, uv(p, sprite.rect)) * saturate(sprite.alpha));
     }
 
-    float pip_dist(float2 d, float flat, float radius) {
+    float pip_dist(float2 d, float2 flat, float radius) {
         float2 q = abs(d) - flat;
         return length(max(q, 0.f)) + min(max(q.x, q.y), 0.f) - radius;
     }
@@ -235,6 +285,80 @@ STRINGIFY(
         return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1);
     }
 
+    float triangular(uint pixel) {
+        uint n = (pixel ^ 0x9e3779b9u) * 0x7feb352du;
+        n = (n ^ (n >> 15)) * 0x846ca68bu;
+        return (float(n & 65535u) - float(n >> 16)) / 65535.f;
+    }
+
+    float4 plate(texture2d<float> bg, Scene s, Camera cam, float2 dims, float2 p, float2 q, bool hit) {
+        if (s.fixedPage || !s.motion) return bg.sample(linearClamp, (s.fixedPage ? p : q)/dims);
+        float2 coords = mix(p, q, s.parallax) / dims;
+        if (s.mesh) {
+            coords += 0.045f * sin(p.yx/dims.yx * float2(5,4) + s.time * float2(0.73,-0.61));
+        }
+        float4 base = bg.sample(linearClamp, coords);
+        if (s.grain > 0) {
+            float noise = triangular(uint(p.y) * uint(dims.x) + uint(p.x));
+            base.rgb += noise * (6.f / 255.f) * s.grain;
+        }
+        if (s.shadow && hit) {
+            float lift = s.dynamicShadow ? max(0.f,cam.scale-1.f)*0.35f + 2*length(float2(cam.rx,cam.ry)) : 0.f;
+            float2 shift = float2(0,s.shadowY * (1 + lift));
+            if (s.dynamicShadow) shift += float2(sin(cam.ry),-sin(cam.rx)) * (0.28f*dims.y);
+            float2 halfSize = extent(s.window)*0.5f;
+            float r = clamp(s.radius,0.f,min(halfSize.x,halfSize.y));
+            float d = pip_dist(q-origin(s.window)-halfSize-shift,halfSize-r,r);
+            float blur = max(0.5f, s.shadowBlur * (1 + lift));
+            base = over(base, color(s.shadow) * (1.f - smoothstep(-blur,blur,d)));
+        }
+        return base;
+    }
+
+    // Only the text mask moves. Keep the glass pill still and reuse both sprites throughout the cue.
+    float4 animatedText(float4 base, float2 p, Sprite sprite, texture2d<float> tex, Scene s) {
+        if (s.wordSlot && sprite.slot == s.wordSlot) {
+            float2 mid = origin(s.word) + 0.5f*extent(s.word);
+            float2 q = mid + (p-mid)/s.wordScale;
+            if (inside(q,s.word)) {
+                if (!inside(q,sprite.rect)) return base;
+                return over(base, color(s.accent)*tex.sample(linearClamp,uv(q,sprite.rect)).a*sprite.alpha);
+            }
+            if (inside(p,s.word)) return base;
+        }
+        if (s.titleSlot && sprite.slot == s.titleSlot) {
+            float2 title = p - float2(0,s.titleY);
+            float2 sub = p - float2(0,s.subY);
+            if (title.y < s.split && inside(title,sprite.rect))
+                base = over(base,tex.sample(linearClamp,uv(title,sprite.rect))*sprite.alpha*s.titleAlpha);
+            if (sub.y >= s.split && inside(sub,sprite.rect))
+                base = over(base,tex.sample(linearClamp,uv(sub,sprite.rect))*sprite.alpha*s.subAlpha);
+            return base;
+        }
+        return stamp(base,p,sprite,tex);
+    }
+
+    // A separate pass samples the two completed live scenes, including their overlays.
+    fragment float4 transition_fs(float4 pos [[position]], constant Uniforms& u [[buffer(0)]],
+        texture2d<float> outgoing [[texture(0)]], texture2d<float> incoming [[texture(1)]]) {
+        float2 dims(u.width,u.height);
+        float2 st = pos.xy/dims;
+        float4 sum = 0;
+        uint count = u.scene.travelBlur*dims.x > 1.f ? 9 : 1;
+        for (uint i=0; i<count; ++i) {
+            float t = saturate(u.fadeAlpha + (count==1 ? 0.f : float(i)/8.f - 0.5f)*u.scene.travelBlur);
+            if (u.scene.transition == 2) {
+                float2 d = st-0.5f;
+                sum += mix(outgoing.sample(linearClamp,0.5f+d/(1.f+0.85f*t)),
+                           incoming.sample(linearClamp,0.5f+d/(1.f+0.3f*(1.f-t))),t);
+            } else {
+                float2 q = st + float2(floor(t*dims.x+0.5f)/dims.x,0);
+                sum += q.x < 1 ? outgoing.sample(linearClamp,q) : incoming.sample(linearClamp,q-float2(1,0));
+            }
+        }
+        return sum/float(count);
+    }
+
     fragment float4 composite_fs(float4 pos [[position]], constant Uniforms& u [[buffer(0)]],
         constant ExtraUniforms& ex [[buffer(1)]],
         texture2d<float> bg [[texture(0)]], texture2d<float> src [[texture(1)]],
@@ -266,7 +390,7 @@ STRINGIFY(
                 jacobian = (basis - float2x2(offset*slope.x, offset*slope.y)) * (inv / cam.scale);
             }
             float2 q = offset / cam.scale + float2(cam.px, cam.py);
-            float4 layer = bg.sample(linearClamp, (s.fixedPage ? p : q)/dims);
+            float4 layer = plate(bg,s,cam,dims,p,q,hit);
             if (visible && hit && u.hasSource) {
                 float coverage = s.fixedPage ? 1.f : rounded(q, s.window, s.radius, cam.scale, tilted, jacobian);
                 // The SDF alone sets coverage. Even a partially covered pixel whose
@@ -320,10 +444,10 @@ STRINGIFY(
             if (ex.hasPip && u.sprite[j].slot == ex.pipSlot)
                 result = stamp_pip(result, p, u.sprite[j], sprites[j], ex);
             else
-                result = stamp(result, p, u.sprite[j], sprites[j]);
+                result = animatedText(result, p, u.sprite[j], sprites[j], s);
         }
         if (ex.hasProgress) result = draw_progress_bar(result, p, ex);
-        if (u.fadeAlpha < 1) result = mix(fade.sample(linearClamp,p/dims),result,saturate(u.fadeAlpha));
+        if (!s.transition && u.fadeAlpha < 1) result = mix(fade.sample(linearClamp,p/dims),result,saturate(u.fadeAlpha));
         return result;
     }
 )
@@ -397,9 +521,9 @@ static size_t textureBytes(Texture t) {
 @public
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLRenderPipelineState> rgbaPipeline[2], bgraPipeline[2];
+    id<MTLRenderPipelineState> rgbaPipeline[2], bgraPipeline[2], travelPipeline[2];
     Compute reduce, blur, i420, nv12;
-    Texture target, background, patch[16], temp[16];
+    Texture target, background, incoming, patch[16], temp[16];
     Uniforms uniforms;
     ExtraUniforms extra;
     id<MTLBuffer> readback;
@@ -497,6 +621,15 @@ static BOOL dimensions(size_t w, size_t h) {
         bgraPipeline[i] = [device newRenderPipelineStateWithDescriptor:d error:&error];
         if (!rgbaPipeline[i] || !bgraPipeline[i]) {
             NSLog(@"blood_metal pipeline: %@", error);
+            return nil;
+        }
+    }
+    d.fragmentFunction = [lib newFunctionWithName:@"transition_fs"];
+    for (int i = 0; i < 2; ++i) {
+        d.colorAttachments[0].pixelFormat = i ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA8Unorm;
+        travelPipeline[i] = [device newRenderPipelineStateWithDescriptor:d error:&error];
+        if (!travelPipeline[i]) {
+            NSLog(@"blood_metal transition: %@", error);
             return nil;
         }
     }
@@ -1223,6 +1356,24 @@ static int redact(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Redactio
     return OK;
 }
 
+static int transition(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture dest) {
+    Texture outgoing = r->sprites[@(r->uniforms.fadeSlot)];
+    if (!outgoing) return Missing;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = dest;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [cmd renderCommandEncoderWithDescriptor:pass];
+    if (!e) return ResourceFailed;
+    [e setRenderPipelineState:r->travelPipeline[dest.pixelFormat == MTLPixelFormatBGRA8Unorm]];
+    [e setFragmentBytes:&r->uniforms length:sizeof(r->uniforms) atIndex:0];
+    [e setFragmentTexture:outgoing atIndex:0];
+    [e setFragmentTexture:r->incoming atIndex:1];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+    return OK;
+}
+
 static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Texture dest, bool tilted) {
     Uniforms *u = &r->uniforms;
     Texture fade = u->fadeAlpha < 1 ? r->sprites[@(u->fadeSlot)] : r->background;
@@ -1461,7 +1612,11 @@ int bm_render(void *ptr, const void *bytes, size_t len, const Scene *scene, size
                 return status;
             }
         }
-        int status = composite(r,cmd,src,dest,tilted && !scene->fixedPage);
+        if (scene->transition && !r->incoming)
+            r->incoming = texture(r, w, h, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+        Texture canvas = scene->transition ? r->incoming : dest;
+        int status = canvas ? composite(r,cmd,src,canvas,tilted && !scene->fixedPage) : ResourceFailed;
+        if (!status && scene->transition) status = transition(r,cmd,dest);
         r->extra.hasProgress = 0;
         r->extra.segCount = 0;
         r->extra.hasPip = 0;

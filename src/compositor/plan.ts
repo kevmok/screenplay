@@ -11,7 +11,14 @@ import type {
 import type { LayoutLog } from "../layout-log.js";
 import { planAutoZoom } from "./auto-zoom.js";
 import type { RedactPlan, RedactRect } from "./redact.js";
-import { clamp, lerp, resolveEasing } from "../motion.js";
+import {
+  clamp,
+  lerp,
+  resolveEasing,
+  springStep,
+  type SpringOptions,
+  type SpringState,
+} from "../motion.js";
 import { typesCharacter } from "../keys.js";
 
 export const MAX_PLAN_FRAMES = 600_000;
@@ -588,6 +595,7 @@ export function crossesCut(ranges: KeptRange[], srcA: number, srcB: number): boo
 // ---------------------------------------------------------------------------
 
 export interface CameraKeyframe {
+  spring?: SpringOptions;
   t: number;
   target: CameraTarget;
   duration: number;
@@ -689,6 +697,10 @@ export function planZooms(
     keys.sort((a, b) => a.t - b.t);
     zooms.sort((a, b) => a.start - b.start);
   }
+  const spring = cfg.zoom.spring;
+  if (cfg.camera?.physics === "spring" || (cfg.camera?.physics !== "bezier" && spring)) {
+    for (const key of keys) key.spring = spring && spring !== true ? spring : "smooth";
+  }
   return { keys, zooms };
 }
 
@@ -697,30 +709,68 @@ export interface CameraState extends CameraTarget {
   framed: boolean;
 }
 
-/** Evaluates camera state at any source time from keyframes, interpolating from wherever the camera was. */
-export function makeCameraEvaluator(keys: CameraKeyframe[], vw: number, vh: number) {
-  const froms: CameraTarget[] = [];
-  const evalAt = (t: number, upto = keys.length): CameraState => {
-    let state: CameraState = { ...FULL(vw, vh), follow: false, framed: false };
-    for (let i = 0; i < upto; i++) {
-      const k = keys[i];
-      if (k.t > t) break;
-      const from = froms[i] ?? (froms[i] = evalAt(k.t, i));
-      const p = k.duration <= 0 ? 1 : clamp((t - k.t) / k.duration, 0, 1);
-      const e = resolveEasing(k.easing)(p);
-      // Interpolate in "log scale" so zoom feels linear.
-      const scale = Math.exp(lerp(Math.log(from.scale), Math.log(k.target.scale), e));
-      state = {
-        cx: lerp(from.cx, k.target.cx, e),
-        cy: lerp(from.cy, k.target.cy, e),
-        scale,
-        follow: k.follow,
-        framed: k.framed ?? false,
-      };
-    }
-    return state;
+interface Rig {
+  cx: SpringState;
+  cy: SpringState;
+  logScale: SpringState;
+}
+
+function atRest(target: CameraTarget): Rig {
+  return {
+    cx: { position: target.cx, velocity: 0 },
+    cy: { position: target.cy, velocity: 0 },
+    logScale: { position: Math.log(target.scale), velocity: 0 },
   };
-  return (t: number) => evalAt(t);
+}
+
+/** Store the exact carry at each key, so scrubbing and rendering in parallel agree. */
+export function makeCameraEvaluator(keys: CameraKeyframe[], vw: number, vh: number) {
+  const initial = atRest(FULL(vw, vh));
+  const starts: Rig[] = [];
+  function rigAt(i: number, t: number): Rig {
+    if (i < 0) return initial;
+    const k = keys[i],
+      from = starts[i];
+    const goal = atRest(k.target);
+    if (k.duration <= 0) return goal;
+    const elapsed = t - k.t;
+    if (!k.spring) {
+      const e = resolveEasing(k.easing)(clamp(elapsed / k.duration, 0, 1));
+      const axis = (name: keyof Rig) => ({
+        position: lerp(from[name].position, goal[name].position, e),
+        velocity: 0,
+      });
+      return { cx: axis("cx"), cy: axis("cy"), logScale: axis("logScale") };
+    }
+    // Tune at the default 700ms move. Convert the velocity to and from local
+    // seconds so a faster retarget doesn't multiply the incoming momentum.
+    const rate = 700 / k.duration;
+    const axis = (name: keyof Rig): SpringState => {
+      const { position, velocity } = from[name];
+      const next = springStep(
+        { position, velocity: velocity / rate },
+        goal[name].position,
+        (elapsed * rate) / 1000,
+        k.spring,
+      );
+      return { position: next.position, velocity: next.velocity * rate };
+    };
+    return { cx: axis("cx"), cy: axis("cy"), logScale: axis("logScale") };
+  }
+  for (let i = 0; i < keys.length; i++) starts.push(rigAt(i - 1, keys[i].t));
+  return (t: number): CameraState => {
+    const i = keys.length && t >= keys[0].t ? frameIndexAt(keys, t) : -1;
+    const { cx, cy, logScale } = rigAt(i, t);
+    return {
+      cx: cx.position,
+      cy: cy.position,
+      // A spring can overshoot full view on the return. Keep the rig's momentum
+      // but never expose the unpainted area outside the backdrop.
+      scale: Math.exp(keys[i]?.spring ? Math.max(0, logScale.position) : logScale.position),
+      follow: keys[i]?.follow ?? false,
+      framed: keys[i]?.framed ?? false,
+    };
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -728,6 +778,7 @@ export function makeCameraEvaluator(keys: CameraKeyframe[], vw: number, vh: numb
 // ---------------------------------------------------------------------------
 
 export interface CursorSample extends Point {
+  variant?: MouseVariant;
   t: number;
 }
 
@@ -738,8 +789,10 @@ export function extractCursor(events: RecordedEvent[]): {
   const samples: CursorSample[] = [];
   const downs: { t: number; up: number; x: number; y: number }[] = [];
   for (const ev of events) {
-    if (ev.type === "mouse" || ev.type === "mousedown" || ev.type === "mouseup")
-      samples.push({ t: ev.t, x: ev.x, y: ev.y });
+    if (ev.type === "mouse" || ev.type === "mousedown" || ev.type === "mouseup") {
+      const variant = cursorVariant("cursor" in ev ? ev.cursor : undefined);
+      samples.push({ t: ev.t, x: ev.x, y: ev.y, ...(variant && { variant }) });
+    }
     if (ev.type === "mousedown") downs.push({ t: ev.t, up: Infinity, x: ev.x, y: ev.y });
     if (ev.type === "mouseup") {
       const last = [...downs].reverse().find((d) => d.up === Infinity);
@@ -989,4 +1042,88 @@ export function keyHudAt(toasts: KeyToast[], t: number): KeyHud | null {
 export function readingTime(text: string): number {
   const words = text.trim().split(/\s+/).length;
   return clamp(900 + words * 320, 1800, 8000);
+}
+
+/** Time words by their share of the cue. A longer word gets a longer beat. */
+export function kineticWord(text: string, progress: number) {
+  const words = text.match(/\S+/gu) ?? [];
+  if (!words.length) return;
+  const beats = words.map((word) => Math.sqrt(Array.from(word).length));
+  let at = clamp(progress, 0, 1) * beats.reduce((a, b) => a + b, 0);
+  for (const [index, duration] of beats.entries()) {
+    if (at < duration || index === beats.length - 1) {
+      const t = clamp(at / duration, 0, 1);
+      // Land back at the measured width before moving on to the next word.
+      return { index, scale: 1 + 0.12 * Math.sin(Math.PI * t) ** 2 };
+    }
+    at -= duration;
+  }
+}
+
+export function cardEntrance(
+  entrance: ScenarioConfig["cards"]["entrance"],
+  elapsedMs: number,
+  durationMs: number,
+  height: number,
+) {
+  if (!entrance) return;
+  const span = Math.min(680, Math.max(1, durationMs * 0.65));
+  const line = (delay: number) => {
+    const t = clamp((elapsedMs / span - delay) / 0.76, 0, 1);
+    const alpha = resolveEasing("easeOut")(Math.min(1, t * 1.6));
+    const travel =
+      entrance === "spring"
+        ? springStep({ position: 0, velocity: 0 }, 1, t * 0.6, "snappy").position
+        : resolveEasing("easeOut")(t);
+    return { alpha, offset: entrance === "fade" || t === 1 ? 0 : height * 0.052 * (1 - travel) };
+  };
+  return { title: line(0), subtitle: line(0.24) };
+}
+
+type MouseVariant = NonNullable<ScenarioConfig["cursor"]["variant"]>;
+
+/** DOM cursor values from a capture can be overridden by the look. */
+export function cursorVariant(hint: unknown): MouseVariant | undefined {
+  switch (hint) {
+    case "pointer":
+    case "grab":
+    case "grabbing":
+    case "ibeam":
+    case "arrow":
+      return hint;
+    case "text":
+    case "vertical-text":
+      return "ibeam";
+    case "default":
+      return "arrow";
+  }
+}
+
+/** Keep the hotspot fixed through a press. Allow short taps to finish compressing before release. */
+export function cursorPose(
+  samples: CursorSample[],
+  downs: { t: number; up: number }[],
+  t: number,
+  cursor: ScenarioConfig["cursor"],
+  cut: boolean,
+) {
+  const variant = cursor.variant ?? samples[frameIndexAt(samples, t)]?.variant;
+  if (!variant) return;
+  const dx = cursorAt(samples, t).x - cursorAt(samples, t - 50).x;
+  const angle = cut ? 0 : 0.2 * Math.tanh(dx / 65);
+  const down = downs[frameIndexAt(downs, t)];
+  let press = 0;
+  if (cursor.clickScale && down && t >= down.t && t < down.up + 500) {
+    const hold = Math.max(65, down.up - down.t);
+    const elapsed = t - down.t;
+    const compressed = springStep({ position: 0, velocity: 0 }, 1, Math.min(hold, elapsed) / 1000, {
+      stiffness: 1800,
+      damping: 58,
+    });
+    press = springStep(compressed, 0, (elapsed - hold) / 1000, {
+      stiffness: 780,
+      damping: 30,
+    }).position;
+  }
+  return { variant, angle, press };
 }

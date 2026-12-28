@@ -372,3 +372,42 @@ test "fastStart and audioFile round-trip and validate" {
     bad_fmt.audio_file = .Some("/tmp/mixed.wav")
     assert (try bad_fmt.validate()).err() is .Some(.Invalid { field: "audioFile", .. })
 }
+
+test "motion is optional on V1 and new camera and overlay fields round trip" {
+    let plan = parse(EVERYTHING)?
+    assert plan.setup.dynamic_shadow.is_none() && plan.setup.backdrop_motion.is_none()
+    assert !plan.to_json_text().contains("backdropTime")
+    plan.setup.backdrop_motion = .Some(BackdropMotion {
+        parallax: .Some(0.35), animated_mesh: .Some(true), grain: .Some(0.7)
+    })
+    plan.setup.dynamic_shadow = .Some(true)
+    plan.setup.cursor.variant = .Some(.Pointer)
+    plan.setup.captions.style = .Some(.Kinetic)
+    let f = plan.frames[0].instruction.clone()
+    f.backdrop_time = .Some(1.25)
+    f.caption = .Some(Caption {
+        text: "Click here", alpha: 1.0,
+        word: .Some(ActiveWord { index: 1, scale: 1.12, r#box: .Some(plan.setup.window) })
+    })
+    f.cursor = .Some(Cursor {
+        x: 15.0, y: 14.0, visible: true, pressed: true, trail: [], alpha: .None,
+        variant: .Some(.Grabbing), angle: .Some(0.15), press: .Some(0.9)
+    })
+    let pose = LinePose { alpha: 0.5, offset: 20.0 }
+    f.card = .Some(Card {
+        title: "Launch", subtitle: .None, alpha: 1.0, split: .Some(200.0),
+        entrance: .Some(Entrance { title: pose, subtitle: pose })
+    })
+    for kind in [Transition.Slide, Transition.WhipPan, Transition.ZoomThrough] {
+        f.fade = .Some(Fade {
+            from: Underlay { frame: Box.new(plan.frames[1].instruction.clone()) },
+            alpha: 0.45, motion: .Some(Travel { kind, blur: 0.2 })
+        })
+        plan.frames[0].instruction = f.clone()
+        let text = plan.to_json_text()
+        assert text.contains("backdropMotion") && text.contains("animatedMesh")
+        assert parse(text)? == plan
+    }
+    plan.setup.backdrop_motion = .Some(BackdropMotion { grain: .Some(-0.1) })
+    assert code_of(plan.to_json_text()) == "plan_invalid"
+}
