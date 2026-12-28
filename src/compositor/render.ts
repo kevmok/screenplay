@@ -26,6 +26,8 @@ import type {
   OutputSpec,
   PresetName,
 } from "../types.js";
+import { auditTake } from "../privacy/audit.js";
+import { autoConfig, createScanner, scanUrl } from "../privacy/auto-pii.js";
 import { presets } from "../presets.js";
 import {
   applyEdits,
@@ -613,6 +615,12 @@ export function planRender(
   );
   const menuSpans = planMenus(events);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
+  const auto = autoConfig(cfg);
+  if (auto && auto.mode !== "warn") {
+    const { scan } = createScanner(auto);
+    for (const [i, e] of urls.entries())
+      if (scanUrl(e.url, scan).length) urls[i] = { ...e, url: "[redacted]" };
+  }
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
   const redactions = planRedactions(unedited.manifest, unedited.cfg, layoutLog);
@@ -1348,10 +1356,15 @@ export const render = Effect.fn("render.render")(function* (
   }
   const layoutLog =
     !chaptered &&
-    (all.some((t) => t.cfg.edits?.length || t.cfg.zoom.auto) ||
+    (all.some((t) => t.cfg.edits?.length || t.cfg.zoom.auto || autoConfig(t.cfg)) ||
       manifest.events.some((e) => e.type === "callout" || e.type === "autoZoomOn"))
       ? yield* readLayoutLog(dir)
       : null;
+  const privacyLook = all[0].cfg;
+  if (chaptered) {
+    for (const ch of chaptered.chapters)
+      yield* auditTake(join(dir, ch.rel), ch.manifest, privacyLook, ch.layout, log);
+  } else yield* auditTake(dir, manifest, privacyLook, layoutLog, log);
   const edits: Edited[] = [];
   for (const t of all) {
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);

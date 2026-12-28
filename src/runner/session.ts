@@ -18,6 +18,8 @@ import type {
   ScenarioConfig,
   WaitEdit,
 } from "../types.js";
+import { PagePrivacy } from "../privacy/page.js";
+import type { SubstituteRule } from "../privacy/synthetic.js";
 import { BrowserError, StepError, TargetNotFound, type TargetAmbiguous } from "../errors.js";
 import { clamp, curvedPath, fitScale, mulberry32, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
@@ -444,6 +446,15 @@ export class Session {
     pace?: Clock.Clock,
   ) {
     this.page = page as Page;
+    this.privacy = page
+      ? new PagePrivacy(
+          page,
+          config,
+          () => this.now(),
+          (e) => this.log(e),
+          (m) => this.note(m),
+        )
+      : undefined;
     this.timeline = pace ? undefined : mode.timeline;
     this.runtime = ManagedRuntime.make(pace ? Layer.succeed(Clock.Clock)(pace) : Layer.empty);
     this.wallNow = pace ? () => pace.currentTimeMillisUnsafe() : Date.now;
@@ -459,6 +470,14 @@ export class Session {
   }
 
   readonly page: Page;
+  readonly privacy?: PagePrivacy;
+
+  /** Replace fields before paint, including on subsequent navigations. Call before goto. */
+  async substitute(rules: readonly SubstituteRule[]) {
+    if (!this.privacy)
+      throw new StepError({ step: "substitute", message: "Substitution requires a web page." });
+    await this.privacy.add(rules);
+  }
 
   private lastUrl = "";
 
@@ -3145,7 +3164,7 @@ export class Session {
   readonly redactedRectsEffect = Effect.fnUntraced({ self: this }, function* () {
     yield* this.armConfigRedactions();
     const redacted = [...this.followed.values()].filter((f) => f.kind === "redact");
-    if (!redacted.length) return [] as Rect[];
+    if (!redacted.length) return this.privacy?.rects() ?? [];
     const native = this.mode.native;
     if (native) {
       const dynamic = redacted.filter(
@@ -3166,14 +3185,20 @@ export class Session {
     }
     yield* this.handFollowed();
     const now: Tracked = redacted.some((f) => !f.rect) ? yield* measure(this.page) : {};
-    return redacted.flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])));
+    return redacted
+      .flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])))
+      .concat(this.privacy?.rects() ?? []);
   });
 
   /** Whether anything is redacted now. */
   get redacting(): boolean {
     const cfg = this.config.redact;
     const fromConfig = !!cfg && (Array.isArray(cfg) ? cfg.length > 0 : !!cfg.targets?.length);
-    return fromConfig || [...this.followed.values()].some((f) => f.kind === "redact");
+    return (
+      !!this.privacy?.active ||
+      fromConfig ||
+      [...this.followed.values()].some((f) => f.kind === "redact")
+    );
   }
 
   /**
@@ -3183,8 +3208,15 @@ export class Session {
    */
   private readonly armConfigRedactions = Effect.fnUntraced({ self: this }, function* () {
     if (this.configArmed) return;
+    if (this.privacy && !this.privacy.active) yield* tryPage(() => this.privacy!.start());
     const cfg = this.config.redact;
-    const given = !cfg ? [] : Array.isArray(cfg) ? cfg : (cfg.targets ?? []);
+    const given = !cfg
+      ? []
+      : Array.isArray(cfg)
+        ? cfg
+        : cfg.style === "replace"
+          ? []
+          : (cfg.targets ?? []);
     const targets: Target[] = [];
     for (const target of given) {
       targets.push(

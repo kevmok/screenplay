@@ -357,6 +357,15 @@ const timedOut = (e: BrowserError) => Predicate.isError(e.cause) && e.cause.name
 // Commands
 // ---------------------------------------------------------------------------
 
+const sanitizeFlag = on(
+  "sanitize-take",
+  "permanently mask the take's source frames and scrub layout names",
+);
+const sanitizeDirectory = Effect.fnUntraced(function* (dir: string) {
+  const { sanitize } = yield* Effect.promise(() => import("./privacy/audit.js"));
+  return yield* sanitize(dir);
+});
+
 const record = command(
   "record",
   "Run a scenario, capture it, and (by default) render the final video",
@@ -372,6 +381,7 @@ const record = command(
       "draft",
       "render a quick draft instead of the video: <take>/draft.mp4, half size, at most 30 fps, no motion blur",
     ),
+    sanitizeTake: sanitizeFlag,
     noRender: off(
       "no-render",
       "only capture raw frames + manifest; render later with `screenplay render`",
@@ -433,6 +443,7 @@ const record = command(
         chapters,
         scenarioFile: file,
       });
+      if (o.sanitizeTake) yield* sanitizeDirectory(rec.outDir);
       // A take in chapters lists each chapter recorded this time with its own step sheet.
       const sheets = rec.chapters?.map((c) => ({
         chapter: c.chapter,
@@ -1130,6 +1141,18 @@ const formatFlag = Flag.Literals("format", [
   Flag.optional,
 );
 
+const sanitizeCommand = command(
+  "sanitize-take",
+  "Permanently cover redacted pixels and remove sensitive layout names in a take",
+  {
+    dir: Argument.String("recordingDir"),
+  },
+  ({ dir }) =>
+    Effect.gen(function* () {
+      console.log(JSON.stringify(yield* sanitizeDirectory(dir), null, 2));
+    }),
+);
+
 const render = command(
   "render",
   "Render (or re-render) a captured recording with the given look. The recording keeps that look for later renders",
@@ -1152,6 +1175,7 @@ const render = command(
     ),
     preset: presetFlag("write a file"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
+    sanitizeTake: sanitizeFlag,
     resetLook: on(
       "reset-look",
       "drop the look saved by earlier renders and start again from the recorded config",
@@ -1175,6 +1199,10 @@ const render = command(
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
       const config = yield* parseOverrides(o);
       if (o.format) config.output = { ...config.output, format: o.format };
+      if (o.sanitizeTake && (o.draft || config.redact === false))
+        return yield* new UsageError({
+          message: "Sanitizing requires a saved look with redaction enabled.",
+        });
       if (o.voiceover || o.voice)
         config.voiceover = {
           ...(typeof config.voiceover === "object" ? config.voiceover : {}),
@@ -1191,6 +1219,7 @@ const render = command(
         log,
         onProgress: progress,
       });
+      if (o.sanitizeTake) yield* sanitizeDirectory(o.recordingDir);
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
     }),
 );
@@ -2135,6 +2164,7 @@ const cli = Command.make("screenplay").pipe(
   Command.withDescription(pkg.description),
   Command.withSubcommands([
     record,
+    sanitizeCommand,
     sessionCmd,
     doCmd,
     run,
@@ -2226,9 +2256,9 @@ const Usage: CliOutput.Presenter = {
 const main = (
   argv: ReadonlyArray<string>,
 ): Effect.Effect<void, unknown, Layer.Success<typeof MainLayer>> =>
-  Command.runWith(cli, { version: pkg.version })(argv).pipe(
-    Effect.provideService(CliOutput.Presenter, Usage),
-  );
+  Command.runWith(cli, { version: pkg.version })(
+    argv[0] === "--sanitize-take" ? ["sanitize-take", ...argv.slice(1)] : argv,
+  ).pipe(Effect.provideService(CliOutput.Presenter, Usage));
 
 // No discovery command may hang silently: a stuck page is a failure, reported as one.
 const BUDGETS: Record<string, number> = { find: 60, explore: 120, look: 60 };

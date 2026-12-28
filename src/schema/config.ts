@@ -4,6 +4,7 @@
  */
 import { Effect, Predicate, Schema, SchemaAST, Struct } from "effect";
 import type { Types } from "effect";
+import { AutoPii, Network } from "../privacy/config.js";
 import { ConfigError } from "../errors.js";
 import { describeIssue } from "./issue.js";
 
@@ -823,7 +824,7 @@ export const RedactTarget = Schema.Union([
 ]);
 export type RedactTarget = typeof RedactTarget.Type;
 
-export const RedactStyle = Schema.Literals(["blur", "pixelate", "solid"]);
+export const RedactStyle = Schema.Literals(["blur", "pixelate", "solid", "replace"]);
 export type RedactStyle = typeof RedactStyle.Type;
 
 /** A box a render hides, for a take recorded without the redaction it needed. */
@@ -838,6 +839,7 @@ export const RedactBox = Schema.Struct({
 export interface RedactBox extends Types.DeepMutable<typeof RedactBox.Type> {}
 
 export const RedactConfig = Schema.Struct({
+  auto: Schema.optional(AutoPii),
   /** `blur` (default) smears what is hidden, `pixelate` turns it to blocks, `solid` paints over it. */
   style: Schema.optional(RedactStyle),
   /**
@@ -897,6 +899,7 @@ export const ClockTime = Schema.String.check(
 );
 
 export const CleanConfig = Schema.Struct({
+  seed: Schema.optional(Schema.Union([Schema.String, Schema.Finite])),
   /**
    * Hide framework dev badges and overlays (Next.js, Vite, Astro, Nuxt, Vue, Svelte, TanStack). A dev
    * error overlay is hidden too, and the take warns about it: the page behind it has an error.
@@ -996,6 +999,7 @@ export const ScenarioConfig = Schema.Struct({
    */
   loading: Loading,
   browser: BrowserConfig,
+  network: Schema.optional(Network),
   capture: CaptureConfig,
   keys: KeysConfig,
   captions: CaptionsConfig,

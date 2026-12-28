@@ -9,6 +9,9 @@ import type {
   ScenarioConfig,
   UserScenarioConfig,
 } from "../types.js";
+import { auditRecording } from "../privacy/audit.js";
+import { networkFixture } from "../privacy/har.js";
+import { autoConfig } from "../privacy/auto-pii.js";
 import { resolveConfig, withLogoFrom, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import type { ElectronApp } from "../electron/launch.js";
@@ -142,7 +145,8 @@ const openTarget = Effect.fnUntraced(function* (
       onSpawn: onAppSpawn,
     });
   }
-  if (useSession !== false) {
+  const fixtures = config.network && config.network.mode !== "passthrough";
+  if (useSession !== false && !fixtures) {
     const info = yield* currentSession();
     if (info && (yield* isSessionAlive(info))) {
       const why = yield* Effect.try({
@@ -166,7 +170,7 @@ const openTarget = Effect.fnUntraced(function* (
     }
   }
   log(`Launching Chromium (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x)`);
-  const open = yield* acquireBrowser(config.browser, viewport, log);
+  const open = yield* acquireBrowser(config.browser, viewport, log, fixtures);
   yield* applyClean(open.context, config);
   return { ...open, page: open.page ?? (yield* firstPage(open.context)) };
 });
@@ -190,6 +194,7 @@ const deterministicTarget = Effect.fnUntraced(function* (
     { ...config.browser, args: [...(config.browser.args ?? []), ...DETERMINISTIC_ARGS] },
     viewport,
     log,
+    !!config.network && config.network.mode !== "passthrough",
   );
   // `clean` without its clock: the capture runs the page's clock itself, from the moment `clean`
   // starts it at, and Playwright's clock would fake the same things a second time.
@@ -386,6 +391,7 @@ export const record = Effect.fn("Runner.record")(function* (
     manifestPath: string;
   };
 
+  yield* auditRecording(outDir, manifest, config, log);
   const shown = onCamera(take, manifest, config);
   const warnings = [
     ...take.session.drainNotes(),
@@ -426,6 +432,7 @@ const recordedChapters = Effect.fnUntraced(function* (
       list
         .filter((x) => x.t >= ch.start && x.t <= ch.end)
         .map((x) => ({ ...x, t: x.t - ch.start }));
+    yield* auditRecording(ch.dir, ch.manifest, chapterLook, log);
     const review = ch.review ?? take;
     const shown = onCamera(
       {
@@ -637,6 +644,7 @@ const startTake = Effect.fnUntraced(function* (
     },
     capture.clock,
   );
+  if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
   hooks.chapter = chapters.hook(session, () => capture.now(), log);
   if (typeof recordTab === "function")
     hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
@@ -668,6 +676,11 @@ const shootTake = Effect.fnUntraced(function* (
     config.capture.mode === "deterministic"
       ? yield* deterministicTarget(config, log)
       : yield* openTarget(config, config.viewport, opts.session, true, log, opts.onAppSpawn);
+
+  const finishNetwork =
+    target.page && config.network && config.network.mode !== "passthrough"
+      ? yield* tryBrowser(() => networkFixture(target.context, config.network!))
+      : undefined;
 
   // For native apps, stage dimensions come from the real window, and the default look keeps the
   // native title bar without drawing a browser bar over it.
@@ -782,7 +795,7 @@ const shootTake = Effect.fnUntraced(function* (
   );
 
   log("Running scenario");
-  yield* runScenarioCode(async () => {
+  const running = runScenarioCode(async () => {
     await scenario.run(recordTab ? chapters.scenarioSession(session) : session);
     chapters.finished = true;
     if (session.isRecording) await session.stopRecording();
@@ -790,6 +803,17 @@ const shootTake = Effect.fnUntraced(function* (
     // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
     Effect.catchTag("StepError", (e) => Effect.sync(() => void (take.failure = e))),
   );
+  if (autoConfig(config)?.mode === "fail" && session.privacy) {
+    yield* Effect.raceFirst(
+      running,
+      Effect.promise(() => session.privacy!.failure).pipe(
+        Effect.flatMap((id) =>
+          Effect.fail(new CaptureError({ message: "Privacy rule matched: " + id })),
+        ),
+      ),
+    );
+  } else yield* running;
+  if (finishNetwork) yield* tryBrowser(finishNetwork);
   // Each step checked the app stayed hidden/pinned; this covers the time after the last one.
   if (target.native && !take.failure) {
     const pinned = yield* target.native.assertPinned.pipe(
@@ -944,6 +968,7 @@ function storedConfig(config: ScenarioConfig): ScenarioConfig {
   const r = out.redact;
   if (!r || (!Array.isArray(r) && !r.targets)) return out;
   const { targets: _targets, ...look } = Array.isArray(r) ? { targets: r } : r;
+  if (look.style === "replace" && _targets?.length) look.auto ??= false;
   return { ...out, redact: Object.keys(look).length ? look : undefined };
 }
 
@@ -1282,6 +1307,11 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         },
       );
 
+      if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
+      const finishNetwork =
+        target.page && config.network && config.network.mode !== "passthrough"
+          ? yield* tryBrowser(() => networkFixture(target.context, config.network!))
+          : undefined;
       // An interrupted dry run is a result too: an agent that cancels one reads steps.json next.
       // The scenario's code runs on until its tab closes, so the steps are the ones done by now.
       yield* Effect.addFinalizer((exit) =>
@@ -1323,6 +1353,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
           }),
         ),
       );
+      if (finishNetwork) yield* tryBrowser(finishNetwork);
       return session.drainNotes();
     }),
   );

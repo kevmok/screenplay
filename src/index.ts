@@ -138,3 +138,6 @@ export {
   type ScreenplaySummaryReport,
 } from "./playwright/index.js";
 export * from "./types.js";
+export { sanitizeTake } from "./privacy/audit.js";
+export type { SubstituteRule, SyntheticKind } from "./privacy/synthetic.js";
+export type { AutoPii, Network } from "./privacy/config.js";

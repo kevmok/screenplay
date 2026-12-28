@@ -109,6 +109,11 @@ export const RecordedEvent = Schema.Union([
   event("step", { name: Schema.String, detail: Schema.optional(Schema.String) }),
   event("recording", { state: Schema.Literals(["start", "pause", "resume", "stop"]) }),
   /** The page's address changed. */
+  event("privacy", {
+    id: Schema.String,
+    count: Schema.Finite,
+    replaced: Schema.optional(Schema.Boolean),
+  }),
   event("url", { url: Schema.String }),
   /** Dim everything but this viewport rectangle, or (rect null) stop dimming. */
   event("spotlight", { rect: Schema.NullOr(Rect) }),
@@ -199,6 +204,7 @@ export const RecordingManifest = Schema.Struct({
   version: Schema.Literal(1),
   createdAt: Schema.String,
   config: ManifestConfig,
+  rawFramesRedacted: Schema.optional(Schema.Boolean),
   /** Look overrides saved by earlier renders. Every render applies them on top of `config`. */
   renderConfig: Schema.optional(UserScenarioConfig),
   /** CSS viewport size the page was rendered at. */
