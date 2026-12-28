@@ -1799,6 +1799,43 @@ const setup = command(
     }),
 );
 
+const importTrace = command(
+  "import-trace",
+  "Compile a Playwright trace.zip archive into a screenplay defineScenario file",
+  {
+    trace: Argument.String("trace.zip").pipe(
+      Argument.withDescription("Playwright trace archive (.zip)"),
+    ),
+    out: value("out", "file", "output scenario file (default: demo.ts)", "o"),
+    name: value("name", "name", "scenario name inside defineScenario({ name })"),
+    noCaptions: on("no-captions", "omit commented caption and callout slots"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { importTraceFile } = yield* Effect.promise(
+        () => import("./playwright/trace-import.js"),
+      );
+      const outFile = o.out ?? "demo.ts";
+      const result = importTraceFile(o.trace, outFile, {
+        name: o.name,
+        captionSlots: !o.noCaptions,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            file: resolve(outFile),
+            name: result.scenarioName,
+            actions: result.actions.length,
+            droppedRetries: result.droppedRetries,
+            startRecordingAtIndex: result.startRecordingAtIndex,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
+
 const preview = command(
   "preview",
   "Open a take in the native GPU preview (screenplay-gpu; prebuilt for macOS on Apple Silicon)",
@@ -2014,6 +2051,7 @@ const cli = Command.make("screenplay").pipe(
     journal,
     find,
     explore,
+    importTrace,
     render,
     compareCommand,
     preview,
