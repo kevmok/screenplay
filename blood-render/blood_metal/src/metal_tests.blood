@@ -590,3 +590,38 @@ test "live pan blurs the seam and zoom samples both completed frames" {
         assert red(pixels, 32, 32) >= 127 && red(pixels, 32, 32) <= 128
     }
 }
+
+test "a lifted plate dims and defocuses the base, casts a shadow and carries its masks" {
+    provide { Metal } {
+        let r = MetalRenderer.new(64, 64)?
+        defer r.close()
+        let stripes: Vec<u8> = Vec.filled(64 * 64 * 4, 255)
+        for i in 0..2048 { stripes[i * 8] = 0 }
+        r.upload_source_rgba("page", stripes, 64, 64)?
+        r.upload_sprite_rgba(6, [200, 0, 0, 255], 1, 1)?
+        let f = Frame { source: "page", scene: full() }
+        f.scene.lift = Lift {
+            slot: 6, source: Rect { x: 4.0, y: 4.0, w: 16.0, h: 16.0 },
+            rect: Rect { x: 16.0, y: 16.0, w: 32.0, h: 32.0 },
+            progress: 1.0, radius: 8.0, backdrop_blur: 3.0, dim: 0.2,
+            shadow_y: 6.0, shadow_blur: 8.0
+        }
+        let pixels = buffer(64 * 64 * 4)
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 32) == 200
+        assert red(pixels, 16, 16) < 110
+        assert red(pixels, 32, 50) < red(pixels, 32, 12)
+        assert red(pixels, 32, 12) >= 99 && red(pixels, 33, 12) <= 104
+        f.scene.lift.specular_phase = 0.5
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 32) > 204
+        f.scene.lift.specular_phase = -1.0
+        f.redactions.push(Redaction { rect: Rect { x: 10.0, y: 10.0, w: 4.0, h: 4.0 }, style: SOLID })
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 32) == 32
+        assert red(pixels, 39, 32) == 200
+        f.scene.lift = Lift {}
+        r.render_to_rgba(f, mut pixels)?
+        assert red(pixels, 32, 32) == 0 && red(pixels, 33, 32) == 255
+    }
+}

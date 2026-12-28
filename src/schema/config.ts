@@ -168,6 +168,16 @@ export type EditSeconds = typeof EditSeconds.Type;
 export const StagePreset = Schema.Literals(["single", "split", "main-pip", "grid"]);
 export type StagePreset = typeof StagePreset.Type;
 
+export const LiftSettings = Schema.Struct({
+  /** Distance towards the viewer, in page CSS pixels. */
+  elevation: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Defocus radius in page CSS pixels. */
+  backdropBlur: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  dim: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  scale: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1)),
+  specular: Schema.Boolean,
+});
+
 const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
 export const CalloutStyle = Schema.Literals(["arrow", "box"]);
@@ -189,6 +199,12 @@ export const Edit = Schema.Struct({
   focus: Schema.optional(Schema.String),
   /** In a take recorded in chapters, the chapter: its name, or its number from 1. */
   chapter: Schema.optional(Schema.Union([Schema.String, Nth])),
+  /** Retune a recorded element plate between at and until. */
+  lift: Schema.optional(Schema.Literal(true)),
+  elevation: Schema.optional(LiftSettings.fields.elevation),
+  backdropBlur: Schema.optional(LiftSettings.fields.backdropBlur),
+  dim: Schema.optional(LiftSettings.fields.dim),
+  specular: Schema.optional(LiftSettings.fields.specular),
   /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
   zoom: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
   /** The spotlight to change, from 1, or the element or box to add one on. */

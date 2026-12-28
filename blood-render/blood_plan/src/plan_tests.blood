@@ -411,3 +411,25 @@ test "motion is optional on V1 and new camera and overlay fields round trip" {
     plan.setup.backdrop_motion = .Some(BackdropMotion { grain: .Some(-0.1) })
     assert code_of(plan.to_json_text()) == "plan_invalid"
 }
+
+test "lifted plates are optional in V1 and round trip with and without a sheen" {
+    let plan = parse(EVERYTHING)?
+    assert !plan.to_json_text().contains("\"lift\"")
+    let source = Rect { x: 34.0, y: 50.0, w: 128.0, h: 64.0 }
+    let lift = Lift {
+        file: "/take/layers/lift-1.png", source, rect: source, progress: 0.5,
+        radius: 8.0, backdrop_blur: 4.0, dim: 0.15, shadow_y: 12.0, shadow_blur: 21.0
+    }
+    plan.frames[0].instruction.lift = .Some(lift.clone())
+    assert parse(plan.to_json_text())? == plan
+    lift.specular_phase = .Some(0.34)
+    plan.frames[0].instruction.lift = .Some(lift.clone())
+    assert parse(plan.to_json_text())? == plan
+    lift.specular_phase = .Some(1.1)
+    plan.frames[0].instruction.lift = .Some(lift.clone())
+    assert code_of(plan.to_json_text()) == "plan_invalid"
+    lift.specular_phase = .None
+    lift.rect.w = 0.0
+    plan.frames[0].instruction.lift = .Some(move lift)
+    assert code_of(plan.to_json_text()) == "plan_invalid"
+}

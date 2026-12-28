@@ -1,4 +1,5 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
+import { dirname, join } from "node:path";
 import type { Image, SKRSContext2D } from "@napi-rs/canvas";
 import type { ScenarioConfig } from "../types.js";
 import { clamp } from "../motion.js";
@@ -15,6 +16,7 @@ import { drawMenus, type MenuDraw } from "./menus.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
 import type { LabelLook } from "./theme.js";
 import { wrapText } from "../i18n/segmenter.js";
+import type { LiftDraw } from "./lift.js";
 import type { Tilt } from "./tilt.js";
 
 export interface Box {
@@ -160,6 +162,7 @@ export interface TouchIndicatorDraw {
 
 export interface FrameInstruction {
   file: string;
+  lift?: LiftDraw;
   /** Seconds on the output clock, only for animated backdrops. */
   backdropTime?: number;
   /** Absolute path of the square picture-in-picture frame while the clip is playing. */
@@ -506,7 +509,115 @@ export function titleLayout(
   return { ts, ss, titleLines, subLines, top, split: top + titleHeight + ss * 0.45 };
 }
 
-export function drawComposite(env: DrawEnv, f: FrameInstruction) {
+/** Use the frame loader for both files. A chapter's frame already carries its frames/ prefix. */
+export function layerFile(f: FrameInstruction) {
+  return join(dirname(f.file), "..", f.lift!.file);
+}
+
+/** Defocus in source pixels once per frame, before any shutter samples. Extend
+ * the page edge so a Gaussian never blends the page with transparent black. */
+function defocus(env: DrawEnv, f: FrameInstruction) {
+  const {
+    img,
+    setup: { content },
+    makeCanvas,
+  } = env;
+  const w = img.width,
+    h = img.height;
+  const sigma = Math.min(64, (f.lift!.backdropBlur * w) / content.w);
+  if (sigma < 0.8) return img;
+  const key = JSON.stringify([sigma, f.redact]);
+  const last = env.cache.defocus;
+  if (last?.img === img && last.key === key) return last.blurred;
+  const pad = Math.ceil(sigma * 3);
+  const padded = makeCanvas(w + pad * 2, h + pad * 2);
+  const ctx = padded.getContext("2d");
+  ctx.drawImage(img, pad, pad);
+  // No unmasked source pixels may diffuse past the edge of a redaction.
+  ctx.fillStyle = "#202124";
+  for (const b of f.redact ?? []) {
+    const x = Math.floor(((b.x - content.x) * w) / content.w);
+    const y = Math.floor(((b.y - content.y) * h) / content.h);
+    ctx.fillRect(
+      pad + x,
+      pad + y,
+      Math.ceil(((b.x + b.w - content.x) * w) / content.w) - x,
+      Math.ceil(((b.y + b.h - content.y) * h) / content.h) - y,
+    );
+  }
+  ctx.imageSmoothingEnabled = false;
+  for (const [from, to] of [
+    [pad, 0],
+    [pad + w - 1, pad + w],
+  ])
+    ctx.drawImage(padded, from, pad, 1, h, to, pad, pad, h);
+  for (const [from, to] of [
+    [pad, 0],
+    [pad + h - 1, pad + h],
+  ])
+    ctx.drawImage(padded, 0, from, padded.width, 1, 0, to, padded.width, pad);
+  const blurred = makeCanvas(w, h);
+  const g = blurred.getContext("2d");
+  g.filter = `blur(${sigma}px)`;
+  g.drawImage(padded, -pad, -pad);
+  env.cache.defocus = { img, key, blurred };
+  return blurred;
+}
+
+function drawLift(
+  ctx: SKRSContext2D,
+  lift: LiftDraw,
+  image: Image,
+  masks: FrameInstruction["redact"],
+  scale: number,
+) {
+  const { rect: r, source, radius, progress, shadowY, shadowBlur, specularPhase } = lift;
+  ctx.save();
+  if (shadowBlur > 0) {
+    ctx.save();
+    ctx.translate(0, shadowY);
+    ctx.filter = `blur(${shadowBlur * scale * 0.5}px)`;
+    ctx.fillStyle = `rgba(0,0,0,${progress * 0.32})`;
+    ctx.beginPath();
+    ctx.roundRect(r.x, r.y, r.w, r.h, radius);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.beginPath();
+  ctx.roundRect(r.x, r.y, r.w, r.h, radius);
+  ctx.clip();
+  ctx.imageSmoothingQuality = "low";
+  ctx.drawImage(image, r.x, r.y, r.w, r.h);
+  ctx.translate(r.x, r.y);
+  ctx.scale(r.w, r.h);
+  ctx.fillStyle = "#202124";
+  for (const b of masks ?? []) {
+    ctx.fillRect(
+      (b.x - source.x) / source.w,
+      (b.y - source.y) / source.h,
+      b.w / source.w,
+      b.h / source.h,
+    );
+  }
+  if (specularPhase !== undefined && specularPhase < 1) {
+    const k = 0.78 ** 2 + 0.22 ** 2;
+    const mid = 1.5 * specularPhase - 0.25;
+    const g = ctx.createLinearGradient(
+      ((mid - 0.2) * 0.78) / k,
+      ((mid - 0.2) * 0.22) / k,
+      ((mid + 0.2) * 0.78) / k,
+      ((mid + 0.2) * 0.22) / k,
+    );
+    g.addColorStop(0, "rgba(255,255,255,0)");
+    g.addColorStop(0.5, `rgba(255,255,255,${progress * 0.14})`);
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 1, 1);
+  }
+  ctx.restore();
+}
+
+export function drawComposite(env: DrawEnv, f: FrameInstruction, plate?: Image) {
   const { ctx, setup: cfg, img } = env;
   const label = cfg.label ?? {};
   const W = cfg.width,
@@ -544,6 +655,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     sc.fill();
     env.cache.backdrop = layer;
   }
+  const page = img && f.lift?.backdropBlur ? defocus(env, f) : img;
   const ARROW_H = 19.5;
 
   const drawCursor = (cur: CursorDraw, alpha: number) => {
@@ -745,7 +857,7 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
         const fx = img.width / C.w,
           fy = img.height / C.h;
         ctx.drawImage(
-          img,
+          page,
           (x0 - C.x) * fx,
           (y0 - C.y) * fy,
           (x1 - x0) * fx,
@@ -757,6 +869,16 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
         );
       }
       for (const h of hidden) drawPatch(ctx, h.patch, h, 4 * cfg.uiBase);
+      if (f.lift && plate) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(C.x, C.y, C.w, C.h);
+        ctx.clip();
+        ctx.fillStyle = `rgba(0,0,0,${f.lift.dim})`;
+        ctx.fillRect(C.x, C.y, C.w, C.h);
+        drawLift(ctx, f.lift, plate, f.redact, s);
+        ctx.restore();
+      }
     };
     if (cfg.device) {
       drawDevice(env, f, cfg.device, () => {
@@ -794,7 +916,10 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     }
     if (!plane) {
       // Bound scratch storage per worker even for a large capture or a narrow page.
-      const scale = Math.max(1, Math.min(img ? img.width / C.w : 1, Math.sqrt(12e6 / (W * H))));
+      // A magnified card lands between page texels. Give it two samples per pixel
+      // before the perspective warp to keep thin strokes sharp at 1x capture.
+      const density = Math.max(f.lift ? 2 : 1, img ? img.width / C.w : 1);
+      const scale = Math.max(1, Math.min(density, Math.sqrt(12e6 / (W * H))));
       // Align the page to the texel grid. A fractional inset would filter text twice.
       const x = Math.floor(C.x * scale) - C.x * scale;
       const y = Math.floor(C.y * scale) - C.y * scale;
@@ -1258,20 +1383,18 @@ function drawTransition(env: DrawEnv, under: any, fade: NonNullable<FrameInstruc
  * it fades from is drawn whole first and laid over this one, so the two dissolve into each other.
  */
 export function drawFrame(env: DrawEnv, f: FrameInstruction, load: (file: string) => any) {
-  if (!f.fade) {
-    env.img = load(f.file);
-    drawComposite(env, f);
-    return;
-  }
+  const draw = (frame: FrameInstruction) => {
+    env.img = load(frame.file);
+    drawComposite(env, frame, frame.lift ? load(layerFile(frame)) : undefined);
+  };
+  if (!f.fade) return draw(f);
   const { width: W, height: H } = env.setup;
-  env.img = load(f.fade.from.file);
-  drawComposite(env, f.fade.from);
+  draw(f.fade.from);
   const under = env.cache.fadeFrom ?? (env.cache.fadeFrom = env.makeCanvas(W, H));
   const uctx = under.getContext("2d");
   uctx.globalAlpha = 1;
   uctx.drawImage(env.canvas, 0, 0);
-  env.img = load(f.file);
-  drawComposite(env, f);
+  draw(f);
   if (f.fade.motion) return drawTransition(env, under, f.fade);
   const { ctx } = env;
   ctx.save();

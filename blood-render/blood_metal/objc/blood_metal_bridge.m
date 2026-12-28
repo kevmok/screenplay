@@ -16,11 +16,12 @@
     typedef struct { float x, y, radius, thickness, alpha; uint color; } Ripple; \
     typedef struct { uint stage, slot; BMRect rect; float alpha; } Sprite; \
     typedef struct { BMRect rect; uint style; float amount; } Redaction; \
+    typedef struct { uint slot; BMRect source, rect; float progress, radius, backdropBlur, dim, shadowY, shadowBlur, specularPhase; } Lift; \
     typedef struct { BMRect window, content; float radius; uint color; BMRect spot; \
                      float spotRadius, spotAlpha; uint fixedPage, motion; float parallax, grain; uint mesh; float time; \
                      uint dynamicShadow, shadow; float shadowBlur, shadowY; uint transition; float travelBlur; \
                      uint wordSlot; BMRect word; float wordScale; uint accent, titleSlot; \
-                     float split, titleY, titleAlpha, subY, subAlpha; } Scene; \
+                     float split, titleY, titleAlpha, subY, subAlpha; Lift lift; } Scene; \
     typedef struct { BMRect box, region; uint blur; } Patch; \
     typedef struct { Scene scene; uint fadeSlot; float fadeAlpha; uint width, height, hasSource; \
                      uint samples, patches, rings, ghosts, quads; uint ends[4]; \
@@ -30,7 +31,7 @@
     typedef struct { uint hasProgress, segCount; float progY, progH, progRadius, progress; \
                      uint fillColor, trackColor; ProgressSeg segs[64]; \
                      uint hasPip, pipSlot, pipShape, pipShadow; \
-                     float pipSize, pipPad, pipBorder; uint pipBorderColor; } ExtraUniforms;
+                     float pipSize, pipPad, pipBorder; uint pipBorderColor; uint taps; float weight[360]; } ExtraUniforms;
 
 BM_RECORDS
 typedef struct {
@@ -359,11 +360,61 @@ STRINGIFY(
         return sum/float(count);
     }
 
+    // Apply the horizontal half of the page blur once, before any camera samples.
+    // A raw texel underneath a mask must never bleed out of its patch.
+    kernel void lift_horizontal(texture2d<float, access::read> src [[texture(0)]],
+        texture2d<float, access::write> dst [[texture(1)]],
+        constant Uniforms& u [[buffer(0)]], constant ExtraUniforms& ex [[buffer(1)]],
+        uint2 p [[thread_position_in_grid]]) {
+        float4 sum = 0;
+        for (uint i = 0; i < ex.taps; ++i) {
+            int x = clamp(int(p.x) + int(i) - int(ex.taps / 2), 0, int(src.get_width()) - 1);
+            float4 sample = src.read(uint2(x, p.y));
+            for (uint j = 0; j < u.patches; ++j) {
+                BMRect b = u.patch[j].box;
+                float2 coord(x, p.y);
+                if (all(coord >= floor(origin(b))) && all(coord < ceil(origin(b) + extent(b))))
+                    sample = color(0x202124ff);
+            }
+            sum += sample * ex.weight[i];
+        }
+        dst.write(sum, p);
+    }
+
+    float4 raised(float4 page, float2 p, texture2d<float> card, constant Uniforms& u,
+                  float2 imageSize, float scale) {
+        Lift l = u.scene.lift;
+        page.rgb *= 1.f - l.dim;
+        float2 h = extent(l.rect) * 0.5f;
+        float r = min(l.radius, min(h.x, h.y));
+        float2 d = p - origin(l.rect) - h;
+        if (l.shadowBlur > 0) {
+            float distance = pip_dist(d - float2(0,l.shadowY), h-r, r);
+            float shade = 1.f - smoothstep(-l.shadowBlur,l.shadowBlur,distance);
+            page.rgb *= 1.f - 0.32f * l.progress * shade;
+        }
+        float coverage = saturate(0.5f - pip_dist(d,h-r,r) * scale);
+        if (coverage == 0) return page;
+        float2 st = uv(p, l.rect);
+        float4 ink = card.sample(linearClamp, st);
+        // Sample masks at the pre-lift position, even when tilt separates the two centres.
+        float2 pixel = uv(origin(l.source) + st * extent(l.source), u.scene.content) * imageSize;
+        for (uint j = 0; j < u.patches; ++j)
+            if (inside(pixel, u.patch[j].box)) ink = color(0x202124ff);
+        if (l.specularPhase >= 0.f) {
+            float phase = l.specularPhase * 1.5f - 0.25f;
+            float sweep = saturate(1.f - abs(dot(st, float2(0.78,0.22)) - phase) * 5.f);
+            ink = mix(ink, float4(1), sweep * (0.14f * l.progress));
+        }
+        return over(page, ink * coverage);
+    }
+
     fragment float4 composite_fs(float4 pos [[position]], constant Uniforms& u [[buffer(0)]],
         constant ExtraUniforms& ex [[buffer(1)]],
         texture2d<float> bg [[texture(0)]], texture2d<float> src [[texture(1)]],
         texture2d<float> fade [[texture(2)]], array<texture2d<float>,16> patches [[texture(3)]],
-        array<texture2d<float>,16> sprites [[texture(19)]]) {
+        array<texture2d<float>,16> sprites [[texture(19)]],
+        texture2d<float> card [[texture(35)]], texture2d<float> defocused [[texture(36)]]) {
         Scene s = u.scene;
         float2 dims(u.width, u.height), p = pos.xy;
         float2 center = s.fixedPage ? origin(s.window) + extent(s.window)*0.5 : dims*0.5;
@@ -403,7 +454,14 @@ STRINGIFY(
                 if (coverage > 0 && (s.fixedPage || inside(ink, s.content))) {
                     float2 st = uv(ink, s.content);
                     float2 pixel = st * float2(src.get_width(), src.get_height());
-                    float4 page = src.sample(linearClamp, st);
+                    float4 page = 0;
+                    if (ex.taps) {
+                        float dy = 1.f / float(src.get_height());
+                        for (uint k = 0; k < ex.taps; ++k) {
+                            float2 delta(0, (int(k) - int(ex.taps / 2)) * dy);
+                            page += defocused.sample(linearClamp,st+delta) * ex.weight[k];
+                        }
+                    } else page = src.sample(linearClamp, st);
                     for (uint j = 0; j < u.patches; ++j) {
                         Patch patch = u.patch[j];
                         if (inside(pixel, patch.box)) {
@@ -412,6 +470,8 @@ STRINGIFY(
                                               : patches[j].sample(nearestClamp, coord);
                         }
                     }
+                    if (s.lift.slot)
+                        page = raised(page,ink,card,u,float2(src.get_width(),src.get_height()),cam.scale);
                     window = over(window, page);
                 }
                 layer = over(layer, window * coverage);
@@ -522,7 +582,8 @@ static size_t textureBytes(Texture t) {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> rgbaPipeline[2], bgraPipeline[2], travelPipeline[2];
-    Compute reduce, blur, i420, nv12;
+    Compute reduce, blur, i420, nv12, horizontal;
+    Texture defocused;
     Texture target, background, incoming, patch[16], temp[16];
     Uniforms uniforms;
     ExtraUniforms extra;
@@ -637,7 +698,8 @@ static BOOL dimensions(size_t w, size_t h) {
     blur = compute(device,lib,@"box_blur");
     nv12 = compute(device,lib,@"rgba_to_nv12_bt709");
     i420 = compute(device,lib,@"rgba_to_i420_bt709");
-    if (!reduce || !blur || !nv12 || !i420) return nil;
+    horizontal = compute(device,lib,@"lift_horizontal");
+    if (!reduce || !blur || !nv12 || !i420 || !horizontal) return nil;
 
     sources = [NSMutableDictionary dictionary];
     recent = [NSMutableOrderedSet orderedSet];
@@ -901,7 +963,11 @@ static int decodeImage(BMRenderer *r, NSString *path, Texture __strong *result) 
     NSUInteger stride = (w*4 + alignment-1) / alignment * alignment;
     id<MTLBuffer> buffer = [r acquireBuffer:stride*h];
     CGContextRef ctx = buffer ? bitmap(w,h,buffer.contents,stride) : NULL;
-    if (ctx) CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);
+    // The staging buffer may have held an opaque frame. Preserve transparent PNG texels.
+    if (ctx) {
+        CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+        CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);
+    }
     CGImageRelease(img);
     if (!ctx) return ResourceFailed;
     CGContextRelease(ctx);
@@ -1374,10 +1440,45 @@ static int transition(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture dest) {
     return OK;
 }
 
+// Skia approximates the Gaussian by convolving three boxes. Collapse them into
+// one normalized kernel per axis, with a centred third box for even widths.
+static int defocus(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture source) {
+    Scene s = r->uniforms.scene;
+    ExtraUniforms *ex = &r->extra;
+    ex->taps = 0;
+    if (!s.lift.slot || !source || s.lift.backdropBlur <= 0) return OK;
+    float sigma = fminf(64.f, s.lift.backdropBlur * source.width / s.content.w);
+    uint width = lroundf(sigma * 1.8799712f);
+    if (width < 2) return OK;
+    uint last = width + (width % 2 == 0);
+    ex->taps = 2 * width + last - 2;
+    int sum = 0;
+    for (int i = 0; i < ex->taps; ++i) {
+        sum += MAX(0, (int)width - abs(i - (int)width + 1));
+        sum -= MAX(0, (int)width - abs(i - (int)last - (int)width + 1));
+        ex->weight[i] = (float)sum / (width * width * last);
+    }
+    r->defocused = scratch(r,r->defocused,source.width,source.height);
+    if (!r->defocused) return ResourceFailed;
+    id<MTLComputeCommandEncoder> e = [cmd computeCommandEncoder];
+    if (!e) return ResourceFailed;
+    [e setComputePipelineState:r->horizontal];
+    [e setTexture:source atIndex:0];
+    [e setTexture:r->defocused atIndex:1];
+    [e setBytes:&r->uniforms length:sizeof(r->uniforms) atIndex:0];
+    [e setBytes:ex length:sizeof(*ex) atIndex:1];
+    dispatch(e,source.width,source.height);
+    [e endEncoding];
+    return OK;
+}
+
 static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Texture dest, bool tilted) {
     Uniforms *u = &r->uniforms;
     Texture fade = u->fadeAlpha < 1 ? r->sprites[@(u->fadeSlot)] : r->background;
-    if (!fade) return Missing;
+    Texture card = u->scene.lift.slot ? r->sprites[@(u->scene.lift.slot)] : r->background;
+    if (!fade || !card) return Missing;
+    int status = defocus(r,cmd,src);
+    if (status) return status;
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = dest;
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -1394,6 +1495,8 @@ static int composite(BMRenderer *r, id<MTLCommandBuffer> cmd, Texture src, Textu
     [e setFragmentTexture:r->background atIndex:0];
     [e setFragmentTexture:src ?: r->background atIndex:1];
     [e setFragmentTexture:fade atIndex:2];
+    [e setFragmentTexture:card atIndex:35];
+    [e setFragmentTexture:r->extra.taps ? r->defocused : r->background atIndex:36];
     // Bind valid fallbacks for unused array elements under Metal API validation.
     for (uint i=0; i<16; ++i) {
         Texture sprite = i < u->quads ? r->sprites[@(u->sprite[i].slot)] : r->background;

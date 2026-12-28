@@ -173,6 +173,14 @@ import {
   type BusyGrid,
 } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
+import {
+  applyLift,
+  chapterLifts,
+  liftFingerprint,
+  materializeLifts,
+  planLifts,
+  withoutLifts,
+} from "./lift.js";
 import { addTilt } from "./tilt.js";
 import {
   backgroundCachePath,
@@ -638,13 +646,13 @@ export function planTake(
           ? Math.max(1, Math.round(((cfg.chapters.duration ?? 500) / 1000) * cfg.output.fps))
           : 0;
       let reserved = fade * (chaptered.chapters.length - 1);
-      return planChapters(chaptered, cfg, (m, c, unedited, ch) => {
+      return planChapters(chaptered, withoutLifts(cfg), (m, c, unedited, ch) => {
         const plan = planRender(
           m,
           c,
           ch.layout,
           clips,
-          unedited,
+          chapterLifts(chaptered, cfg, ch.index, unedited),
           ch.layout ? framesOf?.(ch.rel, m) : null,
           reserved,
           locale,
@@ -680,8 +688,8 @@ export function planRender(
   // Chapter edits are resolved before chapter cards are inserted. Keep their original clock.
   const edited =
     recorded !== unedited.manifest && temporalInfo(unedited.cfg).length
-      ? editManifest(unedited.manifest, unedited.cfg, layoutLog)
-      : editManifest(recorded, cfg, layoutLog);
+      ? editManifest(unedited.manifest, withoutLifts(unedited.cfg), layoutLog)
+      : editManifest(recorded, withoutLifts(cfg), layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new RenderError({ message: edited.error });
   const manifest = edited.manifest;
@@ -723,6 +731,7 @@ export function planRender(
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
   const redactions = planRedactions(unedited.manifest, unedited.cfg, layoutLog);
+  const lifts = planLifts(events, unedited, layoutLog);
   const callouts = planCallouts(events, cfg);
   // Off, the callouts are planned away; the look still sizes them, for a chaptered plan's setup.
   const calloutLook = cfg.callouts || (defaultConfig.callouts as CalloutsConfig);
@@ -947,6 +956,12 @@ export function planRender(
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
   const tilt = resolveTilt(cfg.frame.tilt);
   if (tilt) addTilt(instructions, cuts, cfg.output, tilt, !!cameraKeys[0]?.spring);
+
+  if (lifts.length)
+    instructions.forEach((f, i) => {
+      const body = clamp((i * 1000) / fps - introMs, 0, bodyDuration);
+      applyLift(f, lifts, outToSource(ranges, body), content, uiBase, redactions);
+    });
 
   const sounds: RenderPlan["sounds"] = events
     .filter((e): e is Extract<RecordedEvent, { type: "sound" }> => e.type === "sound")
@@ -1332,6 +1347,9 @@ export const render = Effect.fn("render.render")(function* (
     return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
   const { manifest, dropped } =
     stage ?? chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
+  if (chaptered) {
+    for (const ch of chaptered.chapters) yield* materializeLifts(join(dir, ch.rel), ch.manifest);
+  } else if (!stage) yield* materializeLifts(dir, manifest);
   for (const w of chaptered?.left ?? []) log(`! ${w}`);
   const saved =
     opts.resetLook || !manifest.renderConfig
@@ -1718,10 +1736,10 @@ export const render = Effect.fn("render.render")(function* (
       );
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
     const check = chaptered
-      ? chapterEdits(chaptered, t.cfg)
+      ? chapterEdits(chaptered, withoutLifts(t.cfg))
       : stray
         ? { error: stray }
-        : applyEdits(renderManifest, t.cfg, layoutLog);
+        : applyEdits(renderManifest, withoutLifts(t.cfg), layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
     edits.push(check);
   }
@@ -1745,7 +1763,7 @@ export const render = Effect.fn("render.render")(function* (
     const key = voiceKey(t.cfg);
     if (!key) continue;
     const lines = linesToSpeak(
-      chaptered ? editedChapters(chaptered, t.cfg) : [edits[i].manifest],
+      chaptered ? editedChapters(chaptered, withoutLifts(t.cfg)) : [edits[i].manifest],
       t.cfg,
     );
     voices.set(key, new Set([...(voices.get(key) ?? []), ...lines]));
@@ -2101,7 +2119,7 @@ export const render = Effect.fn("render.render")(function* (
             instructions,
             framesDir,
             background,
-            codecKey,
+            codecKey: codecKey + liftFingerprint(framesDir, instructions, digests),
             memo: digests,
             pipVideo,
           });
