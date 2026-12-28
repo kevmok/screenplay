@@ -148,11 +148,23 @@ export function describeGpu(opts: GpuLookup = {}): GpuReport {
 }
 
 /**
+ * Return true when `screenplay preview` should start the cross-platform HTML5 Web Studio
+ * (`--web` was requested, or `screenplay-gpu` is unavailable and neither `--smoke` nor `--bench` was set).
+ */
+export function shouldUseWebPreview(
+  o: { web?: boolean; smoke?: boolean; bench?: boolean },
+  found: ReturnType<typeof resolveGpuBinary> = resolveGpuBinary(),
+): boolean {
+  if (o.smoke || o.bench) return false;
+  return Boolean(o.web) || "error" in found;
+}
+
+/**
  * Run `screenplay-gpu preview` on this terminal and give its exit code. Interrupting it stops the
  * preview.
  */
 export const runPreview = Effect.fnUntraced(function* (
-  o: { take?: string; smoke?: boolean; bench?: boolean },
+  o: { take?: string; smoke?: boolean; bench?: boolean; web?: boolean; port?: number },
   found: ReturnType<typeof resolveGpuBinary> = resolveGpuBinary(),
 ) {
   if ("error" in found) return yield* new GpuBinaryError({ message: found.error });

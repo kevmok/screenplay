@@ -15,6 +15,55 @@ pub enum InspectorTab {
     Overlays
 }
 
+/// Active direct-drawing tool on the Metal preview stage.
+@derive(Copy, Eq)
+pub enum BoxDrawTool {
+    None
+    Redact
+    Spotlight
+    Callout
+}
+
+/// Bounded undo/redo snapshot capturing every mutable look, camera, temporal, caption, and overlay edit.
+pub struct UndoSnapshot {
+    pub bg_theme: BgTheme
+    pub use_take_bg: bool
+    pub padding: f32
+    pub corner_radius: f32
+    pub show_shadow: bool
+    pub show_chrome: bool
+    pub device_mode: DeviceMode
+    pub device_color_light: bool
+    pub device_dirty: bool
+    pub tilt_enabled: bool
+    pub tilt_dirty: bool
+    pub logo_path: str
+    pub logo_dirty: bool
+    pub pip_path: str
+    pub pip_dirty: bool
+    pub caption_position_top: bool
+    pub caption_position_dirty: bool
+    pub zoom_items: Vec<ZoomItem>
+    pub selected_zoom: Option<u64>
+    pub zoom_edits_dirty: bool
+    pub caption_items: Vec<CaptionItem>
+    pub selected_caption: Option<u64>
+    pub caption_edits_dirty: bool
+    pub temporal_edits: Vec<TemporalEdit>
+    pub selected_temporal: Option<u64>
+    pub temporal_edits_dirty: bool
+    pub redact_boxes: Vec<RedactBox>
+    pub redact_boxes_dirty: bool
+    pub spotlights: Vec<SpotlightSpan>
+    pub spotlight_edits_dirty: bool
+    pub callouts: Vec<CalloutSpan>
+    pub callout_edits_dirty: bool
+    pub selected_overlay_kind: Option<TimelineOverlayKind>
+    pub selected_overlay_index: Option<u64>
+}
+
+pub const UNDO_RING_CAPACITY: u64 = 64
+
 /// Messages driving timeline playback, scrubbing, look/device controls, zoom/caption/trim editing, Save Look, and Export MP4.
 @derive(Eq)
 pub enum Msg {
@@ -26,6 +75,10 @@ pub enum Msg {
     JumpEnd
     ScrubRatio { ratio_milli: i64 }
     JumpMarker { index: u64 }
+    JumpChapter { index: u64 }
+    Undo
+    Redo
+    ToggleSnap
     SetInspectorTab { tab: InspectorTab }
     SetBgTheme { theme: BgTheme }
     SetPadding { pt_x10: i64 }
@@ -33,6 +86,22 @@ pub enum Msg {
     SetZoomMult { x100: i64 }
     SetDeviceMode { mode: DeviceMode }
     SetDevicePreset { index: u64 }
+    ToggleTilt
+    SetLogoPath { path: str }
+    SetPipPath { path: str }
+    SetBoxDrawTool { tool: BoxDrawTool }
+    SetCalloutDraftText { text: str }
+    StageBoxDown { disp_x_x10: i64, disp_y_x10: i64 }
+    StageBoxMove { disp_x_x10: i64, disp_y_x10: i64 }
+    StageBoxUp { disp_x_x10: i64, disp_y_x10: i64, disp_w_x10: i64, disp_h_x10: i64 }
+    DrawOverlayBox { tool: BoxDrawTool, x: i64, y: i64, w: i64, h: i64 }
+    SelectOverlay { overlay_kind: TimelineOverlayKind, index: u64 }
+    DeleteRedactBox { index: u64 }
+    DeleteSpotlight { index: u64 }
+    DeleteCallout { index: u64 }
+    TimelineDragStart { track: TimelineTrackKind, item_index: u64, overlay_kind: TimelineOverlayKind, mode: TimelineDragMode, ratio_milli: i64 }
+    TimelineDragMove { ratio_milli: i64 }
+    TimelineDragEnd
     AddZoom
     SelectZoom { index: u64 }
     ClickZoomBar { ratio_milli: i64 }
@@ -97,6 +166,12 @@ pub struct AppState {
     pub device_mode: DeviceMode = .None
     pub device_color_light: bool = false
     pub device_dirty: bool = false
+    pub tilt_enabled: bool = false
+    pub tilt_dirty: bool = false
+    pub logo_path: str = ""
+    pub logo_dirty: bool = false
+    pub pip_path: str = ""
+    pub pip_dirty: bool = false
     pub caption_position_top: bool = false
     pub caption_position_dirty: bool = false
     pub zoom_items: Vec<ZoomItem> = []
@@ -109,6 +184,29 @@ pub struct AppState {
     pub temporal_edits: Vec<TemporalEdit> = []
     pub selected_temporal: Option<u64> = .None
     pub temporal_edits_dirty: bool = false
+    pub redact_boxes_dirty: bool = false
+    pub spotlight_edits_dirty: bool = false
+    pub callout_edits_dirty: bool = false
+    pub selected_overlay_kind: Option<TimelineOverlayKind> = .None
+    pub selected_overlay_index: Option<u64> = .None
+    pub box_draw_tool: BoxDrawTool = .None
+    pub callout_draft_text: str = "Callout"
+    pub box_drag_active: bool = false
+    pub box_drag_x0: f32 = 0.0
+    pub box_drag_y0: f32 = 0.0
+    pub box_drag_x1: f32 = 0.0
+    pub box_drag_y1: f32 = 0.0
+    pub snap_enabled: bool = true
+    pub tl_drag_active: bool = false
+    pub tl_drag_track: TimelineTrackKind = .Zooms
+    pub tl_drag_item_index: u64 = 0
+    pub tl_drag_overlay_kind: TimelineOverlayKind = .Redact
+    pub tl_drag_mode: TimelineDragMode = .Move
+    pub tl_drag_anchor_ms: f64 = 0.0
+    pub tl_drag_orig_start_ms: f64 = 0.0
+    pub tl_drag_orig_end_ms: f64 = 0.0
+    pub undo_stack: Vec<UndoSnapshot> = []
+    pub redo_stack: Vec<UndoSnapshot> = []
     pub trim_in_ms: f64 = 0.0
     pub trim_out_ms: f64 = 0.0
     pub show_chrome: bool = true
@@ -150,6 +248,9 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
     let bg_theme = match_bg_theme(take.background)
     let device_mode = take.device.mode
     let device_color_light = take.device.color_light
+    let tilt_enabled = take.tilt_enabled
+    let logo_path = take.logo_path.clone()
+    let pip_path = take.pip_path.clone()
     let caption_position_top = take.caption_cfg.position_top
     let show_chrome = if device_mode is .None { take.window.enabled } else { false }
     let show_callouts = take.callout_cfg.enabled
@@ -204,6 +305,9 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
         shadow_color: sh_col,
         device_mode,
         device_color_light,
+        tilt_enabled,
+        logo_path,
+        pip_path,
         caption_position_top,
         zoom_items,
         selected_zoom,
@@ -226,10 +330,20 @@ pub fn AppState.from_take(move take: Take, status: str) -> AppState {
 }
 
 priv fn match_bg_theme(css: str) -> BgTheme {
-    if css == bg_theme_css(.Sunset) { return .Sunset }
-    if css == bg_theme_css(.Ocean) { return .Ocean }
-    if css == bg_theme_css(.Emerald) { return .Emerald }
-    if css == bg_theme_css(.Graphite) { return .Graphite }
+    for ix in 0..10u64 {
+        let th = bg_theme_from_index(ix)
+        if css == bg_theme_css(th) { return th }
+    }
+    let trimmed = css.trim()
+    if trimmed == "sunset" { return .Sunset }
+    if trimmed == "ocean" { return .Ocean }
+    if trimmed == "emerald" { return .Emerald }
+    if trimmed == "graphite" { return .Graphite }
+    if trimmed == "aurora" { return .Aurora }
+    if trimmed == "paper" { return .Paper }
+    if trimmed == "slate" { return .Slate }
+    if trimmed == "cobalt" { return .Cobalt }
+    if trimmed == "amber" { return .Amber }
     .Midnight
 }
 
@@ -253,7 +367,13 @@ pub fn AppState.look_settings(s: AppState) -> LookSettings {
         shadow_color: s.shadow_color.clone(),
         device_mode: s.device_mode,
         device_color_light: s.device_color_light,
-        write_device: s.device_dirty
+        write_device: s.device_dirty,
+        tilt_enabled: s.tilt_enabled,
+        write_tilt: s.tilt_dirty,
+        logo_path: s.logo_path.clone(),
+        write_logo: s.logo_dirty,
+        pip_path: s.pip_path.clone(),
+        write_pip: s.pip_dirty
     }
 }
 
@@ -268,11 +388,137 @@ pub fn AppState.save_payload(s: AppState) -> SavePayload {
         caption_edits_dirty: s.caption_edits_dirty,
         temporal_edits: s.temporal_edits.clone(),
         temporal_edits_dirty: s.temporal_edits_dirty,
+        redact_boxes: s.take.redact_cfg.boxes.clone(),
+        redact_boxes_dirty: s.redact_boxes_dirty,
+        spotlight_edits: s.take.spotlights.clone(),
+        spotlight_edits_dirty: s.spotlight_edits_dirty,
+        callout_edits: s.take.callouts.clone(),
+        callout_edits_dirty: s.callout_edits_dirty,
         viewport_w: s.take.viewport_w,
         viewport_h: s.take.viewport_h,
         intro_ms: s.intro_ms(),
         total_dur_ms: s.total_duration_ms()
     }
+}
+
+pub fn AppState.capture_snapshot(s: AppState) -> UndoSnapshot {
+    UndoSnapshot {
+        bg_theme: s.bg_theme,
+        use_take_bg: s.use_take_bg,
+        padding: s.padding,
+        corner_radius: s.corner_radius,
+        show_shadow: s.show_shadow,
+        show_chrome: s.show_chrome,
+        device_mode: s.device_mode,
+        device_color_light: s.device_color_light,
+        device_dirty: s.device_dirty,
+        tilt_enabled: s.tilt_enabled,
+        tilt_dirty: s.tilt_dirty,
+        logo_path: s.logo_path.clone(),
+        logo_dirty: s.logo_dirty,
+        pip_path: s.pip_path.clone(),
+        pip_dirty: s.pip_dirty,
+        caption_position_top: s.caption_position_top,
+        caption_position_dirty: s.caption_position_dirty,
+        zoom_items: s.zoom_items.clone(),
+        selected_zoom: s.selected_zoom,
+        zoom_edits_dirty: s.zoom_edits_dirty,
+        caption_items: s.caption_items.clone(),
+        selected_caption: s.selected_caption,
+        caption_edits_dirty: s.caption_edits_dirty,
+        temporal_edits: s.temporal_edits.clone(),
+        selected_temporal: s.selected_temporal,
+        temporal_edits_dirty: s.temporal_edits_dirty,
+        redact_boxes: s.take.redact_cfg.boxes.clone(),
+        redact_boxes_dirty: s.redact_boxes_dirty,
+        spotlights: s.take.spotlights.clone(),
+        spotlight_edits_dirty: s.spotlight_edits_dirty,
+        callouts: s.take.callouts.clone(),
+        callout_edits_dirty: s.callout_edits_dirty,
+        selected_overlay_kind: s.selected_overlay_kind,
+        selected_overlay_index: s.selected_overlay_index
+    }
+}
+
+pub fn AppState.restore_snapshot(mut s: AppState, move snap: UndoSnapshot) {
+    let was_trimmed = s.has_active_trim()
+    s.bg_theme = snap.bg_theme
+    s.use_take_bg = snap.use_take_bg
+    s.padding = snap.padding
+    s.corner_radius = snap.corner_radius
+    s.show_shadow = snap.show_shadow
+    s.show_chrome = snap.show_chrome
+    s.device_mode = snap.device_mode
+    s.device_color_light = snap.device_color_light
+    s.device_dirty = snap.device_dirty
+    s.tilt_enabled = snap.tilt_enabled
+    s.tilt_dirty = snap.tilt_dirty
+    s.logo_path = snap.logo_path
+    s.logo_dirty = snap.logo_dirty
+    s.pip_path = snap.pip_path
+    s.pip_dirty = snap.pip_dirty
+    s.caption_position_top = snap.caption_position_top
+    s.caption_position_dirty = snap.caption_position_dirty
+    s.zoom_items = snap.zoom_items
+    s.selected_zoom = snap.selected_zoom
+    s.zoom_edits_dirty = snap.zoom_edits_dirty
+    s.caption_items = snap.caption_items
+    s.selected_caption = snap.selected_caption
+    s.caption_edits_dirty = snap.caption_edits_dirty
+    s.temporal_edits = snap.temporal_edits
+    s.selected_temporal = snap.selected_temporal
+    s.temporal_edits_dirty = snap.temporal_edits_dirty
+    s.take.redact_cfg.boxes = snap.redact_boxes
+    s.redact_boxes_dirty = snap.redact_boxes_dirty
+    s.take.spotlights = snap.spotlights
+    s.spotlight_edits_dirty = snap.spotlight_edits_dirty
+    s.take.callouts = snap.callouts
+    s.callout_edits_dirty = snap.callout_edits_dirty
+    s.selected_overlay_kind = snap.selected_overlay_kind
+    s.selected_overlay_index = snap.selected_overlay_index
+    s.rebuild_zooms()
+    s.rebuild_captions()
+    sync_after_temporal_change(mut s, was_trimmed)
+    s.frame_dirty = true
+}
+
+/// Pushes the current mutable editor state onto the bounded undo ring and clears redo history.
+pub fn AppState.push_undo(mut s: AppState) {
+    if s.undo_stack.len() >= UNDO_RING_CAPACITY {
+        let _ = s.undo_stack.remove(0) catch { NotFound { .. } => return }
+    }
+    s.undo_stack.push(s.capture_snapshot())
+    s.redo_stack.clear()
+}
+
+pub fn AppState.can_undo(s: AppState) -> bool { !s.undo_stack.is_empty() }
+pub fn AppState.can_redo(s: AppState) -> bool { !s.redo_stack.is_empty() }
+
+pub fn AppState.undo(mut s: AppState) -> bool {
+    if s.undo_stack.is_empty() { return false }
+    let snap = s.undo_stack.pop() catch { NotFound { .. } => return false }
+    s.redo_stack.push(s.capture_snapshot())
+    s.restore_snapshot(move snap)
+    true
+}
+
+pub fn AppState.redo(mut s: AppState) -> bool {
+    if s.redo_stack.is_empty() { return false }
+    let snap = s.redo_stack.pop() catch { NotFound { .. } => return false }
+    s.undo_stack.push(s.capture_snapshot())
+    s.restore_snapshot(move snap)
+    true
+}
+
+/// Returns the current stage tilt angle estimate in degrees for inverse box projection.
+pub fn AppState.active_tilt_deg(s: AppState) -> f64 {
+    if !s.tilt_enabled { return 0.0 }
+    let cam = s.current_camera()
+    if cam.scale <= 1.01 { return 0.0 }
+    let vw = std.num.max<f64>(1.0, s.take.viewport_w)
+    let norm_x = (cam.cx / vw) * 2.0 - 1.0
+    let strength = std.num.clamp<f64>((cam.scale - 1.0) / 0.8, 0.0, 1.0)
+    std.num.clamp<f64>(norm_x * 5.0 * strength, -5.0, 5.0)
 }
 
 pub fn AppState.has_active_trim(s: AppState) -> bool {
@@ -429,6 +675,12 @@ pub fn AppState.reset_look(mut s: AppState) {
     s.device_mode = s.take.device.mode
     s.device_color_light = s.take.device.color_light
     s.device_dirty = false
+    s.tilt_enabled = s.take.tilt_enabled
+    s.tilt_dirty = false
+    s.logo_path = s.take.logo_path.clone()
+    s.logo_dirty = false
+    s.pip_path = s.take.pip_path.clone()
+    s.pip_dirty = false
     s.caption_position_top = s.take.caption_cfg.position_top
     s.caption_position_dirty = false
     s.show_chrome = if s.device_mode is .None { s.take.window.enabled } else { false }
@@ -484,6 +736,108 @@ priv fn select_caption_and_seek(mut s: AppState, idx: u64) {
     s.seek_ms(s.temporal_plan().map_src_to_out(std.num.max<f64>(c.start_ms, target)))
 }
 
+priv fn commit_overlay_box(mut s: AppState, tool: BoxDrawTool, rect: VpRect) {
+    let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+    let start = std.num.clamp<f64>(s.source_time_ms(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
+    let end_ms = std.num.clamp<f64>(start + 2000.0, start + 200.0, dur)
+    match tool {
+        .Redact => {
+            s.push_undo()
+            s.take.redact_cfg.boxes.push(RedactBox { rect, from_ms: start, until_ms: end_ms })
+            let idx = s.take.redact_cfg.boxes.len() - 1
+            s.redact_boxes_dirty = true
+            s.show_redactions = true
+            s.selected_overlay_kind = .Some(.Redact)
+            s.selected_overlay_index = .Some(idx)
+            s.frame_dirty = true
+            s.set_toast("Added redaction box (${rect.w.to_u64()}x${rect.h.to_u64()} px)", false)
+        }
+        .Spotlight => {
+            s.push_undo()
+            s.take.spotlights.push(SpotlightSpan { t_ms: start, end_ms, rect, from_rect: .None })
+            let idx = s.take.spotlights.len() - 1
+            s.spotlight_edits_dirty = true
+            s.show_spotlights = true
+            s.selected_overlay_kind = .Some(.Spotlight)
+            s.selected_overlay_index = .Some(idx)
+            s.frame_dirty = true
+            s.set_toast("Added spotlight box (${rect.w.to_u64()}x${rect.h.to_u64()} px)", false)
+        }
+        .Callout => {
+            s.push_undo()
+            let label = if s.callout_draft_text.trim().is_empty() { "Callout" } else { s.callout_draft_text.trim() }
+            let id_num = s.take.callouts.len() + 1
+            let samples: Vec<TrackSample> = [TrackSample { t_ms: start, rects: [rect] }]
+            s.take.callouts.push(CalloutSpan {
+                id: "studio-callout-$id_num",
+                t_ms: start,
+                end_ms,
+                text: label,
+                style: .Box,
+                side: .Auto,
+                samples
+            })
+            let idx = s.take.callouts.len() - 1
+            s.callout_edits_dirty = true
+            s.show_callouts = true
+            s.selected_overlay_kind = .Some(.Callout)
+            s.selected_overlay_index = .Some(idx)
+            s.frame_dirty = true
+            s.set_toast("Added callout box (${rect.w.to_u64()}x${rect.h.to_u64()} px)", false)
+        }
+        .None => ()
+    }
+}
+
+priv fn apply_dragged_clip_bounds(mut s: AppState, start_ms: f64, end_ms: f64) {
+    let idx = s.tl_drag_item_index
+    match s.tl_drag_track {
+        .Temporal => if idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+            let was_trimmed = s.has_active_trim()
+            s.temporal_edits[idx].start_ms = start_ms
+            s.temporal_edits[idx].end_ms = end_ms
+            s.temporal_edits[idx].modified = true
+            s.temporal_edits_dirty = true
+            sync_after_temporal_change(mut s, was_trimmed)
+        }
+        .Zooms => if idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+            s.zoom_items[idx].start_ms = start_ms
+            s.zoom_items[idx].end_ms = end_ms
+            s.zoom_items[idx].modified = true
+            s.zoom_edits_dirty = true
+            s.rebuild_zooms()
+        }
+        .Captions => if idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+            s.caption_items[idx].start_ms = start_ms
+            s.caption_items[idx].end_ms = end_ms
+            s.caption_items[idx].modified = true
+            s.caption_edits_dirty = true
+            s.rebuild_captions()
+        }
+        .Overlays => match s.tl_drag_overlay_kind {
+            .Redact => if idx < s.take.redact_cfg.boxes.len() {
+                s.take.redact_cfg.boxes[idx].from_ms = start_ms
+                s.take.redact_cfg.boxes[idx].until_ms = end_ms
+                s.redact_boxes_dirty = true
+                s.frame_dirty = true
+            }
+            .Spotlight => if idx < s.take.spotlights.len() {
+                s.take.spotlights[idx].t_ms = start_ms
+                s.take.spotlights[idx].end_ms = end_ms
+                s.spotlight_edits_dirty = true
+                s.frame_dirty = true
+            }
+            .Callout => if idx < s.take.callouts.len() {
+                s.take.callouts[idx].t_ms = start_ms
+                s.take.callouts[idx].end_ms = end_ms
+                s.callout_edits_dirty = true
+                s.frame_dirty = true
+            }
+        }
+        .Chapters => ()
+    }
+}
+
 /// Pure state update handler shared by the desktop runner and headless tests.
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
@@ -536,17 +890,47 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
+        .JumpChapter { index } => {
+            if index < s.take.chapters.len() {
+                s.playing = false
+                let ch = s.take.chapters[index]
+                s.seek_ms(s.temporal_plan().map_src_to_out(ch.start_ms))
+                s.set_toast("Chapter ${ch.index}: ${ch.name}", false)
+            }
+        }
+        .Undo => {
+            if s.undo() {
+                s.set_toast("Undid last change", false)
+            } else {
+                s.set_toast("Nothing to undo", false)
+            }
+        }
+        .Redo => {
+            if s.redo() {
+                s.set_toast("Redid change", false)
+            } else {
+                s.set_toast("Nothing to redo", false)
+            }
+        }
+        .ToggleSnap => {
+            s.snap_enabled = !s.snap_enabled
+            s.set_toast(if s.snap_enabled { "Timeline snap ON" } else { "Timeline snap OFF" }, false)
+        }
         .SetInspectorTab { tab } => {
             s.inspector_tab = tab
         }
         .SetBgTheme { theme } => {
-            s.bg_theme = theme
-            s.use_take_bg = false
-            s.frame_dirty = true
+            if !(s.bg_theme == theme) || s.use_take_bg {
+                s.push_undo()
+                s.bg_theme = theme
+                s.use_take_bg = false
+                s.frame_dirty = true
+            }
         }
         .SetPadding { pt_x10 } => {
             let next = std.num.clamp<f32>(pt_x10.to_f32() / 10.0, 0.0, 80.0)
             if next != s.padding {
+                s.push_undo()
                 s.padding = next
                 s.frame_dirty = true
             }
@@ -554,6 +938,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetRadius { pt_x10 } => {
             let next = std.num.clamp<f32>(pt_x10.to_f32() / 10.0, 0.0, 32.0)
             if next != s.corner_radius {
+                s.push_undo()
                 s.corner_radius = next
                 s.frame_dirty = true
             }
@@ -567,6 +952,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetDeviceMode { mode } => {
             if !(s.device_mode == mode) {
+                s.push_undo()
                 s.device_mode = mode
                 s.device_dirty = true
                 s.frame_dirty = true
@@ -575,13 +961,235 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetDevicePreset { index } => {
             let (mode, light) = device_preset_from_index(index)
             if !(s.device_mode == mode) || s.device_color_light != light || !s.device_dirty {
+                s.push_undo()
                 s.device_mode = mode
                 s.device_color_light = light
                 s.device_dirty = true
                 s.frame_dirty = true
             }
         }
+        .ToggleTilt => {
+            s.push_undo()
+            s.tilt_enabled = !s.tilt_enabled
+            s.tilt_dirty = true
+            s.frame_dirty = true
+            s.set_toast(if s.tilt_enabled { "Perspective tilt ON" } else { "Perspective tilt OFF" }, false)
+        }
+        .SetLogoPath { path } => {
+            if s.logo_path != path {
+                s.push_undo()
+                s.logo_path = path
+                s.logo_dirty = true
+                s.frame_dirty = true
+            }
+        }
+        .SetPipPath { path } => {
+            if s.pip_path != path {
+                s.push_undo()
+                s.pip_path = path
+                s.pip_dirty = true
+                s.frame_dirty = true
+            }
+        }
+        .SetBoxDrawTool { tool } => {
+            s.box_draw_tool = tool
+            s.box_drag_active = false
+            if !(tool is .None) {
+                s.aim_zoom_mode = false
+                s.inspector_tab = .Overlays
+                let lbl = match tool {
+                    .Redact => "Drag on stage to draw a Redaction box"
+                    .Spotlight => "Drag on stage to draw a Spotlight box"
+                    .Callout => "Drag on stage to draw a Callout box"
+                    .None => ""
+                }
+                s.set_toast(lbl, false)
+            }
+        }
+        .SetCalloutDraftText { text } => {
+            s.callout_draft_text = text
+        }
+        .StageBoxDown { disp_x_x10, disp_y_x10 } => {
+            if !(s.box_draw_tool is .None) {
+                let x = disp_x_x10.to_f32() / 10.0
+                let y = disp_y_x10.to_f32() / 10.0
+                s.box_drag_active = true
+                s.box_drag_x0 = x
+                s.box_drag_y0 = y
+                s.box_drag_x1 = x
+                s.box_drag_y1 = y
+            }
+        }
+        .StageBoxMove { disp_x_x10, disp_y_x10 } => {
+            if s.box_drag_active {
+                s.box_drag_x1 = disp_x_x10.to_f32() / 10.0
+                s.box_drag_y1 = disp_y_x10.to_f32() / 10.0
+            }
+        }
+        .StageBoxUp { disp_x_x10, disp_y_x10, disp_w_x10, disp_h_x10 } => {
+            if s.box_drag_active && !(s.box_draw_tool is .None) {
+                let x1 = disp_x_x10.to_f32() / 10.0
+                let y1 = disp_y_x10.to_f32() / 10.0
+                let disp_w = std.num.max<f32>(1.0, disp_w_x10.to_f32() / 10.0)
+                let disp_h = std.num.max<f32>(1.0, disp_h_x10.to_f32() / 10.0)
+                let layout = s.current_layout()
+                let cam = s.current_camera()
+                let vw = std.num.max<f64>(1.0, s.take.viewport_w)
+                let vh = std.num.max<f64>(1.0, s.take.viewport_h)
+                let in_dev = !(s.device_mode is .None)
+                let (cam_px, cam_py, cam_scale) = composition_camera_in_view(cam, vw, vh, s.zoom_mult.to_f64(), layout, in_dev)
+                let rect = stage_rect_to_viewport(
+                    s.box_drag_x0, s.box_drag_y0, x1, y1,
+                    disp_w, disp_h, cam_px, cam_py, cam_scale,
+                    layout, in_dev, vw, vh, s.active_tilt_deg()
+                )
+                let tool = s.box_draw_tool
+                s.box_drag_active = false
+                commit_overlay_box(mut s, tool, rect)
+            } else {
+                s.box_drag_active = false
+            }
+        }
+        .DrawOverlayBox { tool, x, y, w, h } => {
+            if !(tool is .None) && w > 0 && h > 0 {
+                let vw = std.num.max<f64>(4.0, s.take.viewport_w)
+                let vh = std.num.max<f64>(4.0, s.take.viewport_h)
+                let rx = std.num.clamp<f64>(x.to_f64(), 0.0, vw - 4.0)
+                let ry = std.num.clamp<f64>(y.to_f64(), 0.0, vh - 4.0)
+                let rw = std.num.clamp<f64>(w.to_f64(), 4.0, vw - rx)
+                let rh = std.num.clamp<f64>(h.to_f64(), 4.0, vh - ry)
+                commit_overlay_box(mut s, tool, VpRect { x: rx, y: ry, w: rw, h: rh })
+            }
+        }
+        .SelectOverlay { overlay_kind, index } => {
+            s.selected_overlay_kind = .Some(overlay_kind)
+            s.selected_overlay_index = .Some(index)
+            s.inspector_tab = .Overlays
+            s.playing = false
+            let t_src = match overlay_kind {
+                .Redact => if index < s.take.redact_cfg.boxes.len() { std.num.max<f64>(0.0, s.take.redact_cfg.boxes[index].from_ms) } else { s.source_time_ms() }
+                .Spotlight => if index < s.take.spotlights.len() { s.take.spotlights[index].t_ms } else { s.source_time_ms() }
+                .Callout => if index < s.take.callouts.len() { s.take.callouts[index].t_ms } else { s.source_time_ms() }
+            }
+            s.seek_ms(s.temporal_plan().map_src_to_out(t_src))
+        }
+        .DeleteRedactBox { index } => {
+            if index < s.take.redact_cfg.boxes.len() {
+                s.push_undo()
+                let _ = s.take.redact_cfg.boxes.remove(index) catch { NotFound { .. } => return }
+                s.redact_boxes_dirty = true
+                s.selected_overlay_index = .None
+                s.frame_dirty = true
+                s.set_toast("Removed redaction box", false)
+            }
+        }
+        .DeleteSpotlight { index } => {
+            if index < s.take.spotlights.len() {
+                s.push_undo()
+                let _ = s.take.spotlights.remove(index) catch { NotFound { .. } => return }
+                s.spotlight_edits_dirty = true
+                s.selected_overlay_index = .None
+                s.frame_dirty = true
+                s.set_toast("Removed spotlight", false)
+            }
+        }
+        .DeleteCallout { index } => {
+            if index < s.take.callouts.len() {
+                s.push_undo()
+                let _ = s.take.callouts.remove(index) catch { NotFound { .. } => return }
+                s.callout_edits_dirty = true
+                s.selected_overlay_index = .None
+                s.frame_dirty = true
+                s.set_toast("Removed callout", false)
+            }
+        }
+        .TimelineDragStart { track, item_index, overlay_kind, mode, ratio_milli } => {
+            let ratio = std.num.clamp<f32>(ratio_milli.to_f32() / 1000.0, 0.0, 1.0).to_f64()
+            let t_out = ratio * s.total_duration_ms()
+            let t_src = s.temporal_plan().map_out_to_src(t_out)
+            if track is .Chapters {
+                if item_index < s.take.chapters.len() {
+                    s.playing = false
+                    s.seek_ms(s.temporal_plan().map_src_to_out(s.take.chapters[item_index].start_ms))
+                }
+                return
+            }
+            let bounds: Option<(f64, f64)> = match track {
+                .Temporal => if item_index < s.temporal_edits.len() && !s.temporal_edits[item_index].deleted {
+                    s.selected_temporal = .Some(item_index)
+                    s.inspector_tab = .CameraTrim
+                    .Some((s.temporal_edits[item_index].start_ms, s.temporal_edits[item_index].end_ms))
+                } else { .None }
+                .Zooms => if item_index < s.zoom_items.len() && !s.zoom_items[item_index].deleted {
+                    s.selected_zoom = .Some(item_index)
+                    s.inspector_tab = .CameraTrim
+                    .Some((s.zoom_items[item_index].start_ms, s.zoom_items[item_index].end_ms))
+                } else { .None }
+                .Captions => if item_index < s.caption_items.len() && !s.caption_items[item_index].deleted {
+                    s.selected_caption = .Some(item_index)
+                    s.inspector_tab = .Overlays
+                    .Some((s.caption_items[item_index].start_ms, s.caption_items[item_index].end_ms))
+                } else { .None }
+                .Overlays => {
+                    s.selected_overlay_kind = .Some(overlay_kind)
+                    s.selected_overlay_index = .Some(item_index)
+                    s.inspector_tab = .Overlays
+                    match overlay_kind {
+                        .Redact => if item_index < s.take.redact_cfg.boxes.len() {
+                            let rb = s.take.redact_cfg.boxes[item_index]
+                            let dur = std.num.max<f64>(200.0, s.take.duration_ms)
+                            let s0 = std.num.clamp<f64>(rb.from_ms, 0.0, dur)
+                            let s1 = std.num.clamp<f64>(rb.until_ms, s0 + 100.0, dur)
+                            .Some((s0, s1))
+                        } else { .None }
+                        .Spotlight => if item_index < s.take.spotlights.len() {
+                            .Some((s.take.spotlights[item_index].t_ms, s.take.spotlights[item_index].end_ms))
+                        } else { .None }
+                        .Callout => if item_index < s.take.callouts.len() {
+                            .Some((s.take.callouts[item_index].t_ms, s.take.callouts[item_index].end_ms))
+                        } else { .None }
+                    }
+                }
+                .Chapters => .None
+            }
+            if bounds is .Some(pair) {
+                s.push_undo()
+                s.playing = false
+                s.tl_drag_active = true
+                s.tl_drag_track = track
+                s.tl_drag_item_index = item_index
+                s.tl_drag_overlay_kind = overlay_kind
+                s.tl_drag_mode = mode
+                s.tl_drag_anchor_ms = t_src
+                s.tl_drag_orig_start_ms = pair.0
+                s.tl_drag_orig_end_ms = pair.1
+            }
+        }
+        .TimelineDragMove { ratio_milli } => {
+            if !s.tl_drag_active { return }
+            let ratio = std.num.clamp<f32>(ratio_milli.to_f32() / 1000.0, 0.0, 1.0).to_f64()
+            let cur_src = s.temporal_plan().map_out_to_src(ratio * s.total_duration_ms())
+            let delta = cur_src - s.tl_drag_anchor_ms
+            let body_dur = std.num.max<f64>(200.0, s.take.duration_ms)
+            let snap_th = if s.snap_enabled { std.num.clamp<f64>(body_dur * 0.015, 60.0, 220.0) } else { 0.0 }
+            let (ns, ne) = apply_clip_drag(
+                s.tl_drag_orig_start_ms,
+                s.tl_drag_orig_end_ms,
+                s.tl_drag_mode,
+                delta,
+                body_dur,
+                150.0,
+                s.source_time_ms(),
+                s.take.markers.view_of(),
+                snap_th
+            )
+            apply_dragged_clip_bounds(mut s, ns, ne)
+        }
+        .TimelineDragEnd => {
+            s.tl_drag_active = false
+        }
         .AddZoom => {
+            s.push_undo()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let t_src = std.num.clamp<f64>(s.source_time_ms(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
             let end_ms = std.num.clamp<f64>(t_src + 1500.0, t_src + 200.0, dur)
@@ -631,6 +1239,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DeleteSelectedZoom => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() {
+                s.push_undo()
                 if s.zoom_items[idx].orig_index.is_some() {
                     s.zoom_items[idx].deleted = true
                 } else {
@@ -656,6 +1265,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetZoomScale { x100 } => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.push_undo()
                 let sc = std.num.clamp<f64>(x100.to_f64() / 100.0, 1.2, 3.0)
                 s.zoom_items[idx].target.scale = sc
                 s.zoom_items[idx].modified = true
@@ -666,6 +1276,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetZoomStart { ms } => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.push_undo()
                 let dur = std.num.max<f64>(200.0, s.take.duration_ms)
                 let cur_hold = std.num.max<f64>(200.0, s.zoom_items[idx].end_ms - s.zoom_items[idx].start_ms)
                 let next_start = std.num.clamp<f64>(ms.to_f64(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
@@ -679,6 +1290,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetZoomHold { ms } => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.push_undo()
                 let dur = std.num.max<f64>(200.0, s.take.duration_ms)
                 let start = s.zoom_items[idx].start_ms
                 let hold = std.num.clamp<f64>(ms.to_f64(), 200.0, std.num.max<f64>(200.0, dur - start))
@@ -690,6 +1302,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetZoomCenterX { px } => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.push_undo()
                 s.zoom_items[idx].target.cx = std.num.clamp<f64>(px.to_f64(), 0.0, s.take.viewport_w)
                 s.zoom_items[idx].modified = true
                 s.zoom_edits_dirty = true
@@ -699,6 +1312,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetZoomCenterY { px } => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.push_undo()
                 s.zoom_items[idx].target.cy = std.num.clamp<f64>(px.to_f64(), 0.0, s.take.viewport_h)
                 s.zoom_items[idx].modified = true
                 s.zoom_edits_dirty = true
@@ -715,6 +1329,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AimZoomAt { vx_x10, vy_x10 } => {
             if s.selected_zoom is .Some(idx) && idx < s.zoom_items.len() && !s.zoom_items[idx].deleted {
+                s.push_undo()
                 s.zoom_items[idx].target.cx = std.num.clamp<f64>(vx_x10.to_f64() / 10.0, 0.0, s.take.viewport_w)
                 s.zoom_items[idx].target.cy = std.num.clamp<f64>(vy_x10.to_f64() / 10.0, 0.0, s.take.viewport_h)
                 s.zoom_items[idx].modified = true
@@ -728,6 +1343,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .AddCaption => {
+            s.push_undo()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let t_src = std.num.clamp<f64>(s.source_time_ms(), 0.0, std.num.max<f64>(0.0, dur - 200.0))
             let end_ms = std.num.clamp<f64>(t_src + 2000.0, t_src + 200.0, dur)
@@ -755,6 +1371,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DeleteSelectedCaption => {
             if s.selected_caption is .Some(idx) && idx < s.caption_items.len() {
+                s.push_undo()
                 if s.caption_items[idx].orig_index.is_some() {
                     s.caption_items[idx].deleted = true
                 } else {
@@ -778,6 +1395,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetCaptionText { text } => {
             if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
                 if s.caption_items[idx].text != text {
+                    s.push_undo()
                     s.caption_items[idx].text = text
                     s.caption_items[idx].modified = true
                     s.caption_edits_dirty = true
@@ -788,6 +1406,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ApplyCaptionPreset { index } => {
             if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                s.push_undo()
                 s.caption_items[idx].text = caption_preset_text(index)
                 s.caption_items[idx].modified = true
                 s.caption_edits_dirty = true
@@ -797,6 +1416,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetCaptionPosition { top } => {
             if s.caption_position_top != top || !s.caption_position_dirty {
+                s.push_undo()
                 s.caption_position_top = top
                 s.caption_position_dirty = true
                 s.show_captions = true
@@ -805,6 +1425,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetCaptionStart { ms } => {
             if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                s.push_undo()
                 let dur = std.num.max<f64>(200.0, s.take.duration_ms)
                 let cur_end = s.caption_items[idx].end_ms
                 let next_start = std.num.clamp<f64>(ms.to_f64(), 0.0, std.num.max<f64>(0.0, dur - 150.0))
@@ -818,6 +1439,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetCaptionEnd { ms } => {
             if s.selected_caption is .Some(idx) && idx < s.caption_items.len() && !s.caption_items[idx].deleted {
+                s.push_undo()
                 let dur = std.num.max<f64>(200.0, s.take.duration_ms)
                 let start = s.caption_items[idx].start_ms
                 let next_end = std.num.clamp<f64>(ms.to_f64(), start + 150.0, dur)
@@ -865,6 +1487,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.set_toast("Trim reset to full take", false)
         }
         .AddCut => {
+            s.push_undo()
             let was_trimmed = s.has_active_trim()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let plan = s.temporal_plan()
@@ -887,6 +1510,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.set_toast("Added cut ${format_time_ms(start_ms)}–${format_time_ms(end_ms)}", false)
         }
         .AddFreeze => {
+            s.push_undo()
             let was_trimmed = s.has_active_trim()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let start_ms = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur)
@@ -900,6 +1524,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.set_toast("Added 1.0s freeze at ${format_time_ms(start_ms)}", false)
         }
         .AddSpeed => {
+            s.push_undo()
             let was_trimmed = s.has_active_trim()
             let dur = std.num.max<f64>(200.0, s.take.duration_ms)
             let start_ms = std.num.clamp<f64>(s.source_time_ms(), 0.0, dur - 100.0)
@@ -922,6 +1547,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DeleteSelectedTemporal => {
             if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() {
+                s.push_undo()
                 let was_trimmed = s.has_active_trim()
                 s.temporal_edits[idx].deleted = true
                 s.temporal_edits_dirty = true
@@ -939,6 +1565,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetTemporalSpeed { x100 } => {
             if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+                s.push_undo()
                 let was_trimmed = s.has_active_trim()
                 s.temporal_edits[idx].speed = std.num.clamp<f64>(x100.to_f64() / 100.0, 0.25, 8.0)
                 s.temporal_edits[idx].modified = true
@@ -948,6 +1575,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SetTemporalHold { ms } => {
             if s.selected_temporal is .Some(idx) && idx < s.temporal_edits.len() && !s.temporal_edits[idx].deleted {
+                s.push_undo()
                 let was_trimmed = s.has_active_trim()
                 let st = s.temporal_edits[idx].start_ms
                 let hold = std.num.clamp<f64>(ms.to_f64(), 100.0, 30000.0)
@@ -958,6 +1586,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ToggleChrome => {
+            s.push_undo()
             s.show_chrome = !s.show_chrome
             s.frame_dirty = true
         }
@@ -966,6 +1595,7 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.frame_dirty = true
         }
         .ToggleShadow => {
+            s.push_undo()
             s.show_shadow = !s.show_shadow
             s.frame_dirty = true
         }
@@ -996,7 +1626,10 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.show_key_hud = !s.show_key_hud
             s.frame_dirty = true
         }
-        .ResetLook => s.reset_look()
+        .ResetLook => {
+            s.push_undo()
+            s.reset_look()
+        }
         .SaveLook => {
             if s.take.is_demo {
                 s.set_toast("Demo mode: pass a take dir to save manifest.json", true)

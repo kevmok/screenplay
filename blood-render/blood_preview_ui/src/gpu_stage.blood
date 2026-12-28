@@ -1433,7 +1433,7 @@ pub fn export_take_mp4(
             let pb = pool.acquire() catch {
                 blood_encode.EncodeError { message } => fail StageError { message }
             }
-            pipeline.renderer.submit_to_cvpixelbuffer(frame.clone(), pb) catch {
+            pipeline.renderer.submit_to_cvpixelbuffer(frame, pb) catch {
                 blood_metal.MetalError { code } => {
                     pool.release(pb)
                     fail StageError { message: "Metal 420v submit failed (code $code)" }
@@ -1451,9 +1451,16 @@ pub fn export_take_mp4(
         }
     } catch {
         e => {
+            let wait_errs: u64 = 0
             for pending in queue {
-                pipeline.renderer.wait_submission() catch { _ => () }
+                pipeline.renderer.wait_submission() catch {
+                    blood_metal.MetalError { .. } => { wait_errs += 1 }
+                }
                 pool.release(pending.buffer)
+            }
+            if wait_errs > 0 {
+                encoder.abort()
+                fail StageError { message: "Export abort: $wait_errs GPU submission(s) failed while draining" }
             }
             encoder.abort()
             fail e

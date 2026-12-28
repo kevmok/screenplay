@@ -415,3 +415,14 @@ export {
   listPresetNamesWithPlugins,
   getPresetDescriptionsWithPlugins,
 } from "./plugins/builtins.js";
+export {
+  promoteEditsToScenario,
+  type PromoteEditsOptions,
+  type PromoteEditsResult,
+} from "./authoring/promote-edits.js";
+export {
+  startPreviewWebServer,
+  type PreviewWebOptions,
+  type PreviewWebHandle,
+  type ExportJobState,
+} from "./preview-web/server.js";

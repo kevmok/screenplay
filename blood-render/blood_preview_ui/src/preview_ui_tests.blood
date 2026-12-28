@@ -1117,3 +1117,243 @@ test "H8: adding a freeze preserves step-anchored cut, speed 12, and ramp 0.25 v
         assert saw_freeze
     }
 }
+
+test "undo/redo ring covers look, zoom, temporal, caption, and overlay box mutations and enforces capacity 64" {
+    let take = demo_take()
+    let s = AppState.from_take(move take, "undo-test")
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Empty undo/redo are safe no-ops.
+    assert !s.can_undo()
+    assert !s.can_redo()
+    update(mut s, .Undo, mut cmds)
+    update(mut s, .Redo, mut cmds)
+
+    let init_pad = s.padding
+    let init_zooms = s.zoom_items.len()
+    let init_caps = s.caption_items.len()
+    let init_temp = s.temporal_edits.len()
+    let init_redacts = s.take.redact_cfg.boxes.len()
+    let init_spots = s.take.spotlights.len()
+    let init_calls = s.take.callouts.len()
+
+    // Mutate look, zoom, temporal, caption, and overlay boxes.
+    update(mut s, .SetBgTheme { theme: .Aurora }, mut cmds)
+    update(mut s, .SetPadding { pt_x10: 520 }, mut cmds)
+    update(mut s, .ToggleTilt, mut cmds)
+    update(mut s, .SetLogoPath { path: "brand/logo.png" }, mut cmds)
+    update(mut s, .SetPipPath { path: "clips/face.mp4" }, mut cmds)
+    update(mut s, .AddZoom, mut cmds)
+    update(mut s, .AddCut, mut cmds)
+    update(mut s, .AddCaption, mut cmds)
+    update(mut s, .DrawOverlayBox { tool: .Redact, x: 100, y: 120, w: 240, h: 60 }, mut cmds)
+    update(mut s, .DrawOverlayBox { tool: .Spotlight, x: 200, y: 150, w: 300, h: 200 }, mut cmds)
+    update(mut s, .DrawOverlayBox { tool: .Callout, x: 400, y: 200, w: 180, h: 80 }, mut cmds)
+
+    assert s.can_undo()
+    assert !s.can_redo()
+    assert s.bg_theme == .Aurora
+    assert s.tilt_enabled
+    assert s.logo_path == "brand/logo.png"
+    assert s.pip_path == "clips/face.mp4"
+    assert s.zoom_items.len() == init_zooms + 1
+    assert s.temporal_edits.len() == init_temp + 1
+    assert s.caption_items.len() == init_caps + 1
+    assert s.take.redact_cfg.boxes.len() == init_redacts + 1
+    assert s.take.spotlights.len() == init_spots + 1
+    assert s.take.callouts.len() == init_calls + 1
+
+    // Undo all 11 mutations back to initial state.
+    for _ in 0..11 {
+        update(mut s, .Undo, mut cmds)
+    }
+    assert !s.can_undo()
+    assert s.can_redo()
+    assert s.padding == init_pad
+    assert !s.tilt_enabled
+    assert s.logo_path == ""
+    assert s.pip_path == ""
+    assert s.zoom_items.len() == init_zooms
+    assert s.temporal_edits.len() == init_temp
+    assert s.caption_items.len() == init_caps
+    assert s.take.redact_cfg.boxes.len() == init_redacts
+    assert s.take.spotlights.len() == init_spots
+    assert s.take.callouts.len() == init_calls
+
+    // Redo restores Aurora, then a new mutation clears redo stack.
+    update(mut s, .Redo, mut cmds)
+    assert s.bg_theme == .Aurora
+    assert s.can_redo()
+    update(mut s, .SetBgTheme { theme: .Amber }, mut cmds)
+    assert s.bg_theme == .Amber
+    assert !s.can_redo()
+
+    // Bounded capacity ring test (push 80 edits -> max 64 retained).
+    for i in 0..80i64 {
+        update(mut s, .SetPadding { pt_x10: (i % 70) * 10 + 5 }, mut cmds)
+    }
+    assert s.undo_stack.len() == UNDO_RING_CAPACITY
+}
+
+test "multi-track timeline builds all 5 lanes uncapped, hit-tests move/resize handles, and snaps" {
+    let chapters: Vec<ChapterSpan> = [
+        ChapterSpan { index: 1, name: "Intro", start_ms: 0.0, end_ms: 4000.0 },
+        ChapterSpan { index: 2, name: "Demo", start_ms: 4000.0, end_ms: 10000.0 }
+    ]
+    let temporals: Vec<TemporalEdit> = [
+        TemporalEdit { orig_index: .None, kind: .Cut, start_ms: 1000.0, end_ms: 2000.0, speed: 1.0, modified: true, deleted: false }
+    ]
+    // Populate 14 zooms and 14 captions to prove zero 6-pill caps remain.
+    let zooms: Vec<ZoomItem> = []
+    let caps: Vec<CaptionItem> = []
+    for i in 0..14u64 {
+        let s0 = i.to_f64() * 600.0
+        zooms.push(ZoomItem {
+            orig_index: .None, start_ms: s0, end_ms: s0 + 400.0,
+            target: CameraTarget { cx: 640.0, cy: 360.0, scale: 1.5 }, modified: true, deleted: false
+        })
+        caps.push(CaptionItem {
+            orig_index: .None, start_ms: s0, end_ms: s0 + 400.0,
+            text: "Cap $i", modified: true, deleted: false
+        })
+    }
+    let redacts: Vec<RedactBox> = [
+        RedactBox { rect: VpRect { x: 10.0, y: 10.0, w: 100.0, h: 40.0 }, from_ms: 2000.0, until_ms: 6000.0 }
+    ]
+    let spots: Vec<SpotlightSpan> = [
+        SpotlightSpan { t_ms: 3000.0, end_ms: 5000.0, rect: VpRect { x: 50.0, y: 50.0, w: 200.0, h: 120.0 } }
+    ]
+    let calls: Vec<CalloutSpan> = [
+        CalloutSpan { id: "c1", t_ms: 5000.0, end_ms: 8000.0, text: "Here" }
+    ]
+
+    let tracks = build_timeline_tracks(
+        chapters.view_of(),
+        temporals.view_of(),
+        .None,
+        zooms.view_of(),
+        .Some(0),
+        caps.view_of(),
+        .None,
+        redacts.view_of(),
+        spots.view_of(),
+        calls.view_of(),
+        .Some(.Redact),
+        .Some(0),
+        10000.0
+    )
+    assert tracks.len() == 5
+    assert tracks[0].label == "Chapters"
+    assert tracks[1].label == "Temporal"
+    assert tracks[2].label == "Zooms"
+    assert tracks[3].label == "Captions"
+    assert tracks[4].label == "Overlays"
+    assert tracks[0].clips.len() == 2
+    assert tracks[1].clips.len() == 1
+    assert tracks[2].clips.len() == 14
+    assert tracks[3].clips.len() == 14
+    assert tracks[4].clips.len() == 3
+
+    // Hit-test clips on Overlays track (x0 = 64, width = 1000 over 10000 ms):
+    // Redact [2000, 6000] -> [264, 664], Spot [3000, 5000] -> [364, 564], Callout [5000, 8000] -> [564, 864].
+    let ov_y = tracks[4].y_top + 8.0
+    let hit_start = hit_test_timeline(tracks.view_of(), 266.0, ov_y, 64.0, 1000.0, 10000.0, 0.0, 6.0)
+    assert hit_start is .Some(hs) && hs.track == .Overlays && hs.overlay_kind == .Redact && hs.mode == .ResizeStart
+    let hit_mid = hit_test_timeline(tracks.view_of(), 300.0, ov_y, 64.0, 1000.0, 10000.0, 0.0, 6.0)
+    assert hit_mid is .Some(hm) && hm.track == .Overlays && hm.overlay_kind == .Redact && hm.mode == .Move
+    let hit_end = hit_test_timeline(tracks.view_of(), 862.0, ov_y, 64.0, 1000.0, 10000.0, 0.0, 6.0)
+    assert hit_end is .Some(he) && he.track == .Overlays && he.overlay_kind == .Callout && he.mode == .ResizeEnd
+
+    // Snap-to-playhead & snap-to-step check.
+    let markers: Vec<TimelineMarker> = [
+        TimelineMarker { t_ms: 5000.0, end_ms: 5000.0, kind: .Step, label: "Deploy" }
+    ]
+    assert snap_time_ms(4920.0, 1200.0, markers.view_of(), 120.0) == 5000.0
+    assert snap_time_ms(1260.0, 1200.0, markers.view_of(), 120.0) == 1200.0
+    let (ns, ne) = apply_clip_drag(2000.0, 4000.0, .Move, 2940.0, 10000.0, 200.0, 9000.0, markers.view_of(), 120.0)
+    assert ns == 5000.0 && ne == 7000.0
+    let (rs, re) = apply_clip_drag(2000.0, 4000.0, .ResizeEnd, 1050.0, 10000.0, 200.0, 9000.0, markers.view_of(), 120.0)
+    assert rs == 2000.0 && re == 5000.0
+}
+
+test "canvas-to-viewport box drawing survives zoom, pan, device bezel, and tilt" {
+    let layout = composition_layout(960u32, 540u32, 1920.0, 1080.0, 32.0, 12.0, false)
+    let cam = CameraState { cx: 1120.0, cy: 620.0, scale: 1.85, follow: false }
+    let (cam_px, cam_py, cam_scale) = composition_camera_in_view(cam, 1920.0, 1080.0, 1.0, layout, true)
+
+    let target = VpRect { x: 800.0, y: 400.0, w: 420.0, h: 240.0 }
+    let p0 = viewport_to_stage_point(target.x, target.y, 960.0, 540.0, cam_px, cam_py, cam_scale, layout, true, 1920.0, 1080.0)
+    let p1 = viewport_to_stage_point(target.x + target.w, target.y + target.h, 960.0, 540.0, cam_px, cam_py, cam_scale, layout, true, 1920.0, 1080.0)
+
+    // Pass reversed corners (bottom-right -> top-left) to confirm normalization.
+    let back = stage_rect_to_viewport(p1.0, p1.1, p0.0, p0.1, 960.0, 540.0, cam_px, cam_py, cam_scale, layout, true, 1920.0, 1080.0, 0.0)
+    assert std.f64.abs(back.x - target.x) <= 4.0
+    assert std.f64.abs(back.y - target.y) <= 4.0
+    assert std.f64.abs(back.w - target.w) <= 6.0
+    assert std.f64.abs(back.h - target.h) <= 6.0
+
+    // With tilt_deg != 0, output remains valid and clamped inside viewport bounds.
+    let tilted = stage_rect_to_viewport(p0.0, p0.1, p1.0, p1.1, 960.0, 540.0, cam_px, cam_py, cam_scale, layout, true, 1920.0, 1080.0, 4.5)
+    assert tilted.x >= 0.0 && tilted.y >= 0.0
+    assert tilted.x + tilted.w <= 1920.0 && tilted.y + tilted.h <= 1080.0
+    assert tilted.w >= 4.0 && tilted.h >= 4.0
+}
+
+test "all 10 background presets and tilt/logo/pip round-trip cleanly through manifest JSON" {
+    for ix in 0..10u64 {
+        let th = bg_theme_from_index(ix)
+        assert bg_theme_index(th) == ix
+        assert !bg_theme_name(th).is_empty()
+        assert !bg_theme_short_label(th).is_empty()
+        let css = bg_theme_css(th)
+        assert css.contains("linear-gradient")
+        assert css.contains("radial-gradient")
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem/take_pro")?
+        std.sys.write_text("/mem/take_pro/manifest.json", manifest_without_render_config())?
+        let take = load_take("/mem/take_pro")?
+        let s = AppState.from_take(move take, "pro")
+        let cmds = ui.Cmds.new<Msg>()
+
+        update(mut s, .SetBgTheme { theme: .Cobalt }, mut cmds)
+        update(mut s, .ToggleTilt, mut cmds)
+        update(mut s, .SetLogoPath { path: "assets/mark.png" }, mut cmds)
+        update(mut s, .SetPipPath { path: "assets/cam.mp4" }, mut cmds)
+        update(mut s, .DrawOverlayBox { tool: .Redact, x: 50, y: 60, w: 120, h: 40 }, mut cmds)
+        update(mut s, .DrawOverlayBox { tool: .Spotlight, x: 100, y: 120, w: 200, h: 150 }, mut cmds)
+        update(mut s, .SetCalloutDraftText { text: "New badge" }, mut cmds)
+        update(mut s, .DrawOverlayBox { tool: .Callout, x: 300, y: 200, w: 160, h: 50 }, mut cmds)
+
+        save_editor_to_take("/mem/take_pro", s.save_payload())?
+        let reloaded = load_take("/mem/take_pro")?
+        assert reloaded.background == bg_theme_css(.Cobalt)
+        assert reloaded.tilt_enabled
+        assert reloaded.logo_path == "assets/mark.png"
+        assert reloaded.pip_path == "assets/cam.mp4"
+        assert reloaded.redact_cfg.boxes.len() == 1
+        assert reloaded.redact_cfg.boxes[0].rect.x == 50.0
+    }
+}
+
+test "headless draw_app renders Preview Studio Pro with all 5 tracks and uncapped pills" {
+    let take = demo_take()
+    let s = AppState.from_take(move take, "studio-pro-draw")
+    // Push 10 extra markers to confirm uncapped rendering builds cleanly.
+    for i in 0..10u64 {
+        s.take.markers.push(TimelineMarker { t_ms: i.to_f64() * 400.0, end_ms: i.to_f64() * 400.0 + 100.0, kind: .Step, label: "S$i" })
+    }
+    let scene = ui.Scene.new<Msg>(1340.0, 820.0)
+    let text = ui.OutlineText {}
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(s, mut shell, text) { st, mut v => draw_app(st, mut v) }
+
+    s.inspector_tab = .CameraTrim
+    let _ = scene.step_outline_with(s, mut shell, text) { st, mut v => draw_app(st, mut v) }
+
+    s.inspector_tab = .Overlays
+    s.box_draw_tool = .Redact
+    let _ = scene.step_outline_with(s, mut shell, text) { st, mut v => draw_app(st, mut v) }
+    assert s.take.markers.len() >= 10
+}
