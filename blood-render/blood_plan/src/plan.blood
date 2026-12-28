@@ -522,12 +522,29 @@ pub struct Fade {
     @std.Json(omit_empty: true) pub motion: Option<Travel> = .None
 }
 
+/// An isolated PNG above the page. Both boxes are in composition pixels.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Lift {
+    pub file: str
+    pub source: Rect
+    pub rect: Rect
+    pub progress: f64
+    pub radius: f64
+    pub backdrop_blur: f64
+    pub dim: f64
+    pub shadow_y: f64
+    pub shadow_blur: f64
+    @std.Json(omit_empty: true) pub specular_phase: Option<f64> = .None
+}
+
 /// Everything drawn on one frame: `FrameInstruction` in `src/compositor/draw.ts`.
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct Instruction {
     /// The source frame, from the plan's `frames_dir`.
     pub file: str
+    @std.Json(omit_empty: true) pub lift: Option<Lift> = .None
     @std.Json(omit_empty: true) pub backdrop_time: Option<f64> = .None
     /// Absolute path of the square overlay frame, absent when the clip has ended.
     @std.Json(omit_empty: true) pub pip_file: Option<str>

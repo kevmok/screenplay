@@ -7,7 +7,8 @@ priv const CARD_SLOT: u32 = 2
 priv const LOGO_SLOT: u32 = 3
 priv const PROGRESS_SLOT: u32 = 4
 // Slot 5 (PIP_SLOT in pip.blood) holds picture-in-picture.
-priv const CACHE_BASE: u32 = 6
+priv const LIFT_SLOT: u32 = 6
+priv const CACHE_BASE: u32 = 7
 
 priv struct Layers {
     cache: blood_overlays.SpriteCache
@@ -17,6 +18,7 @@ priv struct Layers {
     top_strip: Vec<u8> = []
     home_strip: Vec<u8> = []
     last_path: str = ""
+    lift_path: str = ""
     has_logo: bool = false
     progress_seg: i64 = -1
     progress_rect: blood_metal.Rect = blood_metal.Rect {}
@@ -186,4 +188,26 @@ priv fn update_tint(mut r: blood_metal.MetalRenderer, mut layers: Layers, setup:
     let overlay = blood_backdrops.render_device_overlay(layers.body, updated, w, h, setup.font)?
     r.upload_sprite_rgba(DEVICE_SLOT, overlay, w, h)?
     layers.device = .Some(move updated)
+}
+
+// The plate stays resident as its placement and light change. Use a dedicated
+// sprite so neither the source LRU nor the overlay cache can evict it.
+priv fn prepare_lift(mut r: blood_metal.MetalRenderer, mut layers: Layers, l: blood_plan.Lift)
+    -> blood_metal.Lift needs { blood_metal.Metal } fails { blood_metal.MetalError, RenderError } {
+    if l.file != layers.lift_path {
+        let src = r.load_source_info(l.file) catch {
+            blood_metal.MetalError { code } => fail RenderError { message: "Cannot load lift plate ${l.file} (Metal error $code)" }
+        }
+        let rgba = Vec.zeroed_u8(src.width.to_u64() * src.height.to_u64() * 4)
+        r.read_source_rgba(l.file, mut rgba)?
+        r.upload_sprite_rgba(LIFT_SLOT, rgba, src.width, src.height)?
+        layers.lift_path = l.file.clone()
+    }
+    blood_metal.Lift {
+        slot: LIFT_SLOT, source: rect(l.source), rect: rect(l.rect),
+        progress: l.progress.to_f32(), radius: l.radius.to_f32(),
+        backdrop_blur: l.backdrop_blur.to_f32(), dim: l.dim.to_f32(),
+        shadow_y: l.shadow_y.to_f32(), shadow_blur: l.shadow_blur.to_f32(),
+        specular_phase: (l.specular_phase ?? -1.0).to_f32()
+    }
 }

@@ -81,6 +81,20 @@ pub struct Redaction {
 }
 
 @repr(C) @derive(Copy)
+pub struct Lift {
+    pub slot: u32 = 0
+    pub source: Rect = Rect {}
+    pub rect: Rect = Rect {}
+    pub progress: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub backdrop_blur: f32 = 0.0
+    pub dim: f32 = 0.0
+    pub shadow_y: f32 = 0.0
+    pub shadow_blur: f32 = 0.0
+    pub specular_phase: f32 = -1.0
+}
+
+@repr(C) @derive(Copy)
 pub struct Scene {
     pub window: Rect
     pub content: Rect
@@ -112,6 +126,7 @@ pub struct Scene {
     pub title_alpha: f32 = 1.0
     pub sub_y: f32 = 0.0
     pub sub_alpha: f32 = 1.0
+    pub lift: Lift = Lift {}
 }
 
 /// An empty source draws just the backdrop. An empty camera list uses the identity transform.

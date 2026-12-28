@@ -16,7 +16,13 @@ import { messageOf, RenderError } from "../errors.js";
 import { findFfmpeg } from "../ffmpeg.js";
 import { askedRenderer, resolveGpuBinary } from "../gpu-binary.js";
 import type { ScenarioConfig } from "../types.js";
-import { captionLayout, titleLayout, type CompositorSetup, type FrameInstruction } from "./draw.js";
+import {
+  captionLayout,
+  titleLayout,
+  layerFile,
+  type CompositorSetup,
+  type FrameInstruction,
+} from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
 import { capBps, isExportFormat, isImage, sizeLimit, type MediaFormat } from "./outputs.js";
@@ -359,6 +365,8 @@ function measureMotion(input: RenderPlanInput) {
   const splits = new Map<string, number>();
   const measure = (f: FrameInstruction): FrameInstruction => {
     let result = f;
+    if (f.lift)
+      result = { ...result, lift: { ...f.lift, file: resolve(input.framesDir, layerFile(f)) } };
     const cap = f.caption;
     if (cap?.word) {
       let layout = captions.get(cap.text);

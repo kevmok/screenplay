@@ -179,6 +179,18 @@ priv fn check_instruction(f: Instruction, at: str, has_pip: bool) fails { PlanEr
     if f.file.is_empty() {
         invalid("$at.file", "is empty")?
     }
+    if f.lift is .Some(l) {
+        if l.file.is_empty() || l.source.w <= 0.0 || l.source.h <= 0.0 || l.rect.w <= 0.0 || l.rect.h <= 0.0 {
+            invalid("$at.lift", "needs a plate file and positive source and destination sizes")?
+        }
+        if l.progress < 0.0 || l.progress > 1.0 || l.dim < 0.0 || l.dim > 1.0 ||
+            l.radius < 0.0 || l.backdrop_blur < 0.0 || l.shadow_blur < 0.0 {
+            invalid("$at.lift", "needs non-negative radii and progress and dim between 0 and 1")?
+        }
+        if l.specular_phase is .Some(v) && (v < 0.0 || v > 1.0) {
+            invalid("$at.lift.specularPhase", "must be between 0 and 1")?
+        }
+    }
     if f.pip_file is .Some(file) {
         if !has_pip { invalid("$at.pipFile", "needs setup.pip")? }
         if file.is_empty() { invalid("$at.pipFile", "is empty")? }

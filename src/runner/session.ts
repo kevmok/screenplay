@@ -46,6 +46,14 @@ import {
   type Tracked,
 } from "./track.js";
 import type { TimelineClock, WaitQuietOptions } from "./clock.js";
+import {
+  capturePlate,
+  liftOptions,
+  LIFT_IN,
+  LIFT_OUT,
+  type LiftOptions,
+  type LiftRole,
+} from "./lift.js";
 import { clockSkew } from "./loading.js";
 
 export { fitScale };
@@ -443,6 +451,8 @@ const pause = (ms: number): Effect.Effect<void> => Effect.sleep(Math.max(0, ms))
 const OVERLAY_STEPS = new Set([
   "spotlight",
   "spotlightOff",
+  "lift",
+  "unlift",
   "caption",
   "say",
   "sound",
@@ -1153,6 +1163,7 @@ export class Session {
   readonly stopRecordingEffect = Effect.fn("Session.stopRecording")({ self: this }, function* () {
     this.stopNativePolling();
     if (this.recordingState === "stopped" || this.recordingState === "idle") return;
+    this.lowerPlate();
     this.recordingState = "stopped";
     this.log({ type: "recording", t: this.now(), state: "stop" });
     yield* this.recordingChange("stop");
@@ -3484,6 +3495,76 @@ export class Session {
   // Overlays: drawn in post, the page is untouched
   // ----------------------------------------------------------------------
 
+  private liftNumber = 0;
+  private lifted = false;
+
+  private lowerPlate() {
+    if (!this.lifted) return;
+    this.log({ type: "unlift", t: this.now() });
+    this.lifted = false;
+  }
+
+  readonly liftEffect = Effect.fn("Session.lift")(
+    { self: this },
+    function* (target: Target | LiftRole, opts: LiftOptions = {}): Effect.fn.Return<void, Failure> {
+      if (!this.page || this.mode.mobile || this.mode.native)
+        return yield* new StepError({
+          step: "lift",
+          message: "Lifting an element requires a web page.",
+        });
+      const { hold, ...settings } = yield* liftOptions(opts);
+      const loc =
+        typeof target !== "string" && "role" in target && !("name" in target)
+          ? this.page.getByRole(target.role)
+          : yield* this.toLocator(target);
+      yield* tryPage(() => loc.scrollIntoViewIfNeeded());
+      if (this.lifted) yield* this.unliftEffect();
+      if (!this.mode.dry && !this.mode.replay) {
+        const plate = yield* capturePlate({
+          loc,
+          id: `lift-${++this.liftNumber}`,
+          chapter: this.chapterState === "inside" ? this.chaptersBegun : undefined,
+          cfg: this.config,
+          events: this.events,
+          isRedaction: (id) => this.followed.get(id)?.kind === "redact",
+          masks: this.redactedRectsEffect(true),
+          writing: async (on) => {
+            // Pausing again drops the frame held by the screencast. Resuming
+            // directly can commit the isolated screenshot as the new base page.
+            await this.onRecordingChange("pause");
+            if (on && (this.isRecording || this.recordingState === "idle"))
+              await this.onRecordingChange("resume");
+          },
+        });
+        this.log({ type: "lift", t: this.now(), ...plate, ...settings });
+        this.lifted = true;
+      }
+      yield* this.waitVideo(LIFT_IN, { quietMs: 0 });
+      yield* this.step("lift");
+      if (hold !== undefined) {
+        yield* this.waitVideo(hold);
+        yield* this.unliftEffect();
+      }
+    },
+    (effect) => asStep(effect, "lift"),
+  );
+
+  /** Raise one web element above the page. Without a hold it stays up until unlift(). */
+  lift(target: Target | LiftRole, opts?: LiftOptions) {
+    return this.runtime.runPromise(this.liftEffect(target, opts));
+  }
+
+  readonly unliftEffect = Effect.fn("Session.unlift")({ self: this }, function* () {
+    if (!this.lifted && !this.mode.dry && !this.mode.replay) return;
+    this.lowerPlate();
+    yield* this.waitVideo(LIFT_OUT, { quietMs: 0 });
+    yield* this.step("unlift");
+  });
+
+  unlift() {
+    return this.runtime.runPromise(this.unliftEffect());
+  }
+
   readonly spotlightEffect = Effect.fn("Session.spotlight")(
     { self: this },
     function* (target: Target, opts: { wait?: number } = {}): Effect.fn.Return<void, Failure> {
@@ -3744,7 +3825,7 @@ export class Session {
    * Where every redacted element is now, for a screenshot of the page that must not show them. A
    * page that cannot be measured fails it: the screenshot would hide nothing.
    */
-  readonly redactedRectsEffect = Effect.fnUntraced({ self: this }, function* () {
+  readonly redactedRectsEffect = Effect.fnUntraced({ self: this }, function* (strict = false) {
     yield* this.armConfigRedactions();
     const redacted = [...this.followed.values()].filter((f) => f.kind === "redact");
     if (!redacted.length) return this.privacy?.rects() ?? [];
@@ -3768,6 +3849,11 @@ export class Session {
     }
     yield* this.handFollowed();
     const now: Tracked = redacted.some((f) => !f.rect) ? yield* measure(this.page) : {};
+    if (strict && redacted.some((f) => !f.rect && !now[f.id]))
+      return yield* new StepError({
+        step: "lift",
+        message: "Could not verify every active redaction. No lifted plate was saved.",
+      });
     return redacted
       .flatMap((f) => (f.rect ? [f.rect] : (now[f.id] ?? [])))
       .concat(this.privacy?.rects() ?? []);

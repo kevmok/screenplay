@@ -11,6 +11,8 @@ import {
   CalloutStyle,
   Easing,
   isEasing,
+  LiftSettings,
+  PageBox,
   RedactStyle,
   ScenarioConfig,
   UserScenarioConfig,
@@ -135,6 +137,16 @@ export const RecordedEvent = Schema.Union([
   event("url", { url: Schema.String }),
   /** Dim everything but this viewport rectangle, or (rect null) stop dimming. */
   event("spotlight", { rect: Schema.NullOr(Rect) }),
+  event("lift", {
+    id: Schema.String,
+    file: Schema.String.check(Schema.isPattern(/^layers\/lift-\d+\.png$/)),
+    /** Masked PNG for recorders whose take directory is assigned after capture. */
+    png: Schema.optional(Schema.String),
+    rect: PageBox,
+    radius: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+    ...LiftSettings.fields,
+  }),
+  event("unlift", {}),
   /** Show a caption, or (text null) clear it. Without a hold it stays until the next caption or its reading time passes. */
   event("caption", { text: Schema.NullOr(Schema.String), hold: Schema.optional(Schema.Finite) }),
   /** A line for the voiceover to speak from this moment, with no caption on screen. Silent unless the look turns `voiceover` on. */

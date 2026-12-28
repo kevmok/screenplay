@@ -1,3 +1,6 @@
+import { recordScenario as recordTake } from "./runner/index.js";
+import { withLiftDirectory } from "./runner/lift.js";
+
 export {
   defineScenario,
   withExplore,
@@ -34,8 +37,11 @@ export {
   type Match,
   DEFAULT_INDEX_PATH,
 } from "./resolver.js";
+export const recordScenario: typeof recordTake = (scenario, opts) =>
+  withLiftDirectory(opts.outDir, () => recordTake(scenario, opts));
+
+export type { LiftOptions } from "./runner/lift.js";
 export {
-  recordScenario,
   dryRunScenario,
   type RecordOptions,
   type RecordResult,
