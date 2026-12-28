@@ -21,7 +21,7 @@ priv fn c_track_bg() -> ui.Color { ui.Color.from_rgb(0x202430u32, 1.0) }
 priv fn c_trim_dim() -> ui.Color { ui.Color.from_rgb(0x050609u32, 0.72) }
 
 priv const INSPECTOR_W: f32 = 320.0
-priv const TIMELINE_H: f32 = 148.0
+priv const TIMELINE_H: f32 = 224.0
 
 priv fn font_title() -> ui.Font { ui.Font.sized(13.0, 0u8) }
 priv fn font_small() -> ui.Font { ui.Font.sized(10.5, 0u8) }
@@ -146,13 +146,17 @@ priv fn draw_header(s: AppState, mut v: ui.View<Msg>) {
             let dims = "${s.tex_w}x${s.tex_h}  ·  ${s.take.frames.len()} frames"
             v.text("take_dims", dims, mono_style)
         }
-        v.row("hdr_right", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+        v.row("hdr_right", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            let undo_st = small_btn_style(mut v, s.can_undo(), c_cyan())
+            let redo_st = small_btn_style(mut v, s.can_redo(), c_cyan())
+            v.button_styled("btn_undo_hdr", "Undo", undo_st, Msg.Undo)
+            v.button_styled("btn_redo_hdr", "Redo", redo_st, Msg.Redo)
             if s.take.is_demo {
                 ui.kit.badge(mut v, "demo_badge", "DEMO TAKE", .Warn, .Dark)
             } else {
                 ui.kit.badge(mut v, "live_badge", "LIVE TAKE", .Ok, .Dark)
             }
-            v.text("hints", "Space Play · K +Zoom · [ ] Trim · Z Auto · G Grid", muted_style)
+            v.text("hints", "Space Play · Cmd+Z Undo · K +Zoom · [ ] Trim · G Grid", muted_style)
             v.button_styled("btn_reset", "Reset Look", reset_style, Msg.ResetLook)
         }
     }
@@ -183,12 +187,26 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
     }
 
     let aim_active = s.aim_zoom_mode && s.selected_zoom.is_some()
+    let box_tool_active = !(s.box_draw_tool is .None)
+    let stage_interactive = aim_active || box_tool_active
+    let frame_border = if box_tool_active {
+        match s.box_draw_tool {
+            .Redact => c_red()
+            .Spotlight => ui.Color.from_rgb(0xFACC15u32, 1.0)
+            .Callout => ui.Color.from_rgb(0xFB7185u32, 1.0)
+            .None => c_cyan()
+        }
+    } else if aim_active {
+        c_cyan()
+    } else {
+        ui.Color.from_rgb(0xFFFFFFu32, 0.14)
+    }
     let frame_shell_style = v.style(ui.Style {
         radius: 10.0,
         squircle: true,
         clip_children: true,
-        border: .Some(if aim_active { c_cyan() } else { ui.Color.from_rgb(0xFFFFFFu32, 0.14) }),
-        border_w: if aim_active { 1.5 } else { 1.0 }
+        border: .Some(frame_border),
+        border_w: if stage_interactive { 1.5 } else { 1.0 }
     })
     let placeholder_style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x131620u32, 1.0)),
@@ -294,6 +312,26 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
                     c.line(ui.canvas.Pt.new(rx, ry - 17.0), ui.canvas.Pt.new(rx, ry - 6.0), ret_st)
                     c.line(ui.canvas.Pt.new(rx, ry + 6.0), ui.canvas.Pt.new(rx, ry + 17.0), ret_st)
                 }
+
+                // Live drag-to-draw bounding box preview on the Metal stage.
+                if s.box_drag_active {
+                    let bx0 = std.num.min<f32>(s.box_drag_x0, s.box_drag_x1)
+                    let by0 = std.num.min<f32>(s.box_drag_y0, s.box_drag_y1)
+                    let bx1 = std.num.max<f32>(s.box_drag_x0, s.box_drag_x1)
+                    let by1 = std.num.max<f32>(s.box_drag_y0, s.box_drag_y1)
+                    let bcol = match s.box_draw_tool {
+                        .Redact => c_red()
+                        .Spotlight => ui.Color.from_rgb(0xFACC15u32, 1.0)
+                        .Callout => ui.Color.from_rgb(0xFB7185u32, 1.0)
+                        .None => c_cyan()
+                    }
+                    fill_quad(mut c, bx0, by0, bx1, by1, ui.Color.with_alpha(bcol, 0.18))
+                    let bst = ui.canvas.StrokeStyle { width: 2.0, ink: bcol }
+                    c.line(ui.canvas.Pt.new(bx0, by0), ui.canvas.Pt.new(bx1, by0), bst)
+                    c.line(ui.canvas.Pt.new(bx1, by0), ui.canvas.Pt.new(bx1, by1), bst)
+                    c.line(ui.canvas.Pt.new(bx1, by1), ui.canvas.Pt.new(bx0, by1), bst)
+                    c.line(ui.canvas.Pt.new(bx0, by1), ui.canvas.Pt.new(bx0, by0), bst)
+                }
             }
 
             if aim_active {
@@ -302,7 +340,9 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
                         .Down { .. } => {
                             let rw = if ev.rect.w > 0.0 { ev.rect.w } else { disp_w }
                             let rh = if ev.rect.h > 0.0 { ev.rect.h } else { disp_h }
-                            let (vx, vy) = stage_point_to_viewport(ev.x, ev.y, rw, rh, cam_px, cam_py, cam_scale, layout, false, vw, vh)
+                            let (vx, vy) = stage_point_to_viewport_with_tilt(
+                                ev.x, ev.y, rw, rh, cam_px, cam_py, cam_scale, layout, false, vw, vh, s.active_tilt_deg()
+                            )
                             .Send(Msg.AimZoomAt {
                                 vx_x10: std.f64.round(vx * 10.0).to_i64(),
                                 vy_x10: std.f64.round(vy * 10.0).to_i64()
@@ -311,10 +351,40 @@ priv fn draw_stage(s: AppState, mut v: ui.View<Msg>) {
                         _ => .Pass
                     }
                 }
+            } else if box_tool_active {
+                v.on_input { move ev =>
+                    let rw = if ev.rect.w > 0.0 { ev.rect.w } else { disp_w }
+                    let rh = if ev.rect.h > 0.0 { ev.rect.h } else { disp_h }
+                    match ev.kind {
+                        .Down { .. } => .Send(Msg.StageBoxDown {
+                            disp_x_x10: std.f32.round(ev.x * 10.0).to_i64(),
+                            disp_y_x10: std.f32.round(ev.y * 10.0).to_i64()
+                        })
+                        .Move => .Send(Msg.StageBoxMove {
+                            disp_x_x10: std.f32.round(ev.x * 10.0).to_i64(),
+                            disp_y_x10: std.f32.round(ev.y * 10.0).to_i64()
+                        })
+                        .Up { .. } => .Send(Msg.StageBoxUp {
+                            disp_x_x10: std.f32.round(ev.x * 10.0).to_i64(),
+                            disp_y_x10: std.f32.round(ev.y * 10.0).to_i64(),
+                            disp_w_x10: std.f32.round(rw * 10.0).to_i64(),
+                            disp_h_x10: std.f32.round(rh * 10.0).to_i64()
+                        })
+                        _ => .Pass
+                    }
+                }
             }
         }
 
-        if aim_active {
+        if box_tool_active {
+            let tool_name = match s.box_draw_tool {
+                .Redact => "Redaction"
+                .Spotlight => "Spotlight"
+                .Callout => "Callout"
+                .None => ""
+            }
+            v.text("box_tool_hint", "$tool_name draw mode — drag on the stage to place a CSS-viewport box", v.style(ui.Style.plain().with_color(frame_border).with_font(font_small())))
+        } else if aim_active {
             v.text("aim_hint", "Aim mode active — click anywhere on the stage to center the selected zoom", v.style(ui.Style.plain().with_color(c_cyan()).with_font(font_small())))
         } else if !s.status_msg.is_empty() {
             v.text("status_hint", s.status_msg, v.style(ui.Style.plain().with_color(c_muted()).with_font(font_small())))
@@ -349,6 +419,7 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
     })
     let btn_zoom_add = small_btn_style(mut v, true, c_amber())
     let btn_trim = small_btn_style(mut v, s.has_active_trim(), c_cyan())
+    let btn_snap = small_btn_style(mut v, s.snap_enabled, c_green())
     let mono_bright = v.style(ui.Style.plain().with_color(c_ink()).with_font(font_mono()))
     let mono_muted = v.style(ui.Style.plain().with_color(c_muted()).with_font(font_mono()))
     let zoom_badge = v.style(ui.Style {
@@ -386,21 +457,36 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
     let is_trimmed = s.has_active_trim()
     let vp = v.vp()
     let scrubber_w = std.num.clamp<f32>(vp.w - INSPECTOR_W - 36.0, 280.0, 1400.0)
-    let zoom_lane_h = 18.0f32
-    let scrubber_h = 30.0f32
-    let marker_count = std.num.min<u64>(s.take.markers.len(), 64)
+    let label_w = timeline_track_label_w()
+    let track_area_w = std.num.max<f32>(120.0, scrubber_w - label_w)
+    let multi_h = timeline_total_height()
+    let scrubber_h = 26.0f32
+    let marker_count = s.take.markers.len()
     let markers_view = s.take.markers.view_of()
-    let zooms_view = s.zoom_items.view_of()
-    let sel_zoom = s.selected_zoom
+    let tracks = build_timeline_tracks(
+        s.take.chapters.view_of(),
+        s.temporal_edits.view_of(),
+        s.selected_temporal,
+        s.zoom_items.view_of(),
+        s.selected_zoom,
+        s.caption_items.view_of(),
+        s.selected_caption,
+        s.take.redact_cfg.boxes.view_of(),
+        s.take.spotlights.view_of(),
+        s.take.callouts.view_of(),
+        s.selected_overlay_kind,
+        s.selected_overlay_index,
+        std.num.max<f64>(1.0, s.take.duration_ms)
+    )
 
     v.col("timeline", ui.Box {
         style: tl_style,
         w: .Fill,
         h: .Fixed { pt: TIMELINE_H },
-        gap: 6.0
+        gap: 5.0
     }) { mut v =>
         v.row("tl_controls", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.row("transport", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            v.row("transport", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
                 v.button_styled("btn_start", "|<", btn_sec, Msg.JumpStart)
                 v.button_styled("btn_prev", "<-", btn_sec, Msg.StepPrev)
                 let play_label = if s.playing { "Pause" } else { "Play" }
@@ -410,11 +496,12 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
                 v.button_styled("btn_add_zoom_tl", "+ Zoom", btn_zoom_add, Msg.AddZoom)
                 v.button_styled("btn_trim_in_tl", "[ In", btn_trim, Msg.SetTrimIn)
                 v.button_styled("btn_trim_out_tl", "] Out", btn_trim, Msg.SetTrimOut)
+                v.button_styled("btn_snap_tl", if s.snap_enabled { "Snap ON" } else { "Snap OFF" }, btn_snap, Msg.ToggleSnap)
                 if is_trimmed {
                     v.button_styled("btn_trim_rst_tl", "Reset Trim", btn_sec, Msg.ResetTrim)
                 }
             }
-            v.row("readouts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            v.row("readouts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
                 let tc = "${format_time_ms(cur_ms)} / ${format_time_ms(total_dur_ms)}"
                 v.text("tc", tc, mono_bright)
                 let fr = "f${s.current_frame_idx + 1}/${s.take.frames.len()} · ${s.take.fps}fps"
@@ -423,54 +510,111 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // Clickable zoom keyframe bar lane directly above the scrubber.
-        v.stack("zoom_lane_wrap", ui.Box {
+        // Stacked 5-lane color-coded direct-manipulation timeline (Chapters, Temporal, Zooms, Captions, Overlays).
+        v.stack("multi_track_wrap", ui.Box {
             style: lane_style,
             w: .Fixed { pt: scrubber_w },
-            h: .Fixed { pt: zoom_lane_h }
+            h: .Fixed { pt: multi_h }
         }) { mut v =>
-            v.canvas_static("zoom_lane_canvas", ui.Size { w: scrubber_w, h: zoom_lane_h }) { mut c =>
-                for zi in 0..zooms_view.len() {
-                    let z = zooms_view[zi]
-                    if z.deleted { continue }
-                    let x0 = std.num.clamp<f32>(((intro_ms + z.start_ms) / dur).to_f32() * scrubber_w, 2.0, scrubber_w - 8.0)
-                    let x1 = std.num.clamp<f32>(((intro_ms + z.end_ms) / dur).to_f32() * scrubber_w, x0 + 8.0, scrubber_w - 2.0)
-                    let is_sel = sel_zoom == .Some(zi)
-                    let fill_col = if is_sel {
-                        ui.Color.from_rgb(0x00E5FFu32, 0.44)
+            v.row("mt_labels_overlay", ui.Box { w: .Fixed { pt: label_w }, h: .Fixed { pt: multi_h } }) { mut v =>
+                v.col("mt_labels_col", ui.Box { w: .Fixed { pt: label_w }, h: .Fixed { pt: multi_h }, gap: timeline_track_gap() }) { mut v =>
+                    let lbl_st = v.style(ui.Style {
+                        color: .Some(c_muted()),
+                        font: ui.Font.sized(9.0, 1u8),
+                        pad: ui.Insets { left: 6.0, top: 3.0, right: 4.0, bottom: 2.0, specified: true }
+                    })
+                    for li in 0..tracks.len() {
+                        v.text("tl_lbl_${li}", tracks[li].label, lbl_st)
+                    }
+                }
+            }
+            v.canvas_static("multi_track_canvas", ui.Size { w: scrubber_w, h: multi_h }) { mut c =>
+                // Lane divider backgrounds & track colors.
+                for ti in 0..tracks.len() {
+                    let tr = tracks[ti]
+                    let bg_col = if ti % 2 == 0 {
+                        ui.Color.from_rgb(0x181B25u32, 0.90)
                     } else {
-                        ui.Color.from_rgb(0xFFB020u32, 0.30)
+                        ui.Color.from_rgb(0x12151Du32, 0.90)
                     }
-                    let edge_col = if is_sel { c_cyan() } else { c_amber() }
-                    fill_quad(mut c, x0, 2.5, x1, zoom_lane_h - 2.5, fill_col)
-                    let est = ui.canvas.StrokeStyle { width: if is_sel { 1.75 } else { 1.0 }, ink: edge_col }
-                    c.line(ui.canvas.Pt.new(x0, 2.5), ui.canvas.Pt.new(x1, 2.5), est)
-                    c.line(ui.canvas.Pt.new(x0, zoom_lane_h - 2.5), ui.canvas.Pt.new(x1, zoom_lane_h - 2.5), est)
-                    c.line(ui.canvas.Pt.new(x0, 2.0), ui.canvas.Pt.new(x0, zoom_lane_h - 2.0), est)
-                }
-                let tm_view = s.temporal_edits.view_of()
-                for ti in 0..tm_view.len() {
-                    let te = tm_view[ti]
-                    if te.deleted { continue }
-                    let tx0 = std.num.clamp<f32>(((intro_ms + te.start_ms) / dur).to_f32() * scrubber_w, 2.0, scrubber_w - 6.0)
-                    let tx1 = std.num.clamp<f32>(((intro_ms + te.end_ms) / dur).to_f32() * scrubber_w, tx0 + 6.0, scrubber_w - 2.0)
-                    let tcol = match te.kind {
-                        .Cut => ui.Color.from_rgb(0xEF4444u32, 0.48)
-                        .Freeze => ui.Color.from_rgb(0x00E5FFu32, 0.38)
-                        .Speed => ui.Color.from_rgb(0x10B981u32, 0.42)
+                    fill_quad(mut c, label_w, tr.y_top, scrubber_w, tr.y_top + tr.height, bg_col)
+                    for ci in 0..tr.clips.len() {
+                        let cl = tr.clips[ci]
+                        let x0 = label_w + std.num.clamp<f32>(((intro_ms + cl.start_ms) / dur).to_f32() * track_area_w, 0.0, track_area_w - 6.0)
+                        let x1 = label_w + std.num.clamp<f32>(((intro_ms + cl.end_ms) / dur).to_f32() * track_area_w, (x0 - label_w) + 8.0, track_area_w)
+                        let base_col = match cl.track {
+                            .Chapters => ui.Color.from_rgb(0x818CF8u32, 1.0)
+                            .Temporal => match cl.accent_kind {
+                                0u8 => c_red()
+                                1u8 => c_cyan()
+                                _ => c_amber()
+                            }
+                            .Zooms => if cl.selected { c_cyan() } else { c_amber() }
+                            .Captions => c_green()
+                            .Overlays => match cl.overlay_kind {
+                                .Redact => ui.Color.from_rgb(0xF87171u32, 1.0)
+                                .Spotlight => ui.Color.from_rgb(0xFACC15u32, 1.0)
+                                .Callout => ui.Color.from_rgb(0xFB7185u32, 1.0)
+                            }
+                        }
+                        let fill_alpha = if cl.selected { 0.52f32 } else { 0.28f32 }
+                        fill_quad(mut c, x0, tr.y_top + 2.0, x1, tr.y_top + tr.height - 2.0, ui.Color.with_alpha(base_col, fill_alpha))
+                        // Left & right resize handle bars.
+                        let est = ui.canvas.StrokeStyle { width: if cl.selected { 2.0 } else { 1.0 }, ink: base_col }
+                        c.line(ui.canvas.Pt.new(x0, tr.y_top + 2.0), ui.canvas.Pt.new(x1, tr.y_top + 2.0), est)
+                        c.line(ui.canvas.Pt.new(x0, tr.y_top + tr.height - 2.0), ui.canvas.Pt.new(x1, tr.y_top + tr.height - 2.0), est)
+                        fill_quad(mut c, x0, tr.y_top + 2.0, std.num.min<f32>(x1, x0 + 3.0), tr.y_top + tr.height - 2.0, base_col)
+                        if x1 - x0 >= 14.0 {
+                            fill_quad(mut c, std.num.max<f32>(x0, x1 - 3.0), tr.y_top + 2.0, x1, tr.y_top + tr.height - 2.0, base_col)
+                        }
                     }
-                    fill_quad(mut c, tx0, zoom_lane_h - 5.5, tx1, zoom_lane_h - 1.5, tcol)
                 }
-                let ph_x = std.num.clamp<f32>(ratio * scrubber_w, 0.0, scrubber_w)
-                c.line(ui.canvas.Pt.new(ph_x, 0.0), ui.canvas.Pt.new(ph_x, zoom_lane_h), ui.canvas.StrokeStyle { width: 1.5, ink: c_amber() })
+                // Vertical separator between label gutter and track lanes.
+                c.line(
+                    ui.canvas.Pt.new(label_w, 0.0),
+                    ui.canvas.Pt.new(label_w, multi_h),
+                    ui.canvas.StrokeStyle { width: 1.0, ink: c_border() }
+                )
+                // Playhead across all 5 lanes.
+                let ph_x = label_w + std.num.clamp<f32>(ratio * track_area_w, 0.0, track_area_w)
+                c.line(
+                    ui.canvas.Pt.new(ph_x, 0.0),
+                    ui.canvas.Pt.new(ph_x, multi_h),
+                    ui.canvas.StrokeStyle { width: 1.5, ink: c_amber() }
+                )
             }
             v.on_input { move ev =>
+                let total_w = if ev.rect.w > 0.0 { ev.rect.w } else { scrubber_w }
+                let tw = std.num.max<f32>(1.0, total_w - label_w)
+                let rx = std.num.clamp<f32>((ev.x - label_w) / tw, 0.0, 1.0)
+                let milli = std.f32.round(rx * 1000.0).to_i64()
                 match ev.kind {
                     .Down { .. } => {
-                        let w = if ev.rect.w > 0.0 { ev.rect.w } else { scrubber_w }
-                        let rx = std.num.clamp<f32>(ev.x / w, 0.0, 1.0)
-                        let milli = std.f32.round(rx * 1000.0).to_i64()
-                        .Send(Msg.ClickZoomBar { ratio_milli: milli })
+                        if hit_test_timeline(tracks.view_of(), ev.x, ev.y, label_w, tw, dur, intro_ms, 6.0) is .Some(hit) {
+                            .Send(Msg.TimelineDragStart {
+                                track: hit.track,
+                                item_index: hit.item_index,
+                                overlay_kind: hit.overlay_kind,
+                                mode: hit.mode,
+                                ratio_milli: milli
+                            })
+                        } else {
+                            .Send(Msg.ScrubRatio { ratio_milli: milli })
+                        }
+                    }
+                    .Move => {
+                        if s.tl_drag_active {
+                            .Send(Msg.TimelineDragMove { ratio_milli: milli })
+                        } else {
+                            .Pass
+                        }
+                    }
+                    .Up { .. } => {
+                        if s.tl_drag_active {
+                            .Send(Msg.TimelineDragEnd)
+                        } else {
+                            .Pass
+                        }
                     }
                     _ => .Pass
                 }
@@ -562,31 +706,32 @@ priv fn draw_timeline(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        v.row("marker_strip", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            v.text("mk_lbl", "Markers:", v.style(ui.Style.plain().with_color(c_muted()).with_font(font_small())))
-            let pill_limit = std.num.min<u64>(s.take.markers.len(), 6)
-            for pi in 0..pill_limit {
-                let m = s.take.markers[pi]
-                let pill_col = marker_color(m.kind)
-                let pill_style = v.style(ui.Style {
-                    bg: .Some(c_card()),
-                    hover_bg: .Some(ui.Color.from_rgb(0x252A38u32, 1.0)),
-                    border: .Some(ui.Color.with_alpha(pill_col, 0.55)),
-                    border_w: 1.0,
-                    radius: 5.0,
-                    color: .Some(c_ink()),
-                    font: ui.Font.sized(10.0, 1u8),
-                    pad: ui.Insets { left: 7.0, top: 3.0, right: 7.0, bottom: 3.0, specified: true }
-                })
-                let text = "${m.label} · ${format_time_ms(m.t_ms)}"
-                v.button_styled("mk_${pi}", text, pill_style, Msg.JumpMarker { index: pi })
+        // Scrollable, uncapped marker strip (zero 6-pill cap).
+        v.scroll("marker_strip_scroll", ui.Box { w: .Fixed { pt: scrubber_w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+            v.row("marker_strip", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.text("mk_lbl", "Markers (${s.take.markers.len()}):", v.style(ui.Style.plain().with_color(c_muted()).with_font(font_small())))
+                for pi in 0..s.take.markers.len() {
+                    let m = s.take.markers[pi]
+                    let pill_col = marker_color(m.kind)
+                    let pill_style = v.style(ui.Style {
+                        bg: .Some(c_card()),
+                        hover_bg: .Some(ui.Color.from_rgb(0x252A38u32, 1.0)),
+                        border: .Some(ui.Color.with_alpha(pill_col, 0.55)),
+                        border_w: 1.0,
+                        radius: 5.0,
+                        color: .Some(c_ink()),
+                        font: ui.Font.sized(10.0, 1u8),
+                        pad: ui.Insets { left: 7.0, top: 3.0, right: 7.0, bottom: 3.0, specified: true }
+                    })
+                    let text = "${m.label} · ${format_time_ms(m.t_ms)}"
+                    v.button_styled("mk_${pi}", text, pill_style, Msg.JumpMarker { index: pi })
+                }
             }
         }
     }
 }
 
 priv fn draw_tab_look(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleId, lbl_style: ui.StyleId, val_style: ui.StyleId) {
-    let bg_labels: [str] = ["Mid", "Sun", "Ocean", "Emld", "Graph"]
     let dev_ix = device_preset_index(s.device_mode, s.device_color_light)
     let has_theme = s.take.theme.font.is_some()
         || s.take.theme.accent.is_some()
@@ -596,12 +741,34 @@ priv fn draw_tab_look(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleId, l
     let has_cards = s.take.cards.intro.is_some() || s.take.cards.outro.is_some()
     let cam = s.current_camera()
     let cur = cursor_at(s.take.cursor_samples.view_of(), s.source_time_ms())
+    let field_style = v.style(ui.Style {
+        bg: .Some(c_card()),
+        border: .Some(c_border()),
+        border_w: 1.0,
+        radius: 5.0,
+        color: .Some(c_ink()),
+        font: ui.Font.sized(10.5, 0u8),
+        pad: ui.Insets { left: 7.0, top: 4.0, right: 7.0, bottom: 4.0, specified: true }
+    })
 
-    // Background theme section.
-    v.col("sec_bg", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
-        v.text("h_bg", "BACKGROUND THEME", sec_style)
-        ui.kit.segments(mut v, "bg_seg", bg_labels, bg_theme_index(s.bg_theme), 286.0, .Dark) { ix =>
-            Msg.SetBgTheme { theme: bg_theme_from_index(ix) }
+    // All 10 built-in background presets (matching src/compositor/presets.ts).
+    v.col("sec_bg", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("h_bg", "BACKGROUND PRESETS (10)", sec_style)
+        v.row("bg_row_1", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for ix in 0..5u64 {
+                let th = bg_theme_from_index(ix)
+                let active = !s.use_take_bg && s.bg_theme == th
+                let st = small_btn_style(mut v, active, c_amber())
+                v.button_styled("bg_p_${bg_theme_index(th)}", bg_theme_short_label(th), st, Msg.SetBgTheme { theme: th })
+            }
+        }
+        v.row("bg_row_2", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for ix in 5..10u64 {
+                let th = bg_theme_from_index(ix)
+                let active = !s.use_take_bg && s.bg_theme == th
+                let st = small_btn_style(mut v, active, c_amber())
+                v.button_styled("bg_p_${bg_theme_index(th)}", bg_theme_short_label(th), st, Msg.SetBgTheme { theme: th })
+            }
         }
         let bg_label = if s.use_take_bg { "Manifest Custom CSS" } else { bg_theme_name(s.bg_theme) }
         v.text("bg_name", bg_label, val_style)
@@ -630,6 +797,32 @@ priv fn draw_tab_look(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleId, l
 
         ui.kit.switch_compact(mut v, "sw_chrome", "Window Bar (CoreText)", s.show_chrome, Msg.ToggleChrome, .Dark)
         ui.kit.switch_compact(mut v, "sw_shadow", "Drop Shadow (CG)", s.show_shadow, Msg.ToggleShadow, .Dark)
+        ui.kit.switch_compact(mut v, "sw_tilt", "Perspective Tilt (3D)", s.tilt_enabled, Msg.ToggleTilt, .Dark)
+    }
+
+    ui.kit.divider_h(mut v, "div_brand", .Dark)
+
+    // Logo & PiP controls saved under renderConfig.frame.
+    v.col("sec_brand", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("h_brand", "LOGO & PICTURE-IN-PICTURE", sec_style)
+        v.text("logo_lbl", "Logo path", lbl_style)
+        v.field("logo_field", "Logo path (PNG/SVG)", s.logo_path, ui.FieldSpec {
+            w: .Fill,
+            h: .Fixed { pt: 26.0 },
+            font: .Some(ui.Font.sized(10.5, 0u8)),
+            style: field_style
+        }) { move next =>
+            Msg.SetLogoPath { path: move next }
+        }
+        v.text("pip_lbl", "PiP video path", lbl_style)
+        v.field("pip_field", "PiP path (MP4/MOV)", s.pip_path, ui.FieldSpec {
+            w: .Fill,
+            h: .Fixed { pt: 26.0 },
+            font: .Some(ui.Font.sized(10.5, 0u8)),
+            style: field_style
+        }) { move next =>
+            Msg.SetPipPath { path: move next }
+        }
     }
 
     ui.kit.divider_h(mut v, "div_dev", .Dark)
@@ -746,15 +939,16 @@ priv fn draw_tab_camera_trim(s: AppState, mut v: ui.View<Msg>, sec_style: ui.Sty
             if !s.temporal_edits[ti].deleted { live_tm.push(ti) }
         }
         if !live_tm.is_empty() {
-            let show_tm = std.num.min<u64>(live_tm.len(), 4)
-            v.row("tm_pills", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                for pi in 0..show_tm {
-                    let ti = live_tm[pi]
-                    let te = s.temporal_edits[ti]
-                    let tag = match te.kind { .Cut => "Cut", .Freeze => "Frz", .Speed => "Spd" }
-                    let col = match te.kind { .Cut => c_red(), .Freeze => c_cyan(), .Speed => c_amber() }
-                    let st = small_btn_style(mut v, s.selected_temporal == .Some(ti), col)
-                    v.button_styled("tp_${ti}", "$tag ${pi + 1}", st, Msg.SelectTemporal { index: ti })
+            v.scroll("tm_pills_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
+                v.row("tm_pills", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+                    for pi in 0..live_tm.len() {
+                        let ti = live_tm[pi]
+                        let te = s.temporal_edits[ti]
+                        let tag = match te.kind { .Cut => "Cut", .Freeze => "Frz", .Speed => "Spd" }
+                        let col = match te.kind { .Cut => c_red(), .Freeze => c_cyan(), .Speed => c_amber() }
+                        let st = small_btn_style(mut v, s.selected_temporal == .Some(ti), col)
+                        v.button_styled("tp_${ti}", "$tag ${pi + 1}", st, Msg.SelectTemporal { index: ti })
+                    }
                 }
             }
         }
@@ -817,19 +1011,9 @@ priv fn draw_tab_camera_trim(s: AppState, mut v: ui.View<Msg>, sec_style: ui.Sty
         if live_idxs.is_empty() {
             v.text("no_zooms", "No zoom keyframes — click + Zoom (K)", lbl_style)
         } else {
-            let show_n = std.num.min<u64>(live_idxs.len(), 6)
-            v.row("zm_pills_1", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                let n1 = std.num.min<u64>(show_n, 3)
-                for pi in 0..n1 {
-                    let zi = live_idxs[pi]
-                    let z = s.zoom_items[zi]
-                    let st = small_btn_style(mut v, s.selected_zoom == .Some(zi), c_cyan())
-                    v.button_styled("zp_${zi}", "#${pi + 1} ${format_scale(z.target.scale)}", st, Msg.SelectZoom { index: zi })
-                }
-            }
-            if show_n > 3 {
-                v.row("zm_pills_2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                    for pi in 3..show_n {
+            v.scroll("zm_pills_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
+                v.row("zm_pills", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+                    for pi in 0..live_idxs.len() {
                         let zi = live_idxs[pi]
                         let z = s.zoom_items[zi]
                         let st = small_btn_style(mut v, s.selected_zoom == .Some(zi), c_cyan())
@@ -902,6 +1086,66 @@ priv fn draw_tab_overlays(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleI
         pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0, specified: true }
     })
 
+    // Direct canvas box drawing tool for redactions, spotlights, and callouts.
+    v.col("sec_box_draw", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("h_box_draw", "DRAW BOX ON STAGE", sec_style)
+        v.row("box_tool_btns", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let st_off = small_btn_style(mut v, s.box_draw_tool is .None, c_muted())
+            let st_red = small_btn_style(mut v, s.box_draw_tool is .Redact, c_red())
+            let st_sp = small_btn_style(mut v, s.box_draw_tool is .Spotlight, ui.Color.from_rgb(0xFACC15u32, 1.0))
+            let st_co = small_btn_style(mut v, s.box_draw_tool is .Callout, ui.Color.from_rgb(0xFB7185u32, 1.0))
+            v.button_styled("bt_off", "Off", st_off, Msg.SetBoxDrawTool { tool: .None })
+            v.button_styled("bt_red", "Redact", st_red, Msg.SetBoxDrawTool { tool: .Redact })
+            v.button_styled("bt_sp", "Spot", st_sp, Msg.SetBoxDrawTool { tool: .Spotlight })
+            v.button_styled("bt_co", "Callout", st_co, Msg.SetBoxDrawTool { tool: .Callout })
+        }
+        if s.box_draw_tool is .Callout {
+            v.field("co_draft_field", "Callout label", s.callout_draft_text, ui.FieldSpec {
+                w: .Fill,
+                h: .Fixed { pt: 26.0 },
+                font: .Some(ui.Font.sized(10.5, 0u8)),
+                style: field_style
+            }) { move next =>
+                Msg.SetCalloutDraftText { text: move next }
+            }
+        }
+        if !s.take.redact_cfg.boxes.is_empty() {
+            v.text("rb_hdr", "Redaction Boxes (${s.take.redact_cfg.boxes.len()})", lbl_style)
+            for ri in 0..s.take.redact_cfg.boxes.len() {
+                let rb = s.take.redact_cfg.boxes[ri]
+                v.row("rb_row_${ri}", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let st = small_btn_style(mut v, s.selected_overlay_kind == .Some(.Redact) && s.selected_overlay_index == .Some(ri), c_red())
+                    v.button_styled("rb_sel_${ri}", "R${ri + 1} ${rb.rect.w.to_u64()}x${rb.rect.h.to_u64()}", st, Msg.SelectOverlay { overlay_kind: .Redact, index: ri })
+                    v.button_styled("rb_del_${ri}", "Del", danger_btn_style(mut v), Msg.DeleteRedactBox { index: ri })
+                }
+            }
+        }
+        if !s.take.spotlights.is_empty() {
+            v.text("sp_hdr", "Spotlights (${s.take.spotlights.len()})", lbl_style)
+            for si in 0..s.take.spotlights.len() {
+                let sp = s.take.spotlights[si]
+                v.row("sp_row_${si}", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let st = small_btn_style(mut v, s.selected_overlay_kind == .Some(.Spotlight) && s.selected_overlay_index == .Some(si), ui.Color.from_rgb(0xFACC15u32, 1.0))
+                    v.button_styled("sp_sel_${si}", "S${si + 1} ${format_time_ms(sp.t_ms)}", st, Msg.SelectOverlay { overlay_kind: .Spotlight, index: si })
+                    v.button_styled("sp_del_${si}", "Del", danger_btn_style(mut v), Msg.DeleteSpotlight { index: si })
+                }
+            }
+        }
+        if !s.take.callouts.is_empty() {
+            v.text("co_hdr", "Callouts (${s.take.callouts.len()})", lbl_style)
+            for ci in 0..s.take.callouts.len() {
+                let co = s.take.callouts[ci]
+                v.row("co_row_${ci}", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let st = small_btn_style(mut v, s.selected_overlay_kind == .Some(.Callout) && s.selected_overlay_index == .Some(ci), ui.Color.from_rgb(0xFB7185u32, 1.0))
+                    v.button_styled("co_sel_${ci}", "C${ci + 1} ${co.text}", st, Msg.SelectOverlay { overlay_kind: .Callout, index: ci })
+                    v.button_styled("co_del_${ci}", "Del", danger_btn_style(mut v), Msg.DeleteCallout { index: ci })
+                }
+            }
+        }
+    }
+
+    ui.kit.divider_h(mut v, "div_caps", .Dark)
+
     // Interactive Caption Editor.
     v.col("sec_caps", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
         v.text("h_caps", "CAPTIONS", sec_style)
@@ -928,18 +1172,9 @@ priv fn draw_tab_overlays(s: AppState, mut v: ui.View<Msg>, sec_style: ui.StyleI
         if live_caps.is_empty() {
             v.text("no_caps", "No captions — click + Caption", lbl_style)
         } else {
-            let show_n = std.num.min<u64>(live_caps.len(), 6)
-            v.row("cap_pills_1", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                let n1 = std.num.min<u64>(show_n, 4)
-                for pi in 0..n1 {
-                    let ci = live_caps[pi]
-                    let st = small_btn_style(mut v, s.selected_caption == .Some(ci), c_green())
-                    v.button_styled("cp_${ci}", "C${pi + 1}", st, Msg.SelectCaption { index: ci })
-                }
-            }
-            if show_n > 4 {
-                v.row("cap_pills_2", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                    for pi in 4..show_n {
+            v.scroll("cap_pills_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
+                v.row("cap_pills", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+                    for pi in 0..live_caps.len() {
                         let ci = live_caps[pi]
                         let st = small_btn_style(mut v, s.selected_caption == .Some(ci), c_green())
                         v.button_styled("cp_${ci}", "C${pi + 1}", st, Msg.SelectCaption { index: ci })
@@ -1076,6 +1311,10 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         v.key(.Right, ui.Mods {}, Msg.StepNext)
         v.key(.Home, ui.Mods {}, Msg.JumpStart)
         v.key(.End, ui.Mods {}, Msg.JumpEnd)
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, Msg.Undo)
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, Msg.Redo)
+        v.key(.Char { ch: 'z' }, ui.Mods { ctrl: true }, Msg.Undo)
+        v.key(.Char { ch: 'z' }, ui.Mods { ctrl: true, shift: true }, Msg.Redo)
         v.key(.Char { ch: 'k' }, ui.Mods {}, Msg.AddZoom)
         v.key(.Char { ch: '[' }, ui.Mods {}, Msg.SetTrimIn)
         v.key(.Char { ch: ']' }, ui.Mods {}, Msg.SetTrimOut)

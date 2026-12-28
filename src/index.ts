@@ -323,3 +323,14 @@ export {
   type LocaleRenderResult,
   type RenderLocalesResult,
 } from "./i18n/matrix.js";
+export {
+  promoteEditsToScenario,
+  type PromoteEditsOptions,
+  type PromoteEditsResult,
+} from "./authoring/promote-edits.js";
+export {
+  startPreviewWebServer,
+  type PreviewWebOptions,
+  type PreviewWebHandle,
+  type ExportJobState,
+} from "./preview-web/server.js";

@@ -2299,19 +2299,91 @@ const importMaestro = command(
 
 const preview = command(
   "preview",
-  "Open a take in the native GPU preview (screenplay-gpu; prebuilt for macOS on Apple Silicon)",
+  "Open a take in the native GPU preview (macOS Apple Silicon) or cross-platform Web Studio (--web / auto-fallback)",
   {
     take: Argument.String("take-dir").pipe(
       Argument.withDescription("recording directory (a take)"),
       Argument.optional,
     ),
+    web: on("web", "open the cross-platform HTML5 Web Preview Studio on 127.0.0.1"),
+    port: numeric("port", "n", "port for Web Preview Studio (default: 0, ephemeral)", Port).pipe(
+      Flag.optional,
+    ),
+    scenario: value("scenario", "file", "source scenario .ts file for Promote Edits & Re-record"),
     smoke: on("smoke", "passed on to screenplay-gpu preview"),
     bench: on("bench", "passed on to screenplay-gpu preview"),
   },
   (o) =>
     Effect.gen(function* () {
-      const { runPreview } = yield* Effect.promise(() => import("./gpu-binary.js"));
-      process.exitCode = yield* runPreview(o);
+      const { resolveGpuBinary, runPreview, shouldUseWebPreview } = yield* Effect.promise(
+        () => import("./gpu-binary.js"),
+      );
+      const found = resolveGpuBinary();
+      if (shouldUseWebPreview(o, found)) {
+        if (!o.take) {
+          return yield* new UsageError({
+            message:
+              "screenplay preview --web needs a take directory: screenplay preview <take-dir> --web",
+          });
+        }
+        const { startPreviewWebServer } = yield* Effect.promise(
+          () => import("./preview-web/server.js"),
+        );
+        const reason = o.web ? "requested via --web" : "screenplay-gpu unavailable";
+        const handle = yield* Effect.tryPromise({
+          try: () =>
+            startPreviewWebServer({
+              takeDir: o.take!,
+              port: o.port,
+              scenarioFile: o.scenario,
+            }),
+          catch: (cause) =>
+            new UsageError({ message: `Could not start Web Preview Studio: ${messageOf(cause)}` }),
+        });
+        console.log(`Screenplay Web Studio (${reason}): ${handle.url}`);
+        console.error("Press Ctrl+C to stop.");
+        return yield* Effect.acquireUseRelease(
+          Effect.succeed(handle),
+          () => Effect.never,
+          (h) => Effect.promise(() => h.close()),
+        );
+      }
+      process.exitCode = yield* runPreview(o, found);
+    }),
+);
+
+const promoteEditsCommand = command(
+  "promote-edits",
+  "Merge saved renderConfig (frame, theme, captions, edits) from a take back into defineScenario({ ... }) in a .ts file",
+  {
+    takeDir: Argument.String("take-dir").pipe(
+      Argument.withDescription("recording directory containing manifest.json or take.json"),
+    ),
+    scenarioFile: Argument.String("scenario-file").pipe(
+      Argument.withDescription("source scenario .ts file containing defineScenario({ ... })"),
+    ),
+    apply: on("apply", "write the merged edits to the scenario file atomically"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { promoteEdits } = yield* Effect.promise(() => import("./authoring/promote-edits.js"));
+      const res = yield* promoteEdits({
+        takeDir: o.takeDir,
+        scenarioFile: o.scenarioFile,
+        apply: o.apply,
+      });
+      if (!res.hasChanges) {
+        console.log("No renderConfig changes to promote.");
+        return;
+      }
+      process.stdout.write(res.diff);
+      if (res.applied) {
+        console.error(`Applied ${res.changedKeys.length} change(s) to ${res.file}.`);
+      } else {
+        console.error(
+          `Dry run (${res.changedKeys.length} change(s): ${res.changedKeys.join(", ")}). Re-run with --apply to write.`,
+        );
+      }
     }),
 );
 
@@ -2622,6 +2694,7 @@ const cli = Command.make("screenplay").pipe(
     compareCommand,
     exportTourCommand,
     preview,
+    promoteEditsCommand,
     frame,
     previewSheetCommand,
     dryRun,

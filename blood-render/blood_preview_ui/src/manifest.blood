@@ -312,6 +312,14 @@ pub struct CaptionSpan {
     pub text: str
 }
 
+/// One chapter span displayed on the multi-track timeline Chapters lane.
+pub struct ChapterSpan {
+    pub index: u64
+    pub name: str
+    pub start_ms: f64
+    pub end_ms: f64
+}
+
 /// Persisted look fields written to `manifest.json` under `renderConfig.frame`.
 pub struct LookSettings {
     pub background: str
@@ -324,6 +332,12 @@ pub struct LookSettings {
     pub device_mode: DeviceMode = .None
     pub device_color_light: bool = false
     pub write_device: bool = false
+    pub tilt_enabled: bool = false
+    pub write_tilt: bool = false
+    pub logo_path: str = ""
+    pub write_logo: bool = false
+    pub pip_path: str = ""
+    pub write_pip: bool = false
 }
 
 /// Kind of temporal edit stored in `renderConfig.edits` (matches Phase 0 `src/schema/config.ts`).
@@ -357,6 +371,12 @@ pub struct SavePayload {
     pub caption_edits_dirty: bool = false
     pub temporal_edits: Vec<TemporalEdit> = []
     pub temporal_edits_dirty: bool = false
+    pub redact_boxes: Vec<RedactBox> = []
+    pub redact_boxes_dirty: bool = false
+    pub spotlight_edits: Vec<SpotlightSpan> = []
+    pub spotlight_edits_dirty: bool = false
+    pub callout_edits: Vec<CalloutSpan> = []
+    pub callout_edits_dirty: bool = false
     pub viewport_w: f64 = 1920.0
     pub viewport_h: f64 = 1080.0
     pub intro_ms: f64 = 0.0
@@ -381,6 +401,9 @@ pub struct Take {
     pub shadow_blur: f32
     pub shadow_offset_y: f32
     pub shadow_color: str
+    pub tilt_enabled: bool = false
+    pub logo_path: str = ""
+    pub pip_path: str = ""
     pub device: DeviceSettings = DeviceSettings {}
     pub window: WindowSettings = WindowSettings {}
     pub theme: ThemeSettings = ThemeSettings {}
@@ -398,6 +421,7 @@ pub struct Take {
     pub zoom_items: Vec<ZoomItem> = []
     pub caption_items: Vec<CaptionItem> = []
     pub temporal_edits: Vec<TemporalEdit> = []
+    pub chapters: Vec<ChapterSpan> = []
     pub spotlights: Vec<SpotlightSpan> = []
     pub redact_rules: Vec<RedactRule> = []
     pub callouts: Vec<CalloutSpan> = []
@@ -833,6 +857,61 @@ priv fn apply_captions_field(cfg: std.json.Cursor, mut cap_cfg: CaptionSettings)
     if mw_opt is .Some(mv) && mv > 0.0 { cap_cfg.max_width = std.num.clamp<f32>(mv.to_f32(), 0.1, 1.0) }
 }
 
+priv fn apply_tilt_field(fc: std.json.Cursor, mut tilt_enabled: bool) {
+    let t_opt = fc.opt_field("tilt") catch { std.json.Bad { .. } => .None }
+    let .Some(tc) = t_opt else { return }
+    let kind = tc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Bool => {
+            tilt_enabled = tc.as_bool() catch { std.json.Bad { .. } => false }
+        }
+        .Object => {
+            tilt_enabled = true
+        }
+        _ => {
+            tilt_enabled = false
+        }
+    }
+}
+
+priv fn apply_logo_field(fc: std.json.Cursor, mut logo_path: str) {
+    let l_opt = fc.opt_field("logo") catch { std.json.Bad { .. } => .None }
+    let .Some(lc) = l_opt else { return }
+    let kind = lc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Str => {
+            let s = lc.as_str() catch { std.json.Bad { .. } => return }
+            logo_path = s
+        }
+        .Object => {
+            let s = lc.opt_str("image") catch { std.json.Bad { .. } => .None }
+            if s is .Some(sv) { logo_path = sv }
+        }
+        _ => {
+            logo_path = ""
+        }
+    }
+}
+
+priv fn apply_pip_field(fc: std.json.Cursor, mut pip_path: str) {
+    let p_opt = fc.opt_field("pip") catch { std.json.Bad { .. } => .None }
+    let .Some(pc) = p_opt else { return }
+    let kind = pc.kind() catch { std.json.Bad { .. } => return }
+    match kind {
+        .Str => {
+            let s = pc.as_str() catch { std.json.Bad { .. } => return }
+            pip_path = s
+        }
+        .Object => {
+            let s = pc.opt_str("file") catch { std.json.Bad { .. } => .None }
+            if s is .Some(sv) { pip_path = sv }
+        }
+        _ => {
+            pip_path = ""
+        }
+    }
+}
+
 priv fn apply_config_layer(
     cfg: std.json.Cursor,
     is_override: bool,
@@ -844,6 +923,9 @@ priv fn apply_config_layer(
     mut shadow_blur: f32,
     mut shadow_offset_y: f32,
     mut shadow_color: str,
+    mut tilt_enabled: bool,
+    mut logo_path: str,
+    mut pip_path: str,
     mut device: DeviceSettings,
     mut window: WindowSettings,
     mut theme: ThemeSettings,
@@ -881,6 +963,9 @@ priv fn apply_config_layer(
             if bg_opt is .Some(bg) { background = bg }
         }
         apply_shadow_field(fc, mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color)
+        apply_tilt_field(fc, mut tilt_enabled)
+        apply_logo_field(fc, mut logo_path)
+        apply_pip_field(fc, mut pip_path)
         apply_device_field(fc, mut device)
         apply_window_field(fc, mut window)
     }
@@ -929,6 +1014,9 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
     let shadow_blur: f32 = 40.0
     let shadow_offset_y: f32 = 16.0
     let shadow_color: str = "rgba(0,0,0,0.48)"
+    let tilt_enabled = false
+    let logo_path: str = ""
+    let pip_path: str = ""
     let device = DeviceSettings {}
     let window = WindowSettings {}
     let theme = ThemeSettings {}
@@ -944,6 +1032,7 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
             cfg, false,
             mut fps, mut padding, mut border_radius, mut background,
             mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color,
+            mut tilt_enabled, mut logo_path, mut pip_path,
             mut device, mut window, mut theme, mut cards,
             mut redact_cfg, mut callout_cfg, mut key_cfg, mut caption_cfg
         )
@@ -956,6 +1045,7 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
             rc, true,
             mut fps, mut padding, mut border_radius, mut background,
             mut shadow_enabled, mut shadow_blur, mut shadow_offset_y, mut shadow_color,
+            mut tilt_enabled, mut logo_path, mut pip_path,
             mut device, mut window, mut theme, mut cards,
             mut redact_cfg, mut callout_cfg, mut key_cfg, mut caption_cfg
         )
@@ -1331,6 +1421,33 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         plan_key_toasts(key_events.view_of(), key_cfg, redact_cfg, redact_rules.view_of())
     } else { [] }
 
+    let chapters: Vec<ChapterSpan> = []
+    let step_starts: Vec<(f64, str)> = []
+    for mi in 0..markers.len() {
+        if markers[mi].kind is .Step {
+            step_starts.push((markers[mi].t_ms, markers[mi].label.clone()))
+        }
+    }
+    if !step_starts.is_empty() {
+        for si in 0..step_starts.len() {
+            let s0 = step_starts[si].0
+            let s1 = if si + 1 < step_starts.len() { step_starts[si + 1].0 } else { final_dur }
+            chapters.push(ChapterSpan {
+                index: si + 1,
+                name: step_starts[si].1.clone(),
+                start_ms: s0,
+                end_ms: std.num.max<f64>(s0 + 100.0, s1)
+            })
+        }
+    } else if final_dur > 0.0 {
+        chapters.push(ChapterSpan {
+            index: 1,
+            name: base_name(dir),
+            start_ms: 0.0,
+            end_ms: final_dur
+        })
+    }
+
     Take {
         dir: dir.clone(),
         title: base_name(dir),
@@ -1348,6 +1465,9 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         shadow_blur,
         shadow_offset_y,
         shadow_color,
+        tilt_enabled,
+        logo_path,
+        pip_path,
         device,
         window,
         theme,
@@ -1365,6 +1485,7 @@ pub fn parse_manifest(json_bytes: [u8], dir: str) -> Take fails { LoadError } {
         zoom_items,
         caption_items,
         temporal_edits,
+        chapters,
         spotlights,
         redact_rules,
         callouts,
@@ -1493,6 +1614,28 @@ priv fn emit_look_frame_fields(
         out.push_str("\"device\":")
         emit_merged_device_value(mut out, existing_device, look.device_mode, look.device_color_light)?
     }
+
+    if look.write_tilt {
+        push_sep(mut out, mut first)
+        out.push_str("\"tilt\":")
+        out.push_str(if look.tilt_enabled { "true" } else { "false" })
+    }
+
+    if look.write_logo {
+        if !look.logo_path.trim().is_empty() {
+            push_sep(mut out, mut first)
+            out.push_str("\"logo\":")
+            std.json.push_str(mut out, look.logo_path.trim())
+        }
+    }
+
+    if look.write_pip {
+        if !look.pip_path.trim().is_empty() {
+            push_sep(mut out, mut first)
+            out.push_str("\"pip\":")
+            std.json.push_str(mut out, look.pip_path.trim())
+        }
+    }
 }
 
 priv fn emit_merged_frame_object(mut out: std.bytes.Bytes, existing: Option<std.json.Cursor>, look: LookSettings) fails { LoadError } {
@@ -1522,7 +1665,10 @@ priv fn emit_merged_frame_object(mut out: std.bytes.Bytes, existing: Option<std.
                 } else if !key_eq(field.key_raw, "background")
                     && !key_eq(field.key_raw, "padding")
                     && !key_eq(field.key_raw, "borderRadius")
-                    && !key_eq(field.key_raw, "shadow") {
+                    && !key_eq(field.key_raw, "shadow")
+                    && !(look.write_tilt && key_eq(field.key_raw, "tilt"))
+                    && !(look.write_logo && key_eq(field.key_raw, "logo"))
+                    && !(look.write_pip && key_eq(field.key_raw, "pip")) {
                     push_sep(mut out, mut first)
                     out.push_byte('"')
                     out.push_bytes(field.key_raw)
@@ -1860,10 +2006,108 @@ priv fn emit_merged_edits_array(
         }
     }
 
+    if payload.spotlight_edits_dirty {
+        for i in 0..payload.spotlight_edits.len() {
+            let sp = payload.spotlight_edits[i]
+            let (s0, s1) = clamped_edit_window_s(sp.t_ms, sp.end_ms, payload.intro_ms, payload.total_dur_ms)
+            push_sep(mut out, mut first)
+            out.push_str("{\"spotlight\":{\"x\":")
+            push_num_rounded(mut out, sp.rect.x)
+            out.push_str(",\"y\":")
+            push_num_rounded(mut out, sp.rect.y)
+            out.push_str(",\"width\":")
+            push_num_rounded(mut out, std.num.max<f64>(1.0, sp.rect.w))
+            out.push_str(",\"height\":")
+            push_num_rounded(mut out, std.num.max<f64>(1.0, sp.rect.h))
+            out.push_str("},\"at\":")
+            push_f64_2(mut out, s0)
+            out.push_str(",\"until\":")
+            push_f64_2(mut out, s1)
+            out.push_byte('}')
+        }
+    }
+
+    if payload.callout_edits_dirty {
+        for i in 0..payload.callout_edits.len() {
+            let co = payload.callout_edits[i]
+            if co.samples.is_empty() || co.samples[0].rects.is_empty() { continue }
+            let r = co.samples[0].rects[0]
+            let (s0, s1) = clamped_edit_window_s(co.t_ms, co.end_ms, payload.intro_ms, payload.total_dur_ms)
+            push_sep(mut out, mut first)
+            out.push_str("{\"callout\":{\"x\":")
+            push_num_rounded(mut out, r.x)
+            out.push_str(",\"y\":")
+            push_num_rounded(mut out, r.y)
+            out.push_str(",\"width\":")
+            push_num_rounded(mut out, std.num.max<f64>(1.0, r.w))
+            out.push_str(",\"height\":")
+            push_num_rounded(mut out, std.num.max<f64>(1.0, r.h))
+            out.push_str("},\"text\":")
+            std.json.push_str(mut out, co.text)
+            out.push_str(",\"at\":")
+            push_f64_2(mut out, s0)
+            out.push_str(",\"until\":")
+            push_f64_2(mut out, s1)
+            out.push_byte('}')
+        }
+    }
+
     out.push_byte(']')
 }
 
+priv fn emit_merged_redact_object(
+    mut out: std.bytes.Bytes,
+    existing: Option<std.json.Cursor>,
+    boxes: [RedactBox]
+) fails { LoadError } {
+    out.push_byte('{')
+    let first = true
+    if existing is .Some(rc_val) {
+        let rc = rc_val
+        let kind = rc.kind() catch { std.json.Bad { .. } => .Null }
+        if kind is .Object {
+            while (try { rc.next_field()? } catch { std.json.Bad { .. } => fail .Parse { detail: "invalid renderConfig.redact field" } }) is .Some(field) {
+                if !key_eq(field.key_raw, "boxes") {
+                    push_sep(mut out, mut first)
+                    out.push_byte('"')
+                    out.push_bytes(field.key_raw)
+                    out.push_str("\":")
+                    let raw = field.value.raw() catch { std.json.Bad { .. } => fail .Parse { detail: "invalid redact field value" } }
+                    out.push_bytes(raw)
+                }
+            }
+        }
+    }
+    push_sep(mut out, mut first)
+    out.push_str("\"boxes\":[")
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"box\":{\"x\":")
+        push_num_rounded(mut out, b.rect.x)
+        out.push_str(",\"y\":")
+        push_num_rounded(mut out, b.rect.y)
+        out.push_str(",\"width\":")
+        push_num_rounded(mut out, std.num.max<f64>(1.0, b.rect.w))
+        out.push_str(",\"height\":")
+        push_num_rounded(mut out, std.num.max<f64>(1.0, b.rect.h))
+        out.push_byte('}')
+        if b.from_ms >= 0.0 {
+            out.push_str(",\"from\":")
+            push_f64_2(mut out, b.from_ms / 1000.0)
+        }
+        if b.until_ms > 0.0 && b.until_ms < 1_000_000_000.0 {
+            out.push_str(",\"until\":")
+            push_f64_2(mut out, b.until_ms / 1000.0)
+        }
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+}
+
 priv fn has_emitted_edits(payload: SavePayload) -> bool {
+    if payload.spotlight_edits_dirty && !payload.spotlight_edits.is_empty() { return true }
+    if payload.callout_edits_dirty && !payload.callout_edits.is_empty() { return true }
     if payload.temporal_edits_dirty {
         for i in 0..payload.temporal_edits.len() {
             if !payload.temporal_edits[i].deleted { return true }
@@ -1896,7 +2140,8 @@ priv fn emit_merged_render_config_with_payload(
     let saw_frame = false
     let saw_captions = false
     let saw_edits = false
-    let touch_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty || payload.temporal_edits_dirty
+    let saw_redact = false
+    let touch_edits = payload.zoom_edits_dirty || payload.caption_edits_dirty || payload.temporal_edits_dirty || payload.spotlight_edits_dirty || payload.callout_edits_dirty
     if existing is .Some(rc_val) {
         let rc = rc_val
         let kind = rc.kind() catch { std.json.Bad { .. } => fail .Parse { detail: "renderConfig must be an object" } }
@@ -1912,6 +2157,11 @@ priv fn emit_merged_render_config_with_payload(
                     push_sep(mut out, mut first)
                     out.push_str("\"captions\":")
                     emit_merged_captions_object(mut out, .Some(field.value), payload.caption_position_top)?
+                } else if key_eq(field.key_raw, "redact") && payload.redact_boxes_dirty {
+                    saw_redact = true
+                    push_sep(mut out, mut first)
+                    out.push_str("\"redact\":")
+                    emit_merged_redact_object(mut out, .Some(field.value), payload.redact_boxes.view_of())?
                 } else if key_eq(field.key_raw, "edits") && touch_edits {
                     saw_edits = true
                     push_sep(mut out, mut first)
@@ -1937,6 +2187,11 @@ priv fn emit_merged_render_config_with_payload(
         push_sep(mut out, mut first)
         out.push_str("\"captions\":")
         emit_merged_captions_object(mut out, .None, payload.caption_position_top)?
+    }
+    if !saw_redact && payload.redact_boxes_dirty {
+        push_sep(mut out, mut first)
+        out.push_str("\"redact\":")
+        emit_merged_redact_object(mut out, .None, payload.redact_boxes.view_of())?
     }
     if !saw_edits && touch_edits && has_emitted_edits(payload) {
         push_sep(mut out, mut first)
