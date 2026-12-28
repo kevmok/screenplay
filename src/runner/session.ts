@@ -27,6 +27,8 @@ import type { SubstituteRule } from "../privacy/synthetic.js";
 import {
   messageOf,
   BrowserError,
+  ConfigError,
+  CaptureError,
   StepError,
   TargetNotFound,
   type TargetAmbiguous,
@@ -45,6 +47,8 @@ import {
   type PageRule,
   type Tracked,
 } from "./track.js";
+import type { SignalOptions } from "../director/signals.js";
+import type { NativeSurface, SurfaceOptions } from "../director/surfaces.js";
 import type { SessionStage } from "../stage/actors.js";
 import type { ActorOptions, FocusOptions, LayoutOptions, StagePreset } from "../stage/types.js";
 import type { TimelineClock, WaitQuietOptions } from "./clock.js";
@@ -340,6 +344,9 @@ export interface ChapterSpec {
 
 export interface SessionMode {
   stage?: SessionStage;
+  surfaceId?: string;
+  match?: RegExp;
+  mask?: (text: string) => string;
   timeline?: TimelineClock;
   probeLastFrame?: () => Promise<number>;
   /** True while a watched loading indicator is currently visible on the page. */
@@ -612,13 +619,62 @@ export class Session {
           step: "actor",
           message: "Open actors during recording or a dry run.",
         });
-      return yield* this.mode.stage.actor(id, opts);
+      return yield* this.mode.stage.surface(id, { ...opts, kind: "browser" });
     },
   );
 
   /** Open an isolated browser on the master recording clock. */
   actor(id: string, opts?: ActorOptions): Promise<Session> {
     return this.runtime.runPromise(this.actorEffect(id, opts));
+  }
+
+  get director() {
+    return this.stage.director;
+  }
+
+  /** Record a cue on the master clock. An actor defaults to its own surface. */
+  emit(name: string, options: SignalOptions = {}) {
+    this.stage.emit(name, { ...options, from: options.from ?? this.mode.surfaceId });
+  }
+
+  readonly surfaceEffect = Effect.fn("Session.surface")(
+    { self: this },
+    function* (
+      id: string,
+      options: SurfaceOptions,
+    ): Effect.fn.Return<Session | undefined, StepError> {
+      const controller = this.mode.stage;
+      if (!controller)
+        return yield* new StepError({
+          step: "surface",
+          message: "Open surfaces during recording or a dry run.",
+        });
+      const open = controller.surface(id, options);
+      if (options.kind !== "native" || options.required) return yield* open;
+      // An optional native helper can be missing or lack permission on this machine.
+      return yield* open.pipe(
+        Effect.catchTag("StepError", (e) =>
+          e.cause instanceof BrowserError ||
+          e.cause instanceof ConfigError ||
+          e.cause instanceof CaptureError
+            ? Effect.sync(() => {
+                controller.log(`Skipping native surface "${id}": ${e.message}`);
+                return undefined;
+              })
+            : Effect.fail(e),
+        ),
+      );
+    },
+  );
+
+  /** Each producer owns a Session. Drive it via .terminal, .code(), or the normal page verbs. */
+  surface(
+    id: string,
+    options: Exclude<SurfaceOptions, NativeSurface> | (NativeSurface & { required: true }),
+  ): Promise<Session>;
+  surface(id: string, options: SurfaceOptions): Promise<Session | undefined>;
+  surface(id: string, options: SurfaceOptions) {
+    return this.runtime.runPromise(this.surfaceEffect(id, options));
   }
 
   readonly layoutEffect = (
@@ -650,6 +706,9 @@ export class Session {
     return {
       page: this.page,
       baseDir: this.mode.baseDir,
+      emit: this.mode.surfaceId ? (name, options) => this.emit(name, options) : undefined,
+      match: this.mode.match,
+      mask: this.mode.mask,
       wait: (ms) => this.runtime.runPromise(this.waitVideo(ms, { minRealMs: 20, maxRealMs: 25 })),
       step: (name) => this.runtime.runPromise(this.step(name)),
     };
@@ -758,7 +817,17 @@ export class Session {
   }
 
   private log(ev: RecordedEvent) {
+    const mask = this.mode.mask;
+    if (mask) {
+      if (ev.type === "step" && ev.detail) ev.detail = mask(ev.detail);
+      if (ev.type === "url") ev.url = mask(ev.url);
+      if (ev.type === "idle") ev.reason = mask(ev.reason);
+    }
     this.events.push(ev);
+    if (ev.type === "mousedown" && this.mode.surfaceId)
+      this.emit(this.mode.native ? "native.click" : "browser.click", {
+        rect: { x: ev.x, y: ev.y, width: 0, height: 0 },
+      });
   }
 
   private now() {
@@ -797,7 +866,8 @@ export class Session {
       minRealMs: Math.max(pending, opts.minRealMs ?? 0),
       probeLastFrame: this.mode.probeLastFrame,
       beforeAdvance: this.followed.size ? this.flushTracked(timeline) : undefined,
-      keepRealWhile: opts.keepRealWhile ?? this.mode.isLoading,
+      keepRealWhile:
+        opts.keepRealWhile ?? (() => !!(this.mode.isLoading?.() || this.mode.stage?.isLoading())),
     });
   }
 
@@ -1773,7 +1843,13 @@ export class Session {
     const mutated = this.lastActionMutated;
     this.lastActionMutated = false;
     if (this.skipsPacing) return;
-    yield* this.waitVideo(ms, mutated ? { quietMs: 360, maxRealMs: 400 } : { quietMs: 0 });
+    // Another actor may have just changed the page, before its first CDP frame arrived.
+    // Probe the whole stage for a quiet window before advancing its shared offset.
+    const staged = (this.mode.stage?.stage.surfaces.length ?? 0) > 1;
+    yield* this.waitVideo(
+      ms,
+      mutated || staged ? { quietMs: mutated ? 360 : 120, maxRealMs: 400 } : { quietMs: 0 },
+    );
     this.hooks.onWaited?.();
   });
 

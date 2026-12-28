@@ -2,34 +2,38 @@ import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, Exit, Scope } from "effect";
 import type { Page } from "playwright";
+import { tryBrowser } from "../browser.js";
 import {
-  NAME_HELPER_SCRIPT,
-  SAME_TAB_SCRIPT,
-  resolveStorageState,
-  tryBrowser,
-} from "../browser.js";
+  attachNative,
+  openProducer,
+  producerConfig,
+  type SurfaceOptions,
+} from "../director/surfaces.js";
+import type { NativeAppHandle } from "../native/driver.js";
 import { recordingSegments } from "../compositor/plan.js";
 import { CaptureError, messageOf, StepError } from "../errors.js";
 import { LAYOUT_FILE } from "../layout-log.js";
 import { auditRecording } from "../privacy/audit.js";
-import { networkFixture } from "../privacy/har.js";
-import { screencast, type Screencast, type TakeCapture } from "../runner/capture.js";
-import { applyClean } from "../runner/clean.js";
-import { layoutWriter } from "../runner/layout-writer.js";
+import type { TakeCapture } from "../runner/capture.js";
 import { Session } from "../runner/session.js";
+import { watchLoading, type LoadingLog } from "../runner/loading.js";
 import { TAKE_FILE, type StageTake } from "../schema/take.js";
 import type { RecordingManifest, ScenarioConfig } from "../types.js";
 import { createStageOrchestrator } from "./orchestrator.js";
-import type { ActorOptions, StageOrchestrator, SurfaceTrack } from "./types.js";
+import type { StageOrchestrator, SurfaceTrack } from "./types.js";
 
 export interface SessionStage {
   stage: StageOrchestrator;
-  actor(id: string, options?: ActorOptions): Effect.Effect<Session, StepError>;
+  surface(id: string, options: SurfaceOptions): Effect.Effect<Session, StepError>;
+  isLoading(): boolean;
+  log: (message: string) => void;
 }
 
 interface Actor {
   session: Session;
-  capture: Screencast;
+  capture: TakeCapture;
+  native?: NativeAppHandle;
+  loading?: LoadingLog;
   dir: string;
 }
 
@@ -72,6 +76,7 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
   const scope = yield* Scope.fork(yield* Effect.scope);
   const { capture, config, log } = host;
   const origin = capture?.origin ?? Date.now();
+  const masks = new Map<string, (value: string) => string>();
   const stage = createStageOrchestrator(
     {
       origin,
@@ -85,80 +90,81 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
       viewport: config.viewport,
       role: "root",
     },
+    (text) => {
+      for (const mask of masks.values()) text = mask(text);
+      return text;
+    },
   );
   const actors: Actor[] = [];
   let writing = true;
+  const probeLastFrame = async () => {
+    const root = (await capture?.probeLastFrame?.()) ?? capture?.lastFrameWallMs?.() ?? 0;
+    return Math.max(root, ...actors.map((actor) => actor.capture.lastFrameWallMs?.() ?? 0));
+  };
 
-  const open = Effect.fn("Stage.openActor")(function* (track: SurfaceTrack, options: ActorOptions) {
-    const browser = host.page?.context().browser();
-    if (!browser || capture?.clock || host.chaptered?.())
+  const open = Effect.fn("Stage.openActor")(function* (id: string, options: SurfaceOptions) {
+    if (capture?.clock || host.chaptered?.())
       return yield* new StepError({
-        step: "actor",
-        message: "Actors need a browser screencast on one continuous take.",
+        step: "surface",
+        message: "Surfaces need one continuous take without a deterministic page clock.",
       });
-    const { viewport, id } = track;
-    const cfg: ScenarioConfig = {
-      ...config,
-      viewport,
-      browser: {
-        ...config.browser,
-        storageState: undefined,
-        userDataDir: undefined,
-        colorScheme: options.colorScheme ?? config.browser.colorScheme,
-      },
+    const native =
+      options.kind === "native" ? yield* attachNative(options, config, log) : undefined;
+    const track: SurfaceTrack = {
+      id,
+      kind: options.kind,
+      role: "actor",
+      dir: `surfaces/${id}`,
+      label: options.label ?? id.charAt(0).toUpperCase() + id.slice(1),
+      color: options.color,
+      viewport: native
+        ? {
+            width: Math.round(native.window.bounds.width),
+            height: Math.round(native.window.bounds.height),
+            deviceScaleFactor: native.window.scale,
+          }
+        : { ...config.viewport, ...options.viewport },
     };
-    const storageState = yield* resolveStorageState({
-      ...cfg.browser,
-      storageState: options.storageState,
-    });
-    const context = yield* Effect.acquireRelease(
-      tryBrowser(() =>
-        browser.newContext({
-          viewport: { width: viewport.width, height: viewport.height },
-          deviceScaleFactor: viewport.deviceScaleFactor,
-          isMobile: viewport.isMobile,
-          hasTouch: viewport.hasTouch,
-          colorScheme: cfg.browser.colorScheme,
-          storageState,
-          locale: cfg.browser.locale,
-          timezoneId: cfg.browser.timezoneId,
-          ignoreHTTPSErrors: true,
-          serviceWorkers: cfg.network?.mode === "replay" ? "block" : undefined,
+    const { cfg, mask } = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => {
+          const setup = producerConfig(config, track, options);
+          const rollback = stage.register(track);
+          masks.set(id, setup.mask);
+          return { ...setup, rollback };
+        },
+        catch: (cause) => actorError(id, cause),
+      }),
+      ({ rollback }, exit) =>
+        Effect.sync(() => {
+          if (Exit.isFailure(exit)) {
+            rollback();
+            masks.delete(id);
+          }
         }),
-      ),
-      (context) =>
-        tryBrowser(() => context.close()).pipe(
-          Effect.timeoutOption(2000),
-          Effect.catchTag("BrowserError", (e) =>
-            Effect.sync(() => log(`Closing actor "${id}": ${e.message}`)),
-          ),
-        ),
     );
-    context.setDefaultTimeout(cfg.browser.timeout);
-    yield* tryBrowser(() => context.addInitScript(NAME_HELPER_SCRIPT));
-    if (cfg.browser.sameTabLinks) yield* tryBrowser(() => context.addInitScript(SAME_TAB_SCRIPT));
-    yield* applyClean(context, cfg);
-    if (cfg.network?.mode === "replay")
-      yield* tryBrowser(() => networkFixture(context, cfg.network!));
-    const page = yield* tryBrowser(() => context.newPage());
     const dir = join(host.outDir, track.dir);
     if (capture)
       yield* Effect.try({
         try: () => prepareDirectory(host.outDir, dir),
         catch: (cause) => actorError(id, cause),
       });
-    // CDP timestamps stay in wall time until mapped through the master's virtual offset ledger.
-    const cast = capture
-      ? yield* screencast(
-          page,
-          join(dir, "frames"),
-          { ...cfg.capture, pacing: "realtime" },
-          { deferMapping: true, writing },
-        )
-      : undefined;
-    const layout = cast
-      ? yield* layoutWriter(page, join(dir, LAYOUT_FILE), stage.now, viewport)
-      : undefined;
+    const { page, cast, layout } = yield* openProducer({
+      stage,
+      track,
+      options,
+      cfg,
+      dir,
+      browser: host.page?.context().browser(),
+      native,
+      recording: !!capture,
+      writing,
+      log,
+    });
+    const loading =
+      page && cast && options.kind === "browser"
+        ? yield* watchLoading(page, stage.toTake)
+        : undefined;
     const session = yield* Effect.acquireRelease(
       Effect.sync(
         () =>
@@ -171,8 +177,12 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
               fast: host.fast,
               baseDir: host.baseDir,
               stage: controller,
+              surfaceId: id,
+              mask,
+              native,
+              match: options.kind === "terminal" ? options.match : undefined,
               timeline: capture?.timeline,
-              probeLastFrame: async () => cast?.lastFrameWallMs?.() ?? 0,
+              probeLastFrame,
             },
             {
               onStep: async (name) => layout?.snapshot(name),
@@ -180,42 +190,41 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
             },
           ),
       ),
-      (s) => s.closeSurfaces,
+      (s) =>
+        Effect.andThen(
+          Effect.sync(() => s.stopNativePolling()),
+          s.closeSurfaces,
+        ),
     );
     if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
-    if (options.url) yield* session.gotoEffect(options.url);
+    if (options.kind === "browser" && options.url) yield* session.gotoEffect(options.url);
+    if (
+      options.kind === "code" &&
+      (options.file || options.diff !== undefined || options.code !== undefined)
+    )
+      yield* session.codeEffect(options);
     yield* session.startRecordingEffect();
     layout?.snapshot("start");
-    if (cast) actors.push({ session, capture: cast, dir });
+    if (cast) {
+      if (!native) cast.setWriting(writing);
+      actors.push({ session, capture: cast, dir, native, loading });
+    }
     return session;
   });
 
   const controller: SessionStage = {
     stage,
-    actor: Effect.fn("Stage.actor")(function* (
+    log,
+    // The native helper exposes its frame times only at stop, so keep its waits real.
+    isLoading: () => actors.some((actor) => actor.native || actor.loading?.active()),
+    surface: Effect.fn("Stage.surface")(function* (
       id: string,
-      options: ActorOptions = {},
+      options: SurfaceOptions,
     ): Effect.fn.Return<Session, StepError> {
-      const track: SurfaceTrack = {
-        id,
-        kind: "browser",
-        role: "actor",
-        dir: `surfaces/${id}`,
-        label: options.label ?? id.charAt(0).toUpperCase() + id.slice(1),
-        color: options.color,
-        viewport: { ...config.viewport, ...options.viewport },
-      };
-      // Reserve in script order before opening either page of a Promise.all.
-      const rollback = yield* Effect.try({
-        try: () => stage.register(track),
-        catch: (cause) => actorError(id, cause),
-      });
       const lifetime = yield* Scope.fork(scope);
-      return yield* open(track, options).pipe(
+      return yield* open(id, options).pipe(
         Scope.provide(lifetime),
-        Effect.onError((cause) =>
-          Effect.andThen(Effect.sync(rollback), Scope.close(lifetime, Exit.failCause(cause))),
-        ),
+        Effect.onError((cause) => Scope.close(lifetime, Exit.failCause(cause))),
         Effect.mapError((cause) => actorError(id, cause)),
       );
     }),
@@ -230,6 +239,7 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
       (actor) =>
         Effect.gen(function* () {
           const { session, dir, capture: cast } = actor;
+          if (actor.native) yield* actor.native.assertPinned;
           const frames = (yield* cast.stop).map((frame) => ({
             ...frame,
             t: stage.toTake(cast.origin + frame.t),
@@ -253,9 +263,11 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
             frameSize: cast.frameSize,
             frames: kept,
             duration: master.duration,
-            events: [...session.events.filter((e) => e.type !== "recording"), ...states].sort(
-              (a, b) => a.t - b.t,
-            ),
+            events: [
+              ...session.events.filter((e) => e.type !== "recording"),
+              ...states,
+              ...(actor.loading?.spans(master.duration) ?? []),
+            ].sort((a, b) => a.t - b.t),
           };
           yield* write(join(dir, "manifest.json"), manifest);
           yield* auditRecording(dir, manifest, session.config, log).pipe(
@@ -276,19 +288,22 @@ export const makeSessionStage = Effect.fn("Stage.makeSessionStage")(function* (h
       chapters: [],
       surfaces: [...stage.surfaces],
       stageEvents: [...stage.stageEvents],
+      signals: stage.signals.filter((signal) =>
+        segments.some(([a, b]) => signal.t >= a && signal.t <= b),
+      ),
+      director: stage.director.rules,
     });
     return file;
   });
   return {
     controller,
     save,
-    async probeLastFrame() {
-      const root = (await capture?.probeLastFrame?.()) ?? 0;
-      return Math.max(root, ...actors.map((actor) => actor.capture.lastFrameWallMs?.() ?? 0));
-    },
+    probeLastFrame,
     setWriting(on: boolean) {
       writing = on;
-      for (const actor of actors) actor.capture.setWriting(on);
+      // The native helper writes its own index at stop. Keep it complete so save can
+      // also delete paused native frames from disk.
+      for (const actor of actors) if (!actor.native) actor.capture.setWriting(on);
     },
   };
 });

@@ -5,13 +5,17 @@ import { Effect, Exit, Scope } from "effect";
 import { StepError } from "../errors.js";
 import { parseAsciicast } from "./asciicast.js";
 import type { TerminalConfig } from "./config.js";
-import { secretMask } from "./secret-mask.js";
+import type { Emit } from "../director/signals.js";
+import { maskText } from "./secret-mask.js";
 import { launch } from "./pty.js";
 import { VTEmulator, type TerminalSnapshot } from "./vt-emulator.js";
 import { mountTerminal, paintTerminal } from "./vt-page.js";
 
 export interface SurfaceHost {
   page: Page;
+  emit?: Emit;
+  mask?: (text: string) => string;
+  match?: RegExp;
   baseDir?: string;
   wait: (ms: number) => Promise<void>;
   step: (name: string) => Promise<void>;
@@ -51,6 +55,8 @@ export class Terminal {
   private failure?: StepError;
   private listeners = new Set<() => void>();
   private closed = false;
+  private matched = false;
+  private outputStart = 0;
   constructor(
     private host: SurfaceHost,
     private config: TerminalConfig,
@@ -95,10 +101,22 @@ export class Terminal {
     if (this.failure) throw this.failure;
     return this.grid.snapshot(this.exit !== undefined);
   }
+  private signal(name: string, detail?: number) {
+    if (!this.host.emit) return;
+    const { cells, cursor } = this.snapshot();
+    const rect = cells[cursor.row][cursor.col].box;
+    this.host.emit(name, { rect, detail });
+  }
   private async start(command?: string) {
     if (this.scope) await Effect.runPromise(Scope.close(this.scope, Exit.void));
     if (this.closed) throw error("The terminal is closed.");
     this.exit = undefined;
+    this.matched = false;
+    if (this.host.match) {
+      // Don't re-trigger a command on the previous command's output or its own prompt.
+      const { scrollback, cursor } = this.snapshot();
+      this.outputStart = scrollback.length + cursor.row;
+    }
     this.scope = Scope.makeUnsafe();
     const config = {
       ...this.config,
@@ -111,10 +129,13 @@ export class Terminal {
         async (chunk) => {
           this.grid.write(chunk);
           await this.paint();
+          this.checkMatch();
         },
         async (code) => {
           this.exit = code;
           await this.paint();
+          this.checkMatch();
+          this.signal("terminal.exit", code);
         },
         (e) => {
           this.failure = e;
@@ -124,6 +145,20 @@ export class Terminal {
     );
   }
 
+  private checkMatch() {
+    const pattern = this.host.match;
+    if (pattern && !this.matched && this.matches(pattern, this.outputStart)) {
+      this.matched = true;
+      this.signal("terminal.match");
+    }
+  }
+  private matches(pattern: string | RegExp, start = 0) {
+    const s = this.snapshot();
+    const text = [...s.scrollback, ...s.lines].slice(start).join("\n");
+    return typeof pattern === "string"
+      ? text.includes(pattern)
+      : new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, "")).test(text);
+  }
   private async send(text: string) {
     await this.show();
     if (!this.input || this.exit !== undefined) await this.start();
@@ -167,6 +202,7 @@ export class Terminal {
     else this.grid.write(command);
     this.grid.write("\r\n");
     await this.paint();
+    this.signal("terminal.run");
     await this.start(command);
     await this.host.step("terminal.run");
   }
@@ -196,15 +232,9 @@ export class Terminal {
   }
 
   async waitFor(pattern: string | RegExp, opts: TerminalWaitOptions = {}) {
-    const re =
-      typeof pattern === "string"
-        ? undefined
-        : new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ""));
-    await this.until(() => {
-      const s = this.snapshot();
-      const text = [...s.scrollback, ...s.lines].join("\n");
-      return typeof pattern === "string" ? text.includes(pattern) : re!.test(text);
-    }, opts);
+    await this.until(() => this.matches(pattern), opts);
+    if (!this.host.match || String(pattern) !== String(this.host.match))
+      this.signal("terminal.match");
     await this.host.step("terminal.waitFor");
   }
   async waitForExit(opts: TerminalWaitOptions = {}) {
@@ -229,7 +259,7 @@ export class Terminal {
     this.input = undefined;
     await this.show();
     await this.paint();
-    const maskMarker = secretMask(this.config);
+    const maskMarker = maskText(this.config);
     let last = 0;
     for (const event of cast.events) {
       if (event.at > last) await this.host.wait((event.at - last) / speed);
@@ -238,14 +268,7 @@ export class Terminal {
         case "i":
           continue;
         case "m": {
-          let name = event.data;
-          for (const hit of maskMarker(name, false).reverse()) {
-            name =
-              name.slice(0, hit.index) +
-              `[secret:${hit.id}]` +
-              name.slice(hit.index + hit.value.length);
-          }
-          onMarker?.(name, event.at);
+          onMarker?.(maskMarker(event.data), event.at);
           continue;
         }
         case "r":
@@ -262,6 +285,7 @@ export class Terminal {
     }
     this.exit ??= 0;
     await this.paint();
+    this.signal("terminal.exit", this.exit);
     await this.host.step("terminal.playCast");
   }
 }
