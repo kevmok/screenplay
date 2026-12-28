@@ -224,7 +224,14 @@ jobs:
 
       - name: Restore executable permissions and verify staged packages
         run: |
-          for dir in staged/native-*; do
+          shopt -s nullglob
+          pkgs=(staged/package.json staged/native-*/package.json)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::No staged native packages found under staged/."
+            exit 1
+          fi
+          for pkg in "${pkgs[@]}"; do
+            dir=$(dirname "$pkg")
             for name in screenplay-native screenplay-gpu; do
               bin="$dir/bin/$name"
               if [ -f "$bin" ]; then
@@ -251,11 +258,13 @@ jobs:
         env:
           MODE: ${{ vars.NPM_PUBLISH_MODE }}
         run: |
+          shopt -s nullglob
           version=$(jq -r .version package.json)
           tag=latest
           case "$version" in *-*) tag=next ;; esac
-          for dir in staged/native-*; do
-            name=$(jq -r .name "$dir/package.json")
+          for pkg in staged/package.json staged/native-*/package.json; do
+            dir=$(dirname "$pkg")
+            name=$(jq -r .name "$pkg")
             if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
               echo "$name@$version is already on npm; skipping."
               continue
