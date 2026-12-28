@@ -50,9 +50,9 @@ import {
   signalExitCode,
   type LastWord,
 } from "./signals.js";
-import type { OutputConfig, OutputSpec, UserScenarioConfig, ViewportConfig } from "./types.js";
+import type { OutputConfig, UserScenarioConfig, ViewportConfig } from "./types.js";
 import type { RenderResult } from "./compositor/render.js";
-import { isPresetName, presetNames, presets } from "./presets.js";
+import { presetNames, presets, resolvePreset } from "./presets.js";
 
 /*
  * Every command's work lives in modules that load Playwright, tsx or the renderer. They are
@@ -287,16 +287,38 @@ const presetFlag = (what: string) =>
     Flag.atLeast(0),
   );
 
+const pluginFlag = Flag.String("plugin").pipe(
+  Flag.withMetavar("path"),
+  Flag.withDescription("load a screenplay plugin module (.ts/.js/.mjs). Repeatable"),
+  Flag.atLeast(0),
+);
+
+const renderFormatFlag = Flag.String("format").pipe(
+  Flag.withMetavar("format"),
+  Flag.withDescription(
+    "output format: mp4, webm, gif, webp, tour, mdx, md, player, or a registered exporter plugin name",
+  ),
+  Flag.optional,
+);
+
 const parsePresets = Effect.fnUntraced(function* (
   flags: ReadonlyArray<string>,
-): Effect.fn.Return<OutputSpec[], UsageError> {
-  const specs: OutputSpec[] = [];
+  pluginPaths: ReadonlyArray<string> = [],
+): Effect.fn.Return<Array<{ preset?: string; file?: string }>, UsageError> {
+  const { defaultPluginRegistry } = yield* Effect.promise(() => import("./plugins/registry.js"));
+  const registry = pluginPaths.length ? defaultPluginRegistry.clone() : defaultPluginRegistry;
+  for (const p of pluginPaths) {
+    yield* registry
+      .loadModuleEffect(p)
+      .pipe(Effect.mapError((e) => new UsageError({ message: e.message })));
+  }
+  const specs: Array<{ preset?: string; file?: string }> = [];
   for (const flag of flags) {
     const at = flag.indexOf("=");
     const name = (at < 0 ? flag : flag.slice(0, at)).trim();
-    if (!isPresetName(name))
+    if (!resolvePreset(name, registry))
       return yield* new UsageError({
-        message: `No preset named "${name}". The presets: ${presetNames.map((n) => `${n} (${presets[n].description})`).join("; ")}.`,
+        message: `No preset named "${name}". The built-in presets: ${presetNames.map((n) => `${n} (${presets[n].description})`).join("; ")}.`,
       });
     specs.push(at < 0 ? { preset: name } : { preset: name, file: flag.slice(at + 1) });
   }
@@ -1269,23 +1291,6 @@ const explore = command(
     }),
 );
 
-const formatFlag = Flag.Literals("format", [
-  "mp4",
-  "webm",
-  "gif",
-  "webp",
-  "tour",
-  "mdx",
-  "md",
-  "player",
-]).pipe(
-  Flag.withMetavar("fmt"),
-  Flag.withDescription(
-    "output format: mp4, webm, gif, webp, tour (interactive HTML), mdx, md, or player (<screenplay-player>)",
-  ),
-  Flag.optional,
-);
-
 const sanitizeCommand = command(
   "sanitize-take",
   "Permanently cover redacted pixels and remove sensitive layout names in a take",
@@ -1306,11 +1311,12 @@ const render = command(
       Argument.withDescription("directory containing manifest.json"),
     ),
     ...shared,
-    format: formatFlag,
+    format: renderFormatFlag,
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
     codec: codecFlag,
     brand: brandFlag,
+    plugin: pluginFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(
@@ -1382,7 +1388,24 @@ const render = command(
           };
         }
       }
-      if (o.format) config.output = { ...config.output, format: o.format };
+      const BUILTIN_FORMATS = new Set([
+        "mp4",
+        "mov",
+        "webm",
+        "gif",
+        "webp",
+        "tour",
+        "mdx",
+        "md",
+        "player",
+      ]);
+      const extraFormat = o.format && !BUILTIN_FORMATS.has(o.format) ? o.format : undefined;
+      if (o.format && !extraFormat) {
+        config.output = {
+          ...config.output,
+          format: o.format as NonNullable<UserScenarioConfig["output"]>["format"],
+        };
+      }
       if (o.sanitizeTake && (o.draft || config.redact === false))
         return yield* new UsageError({
           message: "Sanitizing requires a saved look with redaction enabled.",
@@ -1426,7 +1449,10 @@ const render = command(
         );
         return;
       }
-      const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
+      const outputs = [
+        ...o.out.map((file) => ({ file })),
+        ...(yield* parsePresets(o.preset, o.plugin)),
+      ];
       const res = yield* renderTake({
         recordingDir: o.recordingDir,
         outputs: outputs.length ? outputs : undefined,
@@ -1436,11 +1462,68 @@ const render = command(
         contactSheet: !o.noContactSheet,
         locale: o.locale,
         noSaveLook: o.locale ? true : undefined,
+        plugins: o.plugin.length ? o.plugin : undefined,
+        extraFormat,
         log,
         onProgress: progress,
       });
       if (o.sanitizeTake) yield* sanitizeDirectory(o.recordingDir);
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
+    }),
+);
+
+const renderBatchCommand = command(
+  "render-batch",
+  "Validate rows against a data-bound template, deduplicate shared captures, and render variants in parallel",
+  {
+    templateFile: Argument.String("template").pipe(
+      Argument.withDescription("template .ts/.js/.mjs file exporting defineTemplate(...)"),
+    ),
+    data: value(
+      "data",
+      "file",
+      "row data file (.jsonl, .json array, or .csv) validated before capture/render",
+    ),
+    outDir: value("out-dir", "dir", "output directory (default: batch-out)"),
+    concurrency: numeric("concurrency", "n", "max concurrent row renders (default: 4)", Count).pipe(
+      Flag.optional,
+    ),
+    take: value(
+      "take",
+      "dir",
+      "reuse an existing recording directory for all rows instead of capturing",
+    ),
+    plugin: pluginFlag,
+    dryRun: on("dry-run", "validate rows, compute capture groups and cache keys, skip rendering"),
+    noCache: on("no-cache", "ignore and skip writing .batch-cache"),
+    noContactSheet: off("no-contact-sheet", "skip keyframe contact sheets"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      if (!o.data) {
+        return yield* new UsageError({
+          message: "render-batch requires --data <rows.jsonl|rows.json|rows.csv>.",
+        });
+      }
+      const { importTemplate, parseRowsFile, renderBatchEffect } = yield* Effect.promise(
+        () => import("./templates/batch.js"),
+      );
+      const template = yield* importTemplate(o.templateFile);
+      const rows = yield* parseRowsFile(o.data);
+      const manifest = yield* renderBatchEffect({
+        template,
+        rows,
+        outDir: o.outDir ?? "batch-out",
+        takeDir: o.take,
+        concurrency: o.concurrency,
+        plugins: o.plugin.length ? o.plugin : undefined,
+        dryRun: o.dryRun || undefined,
+        noCache: o.noCache || undefined,
+        contactSheet: !o.noContactSheet,
+        log,
+      });
+      console.log(JSON.stringify(manifest, null, 2));
+      if (manifest.failed > 0) process.exitCode = 1;
     }),
 );
 
@@ -2618,6 +2701,7 @@ const cli = Command.make("screenplay").pipe(
     importTrace,
     importMaestro,
     render,
+    renderBatchCommand,
     lintCommand,
     compareCommand,
     exportTourCommand,

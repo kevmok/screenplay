@@ -4,6 +4,7 @@
  * take's look.
  */
 import type { PresetName, UserScenarioConfig } from "./types.js";
+import { defaultPluginRegistry, type PluginRegistry } from "./plugins/registry.js";
 
 export interface Preset {
   /** What it makes and where it is for, as `--help` and the docs say it. */
@@ -109,3 +110,14 @@ export const presets: Record<PresetName, Preset> = {
 export const presetNames = Object.keys(presets) as PresetName[];
 
 export const isPresetName = (name: string): name is PresetName => Object.hasOwn(presets, name);
+
+/** Resolve a preset name across built-ins and registered plugins. */
+export function resolvePreset(
+  name: string,
+  registry: PluginRegistry = defaultPluginRegistry,
+): Preset | undefined {
+  if (isPresetName(name)) return presets[name];
+  const pluginPreset = registry.getPreset(name);
+  if (!pluginPreset) return undefined;
+  return { description: pluginPreset.description, config: pluginPreset.config };
+}

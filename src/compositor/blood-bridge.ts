@@ -246,6 +246,12 @@ export function unsupportedByBlood(
   ) {
     return "composable brand CTA title cards render on Skia";
   }
+  if (setup?.overlaySprites?.length) {
+    return "plugin RGBA overlay sprite layers render on Skia until Blood adds sprite compositing";
+  }
+  if (setup?.cursorPack) {
+    return "plugin custom cursor sprite packs render on Skia until Blood adds sprite cursors";
+  }
   return undefined;
 }
 

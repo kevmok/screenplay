@@ -30,6 +30,38 @@ export interface LogoSetup {
   opacity: number;
 }
 
+export interface OverlaySpriteSetup {
+  key: string;
+  path: string;
+  at: number;
+  until: number;
+  rect: Box;
+  opacity: number;
+}
+
+export interface OverlaySpriteDraw {
+  key: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  opacity: number;
+}
+
+export interface CursorSpriteSetup {
+  path: string;
+  hotspot: { x: number; y: number };
+  width?: number;
+  height?: number;
+}
+
+export interface CursorPackSetup {
+  arrow: CursorSpriteSetup;
+  pointer?: CursorSpriteSetup;
+  ibeam?: CursorSpriteSetup;
+  grab?: CursorSpriteSetup;
+}
+
 export interface ProgressSegment {
   label: string;
   start: number;
@@ -83,6 +115,10 @@ export interface CompositorSetup {
   cardStyle?: { accent: string; text?: string; radius?: number };
   /** Segmented chapter progress bar along the top or bottom edge. Omitted when disabled. */
   progressBar?: ProgressBarSetup;
+  /** Pre-rasterized plugin overlay sprites composited deterministically across Skia and GPU. */
+  overlaySprites?: OverlaySpriteSetup[];
+  /** Custom cursor sprite pack contributed by a plugin. */
+  cursorPack?: CursorPackSetup;
 }
 
 export interface CursorDraw {
@@ -148,6 +184,8 @@ export interface FrameInstruction {
   fade?: { from: FrameInstruction; alpha: number };
   /** Video progress 0..1 when `chapters.progressBar` is enabled. Omitted otherwise. */
   progress?: number;
+  /** Active pre-rasterized plugin overlay sprites for this frame. */
+  overlaySprites?: OverlaySpriteDraw[];
 }
 
 /** What the drawing needs from its host: the canvas context, decoded images, and a way to make canvases. */
@@ -165,6 +203,10 @@ export interface DrawEnv {
   logo?: any;
   /** Preloaded title-card logo images keyed by path, when `setup.cardLogos` is set. */
   cardLogos?: Record<string, any>;
+  /** Preloaded plugin overlay sprite images keyed by `OverlaySpriteSetup.key`. */
+  overlayImages?: Record<string, any>;
+  /** Preloaded custom cursor sprite images keyed by cursor kind (`arrow`, `pointer`, `ibeam`, `grab`). */
+  cursorImages?: Record<string, any>;
   makeCanvas: (w: number, h: number) => any;
   makePath: (d?: string) => any;
   /** Lazily built, cached between frames. */
@@ -298,7 +340,17 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cur.x, cur.y);
-    if (cfg.cursor.style === "touch") {
+    if (cfg.cursorPack && env.cursorImages?.arrow) {
+      const sprite = cfg.cursorPack.arrow;
+      const im = env.cursorImages.arrow;
+      const targetH = cfg.cursor.size * grow * (cur.pressed && cfg.cursor.clickScale ? 0.86 : 1);
+      const natW = sprite.width ?? im.width ?? targetH;
+      const natH = sprite.height ?? im.height ?? targetH;
+      const scale = natH > 0 ? targetH / natH : 1;
+      const drawW = natW * scale;
+      const drawH = natH * scale;
+      ctx.drawImage(im, -sprite.hotspot.x * scale, -sprite.hotspot.y * scale, drawW, drawH);
+    } else if (cfg.cursor.style === "touch") {
       // A fingertip: grey enough to show on a white page, ringed in white to show on a dark one.
       const r = cfg.cursor.size * 0.62 * grow * (cur.pressed && cfg.cursor.clickScale ? 0.9 : 1);
       ctx.globalAlpha = alpha * (cur.alpha ?? 1);
@@ -914,8 +966,24 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
         ctx.restore();
       }
     }
+    const drawOverlaySprites = () => {
+      const sprites = f.overlaySprites;
+      if (!sprites?.length || !env.overlayImages) return;
+      for (const sp of sprites) {
+        const im = env.overlayImages[sp.key];
+        if (!im || sp.opacity <= 0.001) continue;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, sp.opacity));
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(im, sp.x, sp.y, sp.w, sp.h);
+        ctx.restore();
+      }
+    };
+
     if (f.callouts?.length && cfg.callouts)
       drawCallouts(ctx, f.callouts, cfg.callouts, W, H, cfg.font, label);
+    drawOverlaySprites();
     // Cursor on top, unclipped, so it can sit on the frame edge. Blurred frames drew theirs per sample.
     if (!(f.blur && f.blur.length > 1) && f.cursor && f.cursor.visible) drawCursor(f.cursor, 1);
     if (cfg.pip && f.pipFile && env.loadPip) drawPip(ctx, cfg.pip, env.loadPip(f.pipFile));
