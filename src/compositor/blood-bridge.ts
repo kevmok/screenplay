@@ -16,10 +16,17 @@ import { messageOf, RenderError } from "../errors.js";
 import { findFfmpeg } from "../ffmpeg.js";
 import { askedRenderer, resolveGpuBinary } from "../gpu-binary.js";
 import type { ScenarioConfig } from "../types.js";
-import type { CompositorSetup, FrameInstruction } from "./draw.js";
+import {
+  captionLayout,
+  titleLayout,
+  layerFile,
+  type CompositorSetup,
+  type FrameInstruction,
+} from "./draw.js";
 import type { FontFace } from "./fonts.js";
 import type { BackgroundSpec, DrawStats } from "./native-worker.js";
-import { capBps, isImage, sizeLimit } from "./outputs.js";
+import { capBps, isExportFormat, isImage, sizeLimit, type MediaFormat } from "./outputs.js";
+import { hasComposableCardFields } from "../brand/cards.js";
 import { resolveBackgroundPreset } from "./presets.js";
 import { collapseRepeats } from "./repeats.js";
 import { canvasColor } from "./theme.js";
@@ -42,7 +49,7 @@ export interface RenderPlanV1 {
   framesDir: string;
   outputPath: string;
   /** `yuv420p` and `rgba` are raw frames one after another, for tests that compare pixels. */
-  format: ScenarioConfig["output"]["format"] | "yuv420p" | "rgba";
+  format: MediaFormat | "yuv420p" | "rgba";
   encoder: "videotoolbox" | "x264" | "blood_gif" | "gifski" | "ffmpeg" | "vp9" | "libwebp";
   codec: ScenarioConfig["output"]["codec"];
   webpQuality: number;
@@ -170,12 +177,23 @@ function normalizeColors(css: string): string | undefined {
 function normalizeSetup(setup: CompositorSetup): CompositorSetup {
   const color = (css: string) => normalizeColors(css) ?? css;
   const shadow = (s: CompositorSetup["shadow"]) => s && { ...s, color: color(s.color) };
+  // Omit Slice 2E default device fields (statusBarMode/platform/battery) from the Blood v1 plan
+  // so blood-render's exported plan snapshot stays byte-for-byte compatible.
+  const device = setup.device
+    ? (() => {
+        const { statusBarMode: _m, platform: _p, battery: _b, ...rest } = setup.device;
+        return { ...rest, shadow: shadow(rest.shadow) } as CompositorSetup["device"];
+      })()
+    : setup.device;
   return {
     ...setup,
     shadow: shadow(setup.shadow),
     ...(setup.pip ? { pip: { ...setup.pip, borderColor: color(setup.pip.borderColor) } } : {}),
-    device: setup.device && { ...setup.device, shadow: shadow(setup.device.shadow) },
+    device,
     cursor: { ...setup.cursor, color: color(setup.cursor.color) },
+    ...(setup.captions.accent && {
+      captions: { ...setup.captions, accent: color(setup.captions.accent) },
+    }),
     callouts: setup.callouts && { ...setup.callouts, color: color(setup.callouts.color) },
     label: setup.label && {
       ...setup.label,
@@ -217,12 +235,32 @@ export function unsupportedByBlood(
   cfg: ScenarioConfig,
   setup?: CompositorSetup,
 ): string | undefined {
-  const { fps, width, height } = cfg.output;
+  const { format, fps, width, height } = cfg.output;
+  if (isExportFormat(format)) return `${format} is a non-video export format`;
+  if (format === "mov" || cfg.output.codec === "prores") return "MOV/ProRes encodes via ffmpeg";
+  if (
+    setup?.device &&
+    (setup.device.statusBarMode === "overlay" || setup.device.platform === "android")
+  )
+    return "Android/overlay device chrome draws with Skia";
+  if (setup?.device && cfg.frame.tilt) return "tilted device frames draw with Skia";
   if (!(fps >= 1 && fps <= 1000)) return `it takes 1 to 1000 fps, not ${fps}`;
   if (width > 16384 || height > 16384) return "Metal textures are at most 16384 px wide or tall";
   if (setup && (setup.uiBase <= 0 || setup.content.w <= 0 || setup.content.h <= 0))
     return "the padding leaves no room for the page";
   if (cannotNormalizeColors(cfg)) return "it does not parse that CSS colour function yet";
+  if (
+    hasComposableCardFields(cfg.cards.intro || null) ||
+    hasComposableCardFields(cfg.cards.outro || null)
+  ) {
+    return "composable brand CTA title cards render on Skia";
+  }
+  if (setup?.overlaySprites?.length) {
+    return "plugin RGBA overlay sprite layers render on Skia until Blood adds sprite compositing";
+  }
+  if (setup?.cursorPack) {
+    return "plugin custom cursor sprite packs render on Skia until Blood adds sprite cursors";
+  }
   return undefined;
 }
 
@@ -315,10 +353,67 @@ function planEncoder(cfg: ScenarioConfig, platform?: NodeJS.Platform): RenderPla
   return encoder === "x264" || noVideotoolbox(cfg, platform) ? "x264" : "videotoolbox";
 }
 
+/** The Metal renderer caches a CoreText sprite for the whole cue. Only the
+ * active region and the two card transforms change as the shutter advances. */
+function measureMotion(input: RenderPlanInput) {
+  const { setup, fonts } = input;
+  let ctx: import("@napi-rs/canvas").SKRSContext2D | undefined;
+  const context = () => {
+    if (!ctx) {
+      const canvas: typeof import("@napi-rs/canvas") = require("@napi-rs/canvas");
+      for (const f of fonts)
+        canvas.GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
+      ctx = canvas.createCanvas(1, 1).getContext("2d");
+    }
+    return ctx;
+  };
+  const captions = new Map<string, ReturnType<typeof captionLayout>>();
+  const splits = new Map<string, number>();
+  const measure = (f: FrameInstruction): FrameInstruction => {
+    let result = f;
+    if (f.lift)
+      result = { ...result, lift: { ...f.lift, file: resolve(input.framesDir, layerFile(f)) } };
+    const cap = f.caption;
+    if (cap?.word) {
+      let layout = captions.get(cap.text);
+      if (!layout) {
+        layout = captionLayout(context(), setup, cap.text);
+        captions.set(cap.text, layout);
+      }
+      const bounds = layout.words[cap.word.index];
+      if (bounds) {
+        const { x, y, w, h } = bounds;
+        const pad = setup.captions.fontSize * 0.1;
+        const box = { x: x - pad, y, w: w + 2 * pad, h };
+        const scale = Math.min(
+          cap.word.scale,
+          1 + (setup.captions.fontSize * 0.22) / Math.max(1, w),
+        );
+        result = { ...result, caption: { ...cap, word: { index: cap.word.index, scale, box } } };
+      }
+    }
+    if (f.card?.entrance) {
+      const key = JSON.stringify([f.card.title, f.card.subtitle]);
+      const split = splits.get(key) ?? titleLayout(context(), setup, f.card).split;
+      splits.set(key, split);
+      result = { ...result, card: { ...f.card, split } };
+    }
+    if (f.fade) {
+      const from = measure(f.fade.from);
+      if (from !== f.fade.from) result = { ...result, fade: { ...f.fade, from } };
+    }
+    return result;
+  };
+  return measure;
+}
+
 /** The plan for one output. Reads the take's frames to find neighbours that are the same picture. */
 export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
   const { cfg, instructions } = input;
   const { format, codec, fps, crf, lossless, gif, webp } = cfg.output;
+  if (isExportFormat(format)) {
+    throw new Error(`Cannot build a Blood GPU render plan for non-video format "${format}".`);
+  }
   const { drawn: rawDrawn, repeats: rawRepeats } = collapseRepeats(instructions, input.framesDir);
   // When chapters.progressBar is GPU-drawn, collapse consecutive frames that differ only by a
   // sub-half-pixel progress bar movement so static holds stay collapsed.
@@ -357,12 +452,18 @@ export function buildRenderPlanV1(input: RenderPlanInput): RenderPlanV1 {
       repeats = mergedRepeats;
     }
   }
+  const measure = measureMotion(input);
   let shown = 0;
   const frames = drawn.map((instruction, i): PlannedFrame => {
     const repeat = repeats[i];
     const ptsNs = frameNs(shown, fps);
     shown += repeat;
-    return { repeat, ptsNs, durationNs: frameNs(shown, fps) - ptsNs, instruction };
+    return {
+      repeat,
+      ptsNs,
+      durationNs: frameNs(shown, fps) - ptsNs,
+      instruction: measure(instruction),
+    };
   });
   const limit = sizeLimit(cfg);
   const seconds = input.seconds ?? instructions.length / fps;

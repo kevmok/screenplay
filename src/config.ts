@@ -379,14 +379,19 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
  * any folder. For a scenario's config `base` is the scenario's folder; for any other config, the
  * folder screenplay runs in.
  */
-export function withThemeFontFrom<T extends { theme?: { font?: string } }>(
+export function withThemeFontFrom<T extends { theme?: { font?: string | string[] } }>(
   cfg: T,
   base = process.cwd(),
 ): T {
   const font = cfg.theme?.font;
-  return font && !isAbsolute(font)
-    ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } }
-    : cfg;
+  if (!font) return cfg;
+  if (Array.isArray(font)) {
+    const resolved = font.map((f) => (isAbsolute(f) ? f : resolve(base, f)));
+    return resolved.every((f, i) => f === font[i])
+      ? cfg
+      : { ...cfg, theme: { ...cfg.theme, font: resolved } };
+  }
+  return isAbsolute(font) ? cfg : { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } };
 }
 
 /**
@@ -404,4 +409,31 @@ export function withLogoFrom<
   return isAbsolute(logo.path)
     ? cfg
     : { ...cfg, frame: { ...cfg.frame, logo: { ...logo, path: resolve(base, logo.path) } } };
+}
+
+/**
+ * A config with intro/outro title card logo files made absolute from `base`.
+ * Mirrors {@link withLogoFrom}.
+ */
+export function withCardLogosFrom<
+  T extends {
+    cards?: {
+      intro?: false | { logo?: string; [k: string]: unknown };
+      outro?: false | { logo?: string; [k: string]: unknown };
+    };
+  },
+>(cfg: T, base = process.cwd()): T {
+  const cards = cfg.cards;
+  if (!cards) return cfg;
+  let changed = false;
+  const resolveCard = <C extends false | { logo?: string; [k: string]: unknown } | undefined>(
+    card: C,
+  ): C => {
+    if (!card || !card.logo || isAbsolute(card.logo)) return card;
+    changed = true;
+    return { ...card, logo: resolve(base, card.logo) };
+  };
+  const intro = resolveCard(cards.intro);
+  const outro = resolveCard(cards.outro);
+  return changed ? { ...cfg, cards: { ...cards, intro, outro } } : cfg;
 }

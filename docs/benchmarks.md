@@ -1,6 +1,6 @@
 # Benchmarks and the Blood GPU engine
 
-On Apple silicon Macs, screenplay uses `screenplay-gpu` by default. This native binary is written in Blood (`v0.0.21`) and ships inside `@screenplay-video/native-darwin-arm64`.
+On Apple silicon Macs, screenplay uses `screenplay-gpu` by default. This native binary is written in Blood (`v0.0.25`) and ships inside `@screenplay-video/native-darwin-arm64`.
 
 ![Benchmark comparison of Blood Metal and VideoToolbox against Skia on Apple M5 Pro](media/bench-chart.png)
 

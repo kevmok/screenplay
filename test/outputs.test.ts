@@ -112,8 +112,9 @@ describe("outputs", () => {
     assert.strictEqual(formatOfFile("a/b/Demo.GIF"), "gif");
     assert.strictEqual(formatOfFile("x.webm"), "webm");
     assert.strictEqual(formatOfFile("x.WebP"), "webp");
+    assert.strictEqual(formatOfFile("x.mov"), "mov");
     assert.strictEqual(formatOfFile("x.vtt"), undefined);
-    assert.strictEqual(formatOfFile("x.mov"), undefined);
+    assert.strictEqual(formatOfFile("x.avi"), undefined);
     assert.strictEqual(formatOfFile("gif"), undefined);
   });
 

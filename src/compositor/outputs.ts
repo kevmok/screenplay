@@ -13,6 +13,8 @@ import { findGifski, gifskiArgs, runGifski, Y4M_FILTER, Y4M_OUTPUT } from "./gif
 import { checkWebpEncoder, webpEncoder } from "./webp.js";
 
 export type OutputFormat = ScenarioConfig["output"]["format"];
+export type ExportFormat = "tour" | "mdx" | "md" | "player";
+export type MediaFormat = Exclude<OutputFormat, ExportFormat>;
 
 /** The tags every video carries: the frames are BT.709 video range. */
 export const COLOR = [
@@ -29,8 +31,16 @@ export const COLOR = [
 /** The format an output file's extension names, if it names one. */
 export const formatOfFile = (file: string): OutputFormat | undefined => {
   const ext = extname(file).slice(1).toLowerCase();
-  return ext === "mp4" || ext === "webm" || ext === "gif" || ext === "webp" ? ext : undefined;
+  if (ext === "mp4" || ext === "mov" || ext === "webm" || ext === "gif" || ext === "webp")
+    return ext;
+  if (ext === "html" || ext === "htm") return "tour";
+  if (ext === "mdx" || ext === "md") return ext;
+  return undefined;
 };
+
+/** Non-video interactive/document export formats that bypass ffmpeg and screenplay-gpu. */
+export const isExportFormat = (format: OutputFormat): format is ExportFormat =>
+  format === "tour" || format === "mdx" || format === "md" || format === "player";
 
 const UNITS: Record<string, number> = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9 };
 
@@ -90,8 +100,9 @@ const mp4Codec = (cfg: ScenarioConfig) =>
   cfg.output.codec === "hevc" ? ["-c:v", "libx265", "-tag:v", "hvc1"] : ["-c:v", "libx264"];
 
 /**
- * ffmpeg's encoder flags for an mp4 or webm. The frames are already BT.709 YUV, so it only
- * encodes. A size limit caps the bitrate: the CRF still decides quality, and the cap only cuts in
+ * ffmpeg's encoder flags for an mp4, mov or webm. The frames are already BT.709 YUV, so it only
+ * encodes. A `.mov` with `codec: "prores"` writes ProRes 422 HQ (`prores_ks -profile:v 3`).
+ * A size limit caps the bitrate: the CRF still decides quality, and the cap only cuts in
  * where the CRF would spend more. The encoder's buffer can run a second ahead of the cap, so the
  * budget is spread over the length plus that second, and a short take still fits.
  */
@@ -100,6 +111,9 @@ export const videoEncoder = (
   seconds: number,
   withAudio: boolean,
 ): string[] => {
+  if (cfg.output.format === "mov" && cfg.output.codec === "prores") {
+    return ["-c:v", "prores_ks", "-profile:v", "3", "-vendor", "apl0", "-pix_fmt", "yuv422p10le"];
+  }
   const webm = cfg.output.format === "webm";
   const quality = cfg.output.lossless
     ? webm

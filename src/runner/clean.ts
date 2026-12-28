@@ -16,6 +16,7 @@
  */
 import type { BrowserContext, Page } from "playwright";
 import { Effect } from "effect";
+import { seedScript } from "../privacy/seed.js";
 import type { BrowserError } from "../errors.js";
 import type { ScenarioConfig } from "../types.js";
 import { browserCall } from "./browser-call.js";
@@ -272,7 +273,8 @@ export const applyClean = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, BrowserError> {
   const plan = cleanPlan(config);
   if (!plan) return;
-  const script = cleanScript(plan);
+  const seed = typeof config.clean === "object" ? config.clean.seed : undefined;
+  const script = (seed === undefined ? "" : seedScript(seed)) + cleanScript(plan);
   if (script) yield* browserCall(() => target.addInitScript(script));
   // `install` and not `setFixedTime`: a fixed Date stops every wait the page times with Date.now()
   // (a debounce, a spinner's minimum time), so the app hangs. Installed, the clock starts at the

@@ -11,15 +11,29 @@ priv fn cursor(setup: blood_plan.Setup, ui_scale: f64, cur: Option<blood_plan.Cu
     let .Some(c) = cur else { return blood_metal.Cursor {} }
     if !c.visible { return blood_metal.Cursor {} }
     let look = setup.cursor
+    let variant = if c.variant.is_some() { c.variant } else { look.variant }
+    let animated = look.style is .Arrow && variant.is_some()
     let size = look.size * ui_scale / setup.ui_base
     if c.pressed && look.click_scale {
         if look.style is .Touch { size *= 0.9 }
-        if look.style is .Arrow { size *= 0.86 }
+        if look.style is .Arrow && !animated { size *= 0.86 }
     }
     blood_metal.Cursor {
         x: c.x.to_f32(), y: c.y.to_f32(), size: size.to_f32(),
         alpha: ((c.alpha ?? 1.0) * (if look.style is .Dot { 0.9 } else { 1.0 })).to_f32(),
-        style: match look.style { .Arrow => blood_metal.ARROW, .Dot => blood_metal.DOT, .Touch => blood_metal.TOUCH },
+        angle: (c.angle ?? 0.0).to_f32(),
+        press: if animated && look.click_scale { (c.press ?? (if c.pressed { 1.0 } else { 0.0 })).to_f32() } else { 0.0 },
+        style: match look.style {
+            .Dot => blood_metal.DOT
+            .Touch => blood_metal.TOUCH
+            .Arrow => match (variant ?? .Arrow) {
+                .Arrow => blood_metal.ARROW
+                .Pointer => blood_metal.POINTER
+                .Ibeam => blood_metal.IBEAM
+                .Grab => blood_metal.GRAB
+                .Grabbing => blood_metal.GRABBING
+            }
+        },
         color: if look.style is .Dot { cursor_color(look.color)? } else { 0xffffffff }
     }
 }
@@ -46,6 +60,22 @@ priv fn frame(setup: blood_plan.Setup, f: blood_plan.Instruction, move path: str
         scene.window_color = 0x000000ff
         scene.window = rect(d.page)
         scene.radius = 0.0
+    }
+    if setup.device.is_none() && motion_plate(setup) {
+        scene.motion = 1
+        if setup.backdrop_motion is .Some(m) {
+            scene.parallax = (m.parallax ?? 1.0).to_f32()
+            scene.grain = (m.grain ?? 0.0).to_f32()
+            if m.animated_mesh ?? false { scene.mesh = 1 }
+            scene.time = (f.backdrop_time ?? 0.0).to_f32()
+        }
+        if setup.shadow is .On(shadow) {
+            scene.window_color = 0x000000ff
+            scene.shadow = pack_rgba_u32(rgba(shadow.color)?)
+            scene.shadow_blur = shadow.blur.to_f32()
+            scene.shadow_y = shadow.offset_y.to_f32()
+            if setup.dynamic_shadow ?? false { scene.dynamic_shadow = 1 }
+        }
     }
     if f.spotlight is .Some(s) {
         let pad = 10.0 * setup.ui_base
@@ -172,6 +202,9 @@ priv fn prepare(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPlan, f
     }
     update_tint(mut r, mut layers, plan.setup, path, src)?
     let picture = frame(plan.setup, f, move path, src)?
+    if f.lift is .Some(lift) {
+        picture.scene.lift = prepare_lift(mut r, mut layers, lift)?
+    }
     overlays(mut r, mut layers, plan.setup, f, mut picture)?
     picture
 }
@@ -287,6 +320,10 @@ priv fn draw_frames(mut r: blood_metal.MetalRenderer, plan: blood_plan.RenderPla
         }
         let picture = prepare(mut r, plan, pf.instruction, mut state, mut layers)?
         picture.fade_alpha = alpha
+        if pf.instruction.fade is .Some(fade) && fade.motion is .Some(motion) {
+            picture.scene.transition = if motion.kind is .ZoomThrough { blood_metal.ZOOM_THROUGH } else { blood_metal.PAN }
+            picture.scene.travel_blur = motion.blur.to_f32()
+        }
         let drawn = submit(mut r, picture, pf)?
         if has_ks && ks.wants(drawn_idx) {
             let sw = plan.setup.width.to_u32()

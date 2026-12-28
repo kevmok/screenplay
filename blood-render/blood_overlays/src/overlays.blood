@@ -75,6 +75,14 @@ pub shareable extern service CoreTextBridge {
         weight: [u8],
     ) -> i32 = "bo_register_font"
 
+    fn set_text_locale(
+        locale: [u8],
+    ) = "bo_set_text_locale"
+
+    fn set_text_direction(
+        dir: i32,
+    ) = "bo_set_text_direction"
+
     fn sprite_copy_rgba(
         handle: std.ffi.MutPtr<u8>,
         mut dst: [u8],
@@ -503,6 +511,17 @@ pub fn register_font(path: str, family: str, weight: str) -> bool needs { CoreTe
     let f = std.bytes.of_str(family)
     let w = std.bytes.of_str(weight)
     CoreTextBridge.register_font(p, f, w) != 0
+}
+
+/// Sets the thread-local BCP 47 locale hint for CoreText Han glyph selection and script fallback.
+/// Pass an empty string to return to automatic detection.
+pub fn set_text_locale(locale: str) needs { CoreTextBridge } {
+    CoreTextBridge.set_text_locale(std.bytes.of_str(locale))
+}
+
+/// Sets the thread-local writing direction hint (`0` = auto, `1` = LTR, `2` = RTL).
+pub fn set_text_direction(dir: i32) needs { CoreTextBridge } {
+    CoreTextBridge.set_text_direction(dir)
 }
 
 /// Renders a caption pill matching `draw.ts` `drawCaption`.

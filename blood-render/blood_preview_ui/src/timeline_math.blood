@@ -10,7 +10,7 @@ pub struct CameraState {
     pub follow: bool
 }
 
-/// Curated frame background themes mirroring screenplay's common backdrops.
+/// Curated frame background themes mirroring all 10 presets in `src/compositor/presets.ts`.
 @derive(Copy, Eq)
 pub enum BgTheme {
     Midnight
@@ -18,6 +18,11 @@ pub enum BgTheme {
     Ocean
     Emerald
     Graphite
+    Aurora
+    Paper
+    Slate
+    Cobalt
+    Amber
 }
 
 /// Background theme colors (from -> to gradient endpoints + orientation).
@@ -56,6 +61,11 @@ pub fn bg_theme_name(theme: BgTheme) -> str {
         .Ocean => "Ocean"
         .Emerald => "Emerald"
         .Graphite => "Graphite"
+        .Aurora => "Aurora"
+        .Paper => "Paper"
+        .Slate => "Slate"
+        .Cobalt => "Cobalt"
+        .Amber => "Amber"
     }
 }
 
@@ -66,6 +76,11 @@ pub fn bg_theme_index(theme: BgTheme) -> u64 {
         .Ocean => 2
         .Emerald => 3
         .Graphite => 4
+        .Aurora => 5
+        .Paper => 6
+        .Slate => 7
+        .Cobalt => 8
+        .Amber => 9
     }
 }
 
@@ -75,28 +90,60 @@ pub fn bg_theme_from_index(ix: u64) -> BgTheme {
         2 => .Ocean
         3 => .Emerald
         4 => .Graphite
+        5 => .Aurora
+        6 => .Paper
+        7 => .Slate
+        8 => .Cobalt
+        9 => .Amber
         _ => .Midnight
     }
 }
 
-/// CSS linear-gradient string rendered via `blood_backdrops.render_backdrop_css` and saved to `manifest.json`.
+/// CSS gradient string rendered via `blood_backdrops.render_backdrop_css` and saved to `manifest.json`.
+/// Matches `BACKGROUND_PRESETS` in `src/compositor/presets.ts` verbatim.
 pub fn bg_theme_css(theme: BgTheme) -> str {
     match theme {
-        .Midnight => "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)"
-        .Sunset => "linear-gradient(135deg, #ea580c 0%, #dc2626 48%, #881337 100%)"
-        .Ocean => "linear-gradient(135deg, #0f172a 0%, #0369a1 55%, #0ea5e9 100%)"
-        .Emerald => "linear-gradient(180deg, #064e3b 0%, #047857 52%, #10b981 100%)"
-        .Graphite => "linear-gradient(180deg, #18181b 0%, #27272a 55%, #3f3f46 100%)"
+        .Midnight => "radial-gradient(circle at 20% 20%, rgba(99, 102, 241, 0.35), rgba(99, 102, 241, 0) 60%), radial-gradient(circle at 80% 85%, rgba(56, 189, 248, 0.22), rgba(56, 189, 248, 0) 55%), linear-gradient(135deg, #0b1020 0%, #111834 52%, #1b1640 100%)"
+        .Sunset => "radial-gradient(circle at 18% 22%, rgba(251, 191, 36, 0.55), rgba(251, 191, 36, 0) 58%), radial-gradient(circle at 82% 28%, rgba(244, 114, 182, 0.42), rgba(244, 114, 182, 0) 56%), linear-gradient(135deg, #431407 0%, #9a3412 34%, #be185d 72%, #3b0764 100%)"
+        .Ocean => "radial-gradient(circle at 22% 18%, rgba(56, 189, 248, 0.45), rgba(56, 189, 248, 0) 58%), radial-gradient(circle at 78% 80%, rgba(20, 184, 166, 0.38), rgba(20, 184, 166, 0) 60%), linear-gradient(135deg, #042f4e 0%, #0369a1 45%, #0f766e 80%, #082f49 100%)"
+        .Emerald => "radial-gradient(circle at 24% 22%, rgba(52, 211, 153, 0.36), rgba(52, 211, 153, 0) 56%), radial-gradient(circle at 82% 78%, rgba(16, 185, 129, 0.24), rgba(16, 185, 129, 0) 58%), linear-gradient(135deg, #022c22 0%, #064e3b 48%, #065f46 78%, #04241c 100%)"
+        .Graphite => "radial-gradient(circle at 28% 18%, rgba(148, 163, 184, 0.18), rgba(148, 163, 184, 0) 58%), radial-gradient(circle at 78% 84%, rgba(100, 116, 139, 0.16), rgba(100, 116, 139, 0) 55%), linear-gradient(135deg, #111318 0%, #1d2129 50%, #2b303a 100%)"
+        .Aurora => "radial-gradient(circle at 18% 24%, rgba(167, 139, 250, 0.52), rgba(167, 139, 250, 0) 56%), radial-gradient(circle at 80% 22%, rgba(34, 211, 238, 0.45), rgba(34, 211, 238, 0) 56%), radial-gradient(circle at 52% 86%, rgba(45, 212, 191, 0.36), rgba(45, 212, 191, 0) 58%), linear-gradient(135deg, #140f2d 0%, #2e1065 36%, #0f4c5c 74%, #062834 100%)"
+        .Paper => "radial-gradient(circle at 20% 18%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 60%), radial-gradient(circle at 84% 84%, rgba(214, 203, 186, 0.45), rgba(214, 203, 186, 0) 58%), linear-gradient(135deg, #faf7f2 0%, #f3ede3 52%, #e9e0d3 100%)"
+        .Slate => "radial-gradient(circle at 22% 16%, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0) 58%), radial-gradient(circle at 82% 82%, rgba(148, 163, 184, 0.35), rgba(148, 163, 184, 0) 60%), linear-gradient(135deg, #f8fafc 0%, #e2e8f0 55%, #cbd5e1 100%)"
+        .Cobalt => "radial-gradient(circle at 20% 20%, rgba(96, 165, 250, 0.55), rgba(96, 165, 250, 0) 58%), radial-gradient(circle at 82% 78%, rgba(129, 140, 248, 0.45), rgba(129, 140, 248, 0) 58%), linear-gradient(135deg, #172554 0%, #1d4ed8 46%, #4338ca 82%, #1e1b4b 100%)"
+        .Amber => "radial-gradient(circle at 22% 20%, rgba(251, 191, 36, 0.46), rgba(251, 191, 36, 0) 58%), radial-gradient(circle at 80% 80%, rgba(217, 119, 6, 0.32), rgba(217, 119, 6, 0) 58%), linear-gradient(135deg, #1c1008 0%, #451a03 44%, #78350f 78%, #291509 100%)"
     }
 }
 
 pub fn bg_palette(theme: BgTheme) -> BgPalette {
     match theme {
-        .Midnight => BgPalette { from_r: 30, from_g: 27, from_b: 75, to_r: 190, to_g: 24, to_b: 93, vertical: false }
-        .Sunset => BgPalette { from_r: 234, from_g: 88, from_b: 12, to_r: 136, to_g: 19, to_b: 55, vertical: false }
-        .Ocean => BgPalette { from_r: 15, from_g: 23, from_b: 42, to_r: 14, to_g: 165, to_b: 233, vertical: false }
-        .Emerald => BgPalette { from_r: 6, from_g: 78, from_b: 59, to_r: 16, to_g: 185, to_b: 129, vertical: true }
-        .Graphite => BgPalette { from_r: 24, from_g: 24, from_b: 27, to_r: 63, to_g: 63, to_b: 70, vertical: true }
+        .Midnight => BgPalette { from_r: 11, from_g: 16, from_b: 32, to_r: 27, to_g: 22, to_b: 64, vertical: false }
+        .Sunset => BgPalette { from_r: 67, from_g: 20, from_b: 7, to_r: 59, to_g: 7, to_b: 100, vertical: false }
+        .Ocean => BgPalette { from_r: 4, from_g: 47, from_b: 78, to_r: 8, to_g: 47, to_b: 73, vertical: false }
+        .Emerald => BgPalette { from_r: 2, from_g: 44, from_b: 34, to_r: 4, to_g: 36, to_b: 28, vertical: false }
+        .Graphite => BgPalette { from_r: 17, from_g: 19, from_b: 24, to_r: 43, to_g: 48, to_b: 58, vertical: false }
+        .Aurora => BgPalette { from_r: 20, from_g: 15, from_b: 45, to_r: 6, to_g: 40, to_b: 52, vertical: false }
+        .Paper => BgPalette { from_r: 250, from_g: 247, from_b: 242, to_r: 233, to_g: 224, to_b: 211, vertical: false }
+        .Slate => BgPalette { from_r: 248, from_g: 250, from_b: 252, to_r: 203, to_g: 213, to_b: 225, vertical: false }
+        .Cobalt => BgPalette { from_r: 23, from_g: 37, from_b: 84, to_r: 30, to_g: 27, to_b: 75, vertical: false }
+        .Amber => BgPalette { from_r: 28, from_g: 16, from_b: 8, to_r: 41, to_g: 21, to_b: 9, vertical: false }
+    }
+}
+
+/// Returns the short 3–5 character label used in compact preset chips.
+pub fn bg_theme_short_label(theme: BgTheme) -> str {
+    match theme {
+        .Midnight => "Mid"
+        .Sunset => "Sun"
+        .Ocean => "Ocean"
+        .Emerald => "Emld"
+        .Graphite => "Graph"
+        .Aurora => "Aur"
+        .Paper => "Paper"
+        .Slate => "Slate"
+        .Cobalt => "Cblt"
+        .Amber => "Amber"
     }
 }
 
@@ -1456,4 +1503,392 @@ pub fn TemporalPlan.map_src_to_out(p: TemporalPlan, t_src_ms: f64) -> f64 {
         }
     }
     p.intro_ms + p.body_out_ms
+}
+
+// ---------------------------------------------------------------------------
+// Tilt-aware canvas-to-viewport box conversion & direct manipulation helpers
+// ---------------------------------------------------------------------------
+
+/// Inverse-projects a displayed stage point into viewport CSS coordinates, accounting for zoom,
+/// pan, device screen inset, and subtle Y-axis perspective tilt foreshortening.
+pub fn stage_point_to_viewport_with_tilt(
+    disp_x: f32,
+    disp_y: f32,
+    disp_w: f32,
+    disp_h: f32,
+    cam_px: f32,
+    cam_py: f32,
+    cam_scale: f32,
+    eff_layout: CompLayout,
+    in_device: bool,
+    vw: f64,
+    vh: f64,
+    tilt_deg: f64
+) -> (f64, f64) {
+    let adj_x = disp_x
+    if std.f64.abs(tilt_deg) > 0.01 && disp_w > 1.0 {
+        // Undo horizontal cos(tilt) foreshortening around the stage center.
+        let cos_t = std.num.max<f64>(0.5, std.f64.cos(tilt_deg * 0.017453292519943295))
+        let cx = disp_w * 0.5
+        adj_x = cx + ((disp_x - cx).to_f64() / cos_t).to_f32()
+    }
+    stage_point_to_viewport(adj_x, disp_y, disp_w, disp_h, cam_px, cam_py, cam_scale, eff_layout, in_device, vw, vh)
+}
+
+/// Converts a dragged canvas rectangle `(x0, y0) -> (x1, y1)` into a normalized viewport CSS `VpRect`
+/// clamped inside `[0, vw] x [0, vh]` with at least `4x4` CSS px size.
+pub fn stage_rect_to_viewport(
+    disp_x0: f32,
+    disp_y0: f32,
+    disp_x1: f32,
+    disp_y1: f32,
+    disp_w: f32,
+    disp_h: f32,
+    cam_px: f32,
+    cam_py: f32,
+    cam_scale: f32,
+    eff_layout: CompLayout,
+    in_device: bool,
+    vw: f64,
+    vh: f64,
+    tilt_deg: f64
+) -> VpRect {
+    let (ax, ay) = stage_point_to_viewport_with_tilt(
+        disp_x0, disp_y0, disp_w, disp_h, cam_px, cam_py, cam_scale, eff_layout, in_device, vw, vh, tilt_deg
+    )
+    let (bx, by) = stage_point_to_viewport_with_tilt(
+        disp_x1, disp_y1, disp_w, disp_h, cam_px, cam_py, cam_scale, eff_layout, in_device, vw, vh, tilt_deg
+    )
+    let safe_vw = std.num.max<f64>(4.0, vw)
+    let safe_vh = std.num.max<f64>(4.0, vh)
+    let x0 = std.num.clamp<f64>(std.num.min<f64>(ax, bx), 0.0, safe_vw - 4.0)
+    let y0 = std.num.clamp<f64>(std.num.min<f64>(ay, by), 0.0, safe_vh - 4.0)
+    let x1 = std.num.clamp<f64>(std.num.max<f64>(ax, bx), x0 + 4.0, safe_vw)
+    let y1 = std.num.clamp<f64>(std.num.max<f64>(ay, by), y0 + 4.0, safe_vh)
+    VpRect {
+        x: std.f64.round(x0),
+        y: std.f64.round(y0),
+        w: std.f64.round(x1 - x0),
+        h: std.f64.round(y1 - y0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Track Direct-Manipulation Timeline
+// ---------------------------------------------------------------------------
+
+/// The 5 stacked timeline lanes in Preview Studio Pro.
+@derive(Copy, Eq)
+pub enum TimelineTrackKind {
+    Chapters
+    Temporal
+    Zooms
+    Captions
+    Overlays
+}
+
+/// Overlay sub-category carried on clips inside the `Overlays` lane.
+@derive(Copy, Eq)
+pub enum TimelineOverlayKind {
+    Redact
+    Spotlight
+    Callout
+}
+
+/// Drag interaction mode detected by `hit_test_timeline`.
+@derive(Copy, Eq)
+pub enum TimelineDragMode {
+    Move
+    ResizeStart
+    ResizeEnd
+}
+
+/// One visual and interactive clip bar inside a stacked timeline track.
+pub struct TimelineClip {
+    pub track: TimelineTrackKind
+    pub item_index: u64
+    pub overlay_kind: TimelineOverlayKind = .Redact
+    pub start_ms: f64
+    pub end_ms: f64
+    pub label: str
+    pub selected: bool = false
+    pub accent_kind: u8 = 0u8
+}
+
+/// Geometry and uncapped clip list for one stacked timeline track.
+pub struct TimelineTrackLayout {
+    pub kind: TimelineTrackKind
+    pub label: str
+    pub y_top: f32
+    pub height: f32
+    pub clips: Vec<TimelineClip> = []
+}
+
+/// Hit-test result returned when the user presses inside the multi-track timeline.
+@derive(Copy, Eq)
+pub struct TimelineHit {
+    pub track: TimelineTrackKind
+    pub item_index: u64
+    pub overlay_kind: TimelineOverlayKind
+    pub mode: TimelineDragMode
+}
+
+pub fn timeline_track_count() -> u64 { 5 }
+pub fn timeline_track_height() -> f32 { 19.0 }
+pub fn timeline_track_gap() -> f32 { 3.0 }
+pub fn timeline_track_label_w() -> f32 { 64.0 }
+
+pub fn timeline_total_height() -> f32 {
+    let n = timeline_track_count().to_f32()
+    n * timeline_track_height() + (n - 1.0) * timeline_track_gap()
+}
+
+/// Snaps `t_ms` to the playhead or any step/marker timestamp within `threshold_ms`.
+pub fn snap_time_ms(
+    t_ms: f64,
+    playhead_ms: f64,
+    markers: [TimelineMarker],
+    threshold_ms: f64
+) -> f64 {
+    if !(threshold_ms > 0.0) { return t_ms }
+    let best = t_ms
+    let best_dist = threshold_ms + 0.001
+    let d_ph = std.f64.abs(t_ms - playhead_ms)
+    if d_ph < best_dist {
+        best_dist = d_ph
+        best = playhead_ms
+    }
+    for i in 0..markers.len() {
+        let mt = markers[i].t_ms
+        let dm = std.f64.abs(t_ms - mt)
+        if dm < best_dist {
+            best_dist = dm
+            best = mt
+        }
+    }
+    best
+}
+
+/// Builds all 5 stacked, color-coded timeline tracks with ZERO pill/clip count caps.
+pub fn build_timeline_tracks(
+    chapters: [ChapterSpan],
+    temporal_edits: [TemporalEdit],
+    selected_temporal: Option<u64>,
+    zoom_items: [ZoomItem],
+    selected_zoom: Option<u64>,
+    caption_items: [CaptionItem],
+    selected_caption: Option<u64>,
+    redact_boxes: [RedactBox],
+    spotlights: [SpotlightSpan],
+    callouts: [CalloutSpan],
+    selected_overlay_kind: Option<TimelineOverlayKind>,
+    selected_overlay_index: Option<u64>,
+    duration_ms: f64
+) -> Vec<TimelineTrackLayout> {
+    let h = timeline_track_height()
+    let step = h + timeline_track_gap()
+    let safe_dur = std.num.max<f64>(1.0, duration_ms)
+
+    let ch_clips: Vec<TimelineClip> = []
+    for i in 0..chapters.len() {
+        let ch = chapters[i]
+        ch_clips.push(TimelineClip {
+            track: .Chapters,
+            item_index: i,
+            start_ms: ch.start_ms,
+            end_ms: ch.end_ms,
+            label: ch.name.clone(),
+            selected: false,
+            accent_kind: 0u8
+        })
+    }
+
+    let tm_clips: Vec<TimelineClip> = []
+    for i in 0..temporal_edits.len() {
+        let te = temporal_edits[i]
+        if te.deleted { continue }
+        let lbl = match te.kind {
+            .Cut => "Cut"
+            .Freeze => "Freeze"
+            .Speed => "Spd ${format_scale(te.speed)}"
+        }
+        let ak = match te.kind {
+            .Cut => 0u8
+            .Freeze => 1u8
+            .Speed => 2u8
+        }
+        tm_clips.push(TimelineClip {
+            track: .Temporal,
+            item_index: i,
+            start_ms: te.start_ms,
+            end_ms: te.end_ms,
+            label: lbl,
+            selected: selected_temporal == .Some(i),
+            accent_kind: ak
+        })
+    }
+
+    let zm_clips: Vec<TimelineClip> = []
+    for i in 0..zoom_items.len() {
+        let z = zoom_items[i]
+        if z.deleted { continue }
+        zm_clips.push(TimelineClip {
+            track: .Zooms,
+            item_index: i,
+            start_ms: z.start_ms,
+            end_ms: z.end_ms,
+            label: format_scale(z.target.scale),
+            selected: selected_zoom == .Some(i),
+            accent_kind: 0u8
+        })
+    }
+
+    let cap_clips: Vec<TimelineClip> = []
+    for i in 0..caption_items.len() {
+        let c = caption_items[i]
+        if c.deleted { continue }
+        cap_clips.push(TimelineClip {
+            track: .Captions,
+            item_index: i,
+            start_ms: c.start_ms,
+            end_ms: c.end_ms,
+            label: c.text.clone(),
+            selected: selected_caption == .Some(i),
+            accent_kind: 0u8
+        })
+    }
+
+    let ov_clips: Vec<TimelineClip> = []
+    for i in 0..redact_boxes.len() {
+        let rb = redact_boxes[i]
+        let s0 = std.num.clamp<f64>(rb.from_ms, 0.0, safe_dur)
+        let s1 = std.num.clamp<f64>(rb.until_ms, s0 + 50.0, safe_dur)
+        ov_clips.push(TimelineClip {
+            track: .Overlays,
+            item_index: i,
+            overlay_kind: .Redact,
+            start_ms: s0,
+            end_ms: s1,
+            label: "Redact",
+            selected: selected_overlay_kind == .Some(.Redact) && selected_overlay_index == .Some(i),
+            accent_kind: 0u8
+        })
+    }
+    for i in 0..spotlights.len() {
+        let sp = spotlights[i]
+        ov_clips.push(TimelineClip {
+            track: .Overlays,
+            item_index: i,
+            overlay_kind: .Spotlight,
+            start_ms: sp.t_ms,
+            end_ms: sp.end_ms,
+            label: "Spot",
+            selected: selected_overlay_kind == .Some(.Spotlight) && selected_overlay_index == .Some(i),
+            accent_kind: 1u8
+        })
+    }
+    for i in 0..callouts.len() {
+        let co = callouts[i]
+        ov_clips.push(TimelineClip {
+            track: .Overlays,
+            item_index: i,
+            overlay_kind: .Callout,
+            start_ms: co.t_ms,
+            end_ms: co.end_ms,
+            label: co.text.clone(),
+            selected: selected_overlay_kind == .Some(.Callout) && selected_overlay_index == .Some(i),
+            accent_kind: 2u8
+        })
+    }
+
+    [
+        TimelineTrackLayout { kind: .Chapters, label: "Chapters", y_top: 0.0, height: h, clips: ch_clips },
+        TimelineTrackLayout { kind: .Temporal, label: "Temporal", y_top: step, height: h, clips: tm_clips },
+        TimelineTrackLayout { kind: .Zooms, label: "Zooms", y_top: step * 2.0, height: h, clips: zm_clips },
+        TimelineTrackLayout { kind: .Captions, label: "Captions", y_top: step * 3.0, height: h, clips: cap_clips },
+        TimelineTrackLayout { kind: .Overlays, label: "Overlays", y_top: step * 4.0, height: h, clips: ov_clips }
+    ]
+}
+
+/// Hit-tests `(x, y)` inside the multi-track timeline area, distinguishing center Move from left/right edge Resize handles.
+pub fn hit_test_timeline(
+    tracks: [TimelineTrackLayout],
+    x: f32,
+    y: f32,
+    track_x0: f32,
+    track_w: f32,
+    total_dur_ms: f64,
+    intro_ms: f64,
+    edge_px: f32
+) -> Option<TimelineHit> {
+    if !(total_dur_ms > 0.0) || !(track_w > 1.0) { return .None }
+    let edge = std.num.max<f32>(3.0, edge_px)
+    for ti in 0..tracks.len() {
+        let tr = tracks[ti]
+        if y < tr.y_top || y > tr.y_top + tr.height { continue }
+        // Iterate from end so newer / overlapping clips win on press.
+        let ci = tr.clips.len()
+        while ci > 0 {
+            ci -= 1
+            let cl = tr.clips[ci]
+            let x0 = track_x0 + std.num.clamp<f32>(((intro_ms + cl.start_ms) / total_dur_ms).to_f32() * track_w, 0.0, track_w - 6.0)
+            let x1 = track_x0 + std.num.clamp<f32>(((intro_ms + cl.end_ms) / total_dur_ms).to_f32() * track_w, x0 - track_x0 + 8.0, track_w)
+            if x >= x0 && x <= x1 {
+                let width = x1 - x0
+                let mode = if cl.track is .Chapters {
+                    TimelineDragMode.Move
+                } else if width >= edge * 2.5 && x <= x0 + edge {
+                    TimelineDragMode.ResizeStart
+                } else if width >= edge * 2.5 && x >= x1 - edge {
+                    TimelineDragMode.ResizeEnd
+                } else {
+                    TimelineDragMode.Move
+                }
+                return .Some(TimelineHit {
+                    track: cl.track,
+                    item_index: cl.item_index,
+                    overlay_kind: cl.overlay_kind,
+                    mode
+                })
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+/// Applies a horizontal timeline drag delta to `(orig_start_ms, orig_end_ms)` with optional snapping and bounds clamping.
+pub fn apply_clip_drag(
+    orig_start_ms: f64,
+    orig_end_ms: f64,
+    mode: TimelineDragMode,
+    delta_ms: f64,
+    body_dur_ms: f64,
+    min_span_ms: f64,
+    snap_playhead_ms: f64,
+    markers: [TimelineMarker],
+    snap_threshold_ms: f64
+) -> (f64, f64) {
+    let dur = std.num.max<f64>(min_span_ms, body_dur_ms)
+    let span = std.num.max<f64>(min_span_ms, orig_end_ms - orig_start_ms)
+    match mode {
+        .Move => {
+            let raw_start = orig_start_ms + delta_ms
+            let snapped = snap_time_ms(raw_start, snap_playhead_ms, markers, snap_threshold_ms)
+            let start = std.num.clamp<f64>(snapped, 0.0, std.num.max<f64>(0.0, dur - span))
+            (start, std.num.clamp<f64>(start + span, start + min_span_ms, dur))
+        }
+        .ResizeStart => {
+            let raw_start = orig_start_ms + delta_ms
+            let snapped = snap_time_ms(raw_start, snap_playhead_ms, markers, snap_threshold_ms)
+            let start = std.num.clamp<f64>(snapped, 0.0, std.num.max<f64>(0.0, orig_end_ms - min_span_ms))
+            (start, orig_end_ms)
+        }
+        .ResizeEnd => {
+            let raw_end = orig_end_ms + delta_ms
+            let snapped = snap_time_ms(raw_end, snap_playhead_ms, markers, snap_threshold_ms)
+            let end = std.num.clamp<f64>(snapped, orig_start_ms + min_span_ms, dur)
+            (orig_start_ms, end)
+        }
+    }
 }

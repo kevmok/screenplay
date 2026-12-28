@@ -11,12 +11,13 @@ import type {
   RedactStyle,
   ScenarioConfig,
 } from "../types.js";
+import { layoutRules } from "../privacy/auto-pii.js";
 import type { LayoutLog } from "../layout-log.js";
 import { sourceAt } from "./edits.js";
 
 /** One box to hide, in page CSS px. */
 export interface RedactRect extends Rect {
-  style: RedactStyle;
+  style: Exclude<RedactStyle, "replace">;
   /** Strength in page CSS px: the blur's radius or a block's size. */
   amount: number;
 }
@@ -67,7 +68,7 @@ interface Rule {
 /** The take's redactions and the look's boxes, as a lookup by frame time. */
 export interface RedactPlan {
   /** Boxes to hide on the frame captured at `frameT`, shown at source time `tSrc`. */
-  at(frameT: number, tSrc: number): RedactRect[];
+  at(frameT: number, tSrc: number, covered?: (id: string) => void, until?: number): RedactRect[];
   /** How many redactions the take recorded, and boxes the look adds. */
   count: number;
 }
@@ -86,26 +87,38 @@ export function planRedactions(
   const look = redactLook(cfg);
   if (!look) return { at: () => [], count: 0 };
   const rules = rulesOf(manifest.events);
+  for (const [id, samples] of layoutRules(cfg, layout)) {
+    rules.set("layout." + id, { start: 0, end: Infinity, style: "blur", samples });
+  }
   const boxes = boxesOf(manifest, cfg, look.boxes, layout);
   const of = (r: Rect, style = look.style, amount = look.amount): RedactRect => ({
     x: r.x - PAD,
     y: r.y - PAD,
     width: r.width + 2 * PAD,
     height: r.height + 2 * PAD,
-    style,
+    style: style === "replace" ? "solid" : style,
     amount,
   });
   return {
     count: rules.size + boxes.length,
-    at(frameT, tSrc) {
+    at(frameT, tSrc, covered, until) {
+      // Burning an image on disk must include a mask that starts before its next repaint.
+      const active = (from: number, to: number) =>
+        tSrc <= to && (tSrc >= from || (until !== undefined && from < until));
       const out: RedactRect[] = [];
-      for (const rule of rules.values()) {
+      for (const [id, rule] of rules) {
         // On and off by when the frame is shown: a page that has not repainted since shows a frame
         // captured long before redact() was called.
-        if (tSrc < rule.start || tSrc > rule.end) continue;
-        for (const r of rectsAround(rule.samples, frameT)) out.push(of(r, rule.style, rule.amount));
+        if (!active(rule.start, rule.end)) continue;
+        const rects = rectsAround(rule.samples, frameT);
+        if (rects.length) covered?.(id);
+        for (const r of rects) out.push(of(r, rule.style, rule.amount));
       }
-      for (const b of boxes) if (tSrc >= b.from && tSrc <= b.until) out.push(of(b.rect));
+      for (const [i, b] of boxes.entries())
+        if (active(b.from, b.until)) {
+          covered?.("box." + i);
+          out.push(of(b.rect));
+        }
       return out;
     },
   };
@@ -201,7 +214,7 @@ export function stillRects(rects: Rect[], cfg: ScenarioConfig): RedactRect[] {
     y: r.y - PAD,
     width: r.width + 2 * PAD,
     height: r.height + 2 * PAD,
-    style: look.style,
+    style: look.style === "replace" ? "solid" : look.style,
     amount: look.amount,
   }));
 }

@@ -12,6 +12,7 @@ import type { Point, RecordedEvent, Rect, ScenarioConfig } from "../types.js";
 import type { LayoutSnapshot } from "../layout-log.js";
 import { clamp, resolveEasing } from "../motion.js";
 import type { LabelLook } from "./theme.js";
+import { estimateTextWidth, wrapText } from "../i18n/segmenter.js";
 
 export type Side = "top" | "bottom" | "left" | "right";
 
@@ -105,12 +106,12 @@ export function calloutsAt(
   return out;
 }
 
-/** A label's size before the real text is measured: Inter's semibold averages about 0.56 em a character. */
+/** A label's size before the real text is measured, accounting for East Asian wide characters. */
 function estimate(text: string, fs: number, maxW: number) {
   const padX = fs * 0.7,
     padY = fs * 0.42,
     lh = fs * 1.3;
-  const textW = text.length * fs * 0.56;
+  const textW = estimateTextWidth(text, fs);
   const lines = Math.max(1, Math.ceil(textW / maxW));
   return { w: Math.min(textW, maxW) + 2 * padX, h: lines * lh + 2 * padY };
 }
@@ -490,7 +491,7 @@ export function overlayBoxes(
   if (caption?.text && caption.alpha > 0.001) {
     const fs = look.captions.fontSize,
       padX = fs * 0.8;
-    const textW = caption.text.length * fs * 0.56,
+    const textW = estimateTextWidth(caption.text, fs),
       maxW = Math.max(fs, W * look.captions.maxWidth - 2 * padX);
     const bw = Math.min(textW, maxW) + 2 * padX,
       bh = Math.ceil(textW / maxW) * fs * 1.3 + fs;
@@ -666,17 +667,5 @@ function drawArrow(
 }
 
 function wrap(ctx: any, text: string, maxW: number): string[] {
-  const lines: string[] = [];
-  for (const para of text.split("\n")) {
-    let line = "";
-    for (const word of para.split(/\s+/)) {
-      const next = line ? line + " " + word : word;
-      if (line && ctx.measureText(next).width > maxW) {
-        lines.push(line);
-        line = word;
-      } else line = next;
-    }
-    lines.push(line);
-  }
-  return lines;
+  return wrapText((s) => ctx.measureText(s).width, text, maxW);
 }

@@ -10,7 +10,7 @@ import { Effect } from "effect";
 import type { Edit, RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../types.js";
 import { resolveConfig, resolveProgressBar } from "../config.js";
 import { RenderError, messageOf } from "../errors.js";
-import { lerp, resolveEasing } from "../motion.js";
+import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
 import {
   chapterList,
@@ -389,9 +389,11 @@ export function planChapters(
   const chapterStartFrames: number[] = [];
   const chapterRanges: ChapterFrameRange[] = [];
   let setup: RenderPlan["setup"] | undefined;
+  let cleanStart = 0;
   for (const [i, { ch, edited, unedited }] of each.entries()) {
     const next = ct.chapters[i + 1];
     const cards = {
+      ...(cfg.cards.entrance && { entrance: cfg.cards.entrance }),
       intro:
         i === 0 ? cfg.cards.intro : transition === "card" ? card(ch, cardMs - CARD_FADE) : false,
       outro: !next ? cfg.cards.outro : transition === "card" ? card(next, CARD_FADE) : false,
@@ -401,7 +403,42 @@ export function planChapters(
     const plan = planOne(edited.manifest, { ...cfg, edits: [], cards }, unedited, ch);
     setup ??= plan.setup;
     const frames = plan.instructions.map((f) => ({ ...f, file: `${ch.rel}/frames/${f.file}` }));
+    // A chapter card is split across two plans. Its reveal already played
+    // over the previous chapter, so the second half starts fully revealed.
+    if (i > 0 && transition === "card" && cfg.cards.entrance) {
+      for (const frame of frames) {
+        if (!frame.card) break;
+        delete frame.card.entrance;
+      }
+    }
     const before = instructions.at(-1);
+    let overlap = 0;
+    if (
+      before &&
+      (transition === "whip-pan" || transition === "slide" || transition === "zoom-through")
+    ) {
+      // Use the tail and head once. Leave a clean frame on each side and
+      // never overlap a previous join, even for very short chapters.
+      const previous = chapterRanges.at(-1)!;
+
+      const n = Math.min(fadeFrames, instructions.length - cleanStart - 1, frames.length - 1);
+      if (n > 0) {
+        overlap = n;
+        const outgoing = instructions.splice(instructions.length - n);
+        previous.endFrame = instructions.length;
+        for (let k = 0; k < n; k++) {
+          const t = (k + 1) / (n + 1);
+          const u = t * t * (3 - 2 * t);
+          const whip = transition === "whip-pan";
+          const alpha = whip ? u * u * (3 - 2 * u) : u;
+          // Travel during a shutter interval, in fractions of screen width.
+          const speed = 6 * t * (1 - t) * (whip ? 6 * u * (1 - u) : 1);
+          const blur = clamp((speed * (whip ? 0.95 : 0.35)) / (n + 1), 0, 0.24);
+          frames[k].fade = { from: outgoing[k], alpha, motion: { kind: transition, blur } };
+        }
+      }
+    }
+    cleanStart = instructions.length + overlap;
     chapterStartFrames.push(instructions.length);
     chapterStarts.push({
       chapter: ch.index,
@@ -418,6 +455,10 @@ export function planChapters(
     if (transition === "cut") glideCursor(before, frames, fps);
     const offset = (instructions.length * 1000) / fps;
     const rangeStart = instructions.length;
+    if (plan.setup.backdropMotion?.animatedMesh) {
+      for (const [index, frame] of frames.entries())
+        frame.backdropTime = (rangeStart + index) / fps;
+    }
     for (const s of plan.sounds) sounds.push({ ...s, at: s.at + offset });
     for (const s of plan.sfx ?? []) sfx.push({ ...s, at: s.at + offset });
     loading.push(...plan.loading);

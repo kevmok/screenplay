@@ -11,6 +11,13 @@ pub struct Rect {
 pub const ARROW: u32 = 1
 pub const DOT: u32 = 2
 pub const TOUCH: u32 = 3
+pub const POINTER: u32 = 4
+pub const IBEAM: u32 = 5
+pub const GRAB: u32 = 6
+pub const GRABBING: u32 = 7
+
+pub const PAN: u32 = 1
+pub const ZOOM_THROUGH: u32 = 2
 
 @repr(C) @derive(Copy)
 pub struct Cursor {
@@ -20,6 +27,8 @@ pub struct Cursor {
     pub alpha: f32 = 1.0
     pub style: u32 = 0
     pub color: u32 = 0xffcc00ff
+    pub angle: f32 = 0.0
+    pub press: f32 = 0.0
 }
 
 /// Position is the composition point at the output centre. Cursor coordinates are output pixels.
@@ -72,6 +81,20 @@ pub struct Redaction {
 }
 
 @repr(C) @derive(Copy)
+pub struct Lift {
+    pub slot: u32 = 0
+    pub source: Rect = Rect {}
+    pub rect: Rect = Rect {}
+    pub progress: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub backdrop_blur: f32 = 0.0
+    pub dim: f32 = 0.0
+    pub shadow_y: f32 = 0.0
+    pub shadow_blur: f32 = 0.0
+    pub specular_phase: f32 = -1.0
+}
+
+@repr(C) @derive(Copy)
 pub struct Scene {
     pub window: Rect
     pub content: Rect
@@ -82,6 +105,28 @@ pub struct Scene {
     pub spotlight_alpha: f32 = 0.0
     /// Lock the backdrop and use the window as an outward-rounded page viewport.
     pub device: u32 = 0
+    pub motion: u32 = 0
+    pub parallax: f32 = 1.0
+    pub grain: f32 = 0.0
+    pub mesh: u32 = 0
+    pub time: f32 = 0.0
+    pub dynamic_shadow: u32 = 0
+    pub shadow: u32 = 0
+    pub shadow_blur: f32 = 0.0
+    pub shadow_y: f32 = 0.0
+    pub transition: u32 = 0
+    pub travel_blur: f32 = 0.0
+    pub word_slot: u32 = 0
+    pub word: Rect = Rect {}
+    pub word_scale: f32 = 1.0
+    pub accent: u32 = 0xffd166ff
+    pub title_slot: u32 = 0
+    pub split: f32 = 0.0
+    pub title_y: f32 = 0.0
+    pub title_alpha: f32 = 1.0
+    pub sub_y: f32 = 0.0
+    pub sub_alpha: f32 = 1.0
+    pub lift: Lift = Lift {}
 }
 
 /// An empty source draws just the backdrop. An empty camera list uses the identity transform.

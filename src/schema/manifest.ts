@@ -11,6 +11,8 @@ import {
   CalloutStyle,
   Easing,
   isEasing,
+  LiftSettings,
+  PageBox,
   RedactStyle,
   ScenarioConfig,
   UserScenarioConfig,
@@ -21,6 +23,19 @@ import { describeIssue } from "./issue.js";
 
 export const Point = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
 export type Point = Types.DeepMutable<typeof Point.Type>;
+
+/** One active finger contact point in a multi-touch gesture event. */
+export const TouchContact = Schema.Struct({
+  /** Stable contact identifier within a gesture sequence. */
+  id: Schema.Finite,
+  x: Schema.Finite,
+  y: Schema.Finite,
+  /** Contact radius in viewport CSS px, when known. */
+  radius: Schema.optional(Schema.Finite),
+  /** Normalized pressure / force in 0..1, when known. */
+  force: Schema.optional(Schema.Finite),
+});
+export type TouchContact = Types.DeepMutable<typeof TouchContact.Type>;
 
 export const Rect = Schema.Struct({
   x: Schema.Finite,
@@ -82,6 +97,11 @@ export const RecordedEvent = Schema.Union([
   event("mouse", { x: Schema.Finite, y: Schema.Finite }),
   event("mousedown", { x: Schema.Finite, y: Schema.Finite, button: Schema.String }),
   event("mouseup", { x: Schema.Finite, y: Schema.Finite, button: Schema.String }),
+  /** Multi-touch contact points for tap, long-press, swipe, fling, pinch, and rotate gestures. */
+  event("touch", {
+    phase: Schema.Literals(["start", "move", "end", "cancel"]),
+    points: Schema.mutable(Schema.Array(TouchContact)),
+  }),
   event("key", {
     key: Schema.String,
     x: Schema.optional(Schema.Finite),
@@ -109,9 +129,24 @@ export const RecordedEvent = Schema.Union([
   event("step", { name: Schema.String, detail: Schema.optional(Schema.String) }),
   event("recording", { state: Schema.Literals(["start", "pause", "resume", "stop"]) }),
   /** The page's address changed. */
+  event("privacy", {
+    id: Schema.String,
+    count: Schema.Finite,
+    replaced: Schema.optional(Schema.Boolean),
+  }),
   event("url", { url: Schema.String }),
   /** Dim everything but this viewport rectangle, or (rect null) stop dimming. */
   event("spotlight", { rect: Schema.NullOr(Rect) }),
+  event("lift", {
+    id: Schema.String,
+    file: Schema.String.check(Schema.isPattern(/^layers\/lift-\d+\.png$/)),
+    /** Masked PNG for recorders whose take directory is assigned after capture. */
+    png: Schema.optional(Schema.String),
+    rect: PageBox,
+    radius: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+    ...LiftSettings.fields,
+  }),
+  event("unlift", {}),
   /** Show a caption, or (text null) clear it. Without a hold it stays until the next caption or its reading time passes. */
   event("caption", { text: Schema.NullOr(Schema.String), hold: Schema.optional(Schema.Finite) }),
   /** A line for the voiceover to speak from this moment, with no caption on screen. Silent unless the look turns `voiceover` on. */
@@ -199,6 +234,7 @@ export const RecordingManifest = Schema.Struct({
   version: Schema.Literal(1),
   createdAt: Schema.String,
   config: ManifestConfig,
+  rawFramesRedacted: Schema.optional(Schema.Boolean),
   /** Look overrides saved by earlier renders. Every render applies them on top of `config`. */
   renderConfig: Schema.optional(UserScenarioConfig),
   /** CSS viewport size the page was rendered at. */

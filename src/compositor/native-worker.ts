@@ -156,6 +156,40 @@ function start(
     logo.src = readFileSync(init.setup.logo.path);
   }
 
+  let cardLogos: Record<string, Image> | undefined;
+  if (init.setup.cardLogos) {
+    cardLogos = {};
+    for (const [key, absPath] of Object.entries(init.setup.cardLogos)) {
+      const im = new Image();
+      im.src = readFileSync(absPath);
+      cardLogos[key] = im;
+    }
+  }
+
+  let overlayImages: Record<string, Image> | undefined;
+  if (init.setup.overlaySprites?.length) {
+    overlayImages = {};
+    for (const sprite of init.setup.overlaySprites) {
+      if (overlayImages[sprite.key]) continue;
+      const im = new Image();
+      im.src = readFileSync(sprite.path);
+      overlayImages[sprite.key] = im;
+    }
+  }
+
+  let cursorImages: Record<string, Image> | undefined;
+  if (init.setup.cursorPack) {
+    cursorImages = {};
+    const pack = init.setup.cursorPack;
+    for (const kind of ["arrow", "pointer", "ibeam", "grab"] as const) {
+      const entry = pack[kind];
+      if (!entry) continue;
+      const im = new Image();
+      im.src = readFileSync(entry.path);
+      cursorImages[kind] = im;
+    }
+  }
+
   let pip: { file: string; image: Image } | undefined;
   const env: DrawEnv = {
     ctx,
@@ -171,6 +205,9 @@ function start(
     },
     bg,
     ...(logo ? { logo } : {}),
+    ...(cardLogos ? { cardLogos } : {}),
+    ...(overlayImages ? { overlayImages } : {}),
+    ...(cursorImages ? { cursorImages } : {}),
     makeCanvas: (w, h) => createCanvas(w, h),
     makePath: (d) => new Path2D(d),
     cache: {},

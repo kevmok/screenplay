@@ -63,6 +63,14 @@ priv fn title(mut r: blood_metal.MetalRenderer, mut cache: blood_overlays.Sprite
         frame_w: area.w, frame_h: area.h, font: setup.font.clone(), title: card.title.clone(),
         subtitle: card.subtitle.clone(), alpha: a
     })
+    if card.entrance is .Some(e) {
+        picture.scene.title_slot = CACHE_BASE + text.slot_id
+        picture.scene.split = (card.split ?? setup.height.to_f64()).to_f32()
+        picture.scene.title_y = e.title.offset.to_f32()
+        picture.scene.title_alpha = e.title.alpha.to_f32()
+        picture.scene.sub_y = e.subtitle.offset.to_f32()
+        picture.scene.sub_alpha = e.subtitle.alpha.to_f32()
+    }
     add_sprite(mut r, mut picture, text, blood_metal.OUTPUT, a)?
 }
 
@@ -257,13 +265,32 @@ priv fn overlays(mut r: blood_metal.MetalRenderer, mut layers: Layers,
     let cap_top: Option<f32> = .None
     if f.caption is .Some(cap) && cap.alpha > 0.001 && !cap.text.is_empty() {
         let look = setup.captions
-        let sprite = layers.cache.get_or_render_caption(blood_overlays.CaptionSpec {
+        let spec = blood_overlays.CaptionSpec {
             text: cap.text.clone(), font: setup.font.clone(), frame_w: area.w, frame_h: area.h,
             font_size: look.font_size.to_f32(), max_width: look.max_width.to_f32(), position: position(look.position),
             offset: look.offset.to_f32(), alpha: cap.alpha.to_f32(), label
-        })
-        cap_top = sprite.cap_top
-        add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT, cap.alpha.to_f32())?
+        }
+        // Separate the glass from the ink once per cue. The shader scales
+        // and tints a region of the cached ink without rerasterizing text.
+        if cap.word is .Some(word) && word.r#box is .Some(bounds) {
+            let clear = blood_overlays.Color.rgba(0.0, 0.0, 0.0, 0.0)
+            spec.label.text = .Some(clear)
+            let pill = layers.cache.get_or_render_caption(spec)
+            cap_top = pill.cap_top
+            add_sprite(mut r, mut picture, pill, blood_metal.OUTPUT, cap.alpha.to_f32())?
+            spec.label.surface = .Some(clear)
+            spec.label.text = label.text
+            let text = layers.cache.get_or_render_caption(spec)
+            picture.scene.word_slot = CACHE_BASE + text.slot_id
+            picture.scene.word = rect(bounds)
+            picture.scene.word_scale = word.scale.to_f32()
+            if look.accent is .Some(css) { picture.scene.accent = pack_rgba_u32(rgba(css)?) }
+            add_sprite(mut r, mut picture, text, blood_metal.OUTPUT, cap.alpha.to_f32())?
+        } else {
+            let sprite = layers.cache.get_or_render_caption(spec)
+            cap_top = sprite.cap_top
+            add_sprite(mut r, mut picture, sprite, blood_metal.OUTPUT, cap.alpha.to_f32())?
+        }
     }
     if f.hud is .Some(hud) && hud.alpha > 0.001 {
         let look = setup.keys

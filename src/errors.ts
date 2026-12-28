@@ -190,12 +190,45 @@ export class SessionError extends Schema.TaggedError<
 // Why a target did not give a step one element to act on. A step that fails on one fails with a
 // StepError carrying its message.
 
+export const PageKind = Schema.Literals(["normal", "login", "not_found", "error"]);
+export type PageKind = typeof PageKind.Type;
+
+export const NearMissCandidate = Schema.Struct({
+  handle: Schema.String,
+  role: Schema.String,
+  name: Schema.String,
+  nameFrom: Schema.optional(Schema.String),
+  region: Schema.optional(Schema.String),
+  near: Schema.optional(Schema.String),
+  x: Schema.Finite,
+  y: Schema.Finite,
+  width: Schema.Finite,
+  height: Schema.Finite,
+  score: Schema.Finite,
+});
+export type NearMissCandidate = typeof NearMissCandidate.Type;
+
 /** Nothing on the page answers to a target, or nothing a step can act on. A page still rendering may yet show it. */
 export class TargetNotFound extends Schema.TaggedError<
   TargetNotFound,
   { readonly brand: unique symbol }
 >()("TargetNotFound", {
   message: Schema.String,
+  /** The target that was searched for, when available, so `heal` can match it to source code. */
+  target: Schema.optional(
+    Schema.Struct({
+      role: Schema.optional(Schema.String),
+      name: Schema.optional(Schema.String),
+      text: Schema.optional(Schema.String),
+      near: Schema.optional(Schema.String),
+      within: Schema.optional(Schema.String),
+      nth: Schema.optional(Schema.Finite),
+    }),
+  ),
+  /** Structured near-miss candidates from live inventory, when diagnosed. */
+  candidates: Schema.optional(Schema.mutable(Schema.Array(NearMissCandidate))),
+  url: Schema.optional(Schema.String),
+  pageKind: Schema.optional(PageKind),
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
@@ -216,5 +249,27 @@ export class InventoryError extends Schema.TaggedError<
 >()("InventoryError", {
   message: Schema.String,
   file: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** A plugin manifest, integrity check, capability check, or module failed. */
+export class PluginError extends Schema.TaggedError<
+  PluginError,
+  { readonly brand: unique symbol }
+>()("PluginError", {
+  message: Schema.String,
+  plugin: Schema.optional(Schema.String),
+  capability: Schema.optional(Schema.String),
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** A template file, row schema validation, or batch render failed. */
+export class TemplateError extends Schema.TaggedError<
+  TemplateError,
+  { readonly brand: unique symbol }
+>()("TemplateError", {
+  message: Schema.String,
+  template: Schema.optional(Schema.String),
+  row: Schema.optional(Schema.Finite),
   cause: Schema.optional(Schema.Defect()),
 }) {}

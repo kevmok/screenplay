@@ -9,10 +9,15 @@ import type {
   ScenarioConfig,
   UserScenarioConfig,
 } from "../types.js";
+import { makeSessionStage } from "../stage/actors.js";
+import { auditRecording } from "../privacy/audit.js";
+import { networkFixture } from "../privacy/har.js";
+import { autoConfig } from "../privacy/auto-pii.js";
 import { resolveConfig, withLogoFrom, withThemeFontFrom } from "../config.js";
 import { acquireBrowser, acquireSessionTab, tryBrowser, type OpenBrowser } from "../browser.js";
 import type { ElectronApp } from "../electron/launch.js";
 import type { NativeAppHandle } from "../native/driver.js";
+import type { MobileDriverHandle } from "../mobile/driver.js";
 import {
   currentSession,
   isSessionAlive,
@@ -29,7 +34,24 @@ import {
   type TakeCapture,
 } from "./capture.js";
 import { applyClean, cleanPlan } from "./clean.js";
-import { Session, type SessionHooks } from "./session.js";
+import {
+  canRestoreCheckpoint,
+  checkpointCacheDir,
+  findCheckpoint,
+  hashPrefixSteps,
+  hashStorageState,
+  loadPrefixSnapshot,
+  matchesFromStep,
+  readCheckpointStore,
+  readCheckpointStorageState,
+  sanitizeCheckpointKey,
+  savePrefixSnapshot,
+  stitchCaptureState,
+  writeCheckpointEntry,
+  type CheckpointEntry,
+  type PrefixSnapshotData,
+} from "../authoring/checkpoints.js";
+import { Session, type CheckpointOptions, type SessionHooks } from "./session.js";
 import { layoutWriter, leavesPageAsItWas } from "./layout-writer.js";
 import { loadingNow, watchLoading, type LoadingLog } from "./loading.js";
 import { LAYOUT_FILE } from "../layout-log.js";
@@ -73,6 +95,8 @@ import {
 } from "../signals.js";
 
 export interface RecordOptions {
+  /** Report a completed step without its potentially sensitive arguments. */
+  onStep?: (name: string) => void;
   /** Directory to write frames and manifest into. */
   outDir: string;
   /** Config overrides applied on top of the scenario config. */
@@ -94,6 +118,14 @@ export interface RecordOptions {
   /** The command that records chapters again, for a failed or stopped take's message. Default the CLI's. */
   rerecord?: Rerecord;
   /**
+   * Resume recording from a saved checkpoint name or 1-based step index. Restores a matching
+   * prefix checkpoint from `<take>/.capture-cache/` when URL/storageState/prefix match, or
+   * fast-replays the prefix off-camera without pacing sleeps before recording the suffix.
+   */
+  fromStep?: string | number;
+  /** Optional directory holding `.capture-cache/` to read checkpoints from. Defaults to `outDir`. */
+  checkpointCacheDir?: string;
+  /**
    * With an `app` in the config: called with the app's process id as it starts, to watch it from
    * outside, as screenplay's own tests do to check none of its windows ever reaches the screen.
    */
@@ -106,8 +138,27 @@ export interface RecordOptions {
  * driven through `screenplay-native`.
  */
 type Target =
-  | (OpenBrowser & { page: Page; session?: SessionInfo; app?: ElectronApp; native?: undefined })
-  | { page: null; session?: undefined; app?: undefined; native: NativeAppHandle };
+  | (OpenBrowser & {
+      page: Page;
+      session?: SessionInfo;
+      app?: ElectronApp;
+      native?: undefined;
+      mobile?: undefined;
+    })
+  | {
+      page: null;
+      session?: undefined;
+      app?: undefined;
+      native: NativeAppHandle;
+      mobile?: undefined;
+    }
+  | {
+      page: null;
+      session?: undefined;
+      app?: undefined;
+      native?: undefined;
+      mobile: MobileDriverHandle;
+    };
 
 const firstPage = (context: BrowserContext) => {
   const pages = context.pages();
@@ -126,6 +177,11 @@ const openTarget = Effect.fnUntraced(function* (
   log: (s: string) => void,
   onAppSpawn?: (pid: number) => void,
 ): Effect.fn.Return<Target, BrowserError | ConfigError, Scope.Scope> {
+  if (config.mobile) {
+    const { openMobileDevice } = yield* Effect.promise(() => import("../mobile/driver.js"));
+    const mobile = yield* openMobileDevice(config.mobile, { log });
+    return { page: null, mobile };
+  }
   if (config.app) {
     const { isNativeAppConfig, openNativeApp } = yield* Effect.promise(
       () => import("../native/driver.js"),
@@ -142,7 +198,8 @@ const openTarget = Effect.fnUntraced(function* (
       onSpawn: onAppSpawn,
     });
   }
-  if (useSession !== false) {
+  const fixtures = config.network && config.network.mode !== "passthrough";
+  if (useSession !== false && !fixtures) {
     const info = yield* currentSession();
     if (info && (yield* isSessionAlive(info))) {
       const why = yield* Effect.try({
@@ -166,7 +223,7 @@ const openTarget = Effect.fnUntraced(function* (
     }
   }
   log(`Launching Chromium (${viewport.width}x${viewport.height} @${viewport.deviceScaleFactor}x)`);
-  const open = yield* acquireBrowser(config.browser, viewport, log);
+  const open = yield* acquireBrowser(config.browser, viewport, log, fixtures);
   yield* applyClean(open.context, config);
   return { ...open, page: open.page ?? (yield* firstPage(open.context)) };
 });
@@ -190,6 +247,7 @@ const deterministicTarget = Effect.fnUntraced(function* (
     { ...config.browser, args: [...(config.browser.args ?? []), ...DETERMINISTIC_ARGS] },
     viewport,
     log,
+    !!config.network && config.network.mode !== "passthrough",
   );
   // `clean` without its clock: the capture runs the page's clock itself, from the moment `clean`
   // starts it at, and Playwright's clock would fake the same things a second time.
@@ -248,6 +306,7 @@ export type RecordError =
 
 /** A take while it runs and once its scope has closed. */
 interface Take extends ChapterReview {
+  stage: Effect.Success<ReturnType<typeof makeSessionStage>>;
   session: Session;
   /** Every loading indicator the page showed, as spans, for the render to speed up. */
   loading: LoadingLog;
@@ -270,6 +329,12 @@ interface Take extends ChapterReview {
   lost?: Cause.Cause<CaptureError | SessionError | BrowserError>;
   /** What the capture said about itself once it stopped, such as frames it lost. */
   captureNotes?: string[];
+  /** Cached prefix snapshot stitched before the suffix when `--from-step` matched a checkpoint. */
+  prefix?: PrefixSnapshotData | null;
+  /** Directory holding the cached prefix frames for `prefix`. */
+  prefixCacheDir?: string;
+  /** Capture clock timestamp where suffix recording resumed after a cached prefix. */
+  prefixCutAt?: number;
 }
 
 type TakeStep = ChapterReview["steps"][number];
@@ -350,6 +415,23 @@ export const record = Effect.fn("Runner.record")(function* (
   const config = withLogoFrom(withThemeFontFrom(resolveConfig(scenario.config, opts.config)));
   const outDir = resolve(opts.outDir);
   const framesDir = join(outDir, "frames");
+  const cacheSourceDir = resolve(opts.checkpointCacheDir ?? outDir);
+  let pendingPrefix: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null = null;
+  if (opts.fromStep !== undefined) {
+    const store = readCheckpointStore(cacheSourceDir);
+    const entry = findCheckpoint(store, opts.fromStep);
+    if (entry) {
+      const check = canRestoreCheckpoint(entry, {
+        storeDir: checkpointCacheDir(cacheSourceDir),
+      });
+      if (check.ok) {
+        const snapshot = loadPrefixSnapshot(cacheSourceDir, entry);
+        if (snapshot) pendingPrefix = { entry, snapshot };
+      } else {
+        log(`Checkpoint "${opts.fromStep}" skipped: ${check.reason}. Fast-replaying prefix.`);
+      }
+    }
+  }
   if (existsSync(framesDir)) rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
 
@@ -361,7 +443,7 @@ export const record = Effect.fn("Runner.record")(function* (
     opts.rerecord,
   );
   const take = yield* Effect.scoped(
-    shootTake(scenario, config, opts, outDir, framesDir, chapters, log),
+    shootTake(scenario, config, opts, outDir, framesDir, chapters, log, pendingPrefix),
   );
   // A failed run keeps what it captured: minutes of footage should never vanish with the error.
   const kept = take.saved?.kept ?? 0;
@@ -386,6 +468,7 @@ export const record = Effect.fn("Runner.record")(function* (
     manifestPath: string;
   };
 
+  yield* auditRecording(outDir, manifest, config, log);
   const shown = onCamera(take, manifest, config);
   const warnings = [
     ...take.session.drainNotes(),
@@ -426,6 +509,7 @@ const recordedChapters = Effect.fnUntraced(function* (
       list
         .filter((x) => x.t >= ch.start && x.t <= ch.end)
         .map((x) => ({ ...x, t: x.t - ch.start }));
+    yield* auditRecording(ch.dir, ch.manifest, chapterLook, log);
     const review = ch.review ?? take;
     const shown = onCamera(
       {
@@ -479,7 +563,7 @@ const recordedChapters = Effect.fnUntraced(function* (
 const emptyManifest = (config: ScenarioConfig): RecordingManifest => ({
   version: 1,
   createdAt: new Date().toISOString(),
-  config,
+  config: storedConfig(config),
   viewport: config.viewport,
   frameSize: {
     width: config.viewport.width * config.viewport.deviceScaleFactor,
@@ -500,26 +584,36 @@ const startTake = Effect.fnUntraced(function* (
   chapters: ChapterRecorder,
   log: (s: string) => void,
   recordTab?: RecordTab | "isolated",
+  onStep?: RecordOptions["onStep"],
+  fromStep?: string | number,
+  pendingPrefix?: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null,
+  prefixCacheDir?: string,
 ) {
-  const capture: TakeCapture = target.native
-    ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
-        Effect.flatMap(({ nativeCapture }) =>
-          nativeCapture(target.native, framesDir, takeConfig.capture),
+  const capture: TakeCapture = target.mobile
+    ? yield* Effect.promise(() => import("../mobile/driver.js")).pipe(
+        Effect.flatMap(({ mobileCapture }) =>
+          mobileCapture(target.mobile, framesDir, takeConfig.capture),
         ),
       )
-    : target.session
-      ? yield* sessionScreencast(target.session, target.page, framesDir, takeConfig.capture)
-      : takeConfig.capture.mode === "deterministic"
-        ? yield* deterministic(
-            target.page,
-            framesDir,
-            takeConfig.capture,
-            log,
-            cleanPlan(takeConfig)?.clock,
-          )
-        : yield* screencast(target.page, framesDir, takeConfig.capture, {
-            writing: recordTab !== "isolated",
-          });
+    : target.native
+      ? yield* Effect.promise(() => import("../native/driver.js")).pipe(
+          Effect.flatMap(({ nativeCapture }) =>
+            nativeCapture(target.native, framesDir, takeConfig.capture),
+          ),
+        )
+      : target.session
+        ? yield* sessionScreencast(target.session, target.page, framesDir, takeConfig.capture)
+        : takeConfig.capture.mode === "deterministic"
+          ? yield* deterministic(
+              target.page,
+              framesDir,
+              takeConfig.capture,
+              log,
+              cleanPlan(takeConfig)?.clock,
+            )
+          : yield* screencast(target.page, framesDir, takeConfig.capture, {
+              writing: recordTab !== "isolated",
+            });
   // Isolated tabs install their inherited redactions before setup and startRecording.
   if (recordTab === "isolated" && target.session) capture.setWriting(false);
 
@@ -527,25 +621,26 @@ const startTake = Effect.fnUntraced(function* (
   const steps: TakeStep[] = [];
   const loadingAtStart: Take["loadingAtStart"] = [];
   const pageProblems: Take["pageProblems"] = [];
-  const loading: LoadingLog = target.native
-    ? { spans: () => [], active: () => false }
-    : yield* (() => {
-        const watching = watchLoading(
-          target.page,
-          (wall) => capture.timeline?.toTake(wall) ?? wall - capture.origin,
-        );
-        return (
-          capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
-        ).pipe(
-          // The spans are an edit the render makes. A take without them renders every spinner in real time.
-          Effect.catchTag("BrowserError", (e) =>
-            Effect.sync((): LoadingLog => {
-              log(`Not watching for loading indicators: ${e.message}`);
-              return { spans: () => [], active: () => false };
-            }),
-          ),
-        );
-      })();
+  const loading: LoadingLog =
+    target.native || target.mobile
+      ? { spans: () => [], active: () => false }
+      : yield* (() => {
+          const watching = watchLoading(
+            target.page,
+            (wall) => capture.timeline?.toTake(wall) ?? wall - capture.origin,
+          );
+          return (
+            capture.clock ? Effect.provideService(watching, Clock.Clock, capture.clock) : watching
+          ).pipe(
+            // The spans are an edit the render makes. A take without them renders every spinner in real time.
+            Effect.catchTag("BrowserError", (e) =>
+              Effect.sync((): LoadingLog => {
+                log(`Not watching for loading indicators: ${e.message}`);
+                return { spans: () => [], active: () => false };
+              }),
+            ),
+          );
+        })();
   if (target.page) {
     target.page.on(
       "pageerror",
@@ -567,29 +662,46 @@ const startTake = Effect.fnUntraced(function* (
   // The scenario, a timer and a second signal call back from outside Effect; what they run, runs with the take's services.
   const services = yield* Effect.context();
   // Where each named element was after each step, so a render can zoom onto one by name.
-  const layout = target.native
-    ? yield* Effect.promise(() => import("../native/session-ops.js")).pipe(
-        Effect.flatMap(({ nativeLayoutWriter }) =>
-          nativeLayoutWriter(
-            target.native,
-            join(outDir, LAYOUT_FILE),
-            () => capture.now(),
-            takeConfig.viewport,
+  const layout = target.mobile
+    ? { snapshot: () => {}, finish: Effect.void }
+    : target.native
+      ? yield* Effect.promise(() => import("../native/session-ops.js")).pipe(
+          Effect.flatMap(({ nativeLayoutWriter }) =>
+            nativeLayoutWriter(
+              target.native,
+              join(outDir, LAYOUT_FILE),
+              () => capture.now(),
+              takeConfig.viewport,
+            ),
           ),
-        ),
-      )
-    : yield* layoutWriter(
-        target.page,
-        join(outDir, LAYOUT_FILE),
-        () => capture.now(),
-        takeConfig.viewport,
-      );
+        )
+      : yield* layoutWriter(
+          target.page,
+          join(outDir, LAYOUT_FILE),
+          () => capture.now(),
+          takeConfig.viewport,
+        );
+  let waitingForStep = fromStep !== undefined;
+
+  const beginRecordingAtStep = (reason: string, prefix?: PrefixSnapshotData | null) => {
+    if (!waitingForStep) return;
+    waitingForStep = false;
+    session.setReplay(false);
+    capture.setWriting(true);
+    if (prefix) {
+      take.prefix = prefix;
+      take.prefixCacheDir = prefixCacheDir;
+      take.prefixCutAt = capture.now();
+    }
+    log(reason);
+  };
+
   const hooks: SessionHooks = {
     onStep: (name, detail) =>
       Effect.runPromiseWith(services)(
         Effect.gen(function* () {
           if (!leavesPageAsItWas(name)) layout.snapshot(name);
-          if (name === "mark") return;
+          if (name === "mark" || name === "checkpoint") return;
           const t = capture.now();
           // A camera move or an overlay leaves the page as it was.
           const busy =
@@ -598,22 +710,153 @@ const startTake = Effect.fnUntraced(function* (
               ? null
               : yield* loadingNow(target.page);
           steps.push({ t, name, detail, loading: busy ?? undefined });
+          if (waitingForStep && fromStep !== undefined) {
+            if (matchesFromStep(fromStep, session.currentStepIndex)) {
+              beginRecordingAtStep(
+                `Reached step ${session.currentStepIndex}; starting live capture.`,
+              );
+            }
+          }
+          onStep?.(name);
         }),
       ),
     onWaited: () => layout.snapshot("wait"),
+    checkpoint: (name: string, stepIndex: number, cpOpts?: CheckpointOptions) =>
+      Effect.runPromiseWith(services)(
+        Effect.gen(function* () {
+          if (
+            waitingForStep &&
+            fromStep !== undefined &&
+            matchesFromStep(fromStep, stepIndex, name)
+          ) {
+            let canUseCached = false;
+            if (pendingPrefix && pendingPrefix.entry.name === name && target.page) {
+              const prefixHash = hashPrefixSteps(
+                steps.map((s) => ({ name: s.name, detail: s.detail })),
+              );
+              const url = target.page.url();
+              const liveState = yield* Effect.tryPromise({
+                try: () => target.page.context().storageState(),
+                catch: () => new BrowserError({ message: "Could not read storageState." }),
+              }).pipe(Effect.option);
+              const stateHash =
+                liveState._tag === "Some" ? hashStorageState(liveState.value) : undefined;
+              const check = canRestoreCheckpoint(pendingPrefix.entry, {
+                storeDir: checkpointCacheDir(prefixCacheDir ?? outDir),
+                expectedPrefixHash: prefixHash,
+                expectedUrl: url,
+                ...(stateHash ? { expectedStorageStateHash: stateHash } : {}),
+              });
+              if (check.ok) {
+                let hookOk = true;
+                if (cpOpts?.restore) {
+                  const res = yield* Effect.tryPromise({
+                    try: () => cpOpts.restore!(),
+                    catch: () =>
+                      new StepError({ step: `checkpoint ${name}`, message: "restore hook failed" }),
+                  }).pipe(Effect.option);
+                  hookOk = res._tag === "Some" && res.value !== false;
+                }
+                if (hookOk) {
+                  const savedState = readCheckpointStorageState(
+                    prefixCacheDir ?? outDir,
+                    pendingPrefix.entry,
+                  );
+                  if (savedState && typeof savedState === "object") {
+                    const st = savedState as {
+                      cookies?: Parameters<BrowserContext["addCookies"]>[0];
+                    };
+                    if (Array.isArray(st.cookies) && st.cookies.length) {
+                      yield* tryBrowser(() => target.page.context().addCookies(st.cookies!)).pipe(
+                        Effect.ignore,
+                      );
+                    }
+                  }
+                  session.restoreOverlayState(pendingPrefix.entry.overlay);
+                  canUseCached = true;
+                }
+              } else {
+                log(
+                  `Checkpoint "${name}" invalidated (${check.reason}); continuing from replayed state.`,
+                );
+              }
+            } else if (cpOpts?.restore) {
+              yield* Effect.tryPromise({
+                try: () => cpOpts.restore!(),
+                catch: () =>
+                  new StepError({ step: `checkpoint ${name}`, message: "restore hook failed" }),
+              }).pipe(Effect.ignore);
+            }
+            beginRecordingAtStep(
+              canUseCached
+                ? `Restored checkpoint "${name}" (step ${stepIndex}); recording suffix.`
+                : `Reached checkpoint "${name}" (step ${stepIndex}) via fast replay; recording suffix.`,
+              canUseCached ? pendingPrefix?.snapshot : null,
+            );
+            return;
+          }
+          // Save checkpoint metadata opportunistically for future `--from-step` runs.
+          if (!target.page || waitingForStep) return;
+          const t = capture.now();
+          const state = yield* Effect.tryPromise({
+            try: () => target.page.context().storageState(),
+            catch: () =>
+              new BrowserError({ message: "Could not read storageState for checkpoint." }),
+          }).pipe(Effect.option);
+          const frames = yield* capture.written.pipe(Effect.option);
+          const frameList = frames._tag === "Some" ? frames.value : [];
+          const key = sanitizeCheckpointKey(name);
+          const entry: CheckpointEntry = {
+            name,
+            stepIndex,
+            prefixHash: hashPrefixSteps(steps.map((s) => ({ name: s.name, detail: s.detail }))),
+            url: target.page.url(),
+            storageStateFile: `state-${key}.json`,
+            storageStateHash: state._tag === "Some" ? hashStorageState(state.value) : "",
+            timeMs: t,
+            frameIndex: frameList.length,
+            eventIndex: session.events.length,
+            overlay: session.snapshotOverlayState(),
+            createdAt: new Date().toISOString(),
+            ...(cpOpts?.note ? { note: cpOpts.note } : {}),
+          };
+          yield* Effect.try({
+            try: () => {
+              writeCheckpointEntry(outDir, entry, state._tag === "Some" ? state.value : undefined);
+              savePrefixSnapshot(outDir, framesDir, entry, frameList, session.events);
+            },
+            catch: () =>
+              new CaptureError({ message: `Could not persist checkpoint "${name}" to cache.` }),
+          }).pipe(Effect.ignore);
+          log(`Saved checkpoint "${name}" (step ${stepIndex})`);
+        }),
+      ),
   };
+  const stage = yield* makeSessionStage({
+    page: target.page,
+    config: takeConfig,
+    capture,
+    outDir,
+    log,
+    storedConfig,
+    baseDir: scenario.file && dirname(scenario.file),
+    chaptered: () => chapters.active,
+  });
   const session: Session = new Session(
     target.page,
     takeConfig,
     () => capture.now(),
     {
       dry: false,
+      stage: stage.controller,
+      replay: waitingForStep,
       timeline: capture.timeline,
-      probeLastFrame: capture.probeLastFrame,
+      probeLastFrame: stage.probeLastFrame,
       isLoading: () => loading.active(),
       baseDir: scenario.file && dirname(scenario.file),
       app: target.app,
       native: target.native,
+      mobile: target.mobile,
     },
     hooks,
     async (state) => {
@@ -632,16 +875,24 @@ const startTake = Effect.fnUntraced(function* (
           0,
         );
       }
+      if (waitingForStep) {
+        capture.setWriting(false);
+        return;
+      }
+      stage.setWriting(state === "start" || state === "resume");
       capture.setWriting(state === "start" || state === "resume");
       log(`Recording ${state}`);
     },
     capture.clock,
   );
+  yield* Effect.acquireRelease(Effect.succeed(session), (s) => s.closeSurfaces);
+  if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
+  if (waitingForStep) capture.setWriting(false);
   hooks.chapter = chapters.hook(session, () => capture.now(), log);
   if (typeof recordTab === "function")
     hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
 
-  const take: Take = { session, steps, loadingAtStart, loading, pageProblems, chapters };
+  const take: Take = { session, stage, steps, loadingAtStart, loading, pageProblems, chapters };
   return { take, capture };
 });
 
@@ -653,6 +904,7 @@ const shootTake = Effect.fnUntraced(function* (
   framesDir: string,
   chapters: ChapterRecorder,
   log: (s: string) => void,
+  pendingPrefix?: { entry: CheckpointEntry; snapshot: PrefixSnapshotData } | null,
 ): Effect.fn.Return<Take, BrowserError | ConfigError | CaptureError | SessionError, Scope.Scope> {
   // Left first, so a second signal finds it until the browser has closed.
   let lastWord: LastWord = () => "Nothing had been captured yet.";
@@ -668,6 +920,11 @@ const shootTake = Effect.fnUntraced(function* (
     config.capture.mode === "deterministic"
       ? yield* deterministicTarget(config, log)
       : yield* openTarget(config, config.viewport, opts.session, true, log, opts.onAppSpawn);
+
+  const finishNetwork =
+    target.page && config.network && config.network.mode !== "passthrough"
+      ? yield* tryBrowser(() => networkFixture(target.context, config.network!))
+      : undefined;
 
   // For native apps, stage dimensions come from the real window, and the default look keeps the
   // native title bar without drawing a browser bar over it.
@@ -692,6 +949,7 @@ const shootTake = Effect.fnUntraced(function* (
   const recordTab: RecordTab | undefined =
     takeConfig.chapters.parallel &&
     !target.native &&
+    !target.mobile &&
     !target.app &&
     takeConfig.capture.mode !== "deterministic"
       ? (index, run) =>
@@ -727,6 +985,7 @@ const shootTake = Effect.fnUntraced(function* (
                   chapters,
                   log,
                   "isolated",
+                  opts.onStep,
                 );
                 yield* runScenarioCode(() => run(take.session, () => capture.now()));
                 const { events } = ending(take, capture.now());
@@ -752,6 +1011,10 @@ const shootTake = Effect.fnUntraced(function* (
     chapters,
     log,
     recordTab,
+    opts.onStep,
+    opts.fromStep,
+    pendingPrefix,
+    resolve(opts.checkpointCacheDir ?? outDir),
   );
   const { session } = take;
   // A second signal does not wait for the capture to stop: what is on disk is saved as it is.
@@ -782,7 +1045,7 @@ const shootTake = Effect.fnUntraced(function* (
   );
 
   log("Running scenario");
-  yield* runScenarioCode(async () => {
+  const running = runScenarioCode(async () => {
     await scenario.run(recordTab ? chapters.scenarioSession(session) : session);
     chapters.finished = true;
     if (session.isRecording) await session.stopRecording();
@@ -790,6 +1053,17 @@ const shootTake = Effect.fnUntraced(function* (
     // Not the end of the take: its finalizer still saves what was captured, and `record` fails with this after.
     Effect.catchTag("StepError", (e) => Effect.sync(() => void (take.failure = e))),
   );
+  if (autoConfig(config)?.mode === "fail" && session.privacy) {
+    yield* Effect.raceFirst(
+      running,
+      Effect.promise(() => session.privacy!.failure).pipe(
+        Effect.flatMap((id) =>
+          Effect.fail(new CaptureError({ message: "Privacy rule matched: " + id })),
+        ),
+      ),
+    );
+  } else yield* running;
+  if (finishNetwork) yield* tryBrowser(finishNetwork);
   // Each step checked the app stayed hidden/pinned; this covers the time after the last one.
   if (target.native && !take.failure) {
     const pinned = yield* target.native.assertPinned.pipe(
@@ -851,6 +1125,12 @@ const finishTake = (
     if (Exit.isFailure(stopped)) take.lost = stopped.cause;
     if (Exit.isSuccess(frames))
       take.saved = save(take, ended, capture, config, outDir, framesDir, frames.value, log);
+    if (take.saved?.manifest && !take.chapters.active) {
+      const stage = yield* Effect.exit(take.stage.save(take.saved.manifest));
+      if (Exit.isFailure(stage))
+        take.lost = take.lost ? Cause.combine(take.lost, stage.cause) : stage.cause;
+      else if (stage.value) take.saved.manifestPath = stage.value;
+    }
     if (Exit.hasInterrupts(exit)) {
       const by = (yield* StoppedBy)();
       const stoppedBy = `Stopped${by ? ` by ${by}` : ""}.`;
@@ -895,17 +1175,60 @@ function save(
       chapters,
     };
   }
-  const { duration, events } = ended;
+  let duration = ended.duration;
+  let events = ended.events;
   // A single take recorded into a folder that held a take in chapters replaces it.
   clearChapters(outDir);
   // Trim frames that fall outside recording segments (pre-roll setup), but keep the frame on
   // screen as each segment starts: a page that is not repainting sends no new one.
   const segments = recordingSegments(events, duration);
   const opening = segments.map(([a]) => frames.filter((f) => f.t <= a).pop());
-  const kept = frames.filter(
+  let kept = frames.filter(
     (f) => opening.includes(f) || segments.some(([a, b]) => f.t >= a - 100 && f.t <= b + 100),
   );
   for (const f of frames) if (!kept.includes(f)) rmSync(join(framesDir, f.file), { force: true });
+
+  if (
+    take.prefix &&
+    loadPrefixSnapshot(
+      take.prefixCacheDir ?? outDir,
+      {
+        name: take.prefix.checkpointName,
+        stepIndex: take.prefix.stepIndex,
+        prefixHash: "",
+        url: "",
+        storageStateFile: "",
+        storageStateHash: "",
+        timeMs: take.prefix.timeMs,
+        frameIndex: take.prefix.frames.length,
+        eventIndex: take.prefix.events.length,
+        overlay: {
+          cursor: { x: 0, y: 0 },
+          manualZoomActive: false,
+          recordingState: "recording",
+          lastUrl: "",
+          stepIndex: take.prefix.stepIndex,
+        },
+        createdAt: "",
+      },
+      framesDir,
+    )
+  ) {
+    const cut = take.prefixCutAt ?? 0;
+    const suffixFrames = kept
+      .filter((f) => f.t >= cut)
+      .map((f) => ({ ...f, t: Math.max(0, f.t - cut) }));
+    const suffixEvents = events
+      .filter((e) => e.t >= cut)
+      .map((e) => ({ ...e, t: Math.max(0, e.t - cut) }));
+    const stitched = stitchCaptureState(
+      { frames: take.prefix.frames, events: take.prefix.events, timeMs: take.prefix.timeMs },
+      { frames: suffixFrames, events: suffixEvents, duration: Math.max(0, duration - cut) },
+    );
+    kept = stitched.frames;
+    events = stitched.events;
+    duration = stitched.duration;
+  }
 
   const manifest: RecordingManifest = {
     version: 1,
@@ -937,6 +1260,8 @@ function save(
  * one hid; a RegExp among them would not survive JSON.
  */
 function storedConfig(config: ScenarioConfig): ScenarioConfig {
+  // The PTY environment and masking rules can themselves contain credentials.
+  if (config.terminal) config = { ...config, terminal: undefined };
   const out =
     typeof config.browser.storageState === "object"
       ? { ...config, browser: { ...config.browser, storageState: undefined } }
@@ -944,6 +1269,7 @@ function storedConfig(config: ScenarioConfig): ScenarioConfig {
   const r = out.redact;
   if (!r || (!Array.isArray(r) && !r.targets)) return out;
   const { targets: _targets, ...look } = Array.isArray(r) ? { targets: r } : r;
+  if (look.style === "replace" && _targets?.length) look.auto ??= false;
   return { ...out, redact: Object.keys(look).length ? look : undefined };
 }
 
@@ -1196,7 +1522,10 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
   const stepsFile = join(shotsDir, "steps.json");
   let stepsWritten = false;
   const writeSteps = (ran: DryRunResult["steps"], warnings: string[]) => {
-    writeFileSync(stepsFile, JSON.stringify({ steps: ran, error, warnings, config }, null, 2));
+    writeFileSync(
+      stepsFile,
+      JSON.stringify({ steps: ran, error, warnings, config: storedConfig(config) }, null, 2),
+    );
     stepsWritten = true;
   };
   const drawSheet = Effect.fnUntraced(function* (ran: DryRunResult["steps"]) {
@@ -1243,30 +1572,49 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         : viewport;
       const dryConfig: ScenarioConfig = { ...config, viewport: dryViewport };
       const takeShot = (): Effect.Effect<Buffer, BrowserError> =>
-        target.native
-          ? Effect.promise(() => import("../native/session-ops.js")).pipe(
-              Effect.flatMap(({ captureNativeStill }) => captureNativeStill(target.native)),
-              Effect.filterOrFail(
-                (buf): buf is Buffer => buf !== null,
-                () => new BrowserError({ message: "Native window produced no frame for dry-run." }),
-              ),
-            )
-          : stepShot(target.page);
+        target.mobile
+          ? Effect.gen(function* () {
+              const tmp = join(shotsDir, ".mobile-shot.png");
+              yield* target.mobile.captureFrame(tmp, "png");
+              const { readFileSync } = yield* Effect.promise(() => import("node:fs"));
+              return readFileSync(tmp);
+            })
+          : target.native
+            ? Effect.promise(() => import("../native/session-ops.js")).pipe(
+                Effect.flatMap(({ captureNativeStill }) => captureNativeStill(target.native)),
+                Effect.filterOrFail(
+                  (buf): buf is Buffer => buf !== null,
+                  () =>
+                    new BrowserError({ message: "Native window produced no frame for dry-run." }),
+                ),
+              )
+            : stepShot(target.page);
       let index = 0;
       const start = Date.now();
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
       const services = yield* Effect.context();
 
+      const stage = yield* makeSessionStage({
+        page: target.page,
+        config: dryConfig,
+        outDir,
+        log,
+        storedConfig,
+        fast: opts.fast,
+        baseDir: scenario.file && dirname(scenario.file),
+      });
       const session = new Session(
         target.page,
         dryConfig,
         () => Date.now() - start,
         {
           dry: true,
+          stage: stage.controller,
           fast: opts.fast,
           baseDir: scenario.file && dirname(scenario.file),
           app: target.app,
           native: target.native,
+          mobile: target.mobile,
         },
         {
           onStep: (name, detail) =>
@@ -1282,6 +1630,12 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
         },
       );
 
+      yield* Effect.acquireRelease(Effect.succeed(session), (s) => s.closeSurfaces);
+      if (session.privacy) yield* tryBrowser(() => session.privacy!.start());
+      const finishNetwork =
+        target.page && config.network && config.network.mode !== "passthrough"
+          ? yield* tryBrowser(() => networkFixture(target.context, config.network!))
+          : undefined;
       // An interrupted dry run is a result too: an agent that cancels one reads steps.json next.
       // The scenario's code runs on until its tab closes, so the steps are the ones done by now.
       yield* Effect.addFinalizer((exit) =>
@@ -1312,7 +1666,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
             const file = `step-${String(index).padStart(3, "0")}-error.jpg`;
             // Hidden as every other screenshot is. One that cannot be is not kept: it would show what the scenario hid.
             const shot = yield* Effect.exit(
-              (target.native ? takeShot() : screenshot(target.page)).pipe(
+              (target.native || target.mobile ? takeShot() : screenshot(target.page)).pipe(
                 Effect.flatMap((jpeg) => keepShot(session, jpeg, join(shotsDir, file), dryConfig)),
               ),
             );
@@ -1323,6 +1677,7 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
           }),
         ),
       );
+      if (finishNetwork) yield* tryBrowser(finishNetwork);
       return session.drainNotes();
     }),
   );

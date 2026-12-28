@@ -8,7 +8,7 @@ import {
   renameSync,
   statSync,
 } from "node:fs";
-import { basename, join, resolve, dirname, isAbsolute } from "node:path";
+import { basename, join, resolve, dirname, isAbsolute, relative } from "node:path";
 import { cpus } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Worker as NodeWorker } from "node:worker_threads";
@@ -24,9 +24,14 @@ import type {
   Point,
   RecordedEvent,
   OutputSpec,
-  PresetName,
 } from "../types.js";
-import { presets } from "../presets.js";
+import { auditStage, openStage, prepareStage, stageIO } from "../stage/take.js";
+import { stageFrames } from "../stage/compositor.js";
+import { auditTake } from "../privacy/audit.js";
+import { autoConfig, createScanner, scanUrl } from "../privacy/auto-pii.js";
+import { resolvePreset } from "../presets.js";
+import { rasterizeOverlayLayer, type OverlayLayerSpec } from "../plugins/abi.js";
+import { defaultPluginRegistry, type PluginRegistry } from "../plugins/registry.js";
 import {
   applyEdits,
   editManifest,
@@ -66,9 +71,11 @@ import {
   encodeWebp,
   formatBytes,
   formatOfFile,
+  isExportFormat,
   isImage,
   sizeLimit,
   videoEncoder,
+  type ExportFormat,
   type OutputFormat,
 } from "./outputs.js";
 import {
@@ -95,10 +102,20 @@ import {
   resolveTilt,
   resolveVoiceover,
   resolveWindow,
+  withCardLogosFrom,
   withLogoFrom,
   withThemeFontFrom,
   type ResolvedLogo,
 } from "../config.js";
+import { hasComposableCardFields } from "../brand/cards.js";
+import {
+  clampLogoToSafeZone,
+  containBrandedLayout,
+  findActiveSubjectBox,
+  isReflowEnabled,
+  safeZoneCaptionOffset,
+  solveReflowFrame,
+} from "../brand/reflow.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -106,10 +123,28 @@ import { contactSheet, sampleTile, type PixelTile } from "../contact-sheet.js";
 import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
-import { overlayFont, overlayFontFiles, themeFace, type FontFace } from "./fonts.js";
+import { overlayFont, overlayFontFiles, themeFaces, type FontFace } from "./fonts.js";
+import {
+  applyLocaleConfig,
+  findLocaleConfig,
+  loadCatalog,
+  localeDirection,
+  localizeCards,
+  localizeManifest,
+  normalizeLocale,
+} from "../i18n/catalog.js";
+import { lintSubtitleCues } from "../i18n/subtitles-i18n.js";
 import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
-import type { Box, CompositorSetup, CursorDraw, FrameInstruction, LogoSetup } from "./draw.js";
+import type {
+  Box,
+  CompositorSetup,
+  CursorDraw,
+  CursorPackSetup,
+  FrameInstruction,
+  LogoSetup,
+  OverlaySpriteSetup,
+} from "./draw.js";
 import type {
   BackgroundSpec,
   DrawStats,
@@ -138,6 +173,14 @@ import {
   type BusyGrid,
 } from "./callouts.js";
 import { collapseRepeats } from "./repeats.js";
+import {
+  applyLift,
+  chapterLifts,
+  liftFingerprint,
+  materializeLifts,
+  planLifts,
+  withoutLifts,
+} from "./lift.js";
 import { addTilt } from "./tilt.js";
 import {
   backgroundCachePath,
@@ -163,12 +206,17 @@ import { nativeCanvas } from "./canvas.js";
 import {
   buildTimeline,
   cameraBusyWindows,
+  cardEntrance,
+  cursorPose,
+  kineticWord,
   outToSource,
   sourceToOut,
   planCamera,
   makeCameraEvaluator,
   extractCursor,
+  extractTouches,
   cursorAt,
+  touchesAt,
   frameIndexAt,
   crossesCut,
   planSizeError,
@@ -185,6 +233,7 @@ import {
   linesToSpeak,
   planSpeech,
   speakLines,
+  voiceoverCacheDir,
   type SpeechPlan,
   type VoiceClips,
 } from "./voiceover.js";
@@ -209,10 +258,10 @@ export interface RenderOptions {
   /** Output file. Default <recordingDir>/output.<format>. Its extension picks the format. */
   outFile?: string;
   /**
-   * More files to write from the same take, each with its own preset. With neither this nor
-   * `outFile`, the config's `outputs` are written, or one `output.<format>`.
+   * More files to write from the same take, each with its own preset (built-in or plugin). With
+   * neither this nor `outFile`, the config's `outputs` are written, or one `output.<format>`.
    */
-  outputs?: ReadonlyArray<OutputSpec>;
+  outputs?: ReadonlyArray<OutputSpec | { preset?: string; file?: string }>;
   /**
    * Overrides on top of the config stored in the manifest and the look saved by earlier renders.
    * Their look (frame, cursor, zoom, output...) is saved in the manifest for later renders.
@@ -231,16 +280,34 @@ export interface RenderOptions {
   contactSheet?: boolean;
   log?: (msg: string) => void;
   onProgress?: (done: number, total: number) => void;
+  /** Source of the first unfinished frame in a failed output, after cuts and retiming. */
+  onFailureFrame?: (file: string) => void;
   /** Filled in with where the render workers' time went. scripts/profile-render.mjs reads it. */
   profile?: DrawStats;
+  /** Active BCP 47 locale for catalog localization, font/voiceover overrides, subtitles, and CPS linting. */
+  locale?: string;
+  /** Skip persisting `config` into `manifest.renderConfig` (used by `--locales` matrix fan-out). */
+  noSaveLook?: boolean;
+  /** Optional plugin module paths to load for this render. */
+  plugins?: ReadonlyArray<string>;
+  /** Optional PluginRegistry instance. Defaults to `defaultPluginRegistry`. */
+  pluginRegistry?: PluginRegistry;
+  /** Additional declarative/RGBA overlay layers pre-rasterized before frame rendering. */
+  pluginOverlays?: ReadonlyArray<OverlayLayerSpec>;
+  /** Named plugin frame chrome descriptor to apply. */
+  framePlugin?: string;
+  /** Named plugin cursor sprite pack to apply. */
+  cursorPack?: string;
+  /** Custom plugin exporter format name (e.g. from `--format <plugin-exporter>`). */
+  extraFormat?: string;
 }
 
 /** One file a render wrote. */
 export interface RenderedOutput {
   file: string;
   contactSheet?: string;
-  preset?: PresetName;
-  format: OutputFormat;
+  preset?: string;
+  format: OutputFormat | string;
   /** The file's own size and frame rate: a GIF's, once fitted under its size limit. */
   width: number;
   height: number;
@@ -322,9 +389,19 @@ export function layout(
     const device = deviceLayout(look, W, H, cfg.frame.padding, vw, vh, cfg.frame.shadow);
     return { content: device.page, window: device.body, bar: null, device };
   }
-  const win = cfg.frame.fit === "fill" ? null : resolveWindow(cfg.frame.window);
-  const pad = cfg.frame.fit === "fill" ? 0 : cfg.frame.padding;
+  const reflowActive = isReflowEnabled(cfg);
+  const win = cfg.frame.fit === "fill" && !reflowActive ? null : resolveWindow(cfg.frame.window);
+  const pad = cfg.frame.fit === "fill" && !reflowActive ? 0 : cfg.frame.padding;
   const barH = win ? Math.round(H * 0.04) : 0;
+  if (reflowActive) {
+    const contained = containBrandedLayout(W, H, vw, vh, pad, cfg.frame.safeZone ?? "none", barH);
+    return {
+      content: contained.content,
+      window: contained.window,
+      bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null,
+      device: null,
+    };
+  }
   const aspect = vw / vh;
   const availW = W - 2 * pad,
     availH = H - 2 * pad;
@@ -375,44 +452,69 @@ export const setupLogo = Effect.fnUntraced(function* (
   dir: string,
 ) {
   const logo = resolveLogo(cfg.frame.logo);
-  if (!logo) return;
-  const candidates = isAbsolute(logo.path)
-    ? [logo.path]
-    : [resolve(logo.path), join(dir, logo.path)];
-  const logoPath = candidates.find((p) => existsSync(p));
-  if (!logoPath) {
-    return yield* new RenderError({
-      message: `Logo file not found: ${logo.path}`,
-      recording: dir,
-    });
-  }
-
-  const bytes = yield* Effect.try({
-    try: () => readFileSync(logoPath),
-    catch: (cause) =>
-      new RenderError({
-        message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
+  let logoPath: string | undefined;
+  let im: { width: number; height: number } | undefined;
+  if (logo) {
+    const candidates = isAbsolute(logo.path)
+      ? [logo.path]
+      : [resolve(logo.path), join(dir, logo.path)];
+    logoPath = candidates.find((p) => existsSync(p));
+    if (!logoPath) {
+      return yield* new RenderError({
+        message: `Logo file not found: ${logo.path}`,
         recording: dir,
-        cause,
-      }),
-  });
-  let im = logoDimensions(bytes);
-  if (!im) {
-    const skia = yield* nativeCanvas;
-    const img = new skia.Image();
-    img.src = bytes;
-    im = img;
-  }
-  if (!(im.width > 0 && im.height > 0)) {
-    return yield* new RenderError({
-      message: `Could not decode logo image ${logoPath}`,
-      recording: dir,
+      });
+    }
+
+    const bytes = yield* Effect.try({
+      try: () => readFileSync(logoPath!),
+      catch: (cause) =>
+        new RenderError({
+          message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
+          recording: dir,
+          cause,
+        }),
     });
+    im = logoDimensions(bytes);
+    if (!im) {
+      const skia = yield* nativeCanvas;
+      const img = new skia.Image();
+      img.src = bytes;
+      im = img;
+    }
+    if (!(im.width > 0 && im.height > 0)) {
+      return yield* new RenderError({
+        message: `Could not decode logo image ${logoPath}`,
+        recording: dir,
+      });
+    }
   }
   const { width: W, height: H } = cfg.output;
+  let logoSetup: LogoSetup | undefined;
+  if (logo && logoPath && im) {
+    const raw = logoLayout(logo, logoPath, im.width, im.height, W, H, plan.setup.uiBase);
+    const clamped = clampLogoToSafeZone(raw, W, H, cfg.frame.safeZone);
+    logoSetup = { ...raw, x: clamped.x, y: clamped.y };
+  }
+  const cardLogoPaths: Record<string, string> = {};
+  for (const card of [cfg.cards.intro, cfg.cards.outro]) {
+    if (!card || !card.logo) continue;
+    const cardCandidates = isAbsolute(card.logo)
+      ? [card.logo]
+      : [resolve(card.logo), join(dir, card.logo)];
+    const found = cardCandidates.find((p) => existsSync(p));
+    if (!found) {
+      return yield* new RenderError({
+        message: `Card logo file not found: ${card.logo}`,
+        recording: dir,
+      });
+    }
+    cardLogoPaths[card.logo] = found;
+  }
   plan.setup = {
     ...plan.setup,
-    logo: logoLayout(logo, logoPath, im.width, im.height, W, H, plan.setup.uiBase),
+    ...(logoSetup ? { logo: logoSetup } : {}),
+    ...(Object.keys(cardLogoPaths).length ? { cardLogos: cardLogoPaths } : {}),
   };
 });
 
@@ -522,6 +624,8 @@ export function planTake(
     relativeDir: string,
     m: RecordingManifest,
   ) => ((file: string) => BusyGrid | null) | null,
+  locale?: string,
+  sourceTimes?: number[],
 ) {
   return Effect.try({
     try: (): RenderPlan | ChapteredPlan => {
@@ -533,21 +637,25 @@ export function planTake(
           clips,
           undefined,
           layout ? framesOf?.("", manifest) : null,
+          0,
+          locale,
+          sourceTimes,
         );
       const fade =
         cfg.chapters.transition === "fade"
           ? Math.max(1, Math.round(((cfg.chapters.duration ?? 500) / 1000) * cfg.output.fps))
           : 0;
       let reserved = fade * (chaptered.chapters.length - 1);
-      return planChapters(chaptered, cfg, (m, c, unedited, ch) => {
+      return planChapters(chaptered, withoutLifts(cfg), (m, c, unedited, ch) => {
         const plan = planRender(
           m,
           c,
           ch.layout,
           clips,
-          unedited,
+          chapterLifts(chaptered, cfg, ch.index, unedited),
           ch.layout ? framesOf?.(ch.rel, m) : null,
           reserved,
+          locale,
         );
         reserved += plan.instructions.length;
         return plan;
@@ -574,12 +682,14 @@ export function planRender(
   unedited: Unedited = { manifest: recorded, cfg },
   readFrame: ((file: string) => BusyGrid | null) | null = null,
   reservedFrames = 0,
+  locale?: string,
+  sourceTimes?: number[],
 ): RenderPlan {
   // Chapter edits are resolved before chapter cards are inserted. Keep their original clock.
   const edited =
     recorded !== unedited.manifest && temporalInfo(unedited.cfg).length
-      ? editManifest(unedited.manifest, unedited.cfg, layoutLog)
-      : editManifest(recorded, cfg, layoutLog);
+      ? editManifest(unedited.manifest, withoutLifts(unedited.cfg), layoutLog)
+      : editManifest(recorded, withoutLifts(cfg), layoutLog);
   // render checks the edits before it plans, so this is for callers that don't.
   if ("error" in edited) throw new RenderError({ message: edited.error });
   const manifest = edited.manifest;
@@ -603,6 +713,7 @@ export function planRender(
   const totalFrames = Math.max(1, Math.ceil((outDuration / 1000) * fps));
   const camAt = makeCameraEvaluator(cameraKeys, vw, vh);
   const { samples, downs } = extractCursor(manifest.events);
+  const touchTracks = extractTouches(manifest.events);
   // Typing stays off the overlay while the take or a box redacted anything, the boxes timed as planRedactions times them.
   // A pick from an app's menu bar is a label among the key overlay's pills.
   const keyToasts = withMenuPicks(
@@ -611,9 +722,16 @@ export function planRender(
   );
   const menuSpans = planMenus(events);
   const urls = events.filter((e): e is Extract<RecordedEvent, { type: "url" }> => e.type === "url");
+  const auto = autoConfig(cfg);
+  if (auto && auto.mode !== "warn") {
+    const { scan } = createScanner(auto);
+    for (const [i, e] of urls.entries())
+      if (scanUrl(e.url, scan).length) urls[i] = { ...e, url: "[redacted]" };
+  }
   const captions = planCaptions(events, ranges, speech);
   const spots = planSpotlights(events);
   const redactions = planRedactions(unedited.manifest, unedited.cfg, layoutLog);
+  const lifts = planLifts(events, unedited, layoutLog);
   const callouts = planCallouts(events, cfg);
   // Off, the callouts are planned away; the look still sizes them, for a chaptered plan's setup.
   const calloutLook = cfg.callouts || (defaultConfig.callouts as CalloutsConfig);
@@ -621,7 +739,11 @@ export function planRender(
   const calloutMaxW = W * 0.32;
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
   const overlayLook = {
-    captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
+    captions: {
+      ...cfg.captions,
+      fontSize: cfg.captions.fontSize * (H / 1080),
+      offset: safeZoneCaptionOffset(cfg.frame.safeZone, cfg.captions.position, cfg.captions.offset),
+    },
     keys: {
       fontSize: cfg.keys.fontSize * (H / 1080),
       position: cfg.keys.position,
@@ -630,7 +752,8 @@ export function planRender(
   };
 
   const { content, window, bar, device } = layout(cfg, vw, vh);
-  const fill = cfg.frame.fit === "fill";
+  const reflowActive = !device && isReflowEnabled(cfg);
+  const fill = cfg.frame.fit === "fill" && !reflowActive;
   const cursorStyle = resolveCursorStyle(cfg.cursor.style, manifest.viewport);
   // In fill mode the page is magnified until it covers the output; the camera then pans inside it.
   const baseScale = fill ? Math.max(W / content.w, H / content.h) : 1;
@@ -659,6 +782,7 @@ export function planRender(
     const tAll = (i * 1000) / fps;
     const tBody = clamp(tAll - introMs, 0, bodyDuration);
     const tSrc = outToSource(ranges, tBody);
+    sourceTimes?.push(tSrc);
     const fi = frameIndexAt(manifest.frames, tSrc);
     const cam = camAt(tSrc);
     const s = cam.scale * baseScale;
@@ -699,12 +823,33 @@ export function planRender(
       followOffset = { x: lerp(followOffset.x, 0, k), y: lerp(followOffset.y, 0, k) };
     }
     // Keep the visible window inside the bounds so no empty edges appear.
-    const px = clampCentre(target.x + followOffset.x, visW, bounds.x, bounds.w);
-    const py = clampCentre(target.y + followOffset.y, visH, bounds.y, bounds.h);
+    let px = clampCentre(target.x + followOffset.x, visW, bounds.x, bounds.w);
+    let py = clampCentre(target.y + followOffset.y, visH, bounds.y, bounds.h);
+    let effScale = s;
+    if (reflowActive) {
+      const vpCursor = cursorAt(samples, tSrc);
+      const subjectBox = findActiveSubjectBox(events, layoutLog, tSrc, vpCursor);
+      const reflow = solveReflowFrame({
+        mode: cfg.frame.reflow ?? "auto",
+        safeZone: cfg.frame.safeZone ?? "none",
+        outputWidth: W,
+        outputHeight: H,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        content,
+        subjectBox,
+        focusPoint: vpCursor,
+        framed: cam.framed,
+        cameraScale: cam.scale,
+      });
+      px = reflow.cam.px;
+      py = reflow.cam.py;
+      effScale = reflow.cam.scale;
+    }
     prevSrc = tSrc;
     const toOut = (p: Point) => ({
-      x: view.x + view.w / 2 + (p.x - px) * s,
-      y: view.y + view.h / 2 + (p.y - py) * s,
+      x: view.x + view.w / 2 + (p.x - px) * effScale,
+      y: view.y + view.h / 2 + (p.y - py) * effScale,
     });
     const pressed = downs.some((d) => tSrc >= d.t && tSrc <= d.up);
     const ripples = cfg.cursor.clickRipple
@@ -712,9 +857,20 @@ export function planRender(
           .filter((d) => tSrc >= d.t && tSrc - d.t < 450)
           .map((d) => ({ ...toOut(toComp(d)), p: (tSrc - d.t) / 450 }))
       : [];
+    const activeTouches =
+      cfg.cursor.enabled && touchTracks.length
+        ? touchesAt(touchTracks, tSrc, cfg.cursor.clickRipple).map((touch) => ({
+            id: touch.id,
+            ...toOut(toComp(touch)),
+            pressed: touch.pressed,
+            alpha: touch.alpha,
+            ...(touch.trail.length ? { trail: touch.trail.map((tp) => toOut(toComp(tp))) } : {}),
+            ...(touch.ripple !== null ? { ripple: touch.ripple } : {}),
+          }))
+        : [];
     const urlEv = lastAtOrBefore(urls, tSrc) ?? urls[0];
     const spot = spotlightAt(spots, tSrc);
-    const cap = captionAt(captions, tBody);
+    const cap = captionAt(captions, tBody, cfg.captions.style === "kinetic");
     const hud = keyHudAt(keyToasts, tSrc);
     const menus = menuSpans.length
       ? menusAt(
@@ -759,12 +915,21 @@ export function planRender(
       : [];
     instructions.push({
       file: manifest.frames[fi].file,
-      cam: { px, py, scale: s },
+      ...(!device && cfg.frame.backdropMotion?.animatedMesh && { backdropTime: tAll / 1000 }),
+      cam: { px, py, scale: effScale },
       cursor: !cfg.cursor.enabled
         ? null
         : cursorStyle === "touch"
-          ? touchCursor(tSrc, toOut)
-          : { ...toOut(cur), pressed, visible: samples.length > 0 },
+          ? activeTouches.length
+            ? null
+            : touchCursor(tSrc, toOut)
+          : {
+              ...toOut(cur),
+              pressed,
+              visible: samples.length > 0,
+              ...(cursorStyle === "arrow" && cursorPose(samples, downs, tSrc, cfg.cursor, cut)),
+            },
+      ...(activeTouches.length ? { touches: activeTouches } : {}),
       ripples,
       uiScale: uiBase * baseScale * Math.sqrt(cam.scale),
       hud,
@@ -789,8 +954,14 @@ export function planRender(
     });
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
-  const tilt = !device && resolveTilt(cfg.frame.tilt);
-  if (tilt) addTilt(instructions, cuts, cfg.output, tilt);
+  const tilt = resolveTilt(cfg.frame.tilt);
+  if (tilt) addTilt(instructions, cuts, cfg.output, tilt, !!cameraKeys[0]?.spring);
+
+  if (lifts.length)
+    instructions.forEach((f, i) => {
+      const body = clamp((i * 1000) / fps - introMs, 0, bodyDuration);
+      applyLift(f, lifts, outToSource(ranges, body), content, uiBase, redactions);
+    });
 
   const sounds: RenderPlan["sounds"] = events
     .filter((e): e is Extract<RecordedEvent, { type: "sound" }> => e.type === "sound")
@@ -819,21 +990,37 @@ export function planRender(
     ...(cfg.frame.pip ? { pip: pipLayout(resolvePip(cfg.frame.pip), W, H, uiBase) } : {}),
     // A device draws its own shadow, around its body.
     shadow: fill || device ? false : cfg.frame.shadow,
+    ...(!device && cfg.frame.dynamicShadow && { dynamicShadow: true }),
+    ...(!device && cfg.frame.backdropMotion && { backdropMotion: cfg.frame.backdropMotion }),
     cursor: {
       size: resolveCursorSize(cfg.cursor.size, H),
       style: cursorStyle,
+      ...(cursorStyle === "arrow" && cfg.cursor.variant && { variant: cfg.cursor.variant }),
       color: cfg.cursor.color,
       clickScale: cfg.cursor.clickScale,
     },
     keys: overlayLook.keys,
-    captions: overlayLook.captions,
+    captions: {
+      ...overlayLook.captions,
+      ...(cfg.captions.style === "kinetic" && cfg.theme.accent && { accent: cfg.theme.accent }),
+    },
     callouts: {
       fontSize: calloutFont,
       color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR,
       maxWidth: calloutMaxW,
     },
-    font: overlayFont(cfg.theme.font),
+    font: overlayFont(cfg.theme.font, locale),
     ...labelLook(cfg.theme, H),
+    ...(hasComposableCardFields(cfg.cards.intro || null) ||
+    hasComposableCardFields(cfg.cards.outro || null)
+      ? {
+          cardStyle: {
+            accent: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR,
+            ...(cfg.theme.text ? { text: cfg.theme.text } : {}),
+            ...(cfg.theme.radius !== undefined ? { radius: cfg.theme.radius } : {}),
+          },
+        }
+      : {}),
     ...(progressBar
       ? {
           progressBar: {
@@ -873,6 +1060,7 @@ function rectToComp(
 
 /** A caption's time on screen, in ms of the body of the video. */
 interface CaptionSpan {
+  spokenUntil?: number;
   fadeUntil: number;
   start: number;
   end: number;
@@ -917,6 +1105,7 @@ function planCaptions(
     );
     out.push({
       start: c.at,
+      spokenUntil: c.spokenUntil,
       end,
       fadeUntil: Math.min(end + CAPTION_OUT, splice?.outStart ?? Infinity),
       text: c.text,
@@ -925,7 +1114,7 @@ function planCaptions(
   return out;
 }
 
-function captionAt(spans: CaptionSpan[], t: number): FrameInstruction["caption"] {
+function captionAt(spans: CaptionSpan[], t: number, kinetic: boolean): FrameInstruction["caption"] {
   for (let i = spans.length - 1; i >= 0; i--) {
     const c = spans[i];
     if (t < c.start || t >= c.fadeUntil) continue;
@@ -935,7 +1124,13 @@ function captionAt(spans: CaptionSpan[], t: number): FrameInstruction["caption"]
         : t > c.end
           ? 1 - (t - c.end) / CAPTION_OUT
           : 1;
-    return { text: c.text, alpha: clamp(alpha, 0, 1) };
+    return {
+      text: c.text,
+      alpha: clamp(alpha, 0, 1),
+      ...(kinetic && {
+        word: kineticWord(c.text, (t - c.start) / Math.max(1, (c.spokenUntil ?? c.end) - c.start)),
+      }),
+    };
   }
   return null;
 }
@@ -998,11 +1193,40 @@ function cardAt(
   const { intro, outro } = cfg.cards;
   if (intro && t < introMs) {
     const alpha = t < introMs - CARD_FADE ? 1 : (introMs - t) / CARD_FADE;
-    return { title: intro.title, subtitle: intro.subtitle, alpha: clamp(alpha, 0, 1) };
+    return {
+      title: intro.title,
+      subtitle: intro.subtitle,
+      alpha: clamp(alpha, 0, 1),
+      ...(intro.logo ? { logo: intro.logo } : {}),
+      ...(intro.ctaLabel ? { ctaLabel: intro.ctaLabel } : {}),
+      ...(intro.ctaUrl ? { ctaUrl: intro.ctaUrl } : {}),
+      ...(intro.badge ? { badge: intro.badge } : {}),
+      ...(intro.align ? { align: intro.align } : {}),
+      ...(cfg.cards.entrance && {
+        entrance: cardEntrance(cfg.cards.entrance, t, introMs, cfg.output.height),
+      }),
+    };
   }
   if (outro && t > introMs + bodyMs) {
     const alpha = Math.min(1, (t - introMs - bodyMs) / Math.min(CARD_FADE, outroMs));
-    return { title: outro.title, subtitle: outro.subtitle, alpha: clamp(alpha, 0, 1) };
+    return {
+      title: outro.title,
+      subtitle: outro.subtitle,
+      alpha: clamp(alpha, 0, 1),
+      ...(outro.logo ? { logo: outro.logo } : {}),
+      ...(outro.ctaLabel ? { ctaLabel: outro.ctaLabel } : {}),
+      ...(outro.ctaUrl ? { ctaUrl: outro.ctaUrl } : {}),
+      ...(outro.badge ? { badge: outro.badge } : {}),
+      ...(outro.align ? { align: outro.align } : {}),
+      ...(cfg.cards.entrance && {
+        entrance: cardEntrance(
+          cfg.cards.entrance,
+          t - introMs - bodyMs,
+          outroMs,
+          cfg.output.height,
+        ),
+      }),
+    };
   }
   return null;
 }
@@ -1084,7 +1308,7 @@ function addMotionBlur(
 /** A BT.709-tagged stream, so players do not guess the colours. */
 /** An output with its settings worked out: the render's, then its preset's. */
 interface Target {
-  readonly spec: OutputSpec;
+  readonly spec: { preset?: string; file?: string };
   readonly cfg: ScenarioConfig;
   readonly file: string;
   readonly staged: string;
@@ -1116,19 +1340,143 @@ export const render = Effect.fn("render.render")(function* (
   const log = opts.log ?? (() => {});
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
-  // A take recorded in chapters is planned chapter by chapter (./chapters.ts); a folder without take.json is one take.
-  const chaptered = yield* openChapters(dir, opts.resetLook);
-  if (!chaptered && !existsSync(manifestPath))
+  // Parallel tracks share one timeline. Only v1 takes concatenate independent chapter plans.
+  const stage = yield* openStage(dir, !!opts.resetLook, readManifest);
+  const chaptered = stage ? undefined : yield* openChapters(dir, opts.resetLook);
+  if (!stage && !chaptered && !existsSync(manifestPath))
     return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
-  const { manifest, dropped } = chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
+  const { manifest, dropped } =
+    stage ?? chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
+  if (chaptered) {
+    for (const ch of chaptered.chapters) yield* materializeLifts(join(dir, ch.rel), ch.manifest);
+  } else if (!stage) yield* materializeLifts(dir, manifest);
   for (const w of chaptered?.left ?? []) log(`! ${w}`);
   const saved =
     opts.resetLook || !manifest.renderConfig
       ? undefined
       : sanitizeLookForSave(manifest.renderConfig);
+  const activeLocale = opts.locale ? normalizeLocale(opts.locale) : undefined;
+  const baseForI18n = resolveConfig(manifest.config, saved, opts.config);
+  const pluginPaths = [...new Set([...(baseForI18n.plugins ?? []), ...(opts.plugins ?? [])])];
+  const activeRegistry: PluginRegistry = pluginPaths.length
+    ? (opts.pluginRegistry ?? defaultPluginRegistry).clone()
+    : (opts.pluginRegistry ?? defaultPluginRegistry);
+  if (pluginPaths.length) {
+    for (const pluginPath of pluginPaths) {
+      yield* activeRegistry
+        .loadModuleEffect(pluginPath)
+        .pipe(
+          Effect.mapError(
+            (cause) => new RenderError({ message: cause.message, recording: dir, cause }),
+          ),
+        );
+    }
+  }
+  const activeFrameEntry = opts.framePlugin ? activeRegistry.getFrame(opts.framePlugin) : undefined;
+  if (opts.framePlugin && !activeFrameEntry) {
+    return yield* new RenderError({
+      message: `No frame plugin named "${opts.framePlugin}" is registered.`,
+      recording: dir,
+    });
+  }
+  const activeCursorEntry = opts.cursorPack ? activeRegistry.getCursor(opts.cursorPack) : undefined;
+  if (opts.cursorPack && !activeCursorEntry) {
+    return yield* new RenderError({
+      message: `No cursor pack plugin named "${opts.cursorPack}" is registered.`,
+      recording: dir,
+    });
+  }
+  const framePluginPatch: UserScenarioConfig | undefined = activeFrameEntry
+    ? {
+        frame: {
+          padding: Math.max(
+            activeFrameEntry.item.padding.top,
+            activeFrameEntry.item.padding.right,
+            activeFrameEntry.item.padding.bottom,
+            activeFrameEntry.item.padding.left,
+          ),
+          borderRadius: activeFrameEntry.item.borderRadius,
+          shadow: activeFrameEntry.item.shadow,
+          ...(activeFrameEntry.item.background
+            ? { background: activeFrameEntry.item.background }
+            : {}),
+        },
+      }
+    : undefined;
+  // Custom plugin exporter short-circuit (e.g. `--format my-bundle`).
+  if (opts.extraFormat) {
+    const exporter = activeRegistry.getExporter(opts.extraFormat);
+    if (!exporter) {
+      return yield* new RenderError({
+        message: `No exporter plugin named "${opts.extraFormat}" is registered.`,
+        recording: dir,
+      });
+    }
+    const outFile = opts.outFile ?? opts.outputs?.[0]?.file;
+    const expCfg = framePluginPatch
+      ? resolveConfig(manifest.config, saved, opts.config, framePluginPatch)
+      : baseForI18n;
+    const res = yield* Effect.suspend(() => {
+      const produced = exporter.run({
+        recordingDir: dir,
+        outFile: outFile ? resolve(outFile) : undefined,
+        config: expCfg,
+        manifest,
+        log,
+      });
+      return Effect.isEffect(produced)
+        ? produced
+        : Effect.tryPromise({
+            try: () => produced,
+            catch: (cause) =>
+              new RenderError({
+                message: `Exporter plugin "${exporter.name}" failed: ${messageOf(cause)}`,
+                recording: dir,
+                cause,
+              }),
+          });
+    });
+    return {
+      outFile: res.file,
+      durationMs: manifest.duration,
+      frames: 0,
+      renderer: "native",
+      outputs: [
+        {
+          file: res.file,
+          format: res.format,
+          width: res.width ?? expCfg.viewport.width,
+          height: res.height ?? expCfg.viewport.height,
+          fps: res.fps ?? 0,
+          bytes: res.bytes,
+        },
+      ],
+      subtitles: [],
+      warnings: chaptered?.left ?? [],
+      zooms: [],
+      captions: [],
+      spotlights: [],
+      callouts: [],
+      timeline: [],
+    };
+  }
+  const catalog = activeLocale
+    ? yield* loadCatalog(baseForI18n.i18n?.catalog, dir).pipe(
+        Effect.mapError(
+          (cause) => new RenderError({ message: cause.message, recording: dir, cause }),
+        ),
+      )
+    : undefined;
+  const defaultLocale = baseForI18n.i18n?.defaultLocale;
+  const renderManifest =
+    activeLocale && catalog
+      ? localizeManifest(manifest, catalog, activeLocale, defaultLocale)
+      : manifest;
+  const activeLocaleCfg = activeLocale ? findLocaleConfig(baseForI18n, activeLocale) : undefined;
+  const activeDir = activeLocale ? localeDirection(activeLocale, activeLocaleCfg) : undefined;
   if (saved)
     log(
-      `Using the look saved by earlier renders (renderConfig in ${chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`,
+      `Using the look saved by earlier renders (renderConfig in ${stage || chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`,
     );
   if (!manifest.frames.length) {
     return yield* new RenderError({
@@ -1155,7 +1503,7 @@ export const render = Effect.fn("render.render")(function* (
       });
   }
   // A draft of a preset has the preset's look, at half its size.
-  const specs: ReadonlyArray<OutputSpec> = opts.draft
+  const specs: ReadonlyArray<{ preset?: string; file?: string }> = opts.draft
     ? [{ ...asked[0], file: asked[0]?.file ?? join(dir, "draft.mp4") }]
     : asked.length
       ? asked
@@ -1166,39 +1514,81 @@ export const render = Effect.fn("render.render")(function* (
       recording: dir,
     });
   const targets: Target[] = [];
+  // Non-video interactive/doc outputs (`tour`, `mdx`, `md`, `player`): bypass ffmpeg and GPU.
+  const exportTargets: {
+    spec: { preset?: string; file?: string };
+    cfg: ScenarioConfig;
+    format: ExportFormat;
+    file?: string;
+  }[] = [];
   // Subtitle files asked for with `-o x.vtt`: no frames are drawn for them.
   const subtitleTargets: (Omit<Target, "staged"> & { format: SubtitleFormat })[] = [];
   const silentImages: string[] = [];
   for (const spec of specs) {
+    let presetConfig: UserScenarioConfig | undefined;
+    if (spec.preset) {
+      const found = resolvePreset(spec.preset, activeRegistry);
+      if (!found) {
+        return yield* new RenderError({
+          message: `No preset named "${spec.preset}". Register a preset plugin or use a built-in preset.`,
+          recording: dir,
+        });
+      }
+      presetConfig = found.config;
+    }
     // Relative theme fonts from outside a scenario resolve from cwd; relative logos in a
     // recording's manifest or saved look resolve from the recording folder.
-    const resolved = withThemeFontFrom(
+    const merged = withThemeFontFrom(
       resolveConfig(
-        withLogoFrom(manifest.config, dir),
-        saved && withLogoFrom(saved, dir),
-        opts.config && withLogoFrom(opts.config),
-        spec.preset && presets[spec.preset].config,
+        withCardLogosFrom(withLogoFrom(manifest.config, dir), dir),
+        saved && withCardLogosFrom(withLogoFrom(saved, dir), dir),
+        opts.config && withCardLogosFrom(withLogoFrom(opts.config)),
+        framePluginPatch,
+        presetConfig,
       ),
     );
+    const localized = activeLocale ? applyLocaleConfig(merged, activeLocale) : merged;
+    const resolved =
+      activeLocale && catalog
+        ? {
+            ...localized,
+            cards: localizeCards(localized.cards, catalog, activeLocale, defaultLocale),
+          }
+        : localized;
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
-    const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
-    const drawn = opts.draft
-      ? draftDrawing(resolved)
-      : drawingOf({ ...resolved, output: { ...resolved.output, format } });
-    // A GIF or WebP has no sound, so it plays without the voiceover and without the holds made for it.
-    const cfg =
-      isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
     const subtitles = spec.file && subtitleFormatOfFile(spec.file);
     if (subtitles) {
       subtitleTargets.push({
         spec,
-        cfg,
+        cfg: resolved,
         file: resolve(spec.file!),
         format: subtitles,
         draft: false,
       });
       continue;
     }
+    const format = (spec.file && formatOfFile(spec.file)) || resolved.output.format;
+    if (isExportFormat(format)) {
+      if (opts.draft) {
+        return yield* new RenderError({
+          message: `A draft is an MP4, so it can't export "${format}": render without --draft.`,
+          recording: dir,
+        });
+      }
+      exportTargets.push({
+        spec,
+        cfg: { ...resolved, output: { ...resolved.output, format } },
+        format,
+        file: spec.file ? resolve(spec.file) : undefined,
+      });
+      continue;
+    }
+    const drawn = opts.draft
+      ? draftDrawing(resolved)
+      : drawingOf({ ...resolved, output: { ...resolved.output, format } });
+    // A GIF or WebP has no sound, so it plays without the voiceover and without the holds made for it.
+    const cfg =
+      isImage(drawn.output.format) && drawn.voiceover ? { ...drawn, voiceover: false } : drawn;
     const file = resolve(spec.file ?? join(dir, `${spec.preset ?? "output"}.${format}`));
     const voiced = cfg !== drawn;
     if (voiced) silentImages.push(basename(file));
@@ -1224,24 +1614,132 @@ export const render = Effect.fn("render.render")(function* (
     targets.push({ spec, cfg, file, staged, draft: !!opts.draft, ...(voiced ? { voiced } : {}) });
   }
 
+  // Non-video exports bypass ffmpeg, screenplay-gpu, and the Skia frame worker pool entirely.
+  const runExports = (videoFile?: string) =>
+    Effect.gen(function* () {
+      const results: RenderedOutput[] = [];
+      let durationMs = manifest.duration;
+      for (const et of exportTargets) {
+        if (et.format === "tour") {
+          const { exportTour } = yield* Effect.promise(() => import("../exporters/tour.js"));
+          const res = yield* exportTour({
+            recordingDir: dir,
+            outPath: et.file,
+            config: opts.config,
+            resetLook: opts.resetLook,
+            log,
+          });
+          durationMs = res.document.durationMs;
+          results.push({
+            file: res.htmlFile,
+            preset: et.spec.preset,
+            format: "tour",
+            width: res.document.viewport.width,
+            height: res.document.viewport.height,
+            fps: 0,
+            bytes: res.bytes,
+          });
+        } else if (et.format === "mdx" || et.format === "md") {
+          const { exportGuide } = yield* Effect.promise(() => import("../exporters/mdx.js"));
+          const res = yield* exportGuide({
+            recordingDir: dir,
+            outFile: et.file,
+            format: et.format,
+            config: opts.config,
+            resetLook: opts.resetLook,
+            log,
+          });
+          results.push({
+            file: res.file,
+            preset: et.spec.preset,
+            format: et.format,
+            width: et.cfg.viewport.width,
+            height: et.cfg.viewport.height,
+            fps: 0,
+            bytes: res.bytes,
+          });
+        } else {
+          const { exportPlayer } = yield* Effect.promise(() => import("../exporters/player.js"));
+          const targetDir = et.file
+            ? /\.html$/i.test(et.file)
+              ? dirname(et.file)
+              : et.file
+            : join(dir, "player");
+          const videoSrc = videoFile
+            ? relative(targetDir, videoFile).split("\\").join("/")
+            : undefined;
+          const res = yield* exportPlayer({
+            recordingDir: dir,
+            outPath: et.file,
+            videoSrc,
+            config: opts.config,
+            resetLook: opts.resetLook,
+            log,
+          });
+          durationMs = res.timeline.durationMs;
+          results.push({
+            file: res.htmlFile,
+            preset: et.spec.preset,
+            format: "player",
+            width: res.timeline.width,
+            height: res.timeline.height,
+            fps: res.timeline.fps,
+            bytes: statSync(res.htmlFile).size,
+          });
+        }
+      }
+      return { results, durationMs };
+    });
+
   // Edits that can't be made, and encoders that aren't there, fail here, before any frame is
   // drawn. An edit that names an element finds it in the take's layout log, and a callout's label
   // keeps off what it names.
   const all = [...targets, ...subtitleTargets];
+  if (!all.length && exportTargets.length) {
+    const { results: exported, durationMs } = yield* runExports();
+    return {
+      outFile: exported[0].file,
+      durationMs,
+      frames: 0,
+      renderer: "native",
+      outputs: exported,
+      subtitles: [],
+      warnings: chaptered?.left ?? [],
+      zooms: [],
+      captions: [],
+      spotlights: [],
+      callouts: [],
+      timeline: [],
+    };
+  }
   const layoutLog =
     !chaptered &&
-    (all.some((t) => t.cfg.edits?.length || t.cfg.zoom.auto) ||
+    (all.some(
+      (t) => t.cfg.edits?.length || t.cfg.zoom.auto || autoConfig(t.cfg) || isReflowEnabled(t.cfg),
+    ) ||
       manifest.events.some((e) => e.type === "callout" || e.type === "autoZoomOn"))
       ? yield* readLayoutLog(dir)
       : null;
+  const privacyLook = all[0].cfg;
+  if (chaptered) {
+    for (const ch of chaptered.chapters)
+      yield* auditTake(join(dir, ch.rel), ch.manifest, privacyLook, ch.layout, log);
+  } else yield* auditTake(dir, manifest, privacyLook, layoutLog, log);
+  const layouts = new Map<ScenarioConfig, ReturnType<typeof prepareStage>>();
+  if (stage) yield* auditStage(stage, privacyLook, log);
   const edits: Edited[] = [];
   for (const t of all) {
+    if (stage)
+      layouts.set(
+        t.cfg,
+        yield* stageIO(() => prepareStage(stage, renderManifest, t.cfg, layoutLog)),
+      );
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
     const check = chaptered
-      ? chapterEdits(chaptered, t.cfg)
+      ? chapterEdits(chaptered, withoutLifts(t.cfg))
       : stray
         ? { error: stray }
-        : applyEdits(manifest, t.cfg, layoutLog);
+        : applyEdits(renderManifest, withoutLifts(t.cfg), layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
     edits.push(check);
   }
@@ -1265,7 +1763,7 @@ export const render = Effect.fn("render.render")(function* (
     const key = voiceKey(t.cfg);
     if (!key) continue;
     const lines = linesToSpeak(
-      chaptered ? editedChapters(chaptered, t.cfg) : [edits[i].manifest],
+      chaptered ? editedChapters(chaptered, withoutLifts(t.cfg)) : [edits[i].manifest],
       t.cfg,
     );
     voices.set(key, new Set([...(voices.get(key) ?? []), ...lines]));
@@ -1278,8 +1776,9 @@ export const render = Effect.fn("render.render")(function* (
       yield* speakLines(
         [...lines],
         resolveVoiceover(t.cfg.voiceover)!,
-        join(dir, "voiceover"),
+        voiceoverCacheDir(dir, activeLocale),
         log,
+        activeLocale,
       ),
     );
   }
@@ -1291,11 +1790,19 @@ export const render = Effect.fn("render.render")(function* (
     (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog)
       ? yield* nativeCanvas
       : null;
-  const planOf = (cfg: ScenarioConfig) =>
-    planTake(manifest, cfg, layoutLog, clipsFor(cfg), chaptered, (rel, m) =>
-      canvas
-        ? frameReader(canvas, join(dir, rel, "frames"), m.viewport.width, m.viewport.height)
-        : null,
+  const planOf = (cfg: ScenarioConfig, sourceTimes?: number[]) =>
+    planTake(
+      renderManifest,
+      cfg,
+      layoutLog,
+      clipsFor(cfg),
+      chaptered,
+      (rel, m) =>
+        canvas
+          ? frameReader(canvas, join(dir, rel, "frames"), m.viewport.width, m.viewport.height)
+          : null,
+      activeLocale,
+      sourceTimes,
     );
 
   // Outputs that draw the same frames, in the order they were first asked for.
@@ -1305,12 +1812,19 @@ export const render = Effect.fn("render.render")(function* (
     const key = `${isImage(t.cfg.output.format) ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  const plans = yield* Effect.forEach([...groups.values()], (group) =>
-    Effect.map(planOf(group[0].cfg), (plan) => ({ group, plan })),
-  );
-  const recorded = chaptered
-    ? chaptered.chapters.flatMap((c) => c.manifest.events)
-    : manifest.events;
+  const plans = yield* Effect.forEach([...groups.values()], (group) => {
+    const sourceTimes: number[] = [];
+    return Effect.map(planOf(group[0].cfg, stage ? sourceTimes : undefined), (plan) => ({
+      group,
+      plan,
+      sourceTimes,
+    }));
+  });
+  const recorded = stage
+    ? stage.surfaces.flatMap((s) => s.manifest.events)
+    : chaptered
+      ? chaptered.chapters.flatMap((c) => c.manifest.events)
+      : manifest.events;
   if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
     log(
       "! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again",
@@ -1336,14 +1850,113 @@ export const render = Effect.fn("render.render")(function* (
           dir,
         )),
       );
-      if (theme.font && !themeFonts.some((f) => f.path === theme.font))
-        themeFonts.push(themeFace(theme.font));
+      for (const face of themeFaces(theme.font))
+        if (!themeFonts.some((f) => f.path === face.path)) themeFonts.push(face);
     }
   }
 
-  const root = join(dir, ".segments");
+  const root = opts.noSaveLook
+    ? join(dir, `.segments-${randomUUID().slice(0, 12)}`)
+    : join(dir, ".segments");
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
+  // Pre-rasterize plugin overlay sprites and custom cursor packs once before frame rendering.
+  const rawOverlaySpecs: ReadonlyArray<{ layer: OverlayLayerSpec; baseDir?: string }> = [
+    ...activeRegistry
+      .listOverlays()
+      .map((entry) => ({ layer: entry.item, baseDir: entry.baseDir })),
+    ...(opts.pluginOverlays ?? []).map((layer) => ({ layer })),
+  ];
+  const overlayCacheDir = join(root, "plugin-overlays");
+  const rasterizedOverlays: OverlaySpriteSetup[] = [];
+  for (const entry of rawOverlaySpecs) {
+    const sprite = yield* rasterizeOverlayLayer(entry.layer, overlayCacheDir, entry.baseDir).pipe(
+      Effect.mapError(
+        (cause) => new RenderError({ message: cause.message, recording: dir, cause }),
+      ),
+    );
+    rasterizedOverlays.push({
+      key: sprite.key,
+      path: sprite.path,
+      at: sprite.at,
+      until: sprite.until,
+      rect: { x: sprite.rect.x, y: sprite.rect.y, w: sprite.rect.w, h: sprite.rect.h },
+      opacity: sprite.opacity,
+    });
+  }
+  const cursorPackSetup: CursorPackSetup | undefined = activeCursorEntry
+    ? {
+        arrow: {
+          path: activeCursorEntry.baseDir
+            ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.arrow.path)
+            : resolve(activeCursorEntry.item.arrow.path),
+          hotspot: { ...activeCursorEntry.item.arrow.hotspot },
+          ...(activeCursorEntry.item.arrow.width !== undefined
+            ? { width: activeCursorEntry.item.arrow.width }
+            : {}),
+          ...(activeCursorEntry.item.arrow.height !== undefined
+            ? { height: activeCursorEntry.item.arrow.height }
+            : {}),
+        },
+        ...(activeCursorEntry.item.pointer
+          ? {
+              pointer: {
+                path: activeCursorEntry.baseDir
+                  ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.pointer.path)
+                  : resolve(activeCursorEntry.item.pointer.path),
+                hotspot: { ...activeCursorEntry.item.pointer.hotspot },
+              },
+            }
+          : {}),
+        ...(activeCursorEntry.item.ibeam
+          ? {
+              ibeam: {
+                path: activeCursorEntry.baseDir
+                  ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.ibeam.path)
+                  : resolve(activeCursorEntry.item.ibeam.path),
+                hotspot: { ...activeCursorEntry.item.ibeam.hotspot },
+              },
+            }
+          : {}),
+        ...(activeCursorEntry.item.grab
+          ? {
+              grab: {
+                path: activeCursorEntry.baseDir
+                  ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.grab.path)
+                  : resolve(activeCursorEntry.item.grab.path),
+                hotspot: { ...activeCursorEntry.item.grab.hotspot },
+              },
+            }
+          : {}),
+      }
+    : undefined;
+  if (rasterizedOverlays.length || cursorPackSetup) {
+    for (const { group, plan } of plans) {
+      const fps = group[0].cfg.output.fps;
+      if (rasterizedOverlays.length) {
+        plan.setup.overlaySprites = rasterizedOverlays;
+        for (let i = 0; i < plan.instructions.length; i++) {
+          const tSec = i / fps;
+          const active = rasterizedOverlays
+            .filter((sp) => tSec >= sp.at && tSec <= sp.until)
+            .map((sp) => ({
+              key: sp.key,
+              x: sp.rect.x,
+              y: sp.rect.y,
+              w: sp.rect.w,
+              h: sp.rect.h,
+              opacity: sp.opacity,
+            }));
+          if (active.length) {
+            plan.instructions[i] = { ...plan.instructions[i], overlaySprites: active };
+          }
+        }
+      }
+      if (cursorPackSetup) {
+        plan.setup.cursorPack = cursorPackSetup;
+      }
+    }
+  }
   const start = Date.now();
   const groupProgress = plans.map(() => 0);
   const report = () => {
@@ -1412,11 +2025,13 @@ export const render = Effect.fn("render.render")(function* (
     clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
   // The screenplay-gpu to draw each look with, or null for Skia.
   const gpus = yield* Effect.forEach(plans, ({ group, plan }) =>
-    bloodRenderer(
-      group.map((t) => t.cfg),
-      log,
-      plan.setup,
-    ),
+    stage || plan.instructions.some((f) => f.touches && f.touches.length > 0)
+      ? Effect.succeed(null)
+      : bloodRenderer(
+          group.map((t) => t.cfg),
+          log,
+          plan.setup,
+        ),
   );
   // Asked for by name, the hardware encoder is not swapped for x264 without a word.
   for (const [g, { group }] of plans.entries())
@@ -1434,7 +2049,7 @@ export const render = Effect.fn("render.render")(function* (
   const poolSize = Math.max(
     0,
     ...plans.map(({ group, plan }, g) =>
-      gpus[g] ? 0 : workersFor(plan.instructions.length, workersOf(group[0].cfg)),
+      stage || gpus[g] ? 0 : workersFor(plan.instructions.length, workersOf(group[0].cfg)),
     ),
   );
   let usedCache = false;
@@ -1450,7 +2065,7 @@ export const render = Effect.fn("render.render")(function* (
       );
       const pool = yield* renderPool(poolSize, opts.profile, themeFonts);
       const runGroup = Effect.fnUntraced(function* (
-        { group, plan }: (typeof plans)[number],
+        { group, plan, sourceTimes }: (typeof plans)[number],
         g: number,
       ) {
         const cfg = group[0].cfg;
@@ -1459,7 +2074,7 @@ export const render = Effect.fn("render.render")(function* (
         const gpu = gpus[g];
         const names = group.map((t) => basename(t.file)).join(", ");
         log(
-          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${gpu ? "screenplay-gpu" : `${workers} native worker${workers > 1 ? "s" : ""}`}${targets.length > 1 ? ` for ${names}` : ""}`,
+          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${stage ? "the Skia stage" : gpu ? "screenplay-gpu" : `${workers} native worker${workers > 1 ? "s" : ""}`}${targets.length > 1 ? ` for ${names}` : ""}`,
         );
         if (plan.loading.length) log(loadingLine(plan.loading));
         const segDir = join(root, `draw-${g}`);
@@ -1504,12 +2119,14 @@ export const render = Effect.fn("render.render")(function* (
             instructions,
             framesDir,
             background,
-            codecKey,
+            codecKey: codecKey + liftFingerprint(framesDir, instructions, digests),
             memo: digests,
             pipVideo,
           });
         const firstCodec =
-          isRenderCacheEnabled(group[0].draft) && (indices.size || cfg.output.format === "mp4")
+          !stage &&
+          isRenderCacheEnabled(group[0].draft) &&
+          (indices.size || cfg.output.format === "mp4")
             ? outputCodecKey(cfg, gpu ? "blood" : "native", gpu, digests)
             : undefined;
         const fullDrawing = firstCodec ? drawingHash(plan.instructions, firstCodec) : undefined;
@@ -1578,6 +2195,7 @@ export const render = Effect.fn("render.render")(function* (
             ),
           );
         const canCacheMp4 = (t: Target) =>
+          !stage &&
           isRenderCacheEnabled(t.draft) &&
           t.cfg.output.format === "mp4" &&
           !t.cfg.output.lossless &&
@@ -1668,8 +2286,7 @@ export const render = Effect.fn("render.render")(function* (
                 targetFrames[i] = completedFrames;
                 updateGroupProgress();
               }
-              const theme = t.cfg.theme.font;
-              const fonts = [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])];
+              const fonts = [...overlayFontFiles(), ...themeFaces(t.cfg.theme.font)];
               yield* Effect.forEach(
                 dirty,
                 (entry) =>
@@ -1904,27 +2521,23 @@ export const render = Effect.fn("render.render")(function* (
             return;
           }
         }
-        const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
+        const pixels = stage || isImage(cfg.output.format) ? "rgba" : "yuv420p";
         const tiles: PixelTile[] = [];
         let index = 0;
-        const frames = pool
-          .frames(plan.instructions, {
-            setup: plan.setup,
-            framesDir,
-            background,
-            pixels,
-          })
-          .pipe(
-            Stream.tap((bytes) =>
-              Effect.sync(() => {
-                if (indices.has(index))
-                  tiles.push(sampleTile(bytes, W, H, pixels === "rgba", label(index)));
-                index++;
-                groupProgress[g] = index;
-                if (index % 30 === 0) report();
-              }),
-            ),
-          );
+        const stream = stage
+          ? yield* stageFrames(stage, cfg, plan, background, sourceTimes, layouts.get(cfg)!)
+          : pool.frames(plan.instructions, { setup: plan.setup, framesDir, background, pixels });
+        const frames = stream.pipe(
+          Stream.tap((bytes) =>
+            Effect.sync(() => {
+              if (indices.has(index))
+                tiles.push(sampleTile(bytes, W, H, pixels === "rgba", label(index)));
+              index++;
+              groupProgress[g] = index;
+              if (index % 30 === 0) report();
+            }),
+          ),
+        );
         const encodeAll = (
           streams: ReadonlyArray<
             Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>
@@ -1932,7 +2545,7 @@ export const render = Effect.fn("render.render")(function* (
         ) =>
           Effect.forEach(
             group,
-            (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log),
+            (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log, pixels),
             { concurrency: "unbounded" },
           );
         // One output takes the frames as they come. Several share them: the drawing waits for the
@@ -1957,7 +2570,14 @@ export const render = Effect.fn("render.render")(function* (
         yield* saveSheet(tiles);
       });
       const publishGroup = Effect.fnUntraced(function* (p: (typeof plans)[number], g: number) {
-        yield* runGroup(p, g);
+        yield* runGroup(p, g).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              const frame = p.plan.instructions[groupProgress[g]] ?? p.plan.instructions.at(-1);
+              if (frame) opts.onFailureFrame?.(frame.file);
+            }),
+          ),
+        );
         for (const t of p.group) {
           yield* Effect.try({
             try: () => renameSync(t.staged, t.file),
@@ -1991,11 +2611,16 @@ export const render = Effect.fn("render.render")(function* (
 
   // Subtitles on the clock of the video they go with: a sidecar reads the plan its video was
   // drawn from, and a `-o x.vtt` plans its own, which draws nothing.
+  const sidecarFor = (videoFile: string, format: SubtitleFormat) => {
+    const stem = videoFile.replace(/\.[^./\\]+$/, "");
+    const suffix = activeLocale && !stem.endsWith(`.${activeLocale}`) ? activeLocale : undefined;
+    return sidecarFile(videoFile, format, suffix);
+  };
   const asks = [
     ...plans.flatMap(({ group, plan }) =>
       group.flatMap((t) =>
         subtitleFormats(t.cfg.output.subtitles).map((format) => ({
-          file: sidecarFile(t.file, format),
+          file: sidecarFor(t.file, format),
           format,
           plan,
           cfg: t.cfg,
@@ -2023,8 +2648,16 @@ export const render = Effect.fn("render.render")(function* (
       );
       continue;
     }
+    for (const w of lintSubtitleCues(cues, activeLocale)) warnings.push(w.message);
     mkdirSync(dirname(ask.file), { recursive: true });
-    writeFileSync(ask.file, formatSubtitles(cues, ask.format));
+    writeFileSync(
+      ask.file,
+      formatSubtitles(
+        cues,
+        ask.format,
+        activeLocale ? { locale: activeLocale, dir: activeDir } : undefined,
+      ),
+    );
     subtitles.push({ file: ask.file, format: ask.format, cues: cues.length });
     log(`Wrote ${cues.length} caption${cues.length > 1 ? "s" : ""} to ${ask.file}`);
   }
@@ -2042,12 +2675,12 @@ export const render = Effect.fn("render.render")(function* (
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, changes);
   // `edits: []` has done its job of replacing the saved edits.
   if (look.edits?.length === 0) delete look.edits;
-  if (opts.draft) {
-    if (opts.config && Object.keys(changes).length)
+  if (opts.draft || opts.noSaveLook) {
+    if (opts.draft && opts.config && Object.keys(changes).length)
       log("A draft does not save the look: render without --draft to keep it");
   } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
-    const lookFile = chaptered?.takePath ?? manifestPath;
-    yield* chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
+    const lookFile = stage?.takePath ?? chaptered?.takePath ?? manifestPath;
+    yield* stage || chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
     log(
       Object.keys(look).length
         ? `Saved the look in ${lookFile}; later renders start from it`
@@ -2055,7 +2688,11 @@ export const render = Effect.fn("render.render")(function* (
     );
   }
 
-  const outputs = targets.map((t) => written.get(t)!);
+  const videoOutputs = targets.map((t) => written.get(t)!);
+  const { results: exportedOutputs } = exportTargets.length
+    ? yield* runExports(videoOutputs.find((o) => o.format === "mp4" || o.format === "webm")?.file)
+    : { results: [] as RenderedOutput[] };
+  const outputs = [...videoOutputs, ...exportedOutputs];
   for (const w of warnings) log(`! ${w}`);
   const { zooms, captions, spotlights, callouts, timeline } = edits[0];
   const temporal = temporalInfo(all[0].cfg);
@@ -2066,8 +2703,8 @@ export const render = Effect.fn("render.render")(function* (
       ? first.chapterStarts.map((c) => ({ ...c, at: seconds(c.at) }))
       : undefined;
   const youtube =
-    starts && outputs.length
-      ? writeYoutubeChapters(outputs[0].file, dir, starts, first.outDuration / 1000, log)
+    starts && videoOutputs.length
+      ? writeYoutubeChapters(videoOutputs[0].file, dir, starts, first.outDuration / 1000, log)
       : undefined;
   return {
     outFile: outputs[0]?.file ?? subtitles[0].file,
@@ -2099,6 +2736,7 @@ const encodeTarget = Effect.fnUntraced(function* (
   segDir: string,
   dir: string,
   log: (m: string) => void,
+  pixels: "rgba" | "yuv420p",
 ): Effect.fn.Return<
   { output: RenderedOutput; warning?: string },
   RenderError | FfmpegError | BrowserError,
@@ -2113,7 +2751,7 @@ const encodeTarget = Effect.fnUntraced(function* (
     "-f",
     "rawvideo",
     "-pix_fmt",
-    isImage(format) ? "rgba" : "yuv420p",
+    pixels,
     "-s",
     `${W}x${H}`,
     "-framerate",
@@ -2153,6 +2791,9 @@ const encodeTarget = Effect.fnUntraced(function* (
   yield* ffmpeg.run(
     [
       ...raw,
+      ...(pixels === "rgba"
+        ? ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"]
+        : []),
       ...encoder,
       ...COLOR,
       "-r",
@@ -2217,7 +2858,6 @@ const bloodTarget = Effect.fnUntraced(function* (
     cfg.output.encoder !== "x264" &&
     !noVideotoolbox(cfg);
   const picture = withAudio && !useDirectAudio ? join(segDir, `picture.${format}`) : file;
-  const theme = cfg.theme.font;
   const limit = sizeLimit(cfg);
   const v1 = yield* Effect.try({
     try: () =>
@@ -2227,7 +2867,7 @@ const bloodTarget = Effect.fnUntraced(function* (
         setup: plan.setup,
         instructions: plan.instructions,
         outputPath: picture,
-        fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
+        fonts: [...overlayFontFiles(), ...themeFaces(cfg.theme.font)],
         draft: t.draft,
         fastStart: withAudio && !useDirectAudio ? false : !t.draft,
         ...(useDirectAudio && audioInfo ? { audioFile: audioInfo.wavFile } : {}),
@@ -2962,7 +3602,7 @@ export function sanitizeLookForSave(config: UserScenarioConfig, dir?: string): U
     look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
   if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music))
     look.audio = { ...look.audio, music: resolve(look.audio.music) };
-  return withLogoFrom(withThemeFontFrom(look));
+  return withCardLogosFrom(withLogoFrom(withThemeFontFrom(look)));
 }
 
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */

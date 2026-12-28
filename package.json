@@ -39,6 +39,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./playwright": {
+      "types": "./dist/playwright/index.d.ts",
+      "default": "./dist/playwright/index.js"
+    },
+    "./demo": {
+      "types": "./dist/playwright/demo.d.ts",
+      "default": "./dist/playwright/demo.js"
+    },
+    "./reporter": {
+      "types": "./dist/playwright/reporter.d.ts",
+      "default": "./dist/playwright/reporter.js"
     }
   },
   "scripts": {

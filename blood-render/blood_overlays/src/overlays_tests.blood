@@ -673,3 +673,88 @@ test "SpriteCache reuses cached bitmap across alpha fade values" {
     assert !hidden.is_new
     }
 }
+
+test "render CJK caption with CTTypesetter wrapping and language hint" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+    set_text_locale("ja")
+    defer { set_text_locale("") }
+
+    let cjk_short = render_caption(CaptionSpec {
+        text: "設定を開く",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 28.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.6,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !cjk_short.sprite.is_empty()
+    assert check_premultiplied(cjk_short.sprite)
+    assert alpha_nonzero_count(cjk_short.sprite) > 300
+
+    let cjk_wrapped = render_caption(CaptionSpec {
+        text: "新しいプロジェクトを作成して本番環境にデプロイするための手順を確認します",
+        font: DEFAULT_FONT,
+        frame_w: 640.0,
+        frame_h: 480.0,
+        font_size: 26.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.65,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !cjk_wrapped.sprite.is_empty()
+    assert check_premultiplied(cjk_wrapped.sprite)
+    assert cjk_wrapped.sprite.height > cjk_short.sprite.height
+    }
+}
+
+test "render Arabic and Hebrew RTL captions with mixed LTR text" {
+    provide { CoreTextBridge } {
+    let _ = register_inter()
+    set_text_locale("ar")
+    set_text_direction(2)
+    defer {
+        set_text_locale("")
+        set_text_direction(0)
+    }
+
+    let ar = render_caption(CaptionSpec {
+        text: "اضغط على زر Screenplay للبدء",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 28.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.78,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !ar.sprite.is_empty()
+    assert check_premultiplied(ar.sprite)
+    assert alpha_nonzero_count(ar.sprite) > 400
+
+    set_text_locale("he")
+    let he = render_caption(CaptionSpec {
+        text: "לחץ על הכפתור כדי להמשיך",
+        font: DEFAULT_FONT,
+        frame_w: 1280.0,
+        frame_h: 720.0,
+        font_size: 28.0,
+        position: .Bottom,
+        offset: 0.08,
+        max_width: 0.78,
+        alpha: 1.0,
+        label: LabelLook.default(),
+    })
+    assert !he.sprite.is_empty()
+    assert check_premultiplied(he.sprite)
+    assert alpha_nonzero_count(he.sprite) > 400
+    }
+}

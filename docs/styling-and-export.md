@@ -79,6 +79,32 @@ npx screenplay render recordings/demo-<time> --draft --config '{"frame":{"paddin
 - Each non-draft render saves its look in `manifest.json`. Pass `--reset-look` to start fresh from the scenario's original config.
 - `--draft` writes `draft.mp4` at half size, at most 30 fps, and without motion blur. It never overwrites your main video or saved look.
 
+## Compare two takes
+
+```sh
+npx screenplay compare before after --timers --labels "v1,v2" --out race.mp4
+npx screenplay compare before after --mode wipe --sync step:Checkout --out changes.gif --max-bytes 8MB
+npx screenplay compare before after --mode stack --sync stretch --width 1080 --height 1920 --background ocean --json
+```
+
+Each take needs a `manifest.json` and a `frames/` directory. The default split view plays the recorded frames side by side in real time, skipping recording pauses and keeping loading waits. The shorter take holds its last frame with a Done badge. With `--timers`, each clock stops when its take ends.
+
+Use `--sync step:Checkout` to align the first recorded step named Checkout or `s.mark("Checkout")` in each take. The take with the earlier step holds its opening frame until it can start. Use `--sync stretch` to slow the shorter take so both finish together.
+
+The comparison applies each take’s redactions and leaves the source files unchanged. It writes a silent MP4, WebM, GIF or WebP and a JPEG keyframe sheet. The default paths are `compare.mp4` and `compare-keyframes.jpg` in the current directory.
+
+```ts
+import { compareRecordings } from "screenplay-video";
+
+const { outFile, contactSheet } = await compareRecordings({
+  takeA: "before",
+  takeB: "after",
+  labels: ["v1", "v2"],
+  timers: true,
+  outFile: "race.mp4",
+});
+```
+
 ## Interactive Metal preview editor
 
 ![Interactive Metal preview editor showing live GPU canvas, Look, Cam & Trim, and Overlays tabs, and timeline scrubber](media/preview-editor.png)

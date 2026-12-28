@@ -164,6 +164,7 @@ export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
   cfg: BrowserConfig,
   viewport: ViewportConfig,
   log?: (s: string) => void,
+  blockWorkers = false,
 ): Effect.fn.Return<OpenBrowser, BrowserError | ConfigError, Scope.Scope> {
   yield* installChromium(cfg, log);
   const exe = yield* executablePath(cfg);
@@ -188,6 +189,7 @@ export const acquireBrowser = Effect.fn("Browser.acquireBrowser")(function* (
     handleSIGTERM: signals,
   };
   const contextOptions = {
+    ...(blockWorkers ? { serviceWorkers: "block" as const } : {}),
     viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: viewport.deviceScaleFactor,
     isMobile: viewport.isMobile ?? false,

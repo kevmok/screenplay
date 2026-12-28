@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { basename, join, resolve, dirname } from "node:path";
-import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
+import { existsSync, writeFileSync, readFileSync, mkdirSync, statSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
@@ -41,7 +41,7 @@ import { exportRequest, packageImport } from "./package-import.js";
 import { packageRoot } from "./paths.js";
 import { JournalRequest } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
-import { decodeUserConfig } from "./schema/config.js";
+import { ByteSize, decodeUserConfig } from "./schema/config.js";
 import {
   LastWords,
   PlaywrightSignals,
@@ -50,9 +50,9 @@ import {
   signalExitCode,
   type LastWord,
 } from "./signals.js";
-import type { OutputConfig, OutputSpec, UserScenarioConfig, ViewportConfig } from "./types.js";
+import type { OutputConfig, UserScenarioConfig, ViewportConfig } from "./types.js";
 import type { RenderResult } from "./compositor/render.js";
-import { isPresetName, presetNames, presets } from "./presets.js";
+import { presetNames, presets, resolvePreset } from "./presets.js";
 
 /*
  * Every command's work lives in modules that load Playwright, tsx or the renderer. They are
@@ -250,6 +250,18 @@ const shared = {
 
 const autoZoomFlag = on("auto-zoom", "zoom automatically onto clicks and typing targets");
 
+const brandFlag = value(
+  "brand",
+  "name",
+  "brand kit name from screenplay.config.ts or screenplay.brand.json",
+);
+
+const themesFlag = value(
+  "themes",
+  "list",
+  'capture paired color schemes into one bundle (e.g. "light,dark")',
+);
+
 const codecFlag = Flag.Literals("codec", ["h264", "hevc"]).pipe(
   Flag.withMetavar("h264|hevc"),
   Flag.withDescription("MP4 video codec, h264 (default) or hevc (H.265)"),
@@ -275,16 +287,38 @@ const presetFlag = (what: string) =>
     Flag.atLeast(0),
   );
 
+const pluginFlag = Flag.String("plugin").pipe(
+  Flag.withMetavar("path"),
+  Flag.withDescription("load a screenplay plugin module (.ts/.js/.mjs). Repeatable"),
+  Flag.atLeast(0),
+);
+
+const renderFormatFlag = Flag.String("format").pipe(
+  Flag.withMetavar("format"),
+  Flag.withDescription(
+    "output format: mp4, webm, gif, webp, tour, mdx, md, player, or a registered exporter plugin name",
+  ),
+  Flag.optional,
+);
+
 const parsePresets = Effect.fnUntraced(function* (
   flags: ReadonlyArray<string>,
-): Effect.fn.Return<OutputSpec[], UsageError> {
-  const specs: OutputSpec[] = [];
+  pluginPaths: ReadonlyArray<string> = [],
+): Effect.fn.Return<Array<{ preset?: string; file?: string }>, UsageError> {
+  const { defaultPluginRegistry } = yield* Effect.promise(() => import("./plugins/registry.js"));
+  const registry = pluginPaths.length ? defaultPluginRegistry.clone() : defaultPluginRegistry;
+  for (const p of pluginPaths) {
+    yield* registry
+      .loadModuleEffect(p)
+      .pipe(Effect.mapError((e) => new UsageError({ message: e.message })));
+  }
+  const specs: Array<{ preset?: string; file?: string }> = [];
   for (const flag of flags) {
     const at = flag.indexOf("=");
     const name = (at < 0 ? flag : flag.slice(0, at)).trim();
-    if (!isPresetName(name))
+    if (!resolvePreset(name, registry))
       return yield* new UsageError({
-        message: `No preset named "${name}". The presets: ${presetNames.map((n) => `${n} (${presets[n].description})`).join("; ")}.`,
+        message: `No preset named "${name}". The built-in presets: ${presetNames.map((n) => `${n} (${presets[n].description})`).join("; ")}.`,
       });
     specs.push(at < 0 ? { preset: name } : { preset: name, file: flag.slice(at + 1) });
   }
@@ -357,6 +391,15 @@ const timedOut = (e: BrowserError) => Predicate.isError(e.cause) && e.cause.name
 // Commands
 // ---------------------------------------------------------------------------
 
+const sanitizeFlag = on(
+  "sanitize-take",
+  "permanently mask the take's source frames and scrub layout names",
+);
+const sanitizeDirectory = Effect.fnUntraced(function* (dir: string) {
+  const { sanitize } = yield* Effect.promise(() => import("./privacy/audit.js"));
+  return yield* sanitize(dir);
+});
+
 const record = command(
   "record",
   "Run a scenario, capture it, and (by default) render the final video",
@@ -366,12 +409,15 @@ const record = command(
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
     codec: codecFlag,
+    brand: brandFlag,
+    themes: themesFlag,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
     draft: on(
       "draft",
       "render a quick draft instead of the video: <take>/draft.mp4, half size, at most 30 fps, no motion blur",
     ),
+    sanitizeTake: sanitizeFlag,
     noRender: off(
       "no-render",
       "only capture raw frames + manifest; render later with `screenplay render`",
@@ -390,20 +436,52 @@ const record = command(
       "name|n",
       "in a scenario with chapters, record this chapter and every one after it, and keep the ones before",
     ),
+    fromStep: value(
+      "from-step",
+      "name|index",
+      "restore a matching checkpoint from <take>/.capture-cache/ (or fast-replay prefix off-camera) and record only the suffix",
+    ),
+    locale: value(
+      "locale",
+      "tag",
+      "active BCP 47 locale for catalog key resolution (`t()`) and browser locale",
+    ),
   },
   (o) =>
     Effect.gen(function* () {
-      const [{ importScenario }, runner, { render }, { latestTake }] = yield* Effect.promise(() =>
-        Promise.all([
-          import("./load-scenario.js"),
-          import("./runner/index.js"),
-          import("./compositor/render.js"),
-          import("./runner/chapters.js"),
-        ]),
+      const [{ importScenario }, runner, { render }, { latestTake }, i18n] = yield* Effect.promise(
+        () =>
+          Promise.all([
+            import("./load-scenario.js"),
+            import("./runner/index.js"),
+            import("./compositor/render.js"),
+            import("./runner/chapters.js"),
+            import("./i18n/catalog.js"),
+          ]),
       );
       const file = o.scenario;
       const scenario = yield* importScenario(file);
-      const overrides = yield* parseOverrides(o);
+      const rawOverrides = yield* parseOverrides(o);
+      if (o.locale) {
+        rawOverrides.browser = { ...rawOverrides.browser, locale: i18n.normalizeLocale(o.locale) };
+        const catalogSource = rawOverrides.i18n?.catalog ?? scenario.config.i18n?.catalog;
+        const catalog = yield* i18n.loadCatalog(catalogSource, dirname(resolve(file)));
+        i18n.setActiveLocale({
+          locale: o.locale,
+          defaultLocale: rawOverrides.i18n?.defaultLocale ?? scenario.config.i18n?.defaultLocale,
+          catalog,
+        });
+      }
+      const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
+      const requestedBrand = o.brand ?? scenario.config.brand;
+      const brand = yield* brandMod.loadBrandFor(dirname(resolve(file)), requestedBrand);
+      const dualMod = yield* Effect.promise(() => import("./brand/dual-theme.js"));
+      const themes =
+        o.themes !== undefined
+          ? yield* dualMod.parseThemesFlag(o.themes)
+          : scenario.config.themes?.length
+            ? scenario.config.themes
+            : null;
       const outputs = yield* parsePresets(o.preset);
       // Said before the take, not after it.
       if (o.draft && outputs.length)
@@ -414,6 +492,102 @@ const record = command(
       const chapters =
         o.chapter.length || o.from !== undefined ? { only: o.chapter, from: o.from } : undefined;
       let outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      if (themes && themes.length > 0 && !chapters) {
+        const takeName = scenario.config.name ?? basename(file).replace(/\.[^.]+$/, "");
+        const variants: import("./brand/dual-theme.js").DualThemeBundleEntry[] = [];
+        const allWarnings: string[] = [];
+        let width: number | undefined;
+        let height: number | undefined;
+        for (const scheme of themes) {
+          const schemeDir = join(outDir, scheme);
+          const schemeOverrides = dualMod.buildSchemeVariantConfig(scheme, {
+            base: rawOverrides,
+            brand,
+            name: takeName,
+          });
+          log(`Recording "${scheme}" variant into ${schemeDir}`);
+          const rec = yield* runner.record(scenario, {
+            outDir: schemeDir,
+            config: schemeOverrides,
+            log,
+            session: !o.noSession,
+            scenarioFile: file,
+            ...(o.fromStep !== undefined ? { fromStep: o.fromStep } : {}),
+          });
+          if (o.sanitizeTake) yield* sanitizeDirectory(rec.outDir);
+          allWarnings.push(...rec.warnings.map((w) => `[${scheme}] ${w}`));
+          let videoFile: string | undefined;
+          let contactSheet: string | undefined;
+          if (!o.noRender) {
+            videoFile = dualMod.dualThemeVideoPath(outDir, takeName, scheme);
+            const res = yield* render({
+              recordingDir: rec.outDir,
+              outFile: videoFile,
+              draft: o.draft || undefined,
+              contactSheet: !o.noContactSheet,
+              log,
+              onProgress: progress,
+            });
+            videoFile = res.outFile;
+            contactSheet = res.contactSheet;
+            width = res.outputs[0]?.width ?? width;
+            height = res.outputs[0]?.height ?? height;
+            allWarnings.push(...res.warnings.map((w) => `[${scheme}] ${w}`));
+          }
+          variants.push({
+            scheme,
+            dir: rec.outDir,
+            manifest: rec.manifestPath,
+            ...(videoFile ? { video: videoFile } : {}),
+            ...(contactSheet ? { contactSheet } : {}),
+            ...(schemeOverrides.frame?.logo && typeof schemeOverrides.frame.logo === "string"
+              ? { logo: schemeOverrides.frame.logo }
+              : {}),
+            windowDark:
+              typeof schemeOverrides.frame?.window === "object"
+                ? !!schemeOverrides.frame.window.dark
+                : scheme === "dark",
+          });
+        }
+        const { bundlePath, htmlPath } = dualMod.writeDualThemeBundle(outDir, {
+          name: takeName,
+          brand: brand?.name,
+          variants,
+          width,
+          height,
+        });
+        console.log(
+          JSON.stringify(
+            {
+              outDir: resolve(outDir),
+              bundle: bundlePath,
+              htmlSnippet: htmlPath,
+              ...(brand ? { brand: brand.name } : {}),
+              variants,
+              ...warn(allWarnings),
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      const schemeForBrand =
+        rawOverrides.browser?.colorScheme ?? scenario.config.browser?.colorScheme ?? "dark";
+      const overrides: UserScenarioConfig = brand
+        ? {
+            ...brandMod.brandKitToConfig(brand, schemeForBrand),
+            ...rawOverrides,
+            frame: {
+              ...brandMod.brandKitToConfig(brand, schemeForBrand).frame,
+              ...rawOverrides.frame,
+            },
+            theme: {
+              ...brandMod.brandKitToConfig(brand, schemeForBrand).theme,
+              ...rawOverrides.theme,
+            },
+          }
+        : rawOverrides;
       if (chapters && !o.out) {
         // Re-recording a chapter adds to a take, so it goes into the newest one of this scenario.
         const name = scenario.config.name ?? basename(file).replace(/\.[^.]+$/, "");
@@ -432,7 +606,9 @@ const record = command(
         session: !o.noSession,
         chapters,
         scenarioFile: file,
+        ...(o.fromStep !== undefined ? { fromStep: o.fromStep } : {}),
       });
+      if (o.sanitizeTake) yield* sanitizeDirectory(rec.outDir);
       // A take in chapters lists each chapter recorded this time with its own step sheet.
       const sheets = rec.chapters?.map((c) => ({
         chapter: c.chapter,
@@ -448,6 +624,7 @@ const record = command(
           outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined,
           draft: o.draft || undefined,
           contactSheet: !o.noContactSheet,
+          locale: o.locale,
           log,
           onProgress: progress,
         });
@@ -528,7 +705,7 @@ const sessionStart = command(
     port: numeric(
       "port",
       "n",
-      'CDP debug port (or SCREENPLAY_SESSION_PORT) (default: "9222")',
+      "CDP debug port (or SCREENPLAY_SESSION_PORT), defaults to a port per workspace",
       Port,
     ).pipe(Flag.optional),
     profile: value(
@@ -596,7 +773,7 @@ const sessionStart = command(
           : {};
       const { pid } = yield* store.startDaemon({
         port: o.port ?? store.sessionPort(),
-        userDataDir: resolve(o.profile ?? store.profileFor(store.sessionPort())),
+        userDataDir: resolve(o.profile ?? store.profileFor(o.port ?? store.sessionPort())),
         url: o.url,
         setup: o.scenario ? resolve(o.scenario) : undefined,
         config: resolveConfig(scenario?.config, overrides, app, {
@@ -632,6 +809,7 @@ const sessionStop = command("stop", "Stop the session browser", {}, () =>
   Effect.gen(function* () {
     const store = yield* Effect.promise(() => import("./runner/session-store.js"));
     const info = yield* store.currentSession();
+    store.clearScriptState();
     if (!info) return console.log(JSON.stringify({ status: "none" }, null, 2));
     yield* store.stopDaemon(info.pid, info.controlPort);
     store.clearSession();
@@ -1113,6 +1291,18 @@ const explore = command(
     }),
 );
 
+const sanitizeCommand = command(
+  "sanitize-take",
+  "Permanently cover redacted pixels and remove sensitive layout names in a take",
+  {
+    dir: Argument.String("recordingDir"),
+  },
+  ({ dir }) =>
+    Effect.gen(function* () {
+      console.log(JSON.stringify(yield* sanitizeDirectory(dir), null, 2));
+    }),
+);
+
 const render = command(
   "render",
   "Render (or re-render) a captured recording with the given look. The recording keeps that look for later renders",
@@ -1121,19 +1311,23 @@ const render = command(
       Argument.withDescription("directory containing manifest.json"),
     ),
     ...shared,
+    format: renderFormatFlag,
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
     codec: codecFlag,
+    brand: brandFlag,
+    plugin: pluginFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(
-        "output file; .mp4, .webm, .gif or .webp picks the format, and .vtt or .srt writes the captions as subtitles. Repeatable: each -o is one more file from the same render",
+        "output file; .mp4, .webm, .gif, .webp, .html, .mdx or .md picks the format, and .vtt or .srt writes the captions as subtitles. Repeatable: each -o is one more file from the same render",
       ),
       Flag.withAlias("o"),
       Flag.atLeast(0),
     ),
     preset: presetFlag("write a file"),
     noContactSheet: off("no-contact-sheet", "skip the keyframe sheet"),
+    sanitizeTake: sanitizeFlag,
     resetLook: on(
       "reset-look",
       "drop the look saved by earlier renders and start again from the recorded config",
@@ -1151,17 +1345,114 @@ const render = command(
       "name",
       "the voiceover's voice (a name `say -v '?'` lists); turns the voiceover on",
     ),
+    locale: value(
+      "locale",
+      "tag",
+      "render with a specific BCP 47 locale (applies i18n.catalog, fonts, voiceover, and BiDi subtitles without re-recording)",
+    ),
+    locales: value(
+      "locales",
+      "all|list",
+      "fan out localized renders for `all` configured i18n.locales or a comma-separated list (e.g. `en,de,ja,ar`)",
+    ),
   },
   (o) =>
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
-      const config = yield* parseOverrides(o);
+      const rawConfig = yield* parseOverrides(o);
+      let config: UserScenarioConfig = rawConfig;
+      if (o.brand !== undefined) {
+        const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
+        const foundFile =
+          brandMod.discoverBrandConfig(resolve(o.recordingDir)) ??
+          brandMod.discoverBrandConfig(process.cwd());
+        const brand = foundFile
+          ? yield* brandMod.resolveBrandKit(
+              yield* brandMod.loadBrandWorkspace(foundFile),
+              o.brand,
+              foundFile,
+            )
+          : yield* brandMod.loadBrandFor(resolve(o.recordingDir), o.brand);
+        if (brand) {
+          const scheme =
+            rawConfig.browser?.colorScheme ??
+            (typeof rawConfig.frame?.window === "object" && rawConfig.frame.window.dark === false
+              ? "light"
+              : "dark");
+          const brandPatch = brandMod.brandKitToConfig(brand, scheme);
+          config = {
+            ...brandPatch,
+            ...rawConfig,
+            frame: { ...brandPatch.frame, ...rawConfig.frame },
+            theme: { ...brandPatch.theme, ...rawConfig.theme },
+          };
+        }
+      }
+      const BUILTIN_FORMATS = new Set([
+        "mp4",
+        "mov",
+        "webm",
+        "gif",
+        "webp",
+        "tour",
+        "mdx",
+        "md",
+        "player",
+      ]);
+      const extraFormat = o.format && !BUILTIN_FORMATS.has(o.format) ? o.format : undefined;
+      if (o.format && !extraFormat) {
+        config.output = {
+          ...config.output,
+          format: o.format as NonNullable<UserScenarioConfig["output"]>["format"],
+        };
+      }
+      if (o.sanitizeTake && (o.draft || config.redact === false))
+        return yield* new UsageError({
+          message: "Sanitizing requires a saved look with redaction enabled.",
+        });
       if (o.voiceover || o.voice)
         config.voiceover = {
           ...(typeof config.voiceover === "object" ? config.voiceover : {}),
           ...(o.voice ? { voice: o.voice } : {}),
         };
-      const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
+      if (o.locales) {
+        if (o.locale)
+          return yield* new UsageError({
+            message: "Pass either --locale or --locales, not both.",
+          });
+        const { renderLocalesEffect } = yield* Effect.promise(() => import("./i18n/matrix.js"));
+        const matrix = yield* renderLocalesEffect({
+          recordingDir: o.recordingDir,
+          outFile: o.out[0],
+          locales: o.locales,
+          config,
+          resetLook: o.resetLook || undefined,
+          draft: o.draft || undefined,
+          contactSheet: !o.noContactSheet,
+          log,
+          onProgress: progress,
+        });
+        console.log(
+          JSON.stringify(
+            {
+              locales: matrix.locales.map((entry) => ({
+                locale: entry.locale,
+                dir: entry.dir,
+                voiceoverDir: entry.voiceoverDir,
+                ...renderedJson(entry.result),
+              })),
+              ...warn(matrix.warnings),
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      const outputs = [
+        ...o.out.map((file) => ({ file })),
+        ...(yield* parsePresets(o.preset, o.plugin)),
+      ];
       const res = yield* renderTake({
         recordingDir: o.recordingDir,
         outputs: outputs.length ? outputs : undefined,
@@ -1169,10 +1460,294 @@ const render = command(
         resetLook: o.resetLook || undefined,
         draft: o.draft || undefined,
         contactSheet: !o.noContactSheet,
+        locale: o.locale,
+        noSaveLook: o.locale ? true : undefined,
+        plugins: o.plugin.length ? o.plugin : undefined,
+        extraFormat,
         log,
         onProgress: progress,
       });
+      if (o.sanitizeTake) yield* sanitizeDirectory(o.recordingDir);
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
+    }),
+);
+
+const renderBatchCommand = command(
+  "render-batch",
+  "Validate rows against a data-bound template, deduplicate shared captures, and render variants in parallel",
+  {
+    templateFile: Argument.String("template").pipe(
+      Argument.withDescription("template .ts/.js/.mjs file exporting defineTemplate(...)"),
+    ),
+    data: value(
+      "data",
+      "file",
+      "row data file (.jsonl, .json array, or .csv) validated before capture/render",
+    ),
+    outDir: value("out-dir", "dir", "output directory (default: batch-out)"),
+    concurrency: numeric("concurrency", "n", "max concurrent row renders (default: 4)", Count).pipe(
+      Flag.optional,
+    ),
+    take: value(
+      "take",
+      "dir",
+      "reuse an existing recording directory for all rows instead of capturing",
+    ),
+    plugin: pluginFlag,
+    dryRun: on("dry-run", "validate rows, compute capture groups and cache keys, skip rendering"),
+    noCache: on("no-cache", "ignore and skip writing .batch-cache"),
+    noContactSheet: off("no-contact-sheet", "skip keyframe contact sheets"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      if (!o.data) {
+        return yield* new UsageError({
+          message: "render-batch requires --data <rows.jsonl|rows.json|rows.csv>.",
+        });
+      }
+      const { importTemplate, parseRowsFile, renderBatchEffect } = yield* Effect.promise(
+        () => import("./templates/batch.js"),
+      );
+      const template = yield* importTemplate(o.templateFile);
+      const rows = yield* parseRowsFile(o.data);
+      const manifest = yield* renderBatchEffect({
+        template,
+        rows,
+        outDir: o.outDir ?? "batch-out",
+        takeDir: o.take,
+        concurrency: o.concurrency,
+        plugins: o.plugin.length ? o.plugin : undefined,
+        dryRun: o.dryRun || undefined,
+        noCache: o.noCache || undefined,
+        contactSheet: !o.noContactSheet,
+        log,
+      });
+      console.log(JSON.stringify(manifest, null, 2));
+      if (manifest.failed > 0) process.exitCode = 1;
+    }),
+);
+
+const lintCommand = command(
+  "lint",
+  "Check WCAG contrast, brand palette/font allowlists, logo/PiP collisions, and social safe zones",
+  {
+    target: Argument.String("takeOrScenario").pipe(
+      Argument.withDescription("recording directory (manifest.json) or scenario .ts/.js file"),
+    ),
+    brand: brandFlag,
+    strictBrand: on(
+      "strict-brand",
+      "exit non-zero when any brand, contrast, collision, or safe-zone error is found",
+    ),
+    config: shared.config,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const targetPath = resolve(o.target);
+      if (!existsSync(targetPath)) {
+        return yield* new UsageError({ message: `Path not found: ${targetPath}` });
+      }
+      const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
+      const { lintBrand } = yield* Effect.promise(() => import("./brand/brand-lint.js"));
+      const { logoDimensions } = yield* Effect.promise(() => import("./compositor/render.js"));
+      const { decodeManifest } = yield* Effect.promise(() => import("./schema/manifest.js"));
+      const { resolveLogo } = yield* Effect.promise(() => import("./config.js"));
+
+      const isDir = statSync(targetPath).isDirectory();
+      const rawOverrides = yield* parseOverrides({ config: o.config });
+      let baseCfg: UserScenarioConfig;
+      let startDir = isDir ? targetPath : dirname(targetPath);
+      if (isDir) {
+        const manifestFile = join(targetPath, "manifest.json");
+        if (!existsSync(manifestFile)) {
+          return yield* new UsageError({ message: `No manifest.json in ${targetPath}` });
+        }
+        const parsedManifest = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+          readFileSync(manifestFile, "utf8"),
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ConfigError({
+                message: `Could not parse ${manifestFile} as JSON: ${messageOf(cause)}.`,
+              }),
+          ),
+        );
+        const manifest = yield* decodeManifest(parsedManifest, manifestFile);
+        baseCfg = resolveConfig(manifest.config, manifest.renderConfig, rawOverrides);
+      } else {
+        const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+        const scenario = yield* importScenario(targetPath);
+        baseCfg = resolveConfig(scenario.config, rawOverrides);
+      }
+      const requestedBrand = o.brand ?? baseCfg.brand;
+      const brand = yield* brandMod.loadBrandFor(startDir, requestedBrand);
+      const scheme = baseCfg.browser?.colorScheme ?? "dark";
+      const cfg = brand
+        ? resolveConfig(brandMod.brandKitToConfig(brand, scheme), baseCfg)
+        : resolveConfig(baseCfg);
+      const logoCfg = resolveLogo(cfg.frame.logo);
+      let logoSize: { width: number; height: number } | undefined;
+      if (logoCfg) {
+        const logoFile = existsSync(logoCfg.path) ? logoCfg.path : join(startDir, logoCfg.path);
+        if (existsSync(logoFile)) logoSize = logoDimensions(readFileSync(logoFile));
+      }
+      const report = yield* lintBrand({
+        cfg,
+        brand,
+        strict: o.strictBrand,
+        logoSize,
+      });
+      console.log(JSON.stringify(report, null, 2));
+      if (o.strictBrand && !report.ok) process.exitCode = 1;
+    }),
+);
+
+const compareCommand = command(
+  "compare",
+  "Compare two recording directories in one silent video and a keyframe sheet",
+  {
+    takeA: Argument.String("takeA"),
+    takeB: Argument.String("takeB"),
+    mode: Flag.Literals("mode", ["split", "wipe", "stack"]).pipe(
+      Flag.withDescription("side by side (default), animated wipe, or top and bottom"),
+      Flag.optional,
+    ),
+    sync: Flag.String("sync").pipe(
+      Flag.withMetavar("start|stretch|step:<name>"),
+      Flag.withDescription(
+        "align starts (default), match durations, or align the first named step or mark",
+      ),
+      Flag.filterMap(
+        Schema.decodeUnknownOption(
+          Schema.Union([
+            Schema.Literals(["start", "stretch"]),
+            Schema.TemplateLiteral(["step:", Schema.String]),
+          ]),
+        ),
+        () => "start, stretch or step:<name>",
+      ),
+      Flag.optional,
+    ),
+    labels: Flag.String("labels").pipe(
+      Flag.withMetavar("A,B"),
+      Flag.withDescription('two labels (default "Before,After")'),
+      Flag.filterMap(
+        (s) =>
+          Schema.decodeUnknownOption(Schema.Tuple([Schema.NonEmptyString, Schema.NonEmptyString]))(
+            s.split(",").map((label) => label.trim()),
+          ),
+        () => "two comma-separated labels",
+      ),
+      Flag.optional,
+    ),
+    timers: on("timers", "show elapsed seconds for each take"),
+    background: value(
+      "background",
+      "css",
+      "background preset, CSS colour or gradient (default midnight)",
+    ),
+    width: shared.width,
+    height: shared.height,
+    fps: numeric("fps", "n", "frame rate (default 30 for video, 20 for images)", Positive).pipe(
+      Flag.optional,
+    ),
+    outFile: value("out", "file", "destination (default compare.<format>)", "o"),
+    format: Flag.Literals("format", ["mp4", "webm", "gif", "webp"]).pipe(
+      Flag.withDescription("output format (default from --out, otherwise mp4)"),
+      Flag.optional,
+    ),
+    maxBytes: Flag.String("max-bytes").pipe(
+      Flag.withDescription("size limit in bytes or with a unit such as 10MB"),
+      Flag.filterMap(
+        (s) => Schema.decodeOption(ByteSize)(/^\d+$/.test(s) ? Number(s) : s),
+        () => "bytes or a size such as 10MB",
+      ),
+      Flag.optional,
+    ),
+    json: on("json", "print paths, timing and file details as JSON"),
+  },
+  ({ json, ...options }) =>
+    Effect.gen(function* () {
+      const { compare } = yield* Effect.promise(() => import("./compositor/compare.js"));
+      const { outFile: video, contactSheet: keyframes, ...details } = yield* compare(options);
+      if (json) console.log(JSON.stringify({ video, keyframes, ...details }, null, 2));
+      else {
+        for (const warning of details.warnings) log(warning);
+        console.log(`Wrote ${video} and ${keyframes}`);
+      }
+    }),
+);
+
+const exportTourCommand = command(
+  "export-tour",
+  "Export a recorded take as a self-contained interactive HTML tour (standalone .html or sidecar folder)",
+  {
+    recordingDir: Argument.String("recordingDir").pipe(
+      Argument.withDescription("directory containing manifest.json"),
+    ),
+    out: value(
+      "out",
+      "path",
+      "output .html file or folder (default <recordingDir>/tour.html, or tour/ with --sidecar)",
+      "o",
+    ),
+    sidecar: on(
+      "sidecar",
+      "emit sidecar folder (index.html, tour.json, images/, audio/) instead of single inlined HTML",
+    ),
+    writeManifest: on(
+      "write-manifest",
+      "also emit a sibling .json manifest alongside a standalone .html file",
+    ),
+    title: value("title", "text", "override tour title"),
+    encoding: Flag.Literals("encoding", ["webp", "jpeg", "png"]).pipe(
+      Flag.withMetavar("webp|jpeg|png"),
+      Flag.withDescription("image format for step frames (default: webp)"),
+      Flag.optional,
+    ),
+    noAudio: off("no-audio", "omit cached voiceover audio clips"),
+    ctaLabel: value("cta-label", "text", "CTA button label shown on the final step"),
+    ctaUrl: value("cta-url", "url", "CTA button URL shown on the final step"),
+    resetLook: on("reset-look", "ignore saved renderConfig overrides"),
+    config: shared.config,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      if ((o.ctaLabel && !o.ctaUrl) || (!o.ctaLabel && o.ctaUrl)) {
+        return yield* new UsageError({
+          message: "Pass both --cta-label and --cta-url together to add a CTA button.",
+        });
+      }
+      const { exportTour } = yield* Effect.promise(() => import("./exporters/tour.js"));
+      const res = yield* exportTour({
+        recordingDir: o.recordingDir,
+        outPath: o.out,
+        sidecar: o.sidecar || undefined,
+        writeManifest: o.writeManifest || undefined,
+        title: o.title,
+        encoding: o.encoding,
+        audio: !o.noAudio,
+        cta: o.ctaLabel && o.ctaUrl ? { label: o.ctaLabel, url: o.ctaUrl } : undefined,
+        config: o.config ? yield* parseConfigFlag(o.config) : undefined,
+        resetLook: o.resetLook || undefined,
+        log,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            html: res.htmlFile,
+            manifest: res.manifestFile,
+            imagesDir: res.imagesDir,
+            audioDir: res.audioDir,
+            steps: res.steps,
+            chapters: res.chapters,
+            bytes: res.bytes,
+            standalone: res.standalone,
+          },
+          null,
+          2,
+        ),
+      );
     }),
 );
 
@@ -1485,6 +2060,10 @@ const doctor = command(
       const native = yield* Effect.scoped(
         nativeMod.describeNativeHelper(wantsNativeApp ? appCfg : undefined),
       );
+      const mobile = yield* Effect.flatMap(
+        Effect.promise(() => import("./mobile/driver.js")),
+        ({ describeMobileTools }) => describeMobileTools(),
+      );
       const app =
         appCfg && !wantsNativeApp && typeof appCfg.path === "string"
           ? yield* Effect.flatMap(
@@ -1499,6 +2078,7 @@ const doctor = command(
           {
             ...(app ? { app } : {}),
             native,
+            mobile,
             chromium,
             ffmpeg: ffmpeg ?? "missing",
             renderer,
@@ -1723,21 +2303,170 @@ const setup = command(
     }),
 );
 
+const importTrace = command(
+  "import-trace",
+  "Compile a Playwright trace.zip archive into a screenplay defineScenario file",
+  {
+    trace: Argument.String("trace.zip").pipe(
+      Argument.withDescription("Playwright trace archive (.zip)"),
+    ),
+    out: value("out", "file", "output scenario file (default: demo.ts)", "o"),
+    name: value("name", "name", "scenario name inside defineScenario({ name })"),
+    noCaptions: on("no-captions", "omit commented caption and callout slots"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { importTraceFile } = yield* Effect.promise(
+        () => import("./playwright/trace-import.js"),
+      );
+      const outFile = o.out ?? "demo.ts";
+      const result = importTraceFile(o.trace, outFile, {
+        name: o.name,
+        captionSlots: !o.noCaptions,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            file: resolve(outFile),
+            name: result.scenarioName,
+            actions: result.actions.length,
+            droppedRetries: result.droppedRetries,
+            startRecordingAtIndex: result.startRecordingAtIndex,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
+
+const importMaestro = command(
+  "import-maestro",
+  "Compile a Maestro .yaml mobile flow into a screenplay defineScenario file",
+  {
+    flow: Argument.String("flow.yaml").pipe(Argument.withDescription("Maestro YAML flow file")),
+    out: value("out", "file", "output scenario file (default: mobile-demo.ts)", "o"),
+    name: value("name", "name", "scenario name inside defineScenario({ name })"),
+    platform: value("platform", "ios|android", "target mobile platform (default: ios)"),
+    noCaptions: on("no-captions", "omit commented caption slots"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { importMaestroFile } = yield* Effect.promise(() => import("./mobile/maestro.js"));
+      if (o.platform && o.platform !== "ios" && o.platform !== "android") {
+        return yield* new UsageError({
+          message: `--platform must be "ios" or "android", not "${o.platform}".`,
+        });
+      }
+      const outFile = o.out ?? "mobile-demo.ts";
+      const result = importMaestroFile(o.flow, outFile, {
+        name: o.name,
+        platform: o.platform as "ios" | "android" | undefined,
+        captionSlots: !o.noCaptions,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            file: result.outFile,
+            name: result.scenarioName,
+            ...(result.appId ? { appId: result.appId } : {}),
+            steps: result.steps,
+            unsupportedCommands: result.unsupportedCommands,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
+
 const preview = command(
   "preview",
-  "Open a take in the native GPU preview (screenplay-gpu; prebuilt for macOS on Apple Silicon)",
+  "Open a take in the native GPU preview (macOS Apple Silicon) or cross-platform Web Studio (--web / auto-fallback)",
   {
     take: Argument.String("take-dir").pipe(
       Argument.withDescription("recording directory (a take)"),
       Argument.optional,
     ),
+    web: on("web", "open the cross-platform HTML5 Web Preview Studio on 127.0.0.1"),
+    port: numeric("port", "n", "port for Web Preview Studio (default: 0, ephemeral)", Port).pipe(
+      Flag.optional,
+    ),
+    scenario: value("scenario", "file", "source scenario .ts file for Promote Edits & Re-record"),
     smoke: on("smoke", "passed on to screenplay-gpu preview"),
     bench: on("bench", "passed on to screenplay-gpu preview"),
   },
   (o) =>
     Effect.gen(function* () {
-      const { runPreview } = yield* Effect.promise(() => import("./gpu-binary.js"));
-      process.exitCode = yield* runPreview(o);
+      const { resolveGpuBinary, runPreview, shouldUseWebPreview } = yield* Effect.promise(
+        () => import("./gpu-binary.js"),
+      );
+      const found = resolveGpuBinary();
+      if (shouldUseWebPreview(o, found)) {
+        if (!o.take) {
+          return yield* new UsageError({
+            message:
+              "screenplay preview --web needs a take directory: screenplay preview <take-dir> --web",
+          });
+        }
+        const { startPreviewWebServer } = yield* Effect.promise(
+          () => import("./preview-web/server.js"),
+        );
+        const reason = o.web ? "requested via --web" : "screenplay-gpu unavailable";
+        const handle = yield* Effect.tryPromise({
+          try: () =>
+            startPreviewWebServer({
+              takeDir: o.take!,
+              port: o.port,
+              scenarioFile: o.scenario,
+            }),
+          catch: (cause) =>
+            new UsageError({ message: `Could not start Web Preview Studio: ${messageOf(cause)}` }),
+        });
+        console.log(`Screenplay Web Studio (${reason}): ${handle.url}`);
+        console.error("Press Ctrl+C to stop.");
+        return yield* Effect.acquireUseRelease(
+          Effect.succeed(handle),
+          () => Effect.never,
+          (h) => Effect.promise(() => h.close()),
+        );
+      }
+      process.exitCode = yield* runPreview(o, found);
+    }),
+);
+
+const promoteEditsCommand = command(
+  "promote-edits",
+  "Merge saved renderConfig (frame, theme, captions, edits) from a take back into defineScenario({ ... }) in a .ts file",
+  {
+    takeDir: Argument.String("take-dir").pipe(
+      Argument.withDescription("recording directory containing manifest.json or take.json"),
+    ),
+    scenarioFile: Argument.String("scenario-file").pipe(
+      Argument.withDescription("source scenario .ts file containing defineScenario({ ... })"),
+    ),
+    apply: on("apply", "write the merged edits to the scenario file atomically"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { promoteEdits } = yield* Effect.promise(() => import("./authoring/promote-edits.js"));
+      const res = yield* promoteEdits({
+        takeDir: o.takeDir,
+        scenarioFile: o.scenarioFile,
+        apply: o.apply,
+      });
+      if (!res.hasChanges) {
+        console.log("No renderConfig changes to promote.");
+        return;
+      }
+      process.stdout.write(res.diff);
+      if (res.applied) {
+        console.error(`Applied ${res.changedKeys.length} change(s) to ${res.file}.`);
+      } else {
+        console.error(
+          `Dry run (${res.changedKeys.length} change(s): ${res.changedKeys.join(", ")}). Re-run with --apply to write.`,
+        );
+      }
     }),
 );
 
@@ -1926,10 +2655,113 @@ function progress(done: number, total: number) {
   if (done === total) process.stderr.write("\n");
 }
 
+const captureHumanCmd = command(
+  "capture-human",
+  "Launch a headed Chromium recorder bar and emit a clean .ts scenario from your walkthrough",
+  {
+    url: Argument.String("url").pipe(Argument.withDescription("starting URL to open")),
+    out: value("out", "file", "output scenario .ts file path", "o"),
+    name: value("name", "name", "scenario name"),
+    ...shared,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const [{ captureHuman }, { packageImport }] = yield* Effect.promise(() =>
+        Promise.all([import("./authoring/capture-human.js"), import("./package-import.js")]),
+      );
+      const overrides = yield* parseOverrides(o);
+      const outFile = o.out ?? `${(o.name ?? "walkthrough").replace(/[^a-z0-9._-]+/gi, "-")}.ts`;
+      const res = yield* captureHuman({
+        url: o.url,
+        outFile,
+        name: o.name,
+        config: overrides,
+        pkg: packageImport(resolve(outFile)),
+        log,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            file: res.outFile,
+            steps: res.steps.length,
+            maskedInputs: res.maskedCount,
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+);
+
+const devCmd = command(
+  "dev",
+  "Watch a scenario and its local imports; fast re-render look edits and re-record from changed steps",
+  {
+    scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
+    ...shared,
+    out: value("out", "dir", "take output directory", "o"),
+    draft: on("draft", "render quick drafts during dev watch"),
+    noRender: off("no-render", "skip rendering after capture"),
+    noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { devWatch } = yield* Effect.promise(() => import("./authoring/dev-watch.js"));
+      const overrides = yield* parseOverrides(o);
+      yield* devWatch({
+        scenarioFile: o.scenario,
+        outDir: o.out,
+        config: overrides,
+        draft: o.draft || undefined,
+        noRender: o.noRender || undefined,
+        session: !o.noSession,
+        log,
+      });
+    }),
+);
+
+const healCmd = command(
+  "heal",
+  "Propose or verify-and-apply safe selector repairs for a broken scenario target",
+  {
+    scenario: Argument.String("scenario").pipe(Argument.withDescription("scenario .ts/.js file")),
+    ...shared,
+    apply: on("apply", "verify the repaired scenario replays cleanly, then save the patch"),
+    take: value("take", "dir", "previous take directory containing layout.jsonl"),
+    minConfidence: numeric(
+      "min-confidence",
+      "0..1",
+      "minimum confidence score required to propose a repair (default 0.62)",
+      Positive,
+    ).pipe(Flag.optional),
+    noSession: off("no-session", "launch a fresh browser instead of a tab of the running session"),
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const { healScenario } = yield* Effect.promise(() => import("./authoring/heal.js"));
+      const overrides = yield* parseOverrides(o);
+      const res = yield* healScenario({
+        scenarioFile: o.scenario,
+        apply: o.apply || undefined,
+        takeDir: o.take,
+        minConfidence: o.minConfidence,
+        config: overrides,
+        session: !o.noSession,
+        log,
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (res.status === "refused") process.exitCode = 1;
+    }),
+);
+
 const cli = Command.make("screenplay").pipe(
   Command.withDescription(pkg.description),
   Command.withSubcommands([
     record,
+    sanitizeCommand,
+    captureHumanCmd,
+    devCmd,
+    healCmd,
     sessionCmd,
     doCmd,
     run,
@@ -1938,8 +2770,15 @@ const cli = Command.make("screenplay").pipe(
     journal,
     find,
     explore,
+    importTrace,
+    importMaestro,
     render,
+    renderBatchCommand,
+    lintCommand,
+    compareCommand,
+    exportTourCommand,
     preview,
+    promoteEditsCommand,
     frame,
     previewSheetCommand,
     dryRun,
@@ -2018,9 +2857,9 @@ const Usage: CliOutput.Presenter = {
 const main = (
   argv: ReadonlyArray<string>,
 ): Effect.Effect<void, unknown, Layer.Success<typeof MainLayer>> =>
-  Command.runWith(cli, { version: pkg.version })(argv).pipe(
-    Effect.provideService(CliOutput.Presenter, Usage),
-  );
+  Command.runWith(cli, { version: pkg.version })(
+    argv[0] === "--sanitize-take" ? ["sanitize-take", ...argv.slice(1)] : argv,
+  ).pipe(Effect.provideService(CliOutput.Presenter, Usage));
 
 // No discovery command may hang silently: a stuck page is a failure, reported as one.
 const BUDGETS: Record<string, number> = { find: 60, explore: 120, look: 60 };

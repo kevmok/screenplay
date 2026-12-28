@@ -4,6 +4,7 @@
  * take's look.
  */
 import type { PresetName, UserScenarioConfig } from "./types.js";
+import { defaultPluginRegistry, type PluginRegistry } from "./plugins/registry.js";
 
 export interface Preset {
   /** What it makes and where it is for, as `--help` and the docs say it. */
@@ -16,6 +17,19 @@ const cropped = (width: number, height: number): UserScenarioConfig => ({
   output: { width, height },
   frame: { fit: "fill" },
   cursor: { size: "large" },
+});
+
+/** A full-bleed frameless store preview/graphic preset with no device or window chrome. */
+const frameless = (width: number, height: number, fps = 30): UserScenarioConfig => ({
+  output: { format: "mp4", width, height, fps },
+  frame: {
+    padding: 0,
+    borderRadius: 0,
+    shadow: false,
+    window: false,
+    device: false,
+    fit: "fill",
+  },
 });
 
 export const presets: Record<PresetName, Preset> = {
@@ -62,8 +76,48 @@ export const presets: Record<PresetName, Preset> = {
       frame: { fit: "contain", device: { kind: "phone" } },
     },
   },
+  "appstore-iphone-69": {
+    description:
+      'Apple App Store preview for 6.9" iPhone: 886x1920 at 30 fps, frameless (no device chrome), 15–30 s',
+    config: frameless(886, 1920, 30),
+  },
+  "appstore-iphone-55": {
+    description:
+      'Apple App Store preview for 5.5" iPhone: 1080x1920 at 30 fps, frameless (no device chrome), 15–30 s',
+    config: frameless(1080, 1920, 30),
+  },
+  "appstore-iphone-47": {
+    description:
+      'Apple App Store preview for 4.7" iPhone: 750x1334 at 30 fps, frameless (no device chrome), 15–30 s',
+    config: frameless(750, 1334, 30),
+  },
+  "appstore-ipad-13": {
+    description:
+      'Apple App Store preview for 13" iPad: 1200x1600 at 30 fps, frameless (no device chrome), 15–30 s',
+    config: frameless(1200, 1600, 30),
+  },
+  "play-promo": {
+    description: "Google Play promo video: 1920x1080 at 30 fps, frameless full-bleed landscape",
+    config: frameless(1920, 1080, 30),
+  },
+  "play-feature-graphic": {
+    description:
+      "Google Play feature graphic: 1024x500 frameless still target (export as alpha-free PNG/JPEG, keeping key art clear of the center play button)",
+    config: frameless(1024, 500, 30),
+  },
 };
 
 export const presetNames = Object.keys(presets) as PresetName[];
 
 export const isPresetName = (name: string): name is PresetName => Object.hasOwn(presets, name);
+
+/** Resolve a preset name across built-ins and registered plugins. */
+export function resolvePreset(
+  name: string,
+  registry: PluginRegistry = defaultPluginRegistry,
+): Preset | undefined {
+  if (isPresetName(name)) return presets[name];
+  const pluginPreset = registry.getPreset(name);
+  if (!pluginPreset) return undefined;
+  return { description: pluginPreset.description, config: pluginPreset.config };
+}

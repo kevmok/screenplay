@@ -1,13 +1,15 @@
 /**
- * The take manifest of a take recorded in chapters: `take.json`, next to a folder per chapter.
- * Each chapter's folder holds an ordinary one-take manifest on the chapter's own clock, so a
- * chapter renders on its own too. A take folder without `take.json` is a single take.
+ * A take.json indexes sequential chapters (v1) or synchronized surfaces (v2).
+ * Each folder holds an ordinary recording manifest. Chapters have individual
+ * clocks and parallel surfaces share a single origin.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Effect, Predicate, Schema } from "effect";
 import type { Types } from "effect";
 import { RenderError, messageOf } from "../errors.js";
+import { CausalSignal, DirectorConfig } from "../director/signals.js";
+import { StageLayoutEvent, SurfaceTrack } from "../stage/types.js";
 import { UserScenarioConfig } from "./config.js";
 import { describeIssue } from "./issue.js";
 import { ManifestConfig } from "./manifest.js";
@@ -34,8 +36,7 @@ export const TakeChapter = Schema.Struct({
 });
 export interface TakeChapter extends Types.DeepMutable<typeof TakeChapter.Type> {}
 
-export const TakeManifest = Schema.Struct({
-  version: Schema.Literal(1),
+const common = {
   /** The scenario's `name`, so a chapter is never re-recorded into another scenario's take. */
   name: Schema.optional(Schema.String),
   /** The scenario file as `record` was given it, for the command that re-records a chapter. */
@@ -46,9 +47,40 @@ export const TakeManifest = Schema.Struct({
   config: ManifestConfig,
   /** Look overrides saved by earlier renders, as a single take keeps them in its manifest. */
   renderConfig: Schema.optional(UserScenarioConfig),
-  chapters: Schema.mutable(Schema.Array(TakeChapter)),
+};
+const chapters = Schema.mutable(Schema.Array(TakeChapter));
+const ChapterTake = Schema.Struct({ version: Schema.Literal(1), ...common, chapters });
+export const StageTake = Schema.Struct({
+  version: Schema.Literal(2),
+  ...common,
+  /** Epoch ms corresponding to capture time zero on every track. */
+  origin: Schema.Finite,
+  surfaces: Schema.mutable(Schema.Array(SurfaceTrack)).check(
+    Schema.isMinLength(1),
+    Schema.makeFilter(
+      (tracks) =>
+        new Set(tracks.map((t) => t.id.toLowerCase())).size === tracks.length ||
+        "Surface IDs must be unique",
+    ),
+    Schema.makeFilter(
+      (tracks) =>
+        new Set(tracks.map((t) => t.dir.toLowerCase())).size === tracks.length ||
+        "Surface folders must be unique",
+    ),
+  ),
+  stageEvents: Schema.mutable(Schema.Array(StageLayoutEvent)),
+  signals: Schema.mutable(Schema.Array(CausalSignal)).pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => [])),
+  ),
+  director: Schema.optional(DirectorConfig),
+  // Existing chapter consumers can enumerate either version.
+  chapters: chapters
+    .check(Schema.isMaxLength(0))
+    .pipe(Schema.withDecodingDefaultKey(Effect.sync(() => []))),
 });
-export interface TakeManifest extends Types.DeepMutable<typeof TakeManifest.Type> {}
+export type StageTake = Types.DeepMutable<typeof StageTake.Type>;
+export const TakeManifest = Schema.Union([ChapterTake, StageTake]);
+export type TakeManifest = Types.DeepMutable<typeof TakeManifest.Type>;
 
 const decode = Schema.decodeUnknownEffect(TakeManifest);
 

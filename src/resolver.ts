@@ -11,9 +11,12 @@ import {
   TargetAmbiguous,
   TargetNotFound,
   messageOf,
+  type NearMissCandidate,
+  type PageKind,
 } from "./errors.js";
 import { describeIssue } from "./schema/issue.js";
 import type { InventoryElement, InventoryPage } from "./inventory.js";
+import { getActiveLocale, resolveLocalizedTarget } from "./i18n/catalog.js";
 
 /**
  * Address an element by what it *is* rather than where it lives. This survives DOM
@@ -473,11 +476,31 @@ export const targetMiss = Effect.fnUntraced(function* (
   message: string,
   diagnose = true,
 ) {
-  if (!diagnose) return yield* new TargetNotFound({ message });
-  const report = isTextTarget(target)
-    ? yield* nearMissReportEffect(page, "", nameToText(target.text))
-    : yield* nearMissReportEffect(page, target.role, nameToText(target.name));
-  return yield* new TargetNotFound({ message: message + "\n" + report });
+  const structuredTarget = isTextTarget(target)
+    ? {
+        text: nameToText(target.text),
+        ...(target.near ? { near: target.near } : {}),
+        ...(typeof target.within === "string" ? { within: target.within } : {}),
+        ...(target.nth !== undefined ? { nth: target.nth } : {}),
+      }
+    : {
+        role: target.role,
+        name: nameToText(target.name),
+        ...(target.near ? { near: target.near } : {}),
+        ...(typeof target.within === "string" ? { within: target.within } : {}),
+        ...(target.nth !== undefined ? { nth: target.nth } : {}),
+      };
+  if (!diagnose) return yield* new TargetNotFound({ message, target: structuredTarget });
+  const details = isTextTarget(target)
+    ? yield* nearMissDetailsEffect(page, "", nameToText(target.text))
+    : yield* nearMissDetailsEffect(page, target.role, nameToText(target.name));
+  return yield* new TargetNotFound({
+    message: message + "\n" + details.report,
+    target: structuredTarget,
+    ...(details.candidates.length ? { candidates: details.candidates } : {}),
+    ...(details.url ? { url: details.url } : {}),
+    ...(details.pageKind ? { pageKind: details.pageKind } : {}),
+  });
 });
 
 /**
@@ -487,9 +510,11 @@ export const targetMiss = Effect.fnUntraced(function* (
  */
 export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(function* (
   page: Page,
-  t: RoleTarget,
+  rawTarget: RoleTarget,
   opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
+  const locCtx = getActiveLocale();
+  const t = resolveLocalizedTarget(rawTarget, locCtx.catalog, locCtx.locale, locCtx.defaultLocale);
   const scope = t.within
     ? typeof t.within === "string"
       ? page.locator(t.within).first()
@@ -583,9 +608,11 @@ const nearOf = Effect.fnUntraced(function* (
  */
 export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(function* (
   page: Page,
-  t: TextTarget,
+  rawTarget: TextTarget,
   opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
+  const locCtx = getActiveLocale();
+  const t = resolveLocalizedTarget(rawTarget, locCtx.catalog, locCtx.locale, locCtx.defaultLocale);
   const scope = t.within
     ? typeof t.within === "string"
       ? page.locator(t.within).first()
@@ -801,6 +828,103 @@ const matchesOf = Effect.fnUntraced(function* (
   return out;
 });
 
+export interface NearMissDetails {
+  report: string;
+  url: string;
+  pageKind: PageKind;
+  candidates: NearMissCandidate[];
+  headings: string[];
+  alerts: string[];
+  body: string;
+}
+
+/**
+ * Classify a page from its URL, headings, and visible body text so callers like `heal`
+ * can refuse to patch selectors when the run landed on a login redirect, 404, or error page.
+ */
+export function classifyPageKind(url: string, headings: readonly string[], body: string): PageKind {
+  if (/\/(sign-?in|log-?in|auth)\b/i.test(url)) return "login";
+  const text = `${headings.join(" ")} ${body.slice(0, 240)}`;
+  if (/\b404\b|page not found|\bnot found\b/i.test(text)) return "not_found";
+  if (/something went wrong|application error|unexpected error|\b500\b/i.test(text)) return "error";
+  return "normal";
+}
+
+/**
+ * When a lookup fails, take a fresh inventory of the page and return both the human-readable
+ * near-miss report and structured candidate data for tooling like `screenplay heal`.
+ */
+export const nearMissDetailsEffect = Effect.fnUntraced(function* (
+  page: Page,
+  wantedRole: string,
+  wantedName: string,
+  limit = 5,
+): Effect.fn.Return<NearMissDetails> {
+  const { collectInventory } = yield* Effect.promise(() => import("./inventory.js"));
+  const inventory = yield* tryPage(
+    () => page.evaluate(collectInventory, { max: 250, scroll: false }) as Promise<InventoryPage>,
+  ).pipe(Effect.result);
+  if (inventory._tag === "Failure") {
+    return {
+      report: `  (could not inventory the page: ${inventory.failure.message})`,
+      url: "",
+      pageKind: "normal",
+      candidates: [],
+      headings: [],
+      alerts: [],
+      body: "",
+    };
+  }
+  const page_inv = inventory.success;
+  const rawScored = page_inv.elements
+    .map((el) => {
+      const reportScore = similarity(`${el.role} ${el.name}`, `${wantedRole} ${wantedName}`);
+      return {
+        el,
+        reportScore,
+        score: Math.max(reportScore, wantedName ? nameSimilarity(el.name, wantedName) * 0.9 : 0),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+  const scored = rawScored
+    .filter((s) => s.reportScore > 0.25)
+    .sort((a, b) => b.reportScore - a.reportScore)
+    .slice(0, limit);
+  const candidatePool = rawScored.slice(0, Math.max(limit * 4, 25));
+  const candidates: NearMissCandidate[] = candidatePool.map((s) => ({
+    handle: s.el.handle,
+    role: s.el.role,
+    name: s.el.name,
+    ...(s.el.nameFrom ? { nameFrom: s.el.nameFrom } : {}),
+    ...(s.el.region ? { region: s.el.region } : {}),
+    x: s.el.x,
+    y: s.el.y,
+    width: s.el.width,
+    height: s.el.height,
+    score: Number(s.score.toFixed(4)),
+  }));
+  // A missing element is often a wrong page (login redirect, "not found", error boundary),
+  // which only the page's text reveals.
+  const { pageGist, formatGist } = yield* Effect.promise(() => import("./observe.js"));
+  const said = yield* Effect.promise(() => pageGist(page));
+  const headings = said?.headings ?? [];
+  const alerts = said?.alerts ?? [];
+  const body = said?.body ?? "";
+  const pageKind = classifyPageKind(page_inv.url, headings, body);
+  const gist = formatGist(page_inv.url, said && { ...said, dialog: page_inv.dialog ?? null });
+  const report = !scored.length
+    ? `  Nothing similar is on ${page_inv.url}.\n${gist}`
+    : [
+        `  Closest elements on ${page_inv.url}:`,
+        ...scored.map(
+          (s) =>
+            `    ${s.el.handle} ${s.el.role} "${truncate(s.el.name, 48)}" at (${s.el.x},${s.el.y})`,
+        ),
+        gist,
+      ].join("\n");
+  return { report, url: page_inv.url, pageKind, candidates, headings, alerts, body };
+});
+
 /**
  * When a lookup fails, take a fresh inventory of the page and suggest the closest
  * live elements. This is what turns a 40s opaque timeout into one line of advice.
@@ -811,37 +935,7 @@ export const nearMissReportEffect = Effect.fnUntraced(function* (
   wantedName: string,
   limit = 5,
 ) {
-  const { collectInventory } = yield* Effect.promise(() => import("./inventory.js"));
-  const inventory = yield* tryPage(
-    () => page.evaluate(collectInventory, { max: 250, scroll: false }) as Promise<InventoryPage>,
-  ).pipe(Effect.result);
-  if (inventory._tag === "Failure")
-    return `  (could not inventory the page: ${inventory.failure.message})`;
-  const page_inv = inventory.success;
-  const scored = page_inv.elements
-    .map((el) => ({
-      el,
-      score: similarity(`${el.role} ${el.name}`, `${wantedRole} ${wantedName}`),
-    }))
-    .filter((s) => s.score > 0.25)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
-  // A missing element is often a wrong page (login redirect, "not found", error boundary),
-  // which only the page's text reveals.
-  const { pageGist, formatGist } = yield* Effect.promise(() => import("./observe.js"));
-  const said = yield* Effect.promise(() => pageGist(page));
-  const gist = formatGist(page_inv.url, said && { ...said, dialog: page_inv.dialog ?? null });
-  if (!scored.length) {
-    return `  Nothing similar is on ${page_inv.url}.\n${gist}`;
-  }
-  return [
-    `  Closest elements on ${page_inv.url}:`,
-    ...scored.map(
-      (s) =>
-        `    ${s.el.handle} ${s.el.role} "${truncate(s.el.name, 48)}" at (${s.el.x},${s.el.y})`,
-    ),
-    gist,
-  ].join("\n");
+  return (yield* nearMissDetailsEffect(page, wantedRole, wantedName, limit)).report;
 });
 
 /** {@link nearMissReportEffect} for code outside Effect. Never rejects: a page it cannot read says so. */
@@ -852,6 +946,32 @@ export function nearMissReport(
   limit = 5,
 ): Promise<string> {
   return Effect.runPromise(nearMissReportEffect(page, wantedRole, wantedName, limit));
+}
+
+export function nameSimilarity(a: string, b: string): number {
+  const na = a.toLowerCase().replace(/\s+/g, " ").trim();
+  const nb = b.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const tok = similarity(na, nb);
+  const maxLen = Math.max(na.length, nb.length);
+  const edit = 1 - editDistance(na, nb) / maxLen;
+  const substr = na.includes(nb) || nb.includes(na) ? Math.min(na.length, nb.length) / maxLen : 0;
+  return Math.max(tok, edit, substr * 0.9);
+}
+
+function editDistance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const keep = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = keep;
+    }
+  }
+  return row[b.length];
 }
 
 function similarity(a: string, b: string): number {

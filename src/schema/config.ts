@@ -4,6 +4,8 @@
  */
 import { Effect, Predicate, Schema, SchemaAST, Struct } from "effect";
 import type { Types } from "effect";
+import { AutoPii, Network } from "../privacy/config.js";
+import { TerminalConfig } from "../surfaces/config.js";
 import { ConfigError } from "../errors.js";
 import { describeIssue } from "./issue.js";
 
@@ -77,6 +79,12 @@ export const PresetName = Schema.Literals([
   "square",
   "portrait",
   "phone",
+  "appstore-iphone-69",
+  "appstore-iphone-55",
+  "appstore-iphone-47",
+  "appstore-ipad-13",
+  "play-promo",
+  "play-feature-graphic",
 ]);
 export type PresetName = typeof PresetName.Type;
 
@@ -157,6 +165,19 @@ export const EditSeconds = Schema.Union([
 ]);
 export type EditSeconds = typeof EditSeconds.Type;
 
+export const StagePreset = Schema.Literals(["single", "split", "main-pip", "grid"]);
+export type StagePreset = typeof StagePreset.Type;
+
+export const LiftSettings = Schema.Struct({
+  /** Distance towards the viewer, in page CSS pixels. */
+  elevation: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Defocus radius in page CSS pixels. */
+  backdropBlur: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  dim: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  scale: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1)),
+  specular: Schema.Boolean,
+});
+
 const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
 export const CalloutStyle = Schema.Literals(["arrow", "box"]);
@@ -172,8 +193,18 @@ export const CalloutSide = Schema.Literals(["top", "bottom", "left", "right"]);
  * recorded in chapters, `chapter` names the chapter, and numbers and times count within it.
  */
 export const Edit = Schema.Struct({
+  /** Change the stage layout at a video time, in seconds. */
+  layout: Schema.optional(StagePreset),
+  surfaces: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+  focus: Schema.optional(Schema.String),
   /** In a take recorded in chapters, the chapter: its name, or its number from 1. */
   chapter: Schema.optional(Schema.Union([Schema.String, Nth])),
+  /** Retune a recorded element plate between at and until. */
+  lift: Schema.optional(Schema.Literal(true)),
+  elevation: Schema.optional(LiftSettings.fields.elevation),
+  backdropBlur: Schema.optional(LiftSettings.fields.backdropBlur),
+  dim: Schema.optional(LiftSettings.fields.dim),
+  specular: Schema.optional(LiftSettings.fields.specular),
   /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
   zoom: Schema.optional(Schema.Union([Nth, NamedElement, PageBox])),
   /** The spotlight to change, from 1, or the element or box to add one on. */
@@ -221,13 +252,16 @@ export const OutputConfig = Schema.Struct({
   /** Output frames per second. Default 60. A GIF uses `gif.fps` instead, and a WebP `webp.fps`. */
   fps: Schema.Finite,
   /**
-   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`,
-   * and `webp` a silent animated WebP, shaped by `webp`. An output file ending in `.mp4`,
-   * `.webm`, `.gif` or `.webp` picks the format itself.
+   * Container/codec or interactive export format. Default mp4 (H.264). `webm` is VP9. `mov` is
+   * QuickTime (ProRes 422 HQ when `codec: "prores"`, otherwise H.264/HEVC). `gif` is a silent GIF,
+   * shaped by `gif`, and `webp` a silent animated WebP, shaped by `webp`. `tour`, `mdx`, `md`,
+   * and `player` emit interactive non-video outputs and bypass ffmpeg/GPU encoding. An output file
+   * ending in `.mp4`, `.mov`, `.webm`, `.gif`, `.webp`, `.html`, `.mdx` or `.md` picks the format
+   * itself.
    */
-  format: Schema.Literals(["mp4", "webm", "gif", "webp"]),
-  /** MP4 video codec. Default H.264. HEVC uses H.265 with the hvc1 sample entry. */
-  codec: Schema.Literals(["h264", "hevc"]),
+  format: Schema.Literals(["mp4", "mov", "webm", "gif", "webp", "tour", "mdx", "md", "player"]),
+  /** Video codec. Default H.264. HEVC uses H.265 with the hvc1 sample entry. `prores` writes ProRes 422 HQ in `.mov`. */
+  codec: Schema.Literals(["h264", "hevc", "prores"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
   crf: Schema.Finite,
   /**
@@ -301,13 +335,23 @@ export const DeviceConfig = Schema.Struct({
   /** The body: a graphite rim with a black bezel, or a silver rim with a white one. Default "dark". */
   color: Schema.Literals(["dark", "light"]),
   /**
-   * A status bar above the page with the time, signal and battery, in the colour of the page's top
-   * edge. `false` leaves it out, for a page that draws its own. A phone on its side has none,
-   * as a phone in landscape hides it. Default true.
+   * A status bar with the time, signal and battery, in the colour of the page's top edge. `false`
+   * leaves it out, for a page that draws its own. A phone on its side has none, as a phone in
+   * landscape hides it. Default true.
    */
   statusBar: Schema.Boolean,
-  /** The time in the status bar. Default "9:30". */
+  /**
+   * How the status bar sits relative to the page: `"above"` (default) places it in its own strip
+   * above the page; `"overlay"` draws it over the top of a full-screen page that respects
+   * `env(safe-area-inset-*)`.
+   */
+  statusBarMode: Schema.optional(Schema.Literals(["above", "overlay"])),
+  /** Status bar icon style: `"ios"` (default) or `"android"`. */
+  platform: Schema.optional(Schema.Literals(["ios", "android"])),
+  /** The time in the status bar. Default "9:30". Use "9:41" for clean store screenshots/videos. */
   time: Schema.String,
+  /** Battery fill percentage, 0 to 100. Default 80 (pass 100 for store-ready chrome). */
+  battery: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
   /** A phone's camera cutout: a round `hole` or a `pill`. A tablet's camera sits in its bezel. Default "hole". */
   camera: Schema.Literals(["hole", "pill"]),
   /** The bar along the bottom of the screen. Default true. */
@@ -362,6 +406,12 @@ const Pip = Schema.Struct({
   volume: Schema.optional(NonNegative),
 });
 
+export const ReflowMode = Schema.Literals(["auto", "track-element", "contain-branded"]);
+export type ReflowMode = typeof ReflowMode.Type;
+
+export const SafeZoneName = Schema.Literals(["none", "reels", "shorts", "tiktok", "linkedin"]);
+export type SafeZoneName = typeof SafeZoneName.Type;
+
 export const FrameConfig = Schema.Struct({
   /**
    * Picture-in-picture video, as a path or a clip with a custom look. Plays from the start of
@@ -384,8 +434,20 @@ export const FrameConfig = Schema.Struct({
   borderRadius: Schema.Finite,
   /** Drop shadow behind the content. `false` disables. */
   shadow: FrameShadow,
+  /** Let the window cast a shifting, softer shadow as the camera lifts and rotates. */
+  dynamicShadow: Schema.optional(Schema.Boolean),
+  backdropMotion: Schema.optional(
+    Schema.Struct({
+      /** Fraction of camera travel and zoom, from fixed (0) to locked to the page (1). */
+      parallax: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+      /** Triangular dither strength from 0 to 1. */
+      grain: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+      /** Slowly move the background's gradient mesh. */
+      animatedMesh: Schema.optional(Schema.Boolean),
+    }),
+  ),
   /**
-   * Tilt the page with zooms and pans. Fixed device frames stay flat. Default false.
+   * Tilt the page (or device frame, when `frame.device` is set) with zooms and pans. Default false.
    * `true` uses up to 5 degrees and a perspective distance of 1400 output pixels.
    */
   tilt: Schema.optional(
@@ -427,10 +489,23 @@ export const FrameConfig = Schema.Struct({
    * it for 9:16 and 1:1 cuts of a 16:9 capture.
    */
   fit: Schema.Literals(["contain", "fill"]),
+  /**
+   * Subject-aware multi-aspect reflow strategy for narrow outputs (`9:16`, `1:1`, `4:5`).
+   * `auto` tracks the active element when it fits cleanly and falls back to `contain-branded`
+   * when a wide dialog or table exceeds the narrow crop width.
+   */
+  reflow: Schema.optional(ReflowMode),
+  /**
+   * Social platform UI safe-zone preset that clears captions, logos, and contained cards from
+   * platform chrome overlays (Reels, Shorts, TikTok, LinkedIn).
+   */
+  safeZone: Schema.optional(SafeZoneName),
 });
 export interface FrameConfig extends Types.DeepMutable<typeof FrameConfig.Type> {}
 
 export const CaptionsConfig = Schema.Struct({
+  /** Kinetic captions accent each spoken word in turn. Default pill. */
+  style: Schema.optional(Schema.Literals(["pill", "kinetic"])),
   /** Font size in output px at 1080p. Default 36. */
   fontSize: Schema.Finite,
   /** Default bottom. */
@@ -442,15 +517,30 @@ export const CaptionsConfig = Schema.Struct({
 });
 export interface CaptionsConfig extends Types.DeepMutable<typeof CaptionsConfig.Type> {}
 
+export const TitleCardAlign = Schema.Literals(["center", "left"]);
+export type TitleCardAlign = typeof TitleCardAlign.Type;
+
 export const TitleCard = Schema.Struct({
   title: Schema.String,
   subtitle: Schema.optional(Schema.String),
   /** How long the card is on screen, including its fade, ms. Default 2400. */
   duration: Schema.optional(Schema.Finite),
+  /** Optional logo image path drawn on the card. */
+  logo: Schema.optional(Schema.String),
+  /** Optional call-to-action button label (e.g. "Try it free"). */
+  ctaLabel: Schema.optional(Schema.String),
+  /** Optional call-to-action URL displayed alongside or below the button. */
+  ctaUrl: Schema.optional(Schema.String),
+  /** Optional short eyebrow badge pill (e.g. "NEW IN V2"). */
+  badge: Schema.optional(Schema.String),
+  /** Horizontal text and element alignment. Default "center". */
+  align: Schema.optional(TitleCardAlign),
 });
 export interface TitleCard extends Types.DeepMutable<typeof TitleCard.Type> {}
 
 export const CardsConfig = Schema.Struct({
+  /** Stagger the title and subtitle. Omit for the original whole-card fade. */
+  entrance: Schema.optional(Schema.Literals(["fade", "spring", "slide-up"])),
   /** A title card before the first frame, fading into the video. */
   intro: Schema.optional(Schema.Union([TitleCard, Schema.Literal(false)])),
   /** A card after the last frame, fading in over it. */
@@ -475,10 +565,10 @@ export interface ProgressBarConfig extends Types.DeepMutable<typeof ProgressBarC
 export const ChaptersConfig = Schema.Struct({
   /**
    * How one chapter gives way to the next in a take recorded in chapters: `"cut"`, `"card"` (a
-   * title card naming the next chapter) or `"fade"` (a crossfade). Default "cut".
+   * title card naming the next chapter), a held crossfade or an overlap of live frames. Default "cut".
    */
-  transition: Schema.Literals(["cut", "card", "fade"]),
-  /** How long a card or a fade lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
+  transition: Schema.Literals(["cut", "card", "fade", "whip-pan", "slide", "zoom-through"]),
+  /** How long a card, fade or live overlap lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
   duration: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   /** Draw an animated segmented progress bar along the top or bottom edge. Default false. */
   progressBar: Schema.optional(Schema.Union([Schema.Boolean, ProgressBarConfig])),
@@ -559,6 +649,8 @@ export const CursorSpeedPreset = Schema.Literals(["slow", "normal", "fast"]);
 export type CursorSpeedPreset = typeof CursorSpeedPreset.Type;
 
 export const CursorConfig = Schema.Struct({
+  /** Override the mouse cursor shape and animate its tilt and press. */
+  variant: Schema.optional(Schema.Literals(["arrow", "pointer", "ibeam", "grab", "grabbing"])),
   /** Draw a synthetic cursor in post. Default true. */
   enabled: Schema.Boolean,
   /**
@@ -581,7 +673,21 @@ export const CursorConfig = Schema.Struct({
 });
 export interface CursorConfig extends Types.DeepMutable<typeof CursorConfig.Type> {}
 
+const SpringPreset = Schema.Literals(["snappy", "smooth", "gentle"]);
+const Spring = Schema.Union([
+  Schema.Boolean,
+  SpringPreset,
+  Schema.Struct({
+    preset: Schema.optional(SpringPreset),
+    stiffness: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+    damping: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+    mass: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  }),
+]);
+
 export const ZoomConfig = Schema.Struct({
+  /** Use physical springs for all camera moves. A preset may be tuned per parameter. */
+  spring: Schema.optional(Spring),
   /** Zoom onto clicks and typing. Set true for the defaults, or tune individual settings. Default false. */
   auto: Schema.optional(
     Schema.Union([
@@ -821,7 +927,7 @@ export const RedactTarget = Schema.Union([
 ]);
 export type RedactTarget = typeof RedactTarget.Type;
 
-export const RedactStyle = Schema.Literals(["blur", "pixelate", "solid"]);
+export const RedactStyle = Schema.Literals(["blur", "pixelate", "solid", "replace"]);
 export type RedactStyle = typeof RedactStyle.Type;
 
 /** A box a render hides, for a take recorded without the redaction it needed. */
@@ -836,6 +942,7 @@ export const RedactBox = Schema.Struct({
 export interface RedactBox extends Types.DeepMutable<typeof RedactBox.Type> {}
 
 export const RedactConfig = Schema.Struct({
+  auto: Schema.optional(AutoPii),
   /** `blur` (default) smears what is hidden, `pixelate` turns it to blocks, `solid` paints over it. */
   style: Schema.optional(RedactStyle),
   /**
@@ -862,17 +969,25 @@ export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.
 
 const Callouts = Schema.Union([CalloutsConfig, Schema.Literal(false)]);
 
+/** Writing direction for localized text and subtitles. */
+export const TextDirection = Schema.Literals(["ltr", "rtl"]);
+export type TextDirection = typeof TextDirection.Type;
+
+/** A single overlay font file or an ordered fallback font stack. */
+export const ThemeFont = Schema.Union([Schema.String, Schema.mutable(Schema.Array(Schema.String))]);
+export type ThemeFont = Types.DeepMutable<typeof ThemeFont.Type>;
+
 /**
  * One brand look for every overlay: callouts, captions, key pills, title cards and the window
  * bar's title. Each key is optional, and an overlay's own setting (`callouts.color`) wins over it.
  */
 export const ThemeConfig = Schema.Struct({
   /**
-   * A font file (.ttf, .otf, .woff or .woff2) for every overlay's text. A relative path in a
-   * scenario's config is found from the scenario's folder, and anywhere else from the folder
-   * screenplay runs in; it is saved absolute. Default the bundled Inter.
+   * A font file (.ttf, .otf, .woff or .woff2) or ordered fallback font stack for every overlay's
+   * text. Relative paths in a scenario's config resolve from the scenario's folder, and anywhere
+   * else from the folder screenplay runs in; saved absolute. Default the bundled Inter.
    */
-  font: Schema.optional(Schema.String),
+  font: Schema.optional(ThemeFont),
   /** The callout's arrow or box. Default "#ffb020". */
   accent: Schema.optional(Schema.String),
   /** Behind a label's text: callouts, captions and key pills. Default their dark glass, about rgba(14,14,18,0.84). */
@@ -883,6 +998,39 @@ export const ThemeConfig = Schema.Struct({
   radius: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export interface ThemeConfig extends Types.DeepMutable<typeof ThemeConfig.Type> {}
+
+/** Per-locale overrides for text direction, fonts, voiceover, and subtitles. */
+export const LocaleConfig = Schema.Struct({
+  /** Writing direction override for this locale (auto-detected for ar/he/fa/ur/etc. when omitted). */
+  dir: Schema.optional(TextDirection),
+  /** Font file or ordered fallback font stack for this locale's overlays. */
+  font: Schema.optional(ThemeFont),
+  /** Voiceover override for this locale (e.g. a locale-appropriate macOS `say` voice or Piper model). */
+  voiceover: Schema.optional(Schema.Union([Schema.Boolean, VoiceoverConfig])),
+  /** Sidecar subtitle format override for this locale. */
+  subtitles: Schema.optional(
+    Schema.Union([SubtitleFormat, Schema.mutable(Schema.Array(SubtitleFormat))]),
+  ),
+});
+export interface LocaleConfig extends Types.DeepMutable<typeof LocaleConfig.Type> {}
+
+/** Translation catalog keyed by locale, then message key. */
+export const I18nCatalog = Schema.Record(
+  Schema.String,
+  Schema.Record(Schema.String, Schema.String),
+);
+export type I18nCatalog = Types.DeepMutable<typeof I18nCatalog.Type>;
+
+/** Multi-language localization settings for recording and post-capture matrix rendering. */
+export const I18nConfig = Schema.Struct({
+  /** Base/source locale recorded in the take (e.g. `"en"`). */
+  defaultLocale: Schema.optional(Schema.String),
+  /** Per-locale configuration keyed by BCP 47 locale tag (e.g. `"de"`, `"ja"`, `"ar"`). */
+  locales: Schema.optional(Schema.Record(Schema.String, LocaleConfig)),
+  /** Path to a JSON catalog file, or an inline `{ [locale]: { [key]: text } }` catalog object. */
+  catalog: Schema.optional(Schema.Union([Schema.String, I18nCatalog])),
+});
+export interface I18nConfig extends Types.DeepMutable<typeof I18nConfig.Type> {}
 
 /**
  * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
@@ -895,6 +1043,7 @@ export const ClockTime = Schema.String.check(
 );
 
 export const CleanConfig = Schema.Struct({
+  seed: Schema.optional(Schema.Union([Schema.String, Schema.Finite])),
   /**
    * Hide framework dev badges and overlays (Next.js, Vite, Astro, Nuxt, Vue, Svelte, TanStack). A dev
    * error overlay is hidden too, and the take warns about it: the page behind it has an error.
@@ -971,7 +1120,34 @@ export const AppConfig = Schema.Struct({
 });
 export interface AppConfig extends Types.DeepMutable<typeof AppConfig.Type> {}
 
+/** Platform for native mobile simulator/emulator recording. */
+export const MobilePlatform = Schema.Literals(["ios", "android"]);
+export type MobilePlatform = typeof MobilePlatform.Type;
+
+/**
+ * An iOS Simulator or Android Emulator to drive and capture via `xcrun simctl` / `idb` or `adb` /
+ * `uiautomator`.
+ */
+export const MobileConfig = Schema.Struct({
+  /** Target mobile platform: `"ios"` Simulator or `"android"` Emulator/device. */
+  platform: MobilePlatform,
+  /** Simulator/emulator device name (e.g. `"iPhone 16 Pro Max"` or `"Pixel_8_API_35"`). */
+  device: Schema.optional(Schema.String),
+  /** Explicit iOS simulator UDID or Android adb serial. */
+  udid: Schema.optional(Schema.String),
+  /** Path to `.app` bundle (iOS) or `.apk` (Android) to install before launching. */
+  app: Schema.optional(Schema.String),
+  /** iOS bundle identifier or Android package name to launch. */
+  bundleId: Schema.optional(Schema.String),
+  /** Override iOS status bar to clean 9:41 / 100% battery / full signal during the take. Default true. */
+  cleanStatusBar: Schema.optional(Schema.Boolean),
+  /** Enable Android SystemUI demo mode (09:41 / 100% battery / full wifi) during the take. Default true. */
+  demoMode: Schema.optional(Schema.Boolean),
+});
+export interface MobileConfig extends Types.DeepMutable<typeof MobileConfig.Type> {}
+
 export const ScenarioConfig = Schema.Struct({
+  terminal: Schema.optional(TerminalConfig),
   /** Human readable name, used for the output folder. */
   name: Schema.optional(Schema.String),
   /**
@@ -980,11 +1156,17 @@ export const ScenarioConfig = Schema.Struct({
    * app's window.
    */
   app: Schema.optional(AppConfig),
+  /**
+   * A native iOS Simulator or Android Emulator to record via `xcrun simctl` / `adb`.
+   */
+  mobile: Schema.optional(MobileConfig),
   viewport: ViewportConfig,
   output: OutputConfig,
   frame: FrameConfig,
   cursor: CursorConfig,
   zoom: ZoomConfig,
+  /** Explicit physics takes precedence over zoom.spring. */
+  camera: Schema.optional(Schema.Struct({ physics: Schema.Literals(["bezier", "spring"]) })),
   motion: MotionConfig,
   idleTrim: IdleTrimConfig,
   /**
@@ -994,6 +1176,7 @@ export const ScenarioConfig = Schema.Struct({
    */
   loading: Loading,
   browser: BrowserConfig,
+  network: Schema.optional(Network),
   capture: CaptureConfig,
   keys: KeysConfig,
   captions: CaptionsConfig,
@@ -1028,6 +1211,10 @@ export const ScenarioConfig = Schema.Struct({
   callouts: Callouts,
   /** The brand every overlay is drawn in: font, accent, label surface and text, corner radius. */
   theme: ThemeConfig,
+  /** Optional brand kit name resolved from `screenplay.config.ts` or `screenplay.brand.json`. */
+  brand: Schema.optional(Schema.String),
+  /** Optional list of color schemes to capture for dual light/dark bundles. */
+  themes: Schema.optional(Schema.mutable(Schema.Array(ColorScheme))),
   /** How a take recorded in chapters joins them. Saved with the look like any other. */
   chapters: ChaptersConfig,
   /**
@@ -1043,6 +1230,10 @@ export const ScenarioConfig = Schema.Struct({
    * under the video. `true` or an object turns it on. Nothing is sent anywhere. Default false.
    */
   voiceover: Schema.Union([Schema.Boolean, VoiceoverConfig]),
+  /** Multi-language localization settings: default locale, per-locale overrides, and translation catalog. */
+  i18n: Schema.optional(I18nConfig),
+  /** Optional list of plugin module paths to load for presets, exporters, overlays, frames, cursors, or capture drivers. */
+  plugins: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 
@@ -1108,20 +1299,17 @@ function partialStruct<F extends Schema.Struct.Fields>(
   return Schema.Struct(fields) as unknown as Schema.Struct<PartialFields<F>>;
 }
 
-/**
- * `edits` was called `camera` in builds before its release, and a saved look may still have it.
- * Decoding drops an unknown key, which would render the take unedited without a word, so the old
- * key is refused by its new name. It never decodes, so its type is `any`. Not
- * `frame.device.camera`, a phone's cutout.
- */
-const RenamedToEdits = Schema.Any.check(
-  Schema.makeFilter(() => 'is now called "edits": rename the key and keep the list as it is'),
-);
+// Pre-release looks called their edit list "camera". Keep the migration error for those lists.
+const Camera = Schema.Unknown.check(
+  Schema.makeFilter((v) =>
+    Array.isArray(v) ? 'is now called "edits": rename the key and keep the list as it is' : true,
+  ),
+).pipe(Schema.decodeTo(ScenarioConfig.fields.camera));
 
 /** What a scenario, `--config` or a saved look may set: any part of the config. */
 export const UserScenarioConfig = Schema.Struct({
   ...partialStruct(ScenarioConfig).fields,
-  camera: Schema.optional(RenamedToEdits),
+  camera: Schema.optional(Camera),
 });
 
 const decodeUser = Schema.decodeUnknownEffect(UserScenarioConfig);
