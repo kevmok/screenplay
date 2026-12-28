@@ -120,6 +120,45 @@ defineScenario({ name: "billing", redact: [".customer-name", ".amount"] }, async
 - **Caution:** The raw `frames/` folder and `layout.jsonl` inside the take directory are not redacted. Share exported videos, not take folders.
 - Change the look with `redact: { style: "pixelate" | "solid" | "blur", amount: 18 }`. Add missed redactions at render time with `redact.boxes`.
 
+### Automatic checks and synthetic data
+
+`redact: { auto: true }` scans DOM text, form fields, URLs and saved layout names. The default mode blurs matches in the render. Choose `"warn"` to report them or `"fail"` to stop capture or rendering. Messages identify the rule and omit its match. Limit the built-ins with `rules` (email, jwt, apiKey, stripe, creditCard, phone, ssn, ip), add regular expressions with `custom`, and exempt exact matches with `allowlist`.
+
+```ts
+defineScenario(
+  {
+    clean: { seed: "billing-demo", clock: false },
+    redact: {
+      style: "replace",
+      auto: {
+        rules: ["email", "apiKey"],
+        custom: [{ id: "account", pattern: "ACCT-[0-9]+" }],
+        allowlist: ["support@example.org"],
+      },
+    },
+  },
+  async (s) => {
+    await s.substitute([
+      { selector: ".customer", kind: "name", key: "buyer" },
+      { selector: ".profile img", kind: "avatar", key: "buyer" },
+      { selector: ".balance", kind: "currency" },
+    ]);
+    await s.goto("https://app.example.com/billing");
+    await s.startRecording();
+  },
+);
+```
+
+Call `s.substitute` before navigation so replacements run before the first paint. Rules use CSS selectors and the kinds `name`, `email`, `domain`, `company`, `currency`, `apiKey`, `avatar` or `auto`. The same value and seed give the same result. A shared `key` links different fields. Replacement changes the DOM, including input values, so use a demo account. A render can only cover previously captured pixels.
+
+Each take or recorded chapter gets a `redactions.report.json` with rule IDs, observation counts, inclusive zero-based source frame ranges and `rawFramesRedacted`. Counts include matches in metadata. To permanently cover active masks with opaque rectangles and scrub layout names, run `screenplay --sanitize-take <dir>` or call `await sanitizeTake(dir)`. The flag also works on `record` and `render`. Keep a private backup. Explicit masks remove all layout names, which can affect later edits by name. Review the result before sharing. The scanner cannot read text drawn into images, video or canvases, and sanitization leaves existing exports and unrelated files alone.
+
+### Repeatable network fixtures
+
+Use `network: { mode: "record", har: "fixtures/billing.har" }` to save HTTP responses and `mode: "replay"` to serve them offline. Paths are relative to the working directory. Replay blocks missing requests and WebSockets. It responds immediately by default. Set `clampLatencyMs` to reproduce recorded delays up to that many milliseconds. Omit `network` or use `"passthrough"` for live traffic.
+
+Recording removes authentication headers, cookies, bearer tokens and common credential fields. Add project-specific header names with `scrubHeaders`. Use test data and review response bodies and binary assets before committing fixtures. `clean.seed` makes page randomness, UUIDs and random bytes predictable. Use it only in an isolated demo.
+
 ## Clean pages
 
 Set `clean: true` to strip noisy chrome before page scripts run:
