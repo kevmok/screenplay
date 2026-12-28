@@ -44,14 +44,18 @@ const gif = (file, settings) => ({
   file,
   take: true,
   batch: { config: { output: { gif: settings } } },
-  make: (t, out, ex) => render(t, [out], { output: { gif: settings } }, [], ex.warnings),
+  make: async (t, out, ex) => {
+    await render(t, [out], { output: { gif: settings } }, [], ex.warnings);
+  },
 });
 
 /** The `readme` preset's GIF of the take: 960 px at 20 fps, kept under GitHub's 10 MB image limit. */
 const readme = (file) => ({
   file,
   take: true,
-  make: (t, out, ex) => render(t, [], undefined, [`readme=${out}`], ex.warnings),
+  make: async (t, out, ex) => {
+    await render(t, [], undefined, [`readme=${out}`], ex.warnings);
+  },
 });
 
 /** The take's video in its own look, and the keyframe sheet that render writes beside it. */
