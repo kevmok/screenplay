@@ -15,7 +15,7 @@ An agent that records live puts model pauses on camera. screenplay splits the wo
 
 ## Benchmarks and the Blood GPU engine
 
-Video rendering used to be the slowest step in screenplay. On Apple silicon Macs, screenplay now ships `screenplay-gpu`, a native renderer written in Blood (`v0.0.21`) inside `@screenplay-video/native-darwin-arm64`.
+Video rendering used to be the slowest step in screenplay. On Apple silicon Macs, screenplay now ships `screenplay-gpu`, a native renderer written in Blood (`v0.0.25`) inside `@screenplay-video/native-darwin-arm64`.
 
 ![Benchmark comparison of Blood Metal and VideoToolbox against Skia on Apple M5 Pro](docs/media/bench-chart.png)
 
