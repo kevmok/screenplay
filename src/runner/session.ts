@@ -192,11 +192,20 @@ export interface CalloutOptions {
   wait?: number;
 }
 
+export interface CheckpointOptions {
+  /** Optional hook to verify or restore app state before resuming from this checkpoint. Return false to fall back to replay. */
+  restore?: () => Promise<boolean | void>;
+  /** Optional human-readable note saved alongside the checkpoint metadata. */
+  note?: string;
+}
+
 export interface SessionHooks {
   /** Called after each user-visible action. Used by dry runs to capture screenshots. */
   onStep?: (name: string, detail?: string) => Promise<void>;
   /** Called as a wait ends, when the page may have changed with no step to show it. Must not block. */
   onWaited?: () => void;
+  /** Called when a scenario reaches `s.checkpoint(name, opts)`. */
+  checkpoint?: (name: string, stepIndex: number, opts?: CheckpointOptions) => Promise<void>;
   /**
    * Runs a chapter: a recording makes it a take of its own (runner/chapters.ts). Without it, as in
    * a dry run, the chapter's setup and body run in line.
@@ -401,6 +410,8 @@ export class Session {
   /** Where the scenario is among its chapters. Only a chapter records, once a scenario has one. */
   private chapterState: "none" | "inside" | "between" = "none";
   private chaptersBegun = 0;
+  /** Implicit 1-based index of the last step executed on this session. */
+  private stepCount = 0;
   /** The dev error overlays already warned about, so each is said once. */
   private devErrorsSeen = new Set<string>();
   /** Runs every step's program. One per session rather than one per call, so what the steps share is provided in one place. */
@@ -475,6 +486,37 @@ export class Session {
   /** Current cursor position in CSS px. */
   get cursorPosition(): Point {
     return { ...this.cursor };
+  }
+
+  /** Current 1-based step index executed so far. */
+  get currentStepIndex(): number {
+    return this.stepCount;
+  }
+
+  /** Snapshot cursor and overlay-relevant session state for step checkpoints. */
+  snapshotOverlayState() {
+    return {
+      cursor: { ...this.cursor },
+      manualZoomActive: this.manualZoomActive,
+      recordingState: this.recordingState,
+      lastUrl: this.lastUrl,
+      stepIndex: this.stepCount,
+    };
+  }
+
+  /** Restore cursor and overlay state saved by a prior checkpoint. */
+  restoreOverlayState(snap: {
+    cursor: Point;
+    manualZoomActive: boolean;
+    recordingState: "idle" | "recording" | "paused" | "stopped";
+    lastUrl: string;
+    stepIndex: number;
+  }) {
+    this.cursor = { ...snap.cursor };
+    this.manualZoomActive = snap.manualZoomActive;
+    this.recordingState = snap.recordingState;
+    this.lastUrl = snap.lastUrl;
+    this.stepCount = snap.stepIndex;
   }
 
   /** Warnings collected since the last call: a zoom that could not fit, typing that may have gone nowhere. */
@@ -574,6 +616,7 @@ export class Session {
         yield* this.followSpotlight();
         yield* this.handFollowed();
       }
+      if (name !== "mark" && name !== "checkpoint") this.stepCount++;
       this.log({ type: "step", t: this.now(), name, detail });
       const onStep = this.hooks.onStep;
       if (onStep) yield* Effect.promise(() => onStep(name, detail));
@@ -3607,6 +3650,35 @@ export class Session {
   /** Add a named marker; shows up in dry-run sheets and the event log. */
   async mark(name: string) {
     return this.runtime.runPromise(this.markEffect(name));
+  }
+
+  readonly checkpointEffect = Effect.fn("Session.checkpoint")(
+    { self: this },
+    function* (name: string, opts?: CheckpointOptions) {
+      yield* this.step("checkpoint", name);
+      if (this.hooks.checkpoint) {
+        yield* Effect.tryPromise({
+          try: () => this.hooks.checkpoint!(name, this.stepCount, opts),
+          catch: (cause) =>
+            cause instanceof StepError
+              ? cause
+              : new StepError({
+                  step: `checkpoint ${name}`,
+                  message: cause instanceof Error ? cause.message : String(cause),
+                  cause,
+                }),
+        });
+      }
+    },
+  );
+
+  /**
+   * Mark a reusable checkpoint for `record --from-step <name|index>`. During recording, the
+   * runner caches URL, storageState, cursor/overlay state, and prefix hash under
+   * `<take>/.capture-cache/`.
+   */
+  async checkpoint(name: string, opts?: CheckpointOptions) {
+    return this.runtime.runPromise(this.checkpointEffect(name, opts));
   }
 
   // ----------------------------------------------------------------------

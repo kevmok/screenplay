@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { dirname, join, resolve, sep } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire, register } from "node:module";
 import { Effect, Predicate } from "effect";
 import type { Scenario } from "./scenario.js";
@@ -19,7 +19,8 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
   const abs = resolve(file);
   if (!existsSync(abs))
     return yield* new ScenarioLoadError({ file: abs, message: `Scenario file not found: ${abs}` });
-  yield* checkSessionCalls(abs);
+  const graph = collectLocalImportGraph(abs);
+  yield* checkSessionCallsInFiles(graph.files, abs);
   const mod: unknown = yield* Effect.tryPromise({
     try: async () => {
       await (loader ??= setUpLoader());
@@ -106,12 +107,176 @@ async function setUpLoader() {
   });
 }
 
+export interface LocalImportGraph {
+  /** Entry scenario file (absolute path). */
+  entry: string;
+  /** All resolved local files including `entry`, in discovery order. */
+  files: string[];
+  /** Adjacency list: file -> resolved local imports it references. */
+  edges: Record<string, string[]>;
+}
+
+const LOCAL_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
 /**
- * Catch a misspelled session method before a browser launches. Without this, a typo such
- * as `s.waitForUrl` only fails when the run reaches it, which can be minutes in.
+ * Strip line and block comments while keeping string literals and newlines intact,
+ * so static import discovery never picks up commented-out imports.
  */
-const checkSessionCalls = Effect.fnUntraced(function* (
-  abs: string,
+function stripCommentsOnly(src: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") {
+        out.push(" ");
+        i++;
+      }
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      const stop = end < 0 ? src.length : end + 2;
+      while (i < stop) {
+        out.push(src[i] === "\n" ? "\n" : " ");
+        i++;
+      }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const quote = c;
+      out.push(src[i++]);
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === "\\" && i + 1 < src.length) {
+          out.push(src[i++], src[i++]);
+        } else {
+          out.push(src[i++]);
+        }
+      }
+      if (i < src.length) out.push(src[i++]);
+      continue;
+    }
+    out.push(src[i++]);
+  }
+  return out.join("");
+}
+
+/** Extract relative module specifiers referenced by a TypeScript/JavaScript source file. */
+export function extractRelativeSpecifiers(src: string): string[] {
+  const code = stripCommentsOnly(src);
+  const specs = new Set<string>();
+  const patterns = [
+    /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const m of code.matchAll(re)) {
+      const spec = m[1];
+      if (spec && (spec.startsWith("./") || spec.startsWith("../"))) specs.add(spec);
+    }
+  }
+  return [...specs];
+}
+
+function resolveLocalModule(fromFile: string, specifier: string): string | null {
+  const clean = specifier.split(/[?#]/)[0];
+  const base = resolve(dirname(fromFile), clean);
+  const candidates: string[] = [];
+
+  // TypeScript ESM writes `./helper.js` for `./helper.ts`.
+  const jsExt = /\.(mjs|cjs|jsx|js)$/.exec(base);
+  if (jsExt) {
+    const stem = base.slice(0, -jsExt[0].length);
+    if (jsExt[1] === "js") candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, base);
+    else if (jsExt[1] === "jsx") candidates.push(`${stem}.tsx`, base);
+    else if (jsExt[1] === "mjs") candidates.push(`${stem}.mts`, base);
+    else if (jsExt[1] === "cjs") candidates.push(`${stem}.cts`, base);
+  } else {
+    candidates.push(base, ...LOCAL_EXTS.map((ext) => `${base}${ext}`));
+  }
+  candidates.push(...LOCAL_EXTS.map((ext) => join(base, `index${ext}`)));
+
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    const st = statSync(candidate, { throwIfNoEntry: false });
+    if (!st?.isFile()) continue;
+    if (isShared(candidate)) return null;
+    return candidate;
+  }
+  return null;
+}
+
+/**
+ * Walk local relative imports starting at `entryFile` so static checks and `screenplay dev`
+ * cover both the scenario and every local helper it imports (skipping packages and screenplay).
+ */
+export function collectLocalImportGraph(entryFile: string): LocalImportGraph {
+  const entry = resolve(entryFile);
+  const files: string[] = [];
+  const edges: Record<string, string[]> = {};
+  const visited = new Set<string>();
+  const queue = [entry];
+
+  while (queue.length) {
+    const current = queue.shift()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    files.push(current);
+    if (!existsSync(current)) {
+      edges[current] = [];
+      continue;
+    }
+    let src = "";
+    try {
+      src = readFileSync(current, "utf8");
+    } catch {
+      // Unreadable helper is handled when Node imports it; keep graph traversal resilient.
+      edges[current] = [];
+      continue;
+    }
+    const deps: string[] = [];
+    for (const spec of extractRelativeSpecifiers(src)) {
+      const resolved = resolveLocalModule(current, spec);
+      if (!resolved) continue;
+      if (!deps.includes(resolved)) deps.push(resolved);
+      if (!visited.has(resolved)) queue.push(resolved);
+    }
+    edges[current] = deps;
+  }
+
+  return { entry, files, edges };
+}
+
+/**
+ * Find unknown `s.<method>()` calls in a source string against known Session members.
+ * Pure helper exported for tests and `screenplay dev`.
+ */
+export function findUnknownSessionCalls(
+  src: string,
+  known: ReadonlySet<string>,
+): { line: number; method: string; guess?: string }[] {
+  const lines = blankNonCode(src).split("\n");
+  const problems: { line: number; method: string; guess?: string }[] = [];
+  lines.forEach((line, i) => {
+    for (const m of line.matchAll(/(?<![\w.])s\.(\w+)\s*\(/g)) {
+      if (known.has(m[1])) continue;
+      const guess =
+        [...known].find((k) => k.toLowerCase() === m[1].toLowerCase()) ??
+        [...known].find((k) => k.toLowerCase().startsWith(m[1].toLowerCase().slice(0, 5)));
+      problems.push({ line: i + 1, method: m[1], ...(guess ? { guess } : {}) });
+    }
+  });
+  return problems;
+}
+
+/**
+ * Catch a misspelled session method in the scenario or any local helper it imports before a
+ * browser launches. Without this, a typo such as `s.waitForUrl` only fails minutes in.
+ */
+const checkSessionCallsInFiles = Effect.fnUntraced(function* (
+  files: readonly string[],
+  entryFile: string,
 ): Effect.fn.Return<void, ScenarioLoadError> {
   const { Session } = yield* Effect.promise(() => import("./runner/session.js"));
   const known = new Set<string>([
@@ -120,23 +285,21 @@ const checkSessionCalls = Effect.fnUntraced(function* (
     "config",
     "events",
   ]);
-  const lines = blankNonCode(readFileSync(abs, "utf8")).split("\n");
   const problems: string[] = [];
-  lines.forEach((line, i) => {
-    for (const m of line.matchAll(/(?<![\w.])s\.(\w+)\s*\(/g)) {
-      if (known.has(m[1])) continue;
-      const guess =
-        [...known].find((k) => k.toLowerCase() === m[1].toLowerCase()) ??
-        [...known].find((k) => k.toLowerCase().startsWith(m[1].toLowerCase().slice(0, 5)));
+  for (const file of files) {
+    if (!existsSync(file)) continue;
+    const found = findUnknownSessionCalls(readFileSync(file, "utf8"), known);
+    for (const p of found) {
+      const prefix = file === entryFile ? "" : `${file} `;
       problems.push(
-        `  line ${i + 1}: s.${m[1]}() is not a session method${guess ? `. Did you mean s.${guess}()?` : ""}`,
+        `  ${prefix}line ${p.line}: s.${p.method}() is not a session method${p.guess ? `. Did you mean s.${p.guess}()?` : ""}`,
       );
     }
-  });
+  }
   if (problems.length)
     return yield* new ScenarioLoadError({
-      file: abs,
-      message: `${abs} calls methods the session does not have:\n${problems.join("\n")}`,
+      file: entryFile,
+      message: `${entryFile} calls methods the session does not have:\n${problems.join("\n")}`,
     });
 });
 
