@@ -13,6 +13,14 @@ claude mcp add screenplay -- npx -y screenplay-video mcp  # optional MCP server
 
 An agent that records live puts model pauses on camera. screenplay splits the work into two steps. First, the agent rehearses in a live browser or desktop app over MCP or CLI. Next, screenplay replays that scenario with virtual-timeline fast capture and draws the cursor, zooms, and overlays in post. After capture, inspect frames in milliseconds with `preview-sheet`, adjust zooms, overlays, or timing (`cut`, `freeze`, `speed`) without re-recording, and render on GPU.
 
+## What is new in 0.8
+
+Read the full [Screenplay 0.8.0 release post](docs/releases/v0.8.0.md) with 15 recorded demos of every new feature, including 3D lifted UI layers (`s.lift()`), spring-physics motion craft, live multi-app director (`terminal` + `code` + `browser`), multiplayer split-screen stages (`s.actor()`), interactive HTML tours and MDX guides, A/B comparisons (`screenplay compare`), auto-PII synthetic replacement, brand kits, CJK/RTL localization, mobile multi-touch gestures, cross-platform Web Studio, data templates, Playwright E2E bridge, `screenplay heal`, MCP 2026 resources, and Blood `v0.0.25`.
+
+| 3D lifted UI layers (`s.lift()`)                                                                   | Live multi-app reactive director                                                                                                 |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| ![A dialog lifting into 3D space with depth blur and specular sweep](docs/media/v08/lifted-ui.gif) | ![Code diff, PTY terminal with secret masking, and browser synced with causal pulse arrows](docs/media/v08/devflow-director.gif) |
+
 ## Benchmarks and the Blood GPU engine
 
 Video rendering used to be the slowest step in screenplay. On Apple silicon Macs, screenplay now ships `screenplay-gpu`, a native renderer written in Blood (`v0.0.25`) inside `@screenplay-video/native-darwin-arm64`.
@@ -195,6 +203,8 @@ Read [docs/scenarios.md](docs/scenarios.md) for auto-zoom, slow waits, logins, r
 
 | Guide                                                                            | What it covers                                                                                                            |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [Screenplay 0.8.0 release post](docs/releases/v0.8.0.md)                         | Full tour of v0.8 features with GIFs, MP4s, and code examples                                                             |
+| [Terminal and code surfaces](docs/terminal-code.md)                              | Native PTY shells, pre-capture secret masking, `.cast` playback, and syntax-highlighted diffs                             |
 | [Benchmarks and Blood GPU engine](docs/benchmarks.md)                            | Why Blood, 9-package Metal architecture, full M5 Pro and M1 Pro tables, `fframes` comparison, reproduction                |
 | [Rehearsing and MCP](docs/rehearsing.md)                                         | CLI commands, numbered views, code-mode scripts, MCP tools, review sheets                                                 |
 | [Scenarios](docs/scenarios.md)                                                   | Camera, smart auto-zoom, lapses, spinners, logins, redactions, clean pages, phones, chapters, Linux deterministic capture |
