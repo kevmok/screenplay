@@ -16,10 +16,10 @@
       property="og:description"
       content="Scripted, agent-friendly screen recordings rendered in one Metal GPU pass. No thinking pauses on camera."
     />
-    <meta property="og:image" content="https://screenplay.kevinmok.com/media/plate-pip.webp" />
+    <meta property="og:image" content="https://screenplay.kevinmok.com/media/promo-poster.webp" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preload" as="image" href="/media/step-02.webp" />
+    <link rel="preload" as="image" href="/media/promo-poster.webp" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -119,18 +119,14 @@
                     <span class="win-badge">1080p60</span>
                   </div>
 
-                  <!--
-                    CLIENT DROP-IN SLOT: Replace /media/promo.mp4 and /media/promo-poster.webp
-                    with the finished "ONE MORE" promo film when ready.
-                  -->
                   <div class="theater-viewport" id="theaterViewport">
                     <img
                       class="theater-poster"
                       id="theaterPoster"
-                      src="/media/step-02.webp"
-                      width="640"
-                      height="360"
-                      alt="Harbor deploy dashboard recorded with screenplay, ready to promote dark-mode to production"
+                      src="/media/promo-poster.webp"
+                      width="1280"
+                      height="720"
+                      alt="Screenplay showcase reel showing a dialog lifted into 3D space with perspective tilt and blurred background"
                       decoding="async"
                     />
                     <video
@@ -139,8 +135,8 @@
                       preload="none"
                       playsinline
                       controls
-                      poster="/media/plate-pip.webp"
-                      aria-label="Screenplay demo video"
+                      poster="/media/promo-poster.webp"
+                      aria-label="Screenplay showcase reel"
                     >
                       <source src="/media/promo.mp4" type="video/mp4" />
                     </video>
@@ -148,7 +144,7 @@
                       class="theater-play"
                       id="theaterPlayBtn"
                       type="button"
-                      aria-label="Play screenplay demo film"
+                      aria-label="Play Screenplay showcase reel"
                     >
                       <span class="play-disc" aria-hidden="true">
                         <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
@@ -156,8 +152,8 @@
                         </svg>
                       </span>
                       <span class="play-meta">
-                        <strong>Watch the film</strong>
-                        <span>Real 1080p60 Metal render &middot; streams on click</span>
+                        <strong>Watch the showcase reel</strong>
+                        <span>28s 1080p60 &middot; shot entirely with Screenplay</span>
                       </span>
                     </button>
                   </div>
@@ -258,10 +254,13 @@
               </button>
               <a class="btn-secondary" href="#install">Give to your agent</a>
               <div class="film-chapters" id="film-chapters" aria-label="Film chapters">
-                <button class="chap-btn" type="button" data-seek="0">0:00 Rehearse</button>
-                <button class="chap-btn" type="button" data-seek="3.2">0:03 Zoom</button>
-                <button class="chap-btn" type="button" data-seek="5.6">0:06 8&times; Lapse</button>
-                <button class="chap-btn" type="button" data-seek="9.0">0:09 Live</button>
+                <button class="chap-btn" type="button" data-seek="1.4">0:01 3D Lift</button>
+                <button class="chap-btn" type="button" data-seek="6.03">0:06 8&times; Lapse</button>
+                <button class="chap-btn" type="button" data-seek="11.15">0:11 Auto-Privacy</button>
+                <button class="chap-btn" type="button" data-seek="16.4">
+                  0:16 Terminal &amp; Code
+                </button>
+                <button class="chap-btn" type="button" data-seek="20.92">0:21 Shortcuts</button>
               </div>
             </div>
 
