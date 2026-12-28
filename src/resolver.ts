@@ -16,6 +16,7 @@ import {
 } from "./errors.js";
 import { describeIssue } from "./schema/issue.js";
 import type { InventoryElement, InventoryPage } from "./inventory.js";
+import { getActiveLocale, resolveLocalizedTarget } from "./i18n/catalog.js";
 
 /**
  * Address an element by what it *is* rather than where it lives. This survives DOM
@@ -509,9 +510,11 @@ export const targetMiss = Effect.fnUntraced(function* (
  */
 export const resolveRoleTargetEffect = Effect.fn("resolver.resolveRoleTarget")(function* (
   page: Page,
-  t: RoleTarget,
+  rawTarget: RoleTarget,
   opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
+  const locCtx = getActiveLocale();
+  const t = resolveLocalizedTarget(rawTarget, locCtx.catalog, locCtx.locale, locCtx.defaultLocale);
   const scope = t.within
     ? typeof t.within === "string"
       ? page.locator(t.within).first()
@@ -605,9 +608,11 @@ const nearOf = Effect.fnUntraced(function* (
  */
 export const resolveTextTargetEffect = Effect.fn("resolver.resolveTextTarget")(function* (
   page: Page,
-  t: TextTarget,
+  rawTarget: TextTarget,
   opts: { visible?: boolean; diagnose?: boolean } = {},
 ): Effect.fn.Return<Resolved, TargetNotFound | TargetAmbiguous | BrowserError> {
+  const locCtx = getActiveLocale();
+  const t = resolveLocalizedTarget(rawTarget, locCtx.catalog, locCtx.locale, locCtx.defaultLocale);
   const scope = t.within
     ? typeof t.within === "string"
       ? page.locator(t.within).first()

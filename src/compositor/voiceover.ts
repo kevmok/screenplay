@@ -364,11 +364,27 @@ export function splitWords(line: string): string[] | { error: string } {
 /** Bump when the way clips are made changes, so clips made the old way are made again. */
 const CLIP_FORMAT = 1;
 
+/** Sanitize a locale tag for use as a subdirectory name under `voiceover/`. */
+export function sanitizeLocaleDir(locale: string): string {
+  return locale
+    .trim()
+    .replace(/_/g, "-")
+    .replace(/[^A-Za-z0-9.-]+/g, "-");
+}
+
+/** Directory holding cached voiceover clips, partitioned under `voiceover/<locale>/` when localized. */
+export function voiceoverCacheDir(recordingDir: string, locale?: string): string {
+  return locale
+    ? join(recordingDir, "voiceover", sanitizeLocaleDir(locale))
+    : join(recordingDir, "voiceover");
+}
+
 /** The cache name of a line's clip: a hash of everything that changes how it sounds. Volume does not; the mix sets it. */
 export function clipKey(
   engine: Engine,
   vo: Pick<VoiceoverConfig, "voice" | "rate">,
   text: string,
+  locale?: string,
 ): string {
   const what = {
     format: CLIP_FORMAT,
@@ -376,6 +392,7 @@ export function clipKey(
     command: engine.kind === "command" ? engine.words : null,
     voice: vo.voice ?? null,
     rate: vo.rate ?? null,
+    ...(locale ? { locale: sanitizeLocaleDir(locale) } : {}),
     text,
   };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 32);
@@ -403,14 +420,16 @@ export function cachedSpeech(
   manifests: { events: RecordedEvent[] }[],
   cfg: ScenarioConfig,
   dir: string,
+  locale?: string,
 ): VoiceClips | null {
   const vo = resolveVoiceover(cfg.voiceover);
   if (!vo) return null;
   const engine = speechEngine(vo);
   if ("error" in engine) return null;
+  const cacheDir = voiceoverCacheDir(dir, locale);
   const clips = new Map<string, VoiceClip>();
   for (const text of linesToSpeak(manifests, cfg)) {
-    const file = join(dir, "voiceover", clipKey(engine, vo, text) + ".wav");
+    const file = join(cacheDir, clipKey(engine, vo, text, locale) + ".wav");
     const ms = existsSync(file) ? wavLength(readFileSync(file)) : undefined;
     if (ms === undefined) return null;
     clips.set(text, { file, ms });
@@ -487,6 +506,7 @@ export const speakLines = Effect.fn("voiceover.speakLines")(function* (
   vo: Voiceover,
   cacheDir: string,
   log: (m: string) => void,
+  locale?: string,
 ): Effect.fn.Return<
   VoiceClips,
   RenderError | FfmpegError,
@@ -505,7 +525,7 @@ export const speakLines = Effect.fn("voiceover.speakLines")(function* (
     texts,
     (text) =>
       Effect.gen(function* () {
-        const key = clipKey(engine, vo, text);
+        const key = clipKey(engine, vo, text, locale);
         const file = join(cacheDir, `${key}.wav`);
         const cached = existsSync(file) ? wavLength(readFileSync(file)) : undefined;
         if (cached !== undefined) {

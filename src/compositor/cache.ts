@@ -33,6 +33,7 @@ import { Effect } from "effect";
 import { Ffmpeg } from "../ffmpeg.js";
 import type { ScenarioConfig } from "../types.js";
 import type { CompositorSetup, FrameInstruction } from "./draw.js";
+import { themeFontPaths } from "./fonts.js";
 import type { BackgroundSpec } from "./native-worker.js";
 
 export const RENDERER_CACHE_VERSION = "v2";
@@ -145,7 +146,9 @@ export function outputCodecKey(
     v: RENDERER_CACHE_VERSION,
     renderer,
     gpu: renderer === "blood" && gpuBinary ? fingerprintPath(gpuBinary, memo) : null,
-    font: cfg.theme.font ? fingerprintPath(cfg.theme.font, memo) : null,
+    font: cfg.theme.font
+      ? themeFontPaths(cfg.theme.font).map((p) => fingerprintPath(p, memo))
+      : null,
     width,
     height,
     fps,

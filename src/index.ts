@@ -218,3 +218,62 @@ export type {
 export type { TerminalCell, TerminalSnapshot } from "./surfaces/vt-emulator.js";
 export type { CodeOptions } from "./surfaces/code-diff.js";
 export { parseAsciicast, type CastEvent } from "./surfaces/asciicast.js";
+export {
+  t,
+  setActiveLocale,
+  getActiveLocale,
+  withLocaleContext,
+  loadCatalog,
+  lookupCatalogKey,
+  resolveTranslation,
+  resolveLocaleText,
+  resolveLocalizedTarget,
+  localizeOverlayEdits,
+  localizeManifest,
+  localizeCards,
+  findLocaleConfig,
+  applyLocaleConfig,
+  normalizeLocale,
+  isRtlLocale,
+  isCjkLocale,
+  localeDirection,
+  type LocaleContext,
+} from "./i18n/catalog.js";
+export {
+  containsCjk,
+  containsRtl,
+  containsLtr,
+  eastAsianWidth,
+  displayWidth,
+  estimateTextWidth,
+  segmentWords,
+  segmentGraphemes,
+  visibleGraphemeCount,
+  wrapText,
+} from "./i18n/segmenter.js";
+export {
+  LRI,
+  RLI,
+  PDI,
+  CJK_READING_CPS,
+  DEFAULT_READING_CPS,
+  localeReadingTime,
+  readingCps,
+  lintSubtitleCues,
+  isolateBidi,
+  isolateBidiLine,
+  type SubtitleWarning,
+  type SubtitleLintOptions,
+} from "./i18n/subtitles-i18n.js";
+export {
+  parseLocalesFlag,
+  localizedOutputFile,
+  planLocaleMatrix,
+  renderLocales,
+  renderLocalesEffect,
+  type LocaleMatrixEntry,
+  type PlanLocaleMatrixOptions,
+  type RenderLocalesOptions,
+  type LocaleRenderResult,
+  type RenderLocalesResult,
+} from "./i18n/matrix.js";

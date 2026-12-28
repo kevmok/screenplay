@@ -87,6 +87,164 @@ static NSString *bo_string_from_bytes(const uint8_t *ptr, size_t len) {
     return s != nil ? s : @"";
 }
 
+// ---------------------------------------------------------------------------
+// Thread-local locale/direction hints (optional additive C ABI)
+// ---------------------------------------------------------------------------
+
+static NSString * const kBoTextLocaleKey = @"screenplay.bo.textLocale";
+static NSString * const kBoTextDirKey = @"screenplay.bo.textDir";
+
+static NSString *bo_current_locale(void) {
+    NSString *loc = NSThread.currentThread.threadDictionary[kBoTextLocaleKey];
+    return (loc != nil && loc.length > 0) ? loc : nil;
+}
+
+static int32_t bo_current_dir_override(void) {
+    NSNumber *num = NSThread.currentThread.threadDictionary[kBoTextDirKey];
+    return num != nil ? [num intValue] : 0; // 0=auto, 1=ltr, 2=rtl
+}
+
+void bo_set_text_locale(const uint8_t *locale_ptr, size_t locale_len) {
+    @autoreleasepool {
+        NSString *loc = bo_string_from_bytes(locale_ptr, locale_len);
+        NSMutableDictionary *dict = NSThread.currentThread.threadDictionary;
+        if (loc.length == 0) [dict removeObjectForKey:kBoTextLocaleKey];
+        else dict[kBoTextLocaleKey] = loc;
+    }
+}
+
+void bo_set_text_direction(int32_t dir) {
+    @autoreleasepool {
+        NSMutableDictionary *dict = NSThread.currentThread.threadDictionary;
+        if (dir == 1 || dir == 2) dict[kBoTextDirKey] = @(dir);
+        else [dict removeObjectForKey:kBoTextDirKey];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Script, language, and BiDi detection helpers
+// ---------------------------------------------------------------------------
+
+static BOOL bo_cp_is_cjk(uint32_t cp) {
+    return (cp >= 0x2E80 && cp <= 0x303F) || // CJK radicals / symbols / punctuation
+           (cp >= 0x3040 && cp <= 0x30FF) || // Hiragana & Katakana
+           (cp >= 0x3400 && cp <= 0x4DBF) || // CJK Unified Ext A
+           (cp >= 0x4E00 && cp <= 0x9FFF) || // CJK Unified Ideographs
+           (cp >= 0xAC00 && cp <= 0xD7AF) || // Hangul Syllables
+           (cp >= 0xF900 && cp <= 0xFAFF) || // CJK Compatibility Ideographs
+           (cp >= 0xFF00 && cp <= 0xFFEF) || // Fullwidth Forms
+           (cp >= 0x20000 && cp <= 0x3FFFF); // CJK Ext B-H
+}
+
+static BOOL bo_cp_is_kana(uint32_t cp) {
+    return (cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF);
+}
+
+static BOOL bo_cp_is_hangul(uint32_t cp) {
+    return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) || (cp >= 0xAC00 && cp <= 0xD7AF);
+}
+
+static BOOL bo_cp_is_rtl(uint32_t cp) {
+    return (cp >= 0x0590 && cp <= 0x05FF) || // Hebrew
+           (cp >= 0x0600 && cp <= 0x06FF) || // Arabic
+           (cp >= 0x0700 && cp <= 0x074F) || // Syriac
+           (cp >= 0x0750 && cp <= 0x077F) || // Arabic Supplement
+           (cp >= 0x0780 && cp <= 0x07BF) || // Thaana
+           (cp >= 0x07C0 && cp <= 0x07FF) || // NKo
+           (cp >= 0x08A0 && cp <= 0x08FF) || // Arabic Extended-A
+           (cp >= 0xFB1D && cp <= 0xFDFF) || // Hebrew/Arabic Presentation Forms-A
+           (cp >= 0xFE70 && cp <= 0xFEFC);   // Arabic Presentation Forms-B
+}
+
+static BOOL bo_cp_is_strong_ltr(uint32_t cp) {
+    return (cp >= 'A' && cp <= 'Z') ||
+           (cp >= 'a' && cp <= 'z') ||
+           (cp >= 0x00C0 && cp <= 0x024F) ||
+           (cp >= 0x0370 && cp <= 0x052F);
+}
+
+static uint32_t bo_next_codepoint(NSString *text, NSUInteger *index) {
+    unichar c = [text characterAtIndex:*index];
+    (*index)++;
+    if (CFStringIsSurrogateHighCharacter(c) && *index < text.length) {
+        unichar lo = [text characterAtIndex:*index];
+        if (CFStringIsSurrogateLowCharacter(lo)) {
+            (*index)++;
+            return (uint32_t)CFStringGetLongCharacterForSurrogatePair(c, lo);
+        }
+    }
+    return (uint32_t)c;
+}
+
+static BOOL bo_text_contains_cjk(NSString *text) {
+    if (text == nil) return NO;
+    NSUInteger i = 0;
+    while (i < text.length) {
+        if (bo_cp_is_cjk(bo_next_codepoint(text, &i))) return YES;
+    }
+    return NO;
+}
+
+static BOOL bo_text_contains_rtl(NSString *text) {
+    if (text == nil) return NO;
+    NSUInteger i = 0;
+    while (i < text.length) {
+        if (bo_cp_is_rtl(bo_next_codepoint(text, &i))) return YES;
+    }
+    return NO;
+}
+
+static BOOL bo_locale_is_rtl(NSString *loc) {
+    if (loc == nil || loc.length == 0) return NO;
+    NSString *lower = [loc lowercaseString];
+    NSString *primary = [[lower componentsSeparatedByCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject];
+    return [primary isEqualToString:@"ar"] ||
+           [primary isEqualToString:@"he"] ||
+           [primary isEqualToString:@"iw"] ||
+           [primary isEqualToString:@"fa"] ||
+           [primary isEqualToString:@"ur"] ||
+           [primary isEqualToString:@"yi"] ||
+           [primary isEqualToString:@"ps"] ||
+           [primary isEqualToString:@"sd"] ||
+           [primary isEqualToString:@"ug"] ||
+           [primary isEqualToString:@"ku"] ||
+           [primary isEqualToString:@"dv"];
+}
+
+static BOOL bo_text_is_rtl(NSString *text) {
+    int32_t ov = bo_current_dir_override();
+    if (ov == 2) return YES;
+    if (ov == 1) return NO;
+    NSString *loc = bo_current_locale();
+    if (loc != nil) return bo_locale_is_rtl(loc);
+    if (text == nil) return NO;
+    NSUInteger i = 0;
+    while (i < text.length) {
+        uint32_t cp = bo_next_codepoint(text, &i);
+        if (cp == 0x2067 || cp == 0x200F) return YES; // RLI / RLM
+        if (cp == 0x2066 || cp == 0x200E) return NO;  // LRI / LRM
+        if (bo_cp_is_rtl(cp)) return YES;
+        if (bo_cp_is_strong_ltr(cp) || bo_cp_is_cjk(cp)) return NO;
+    }
+    return NO;
+}
+
+static NSString *bo_text_language(NSString *text) {
+    NSString *loc = bo_current_locale();
+    if (loc != nil) return loc;
+    if (text == nil || text.length == 0) return nil;
+    BOOL hasHan = NO;
+    NSUInteger i = 0;
+    while (i < text.length) {
+        uint32_t cp = bo_next_codepoint(text, &i);
+        if (bo_cp_is_kana(cp)) return @"ja";
+        if (bo_cp_is_hangul(cp)) return @"ko";
+        if (bo_cp_is_cjk(cp)) hasHan = YES;
+    }
+    return hasHan ? @"zh-Hans" : nil;
+}
+
 static void bo_parse_weight_range(NSString *weight, double *outMin, double *outMax) {
     NSString *trimmed = [weight stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) {
@@ -357,19 +515,49 @@ static CTFontRef bo_attach_symbol_cascade(CTFontRef base, NSArray<NSString *> *f
         }
         CFRelease(sysUi);
     }
-    NSArray<NSString *> *symFallbacks = @[@"Apple Symbols", @"Helvetica Neue", @"Menlo"];
-    for (NSString *sf in symFallbacks) {
+    NSString *loc = bo_current_locale();
+    NSString *lowerLoc = loc != nil ? [loc lowercaseString] : @"";
+    NSArray<NSString *> *cjkFallbacks;
+    if ([lowerLoc hasPrefix:@"ja"]) {
+        cjkFallbacks = @[@"Hiragino Sans", @"PingFang SC", @"PingFang TC", @"Apple SD Gothic Neo", @"Noto Sans CJK JP", @"Noto Sans CJK SC"];
+    } else if ([lowerLoc hasPrefix:@"zh-hant"] || [lowerLoc hasPrefix:@"zh-tw"] || [lowerLoc hasPrefix:@"zh-hk"]) {
+        cjkFallbacks = @[@"PingFang TC", @"Hiragino Sans", @"PingFang SC", @"Apple SD Gothic Neo", @"Noto Sans CJK TC", @"Noto Sans CJK SC"];
+    } else if ([lowerLoc hasPrefix:@"ko"]) {
+        cjkFallbacks = @[@"Apple SD Gothic Neo", @"Hiragino Sans", @"PingFang SC", @"PingFang TC", @"Noto Sans CJK KR"];
+    } else {
+        cjkFallbacks = @[@"Hiragino Sans", @"PingFang SC", @"PingFang TC", @"Apple SD Gothic Neo", @"Noto Sans CJK SC", @"Noto Sans CJK JP"];
+    }
+    NSArray<NSString *> *scriptFallbacks = @[
+        @"Geeza Pro",
+        @"Arial Hebrew",
+        @"SF Arabic",
+        @"Noto Sans Arabic",
+        @"Noto Sans Hebrew",
+        @"Apple Symbols",
+        @"Helvetica Neue",
+        @"Menlo",
+    ];
+    NSMutableArray<NSString *> *allFallbacks = [NSMutableArray arrayWithArray:cjkFallbacks];
+    [allFallbacks addObjectsFromArray:scriptFallbacks];
+    for (NSString *sf in allFallbacks) {
         const void *fk[] = { kCTFontFamilyNameAttribute };
         const void *fv[] = { (__bridge CFStringRef)sf };
         CFDictionaryRef fa = CFDictionaryCreate(
             kCFAllocatorDefault, fk, fv, 1,
             &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
         );
-        CTFontDescriptorRef sd = CTFontDescriptorCreateWithAttributes(fa);
+        CTFontDescriptorRef raw = CTFontDescriptorCreateWithAttributes(fa);
         CFRelease(fa);
-        if (sd != NULL) {
-            [cascade addObject:(__bridge id)sd];
-            CFRelease(sd);
+        if (raw != NULL) {
+            CTFontDescriptorRef matched = CTFontDescriptorCreateMatchingFontDescriptor(raw, NULL);
+            CFRelease(raw);
+            if (matched != NULL) {
+                NSString *mf = (__bridge_transfer NSString *)CTFontDescriptorCopyAttribute(matched, kCTFontFamilyNameAttribute);
+                if (mf != nil && [mf caseInsensitiveCompare:sf] == NSOrderedSame) {
+                    [cascade addObject:(__bridge id)matched];
+                }
+                CFRelease(matched);
+            }
         }
     }
     if (cascade.count == 0) return base;
@@ -432,39 +620,83 @@ static CTFontRef bo_create_font(NSString *fontSpec, int32_t weight, CGFloat size
 // Text measurement, wrapping, truncation, and drawing helpers
 // ---------------------------------------------------------------------------
 
-static CTLineRef bo_make_line(NSString *text, CTFontRef font, CGColorRef color) {
-    const void *keys[] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
-    const void *vals[] = { font, color };
-    CFDictionaryRef attrs = CFDictionaryCreate(
-        kCFAllocatorDefault, keys, vals, 2,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
-    );
+static CFAttributedStringRef bo_make_attr_string(NSString *text, CTFontRef font, CGColorRef color) {
+    NSString *safeText = text != nil ? text : @"";
+    BOOL isRTL = bo_text_is_rtl(safeText);
+    NSString *lang = bo_text_language(safeText);
+
+    CTWritingDirection baseDir = isRTL ? kCTWritingDirectionRightToLeft : kCTWritingDirectionLeftToRight;
+    CTParagraphStyleSetting pSettings[] = {
+        { kCTParagraphStyleSpecifierBaseWritingDirection, sizeof(CTWritingDirection), &baseDir }
+    };
+    CTParagraphStyleRef pStyle = CTParagraphStyleCreate(pSettings, 1);
+
+    NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithCapacity:5];
+    attrs[(__bridge NSString *)kCTFontAttributeName] = (__bridge id)font;
+    attrs[(__bridge NSString *)kCTParagraphStyleAttributeName] = (__bridge id)pStyle;
+    if (color != NULL) {
+        attrs[(__bridge NSString *)kCTForegroundColorAttributeName] = (__bridge id)color;
+    }
+    if (lang != nil) {
+        attrs[(__bridge NSString *)kCTLanguageAttributeName] = lang;
+    }
+    if (isRTL) {
+        // Explicit BiDi embedding direction ensures mixed RTL+LTR segments shape correctly in CoreText.
+        attrs[(__bridge NSString *)kCTWritingDirectionAttributeName] = @[
+            @(kCTWritingDirectionRightToLeft | kCTWritingDirectionEmbedding)
+        ];
+    }
+
     CFAttributedStringRef astr = CFAttributedStringCreate(
-        kCFAllocatorDefault, (__bridge CFStringRef)(text != nil ? text : @""), attrs
+        kCFAllocatorDefault,
+        (__bridge CFStringRef)safeText,
+        (__bridge CFDictionaryRef)attrs
     );
+    CFRelease(pStyle);
+    return astr;
+}
+
+static CTLineRef bo_make_line(NSString *text, CTFontRef font, CGColorRef color) {
+    CFAttributedStringRef astr = bo_make_attr_string(text, font, color);
     CTLineRef line = CTLineCreateWithAttributedString(astr);
     CFRelease(astr);
-    CFRelease(attrs);
     return line;
 }
 
 static CGFloat bo_measure_text(NSString *text, CTFontRef font) {
     if (text == nil || text.length == 0) return 0.0;
-    const void *keys[] = { kCTFontAttributeName };
-    const void *vals[] = { font };
-    CFDictionaryRef attrs = CFDictionaryCreate(
-        kCFAllocatorDefault, keys, vals, 1,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
-    );
-    CFAttributedStringRef astr = CFAttributedStringCreate(
-        kCFAllocatorDefault, (__bridge CFStringRef)text, attrs
-    );
+    CFAttributedStringRef astr = bo_make_attr_string(text, font, NULL);
     CTLineRef line = CTLineCreateWithAttributedString(astr);
     double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
     CFRelease(line);
     CFRelease(astr);
-    CFRelease(attrs);
     return (CGFloat)w;
+}
+
+static NSArray<NSString *> *bo_wrap_typesetter(NSString *para, CTFontRef font, CGFloat maxW) {
+    if (para.length == 0) return @[@""];
+    if (maxW <= 0.0) return @[para];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    CFAttributedStringRef astr = bo_make_attr_string(para, font, NULL);
+    CTTypesetterRef ts = CTTypesetterCreateWithAttributedString(astr);
+    CFIndex len = (CFIndex)para.length;
+    CFIndex start = 0;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
+    while (start < len) {
+        CFIndex count = CTTypesetterSuggestLineBreak(ts, start, (double)maxW);
+        if (count <= 0) {
+            NSRange seq = [para rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)start];
+            count = (CFIndex)(seq.length > 0 ? seq.length : 1);
+        }
+        // Prevent overflow if CoreText keeps a single oversized run intact when we can still advance safely.
+        NSRange range = NSMakeRange((NSUInteger)start, (NSUInteger)count);
+        NSString *piece = [[para substringWithRange:range] stringByTrimmingCharactersInSet:ws];
+        [out addObject:piece];
+        start += count;
+    }
+    CFRelease(ts);
+    CFRelease(astr);
+    return out.count > 0 ? out : @[@""];
 }
 
 static NSArray<NSString *> *bo_wrap_text(NSString *text, CTFontRef font, CGFloat maxW) {
@@ -472,13 +704,30 @@ static NSArray<NSString *> *bo_wrap_text(NSString *text, CTFontRef font, CGFloat
     NSArray<NSString *> *paras = [text componentsSeparatedByString:@"\n"];
     NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
     for (NSString *para in paras) {
+        if (para.length == 0) {
+            [lines addObject:@""];
+            continue;
+        }
+        // Use CoreText CTTypesetter for CJK, RTL, or any paragraph containing an oversized token.
+        if (bo_text_contains_cjk(para) || bo_text_contains_rtl(para)) {
+            [lines addObjectsFromArray:bo_wrap_typesetter(para, font, maxW)];
+            continue;
+        }
         NSArray<NSString *> *rawWords = [para componentsSeparatedByCharactersInSet:ws];
         NSMutableArray<NSString *> *words = [NSMutableArray array];
+        BOOL oversized = NO;
         for (NSString *w in rawWords) {
-            if (w.length > 0) [words addObject:w];
+            if (w.length > 0) {
+                [words addObject:w];
+                if (maxW > 0.0 && bo_measure_text(w, font) > maxW) oversized = YES;
+            }
         }
         if (words.count == 0) {
             [lines addObject:@""];
+            continue;
+        }
+        if (oversized) {
+            [lines addObjectsFromArray:bo_wrap_typesetter(para, font, maxW)];
             continue;
         }
         NSString *line = @"";

@@ -55,11 +55,38 @@ export const themeFace = (path: string): FontFace => ({
   path,
 });
 
+/** Normalize `theme.font` (a single path or ordered fallback stack) to a deduplicated path array. */
+export function themeFontPaths(themeFont?: string | ReadonlyArray<string>): string[] {
+  if (!themeFont) return [];
+  const raw = typeof themeFont === "string" ? [themeFont] : themeFont;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of raw) {
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Registerable font faces for a single theme font path or ordered fallback stack. */
+export function themeFaces(themeFont?: string | ReadonlyArray<string>): FontFace[] {
+  return themeFontPaths(themeFont).map(themeFace);
+}
+
+/** System CJK, Arabic, and Hebrew fallback families appended when rendering multi-font stacks or localized plans. */
+export const SCRIPT_FALLBACK_FONTS = `"Hiragino Sans", "PingFang SC", "Apple SD Gothic Neo", "Geeza Pro", "Arial Hebrew", "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans Arabic", "Noto Sans Hebrew"`;
+
 /**
- * The CSS font list every overlay draws with: the theme's font, then the bundled Inter, then the
- * system UI face if Inter is missing. A character the theme's font lacks comes from the next.
+ * The CSS font list every overlay draws with: the theme's font(s) in order, then the bundled
+ * Inter, then system UI faces (plus CJK, Arabic, and Hebrew fallback families when a fallback
+ * stack array or locale is provided). A character a font lacks comes from the next.
  */
-export function overlayFont(themeFont?: string): string {
-  const inter = `"${OVERLAY_FAMILY}", "Inter", "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
-  return themeFont ? `"${themeFamily(themeFont)}", ${inter}` : inter;
+export function overlayFont(themeFont?: string | ReadonlyArray<string>, locale?: string): string {
+  const includeScripts = Array.isArray(themeFont) || Boolean(locale);
+  const base = includeScripts
+    ? `"${OVERLAY_FAMILY}", "Inter", "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "Noto Sans", ${SCRIPT_FALLBACK_FONTS}, "DejaVu Sans", Arial, sans-serif`
+    : `"${OVERLAY_FAMILY}", "Inter", "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans", Arial, sans-serif`;
+  const families = themeFontPaths(themeFont).map((p) => `"${themeFamily(p)}"`);
+  return families.length ? `${families.join(", ")}, ${base}` : base;
 }

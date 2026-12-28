@@ -13,7 +13,7 @@ import { cachedSpeech } from "./voiceover.js";
 import { chapterEdits, editedChapters, openChapters, singleTakeEditError } from "./chapters.js";
 import { drawFrame, type DrawEnv, type FrameInstruction } from "./draw.js";
 import { applyEdits, temporalInfo } from "./edits.js";
-import { overlayFontFiles, themeFace } from "./fonts.js";
+import { overlayFontFiles, themeFaces } from "./fonts.js";
 import type { BackgroundSpec } from "./native-worker.js";
 import { drawingOf, imageDrawing } from "./outputs.js";
 import {
@@ -105,8 +105,7 @@ export const drawPreviewTiles = Effect.fnUntraced(function* (
   const { width: w, height: h, logo } = plan.setup;
   const tiles = yield* Effect.try({
     try: () => {
-      const fonts = overlayFontFiles();
-      if (cfg.theme.font) fonts.push(themeFace(cfg.theme.font));
+      const fonts = [...overlayFontFiles(), ...themeFaces(cfg.theme.font)];
       for (const f of fonts) m.GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
       const image = (path: string) => {
         const im = new m.Image();

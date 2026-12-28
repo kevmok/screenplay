@@ -10,7 +10,7 @@ import type { ThemeConfig } from "../types.js";
 import type { FrameInstruction } from "./draw.js";
 import { readCharacterMap } from "./font-file.js";
 import { menuText } from "./menus.js";
-import { themeFace } from "./fonts.js";
+import { themeFace, themeFontPaths } from "./fonts.js";
 
 type Canvas = typeof import("@napi-rs/canvas");
 
@@ -168,40 +168,47 @@ export const checkTheme = Effect.fnUntraced(function* (
     }
   }
 
-  const path = theme.font;
-  if (!path) return warnings;
-  if (!existsSync(path)) {
-    return yield* fail(
-      `theme.font is ${path}, which is not there. A relative path in a scenario's config is found from the scenario's folder, and in --config from the folder screenplay runs in.`,
-    );
+  const paths = themeFontPaths(theme.font);
+  if (!paths.length) return warnings;
+  const maps: { path: string; map: ReturnType<typeof readCharacterMap> }[] = [];
+  for (const path of paths) {
+    if (!existsSync(path)) {
+      return yield* fail(
+        `theme.font is ${path}, which is not there. A relative path in a scenario's config is found from the scenario's folder, and in --config from the folder screenplay runs in.`,
+      );
+    }
+    const notFont = (why: string) =>
+      fail(
+        `theme.font is ${path}, which screenplay can't draw with: ${why}. Give a .ttf, .otf, .woff or .woff2 file.`,
+      );
+    const map = readCharacterMap(readFileSync(path));
+    if ("error" in map) return yield* notFont(map.error);
+    const face = themeFace(path);
+    if (!loaded.has(face.family)) {
+      if (!canvas.GlobalFonts.registerFromPath(path, face.family, { weight: face.weight }))
+        return yield* notFont("Skia could not load it");
+      loaded.add(face.family);
+    }
+    maps.push({ path, map });
   }
-  const notFont = (why: string) =>
-    fail(
-      `theme.font is ${path}, which screenplay can't draw with: ${why}. Give a .ttf, .otf, .woff or .woff2 file.`,
-    );
-  const map = readCharacterMap(readFileSync(path));
-  if ("error" in map) return yield* notFont(map.error);
-  const face = themeFace(path);
-  if (!loaded.has(face.family)) {
-    if (!canvas.GlobalFonts.registerFromPath(path, face.family, { weight: face.weight }))
-      return yield* notFont("Skia could not load it");
-    loaded.add(face.family);
-  }
-  const missing = [...text].filter((c) => !/\s/u.test(c) && !map.has(c.codePointAt(0)!));
+  const hasGlyph = (codePoint: number) =>
+    maps.some(({ map }) => !("error" in map) && map.has(codePoint));
+  const missing = [...text].filter((c) => !/\s/u.test(c) && !hasGlyph(c.codePointAt(0)!));
   const list = (cs: string[]) =>
     cs
       .slice(0, 12)
       .map((c) => `"${c}"`)
       .join(", ") + (cs.length > 12 ? ` and ${cs.length - 12} more` : "");
   const letters = missing.filter((c) => /[\p{L}\p{N}]/u.test(c));
+  const fontLabel = paths.length === 1 ? paths[0] : `[${paths.join(", ")}]`;
   // A word with a letter from another font looks broken; a key symbol from Inter does not.
   if (letters.length)
     return yield* fail(
-      `theme.font ${path} has no ${list(letters)}, which the take's overlays show. Give a font that has them, or drop theme.font to draw them in the bundled Inter.`,
+      `theme.font ${fontLabel} has no ${list(letters)}, which the take's overlays show. Give a font that has them, or drop theme.font to draw them in the bundled Inter.`,
     );
   if (missing.length)
     warnings.push(
-      `theme.font ${path} has no ${list(missing)}, so the overlays draw those in the bundled Inter.`,
+      `theme.font ${fontLabel} has no ${list(missing)}, so the overlays draw those in the bundled Inter.`,
     );
   return warnings;
 });

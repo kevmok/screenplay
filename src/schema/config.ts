@@ -897,17 +897,25 @@ export interface CalloutsConfig extends Types.DeepMutable<typeof CalloutsConfig.
 
 const Callouts = Schema.Union([CalloutsConfig, Schema.Literal(false)]);
 
+/** Writing direction for localized text and subtitles. */
+export const TextDirection = Schema.Literals(["ltr", "rtl"]);
+export type TextDirection = typeof TextDirection.Type;
+
+/** A single overlay font file or an ordered fallback font stack. */
+export const ThemeFont = Schema.Union([Schema.String, Schema.mutable(Schema.Array(Schema.String))]);
+export type ThemeFont = Types.DeepMutable<typeof ThemeFont.Type>;
+
 /**
  * One brand look for every overlay: callouts, captions, key pills, title cards and the window
  * bar's title. Each key is optional, and an overlay's own setting (`callouts.color`) wins over it.
  */
 export const ThemeConfig = Schema.Struct({
   /**
-   * A font file (.ttf, .otf, .woff or .woff2) for every overlay's text. A relative path in a
-   * scenario's config is found from the scenario's folder, and anywhere else from the folder
-   * screenplay runs in; it is saved absolute. Default the bundled Inter.
+   * A font file (.ttf, .otf, .woff or .woff2) or ordered fallback font stack for every overlay's
+   * text. Relative paths in a scenario's config resolve from the scenario's folder, and anywhere
+   * else from the folder screenplay runs in; saved absolute. Default the bundled Inter.
    */
-  font: Schema.optional(Schema.String),
+  font: Schema.optional(ThemeFont),
   /** The callout's arrow or box. Default "#ffb020". */
   accent: Schema.optional(Schema.String),
   /** Behind a label's text: callouts, captions and key pills. Default their dark glass, about rgba(14,14,18,0.84). */
@@ -918,6 +926,39 @@ export const ThemeConfig = Schema.Struct({
   radius: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export interface ThemeConfig extends Types.DeepMutable<typeof ThemeConfig.Type> {}
+
+/** Per-locale overrides for text direction, fonts, voiceover, and subtitles. */
+export const LocaleConfig = Schema.Struct({
+  /** Writing direction override for this locale (auto-detected for ar/he/fa/ur/etc. when omitted). */
+  dir: Schema.optional(TextDirection),
+  /** Font file or ordered fallback font stack for this locale's overlays. */
+  font: Schema.optional(ThemeFont),
+  /** Voiceover override for this locale (e.g. a locale-appropriate macOS `say` voice or Piper model). */
+  voiceover: Schema.optional(Schema.Union([Schema.Boolean, VoiceoverConfig])),
+  /** Sidecar subtitle format override for this locale. */
+  subtitles: Schema.optional(
+    Schema.Union([SubtitleFormat, Schema.mutable(Schema.Array(SubtitleFormat))]),
+  ),
+});
+export interface LocaleConfig extends Types.DeepMutable<typeof LocaleConfig.Type> {}
+
+/** Translation catalog keyed by locale, then message key. */
+export const I18nCatalog = Schema.Record(
+  Schema.String,
+  Schema.Record(Schema.String, Schema.String),
+);
+export type I18nCatalog = Types.DeepMutable<typeof I18nCatalog.Type>;
+
+/** Multi-language localization settings for recording and post-capture matrix rendering. */
+export const I18nConfig = Schema.Struct({
+  /** Base/source locale recorded in the take (e.g. `"en"`). */
+  defaultLocale: Schema.optional(Schema.String),
+  /** Per-locale configuration keyed by BCP 47 locale tag (e.g. `"de"`, `"ja"`, `"ar"`). */
+  locales: Schema.optional(Schema.Record(Schema.String, LocaleConfig)),
+  /** Path to a JSON catalog file, or an inline `{ [locale]: { [key]: text } }` catalog object. */
+  catalog: Schema.optional(Schema.Union([Schema.String, I18nCatalog])),
+});
+export interface I18nConfig extends Types.DeepMutable<typeof I18nConfig.Type> {}
 
 /**
  * A moment the page's clock starts at: a date and time on the page's own clock (`browser.timezoneId`,
@@ -1085,6 +1126,8 @@ export const ScenarioConfig = Schema.Struct({
    * under the video. `true` or an object turns it on. Nothing is sent anywhere. Default false.
    */
   voiceover: Schema.Union([Schema.Boolean, VoiceoverConfig]),
+  /** Multi-language localization settings: default locale, per-locale overrides, and translation catalog. */
+  i18n: Schema.optional(I18nConfig),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 

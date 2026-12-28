@@ -419,20 +419,37 @@ const record = command(
       "name|index",
       "restore a matching checkpoint from <take>/.capture-cache/ (or fast-replay prefix off-camera) and record only the suffix",
     ),
+    locale: value(
+      "locale",
+      "tag",
+      "active BCP 47 locale for catalog key resolution (`t()`) and browser locale",
+    ),
   },
   (o) =>
     Effect.gen(function* () {
-      const [{ importScenario }, runner, { render }, { latestTake }] = yield* Effect.promise(() =>
-        Promise.all([
-          import("./load-scenario.js"),
-          import("./runner/index.js"),
-          import("./compositor/render.js"),
-          import("./runner/chapters.js"),
-        ]),
+      const [{ importScenario }, runner, { render }, { latestTake }, i18n] = yield* Effect.promise(
+        () =>
+          Promise.all([
+            import("./load-scenario.js"),
+            import("./runner/index.js"),
+            import("./compositor/render.js"),
+            import("./runner/chapters.js"),
+            import("./i18n/catalog.js"),
+          ]),
       );
       const file = o.scenario;
       const scenario = yield* importScenario(file);
       const rawOverrides = yield* parseOverrides(o);
+      if (o.locale) {
+        rawOverrides.browser = { ...rawOverrides.browser, locale: i18n.normalizeLocale(o.locale) };
+        const catalogSource = rawOverrides.i18n?.catalog ?? scenario.config.i18n?.catalog;
+        const catalog = yield* i18n.loadCatalog(catalogSource, dirname(resolve(file)));
+        i18n.setActiveLocale({
+          locale: o.locale,
+          defaultLocale: rawOverrides.i18n?.defaultLocale ?? scenario.config.i18n?.defaultLocale,
+          catalog,
+        });
+      }
       const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
       const requestedBrand = o.brand ?? scenario.config.brand;
       const brand = yield* brandMod.loadBrandFor(dirname(resolve(file)), requestedBrand);
@@ -585,6 +602,7 @@ const record = command(
           outputs: outputs.length ? [...(scenario.config.outputs ?? [{}]), ...outputs] : undefined,
           draft: o.draft || undefined,
           contactSheet: !o.noContactSheet,
+          locale: o.locale,
           log,
           onProgress: progress,
         });
@@ -1321,6 +1339,16 @@ const render = command(
       "name",
       "the voiceover's voice (a name `say -v '?'` lists); turns the voiceover on",
     ),
+    locale: value(
+      "locale",
+      "tag",
+      "render with a specific BCP 47 locale (applies i18n.catalog, fonts, voiceover, and BiDi subtitles without re-recording)",
+    ),
+    locales: value(
+      "locales",
+      "all|list",
+      "fan out localized renders for `all` configured i18n.locales or a comma-separated list (e.g. `en,de,ja,ar`)",
+    ),
   },
   (o) =>
     Effect.gen(function* () {
@@ -1364,6 +1392,40 @@ const render = command(
           ...(typeof config.voiceover === "object" ? config.voiceover : {}),
           ...(o.voice ? { voice: o.voice } : {}),
         };
+      if (o.locales) {
+        if (o.locale)
+          return yield* new UsageError({
+            message: "Pass either --locale or --locales, not both.",
+          });
+        const { renderLocalesEffect } = yield* Effect.promise(() => import("./i18n/matrix.js"));
+        const matrix = yield* renderLocalesEffect({
+          recordingDir: o.recordingDir,
+          outFile: o.out[0],
+          locales: o.locales,
+          config,
+          resetLook: o.resetLook || undefined,
+          draft: o.draft || undefined,
+          contactSheet: !o.noContactSheet,
+          log,
+          onProgress: progress,
+        });
+        console.log(
+          JSON.stringify(
+            {
+              locales: matrix.locales.map((entry) => ({
+                locale: entry.locale,
+                dir: entry.dir,
+                voiceoverDir: entry.voiceoverDir,
+                ...renderedJson(entry.result),
+              })),
+              ...warn(matrix.warnings),
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
       const outputs = [...o.out.map((file) => ({ file })), ...(yield* parsePresets(o.preset))];
       const res = yield* renderTake({
         recordingDir: o.recordingDir,
@@ -1372,6 +1434,8 @@ const render = command(
         resetLook: o.resetLook || undefined,
         draft: o.draft || undefined,
         contactSheet: !o.noContactSheet,
+        locale: o.locale,
+        noSaveLook: o.locale ? true : undefined,
         log,
         onProgress: progress,
       });
