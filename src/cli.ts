@@ -41,7 +41,7 @@ import { exportRequest, packageImport } from "./package-import.js";
 import { packageRoot } from "./paths.js";
 import { JournalRequest } from "./protocol.js";
 import type { RoleTarget } from "./resolver.js";
-import { decodeUserConfig } from "./schema/config.js";
+import { ByteSize, decodeUserConfig } from "./schema/config.js";
 import {
   LastWords,
   PlaywrightSignals,
@@ -1176,6 +1176,82 @@ const render = command(
     }),
 );
 
+const compareCommand = command(
+  "compare",
+  "Compare two recording directories in one silent video and a keyframe sheet",
+  {
+    takeA: Argument.String("takeA"),
+    takeB: Argument.String("takeB"),
+    mode: Flag.Literals("mode", ["split", "wipe", "stack"]).pipe(
+      Flag.withDescription("side by side (default), animated wipe, or top and bottom"),
+      Flag.optional,
+    ),
+    sync: Flag.String("sync").pipe(
+      Flag.withMetavar("start|stretch|step:<name>"),
+      Flag.withDescription(
+        "align starts (default), match durations, or align the first named step or mark",
+      ),
+      Flag.filterMap(
+        Schema.decodeUnknownOption(
+          Schema.Union([
+            Schema.Literals(["start", "stretch"]),
+            Schema.TemplateLiteral(["step:", Schema.String]),
+          ]),
+        ),
+        () => "start, stretch or step:<name>",
+      ),
+      Flag.optional,
+    ),
+    labels: Flag.String("labels").pipe(
+      Flag.withMetavar("A,B"),
+      Flag.withDescription('two labels (default "Before,After")'),
+      Flag.filterMap(
+        (s) =>
+          Schema.decodeUnknownOption(Schema.Tuple([Schema.NonEmptyString, Schema.NonEmptyString]))(
+            s.split(",").map((label) => label.trim()),
+          ),
+        () => "two comma-separated labels",
+      ),
+      Flag.optional,
+    ),
+    timers: on("timers", "show elapsed seconds for each take"),
+    background: value(
+      "background",
+      "css",
+      "background preset, CSS colour or gradient (default midnight)",
+    ),
+    width: shared.width,
+    height: shared.height,
+    fps: numeric("fps", "n", "frame rate (default 30 for video, 20 for images)", Positive).pipe(
+      Flag.optional,
+    ),
+    outFile: value("out", "file", "destination (default compare.<format>)", "o"),
+    format: Flag.Literals("format", ["mp4", "webm", "gif", "webp"]).pipe(
+      Flag.withDescription("output format (default from --out, otherwise mp4)"),
+      Flag.optional,
+    ),
+    maxBytes: Flag.String("max-bytes").pipe(
+      Flag.withDescription("size limit in bytes or with a unit such as 10MB"),
+      Flag.filterMap(
+        (s) => Schema.decodeOption(ByteSize)(/^\d+$/.test(s) ? Number(s) : s),
+        () => "bytes or a size such as 10MB",
+      ),
+      Flag.optional,
+    ),
+    json: on("json", "print paths, timing and file details as JSON"),
+  },
+  ({ json, ...options }) =>
+    Effect.gen(function* () {
+      const { compare } = yield* Effect.promise(() => import("./compositor/compare.js"));
+      const { outFile: video, contactSheet: keyframes, ...details } = yield* compare(options);
+      if (json) console.log(JSON.stringify({ video, keyframes, ...details }, null, 2));
+      else {
+        for (const warning of details.warnings) log(warning);
+        console.log(`Wrote ${video} and ${keyframes}`);
+      }
+    }),
+);
+
 const previewSheetCommand = command(
   "preview-sheet",
   "Draw selected moments as a labelled JPEG without encoding a video or saving the look",
@@ -1939,6 +2015,7 @@ const cli = Command.make("screenplay").pipe(
     find,
     explore,
     render,
+    compareCommand,
     preview,
     frame,
     previewSheetCommand,

@@ -70,6 +70,11 @@ export {
   type RenderResult,
   type RenderedOutput,
 } from "./compositor/render.js";
+export {
+  compareRecordings,
+  type CompareOptions,
+  type CompareResult,
+} from "./compositor/compare.js";
 export { presets, presetNames, type Preset } from "./presets.js";
 export { defaultConfig, resolveConfig, viewports } from "./config.js";
 export * from "./types.js";
