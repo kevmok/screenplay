@@ -56,7 +56,12 @@ export type {
   RedactBox,
   RedactConfig,
   CalloutsConfig,
+  TextDirection,
+  ThemeFont,
   ThemeConfig,
+  LocaleConfig,
+  I18nCatalog,
+  I18nConfig,
   VoiceCommand,
   VoiceoverConfig,
 } from "./schema/config.js";

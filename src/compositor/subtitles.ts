@@ -6,6 +6,8 @@
  */
 import { extname } from "node:path";
 import type { FrameInstruction } from "./draw.js";
+import { isolateBidi } from "../i18n/subtitles-i18n.js";
+import type { TextDirection } from "../schema/config.js";
 
 export type SubtitleFormat = "vtt" | "srt";
 
@@ -76,27 +78,40 @@ const lines = (text: string) =>
 const escapeVtt = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-export function formatSubtitles(cues: ReadonlyArray<Cue>, format: SubtitleFormat): string {
+export interface FormatSubtitlesOptions {
+  locale?: string;
+  dir?: TextDirection;
+}
+
+export function formatSubtitles(
+  cues: ReadonlyArray<Cue>,
+  format: SubtitleFormat,
+  options?: FormatSubtitlesOptions,
+): string {
+  const formatLine = (text: string) => isolateBidi(lines(text), options?.locale, options?.dir);
   if (format === "vtt") {
+    const header = options?.locale ? `WEBVTT\nLanguage: ${options.locale}` : "WEBVTT";
     const body = cues.map(
       (c, i) =>
-        `${i + 1}\n${timestamp(c.start, ".")} --> ${timestamp(c.end, ".")}\n${escapeVtt(lines(c.text))}`,
+        `${i + 1}\n${timestamp(c.start, ".")} --> ${timestamp(c.end, ".")}\n${escapeVtt(formatLine(c.text))}`,
     );
-    return ["WEBVTT", ...body].join("\n\n") + "\n";
+    return [header, ...body].join("\n\n") + "\n";
   }
   return (
     cues
       .map(
         (c, i) =>
-          `${i + 1}\n${timestamp(c.start, ",")} --> ${timestamp(c.end, ",")}\n${lines(c.text)}`,
+          `${i + 1}\n${timestamp(c.start, ",")} --> ${timestamp(c.end, ",")}\n${formatLine(c.text)}`,
       )
       .join("\n\n") + "\n"
   );
 }
 
-/** The sidecar subtitle file next to a video: `demo.mp4` -> `demo.vtt`. */
-export const sidecarFile = (video: string, format: SubtitleFormat) =>
-  `${video.replace(/\.[^./\\]+$/, "")}.${format}`;
+/** The sidecar subtitle file next to a video: `demo.mp4` -> `demo.vtt`, or `demo.<locale>.vtt` when localized. */
+export const sidecarFile = (video: string, format: SubtitleFormat, locale?: string) => {
+  const stem = video.replace(/\.[^./\\]+$/, "");
+  return locale ? `${stem}.${locale}.${format}` : `${stem}.${format}`;
+};
 
 /** `output.subtitles` as a list of formats. */
 export const subtitleFormats = (

@@ -142,3 +142,62 @@ export * from "./types.js";
 export { sanitizeTake } from "./privacy/audit.js";
 export type { SubstituteRule, SyntheticKind } from "./privacy/synthetic.js";
 export type { AutoPii, Network } from "./privacy/config.js";
+export {
+  t,
+  setActiveLocale,
+  getActiveLocale,
+  withLocaleContext,
+  loadCatalog,
+  lookupCatalogKey,
+  resolveTranslation,
+  resolveLocaleText,
+  resolveLocalizedTarget,
+  localizeOverlayEdits,
+  localizeManifest,
+  localizeCards,
+  findLocaleConfig,
+  applyLocaleConfig,
+  normalizeLocale,
+  isRtlLocale,
+  isCjkLocale,
+  localeDirection,
+  type LocaleContext,
+} from "./i18n/catalog.js";
+export {
+  containsCjk,
+  containsRtl,
+  containsLtr,
+  eastAsianWidth,
+  displayWidth,
+  estimateTextWidth,
+  segmentWords,
+  segmentGraphemes,
+  visibleGraphemeCount,
+  wrapText,
+} from "./i18n/segmenter.js";
+export {
+  LRI,
+  RLI,
+  PDI,
+  CJK_READING_CPS,
+  DEFAULT_READING_CPS,
+  localeReadingTime,
+  readingCps,
+  lintSubtitleCues,
+  isolateBidi,
+  isolateBidiLine,
+  type SubtitleWarning,
+  type SubtitleLintOptions,
+} from "./i18n/subtitles-i18n.js";
+export {
+  parseLocalesFlag,
+  localizedOutputFile,
+  planLocaleMatrix,
+  renderLocales,
+  renderLocalesEffect,
+  type LocaleMatrixEntry,
+  type PlanLocaleMatrixOptions,
+  type RenderLocalesOptions,
+  type LocaleRenderResult,
+  type RenderLocalesResult,
+} from "./i18n/matrix.js";

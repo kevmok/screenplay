@@ -379,14 +379,19 @@ export function resolveConfig(...patches: (UserScenarioConfig | undefined)[]): S
  * any folder. For a scenario's config `base` is the scenario's folder; for any other config, the
  * folder screenplay runs in.
  */
-export function withThemeFontFrom<T extends { theme?: { font?: string } }>(
+export function withThemeFontFrom<T extends { theme?: { font?: string | string[] } }>(
   cfg: T,
   base = process.cwd(),
 ): T {
   const font = cfg.theme?.font;
-  return font && !isAbsolute(font)
-    ? { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } }
-    : cfg;
+  if (!font) return cfg;
+  if (Array.isArray(font)) {
+    const resolved = font.map((f) => (isAbsolute(f) ? f : resolve(base, f)));
+    return resolved.every((f, i) => f === font[i])
+      ? cfg
+      : { ...cfg, theme: { ...cfg.theme, font: resolved } };
+  }
+  return isAbsolute(font) ? cfg : { ...cfg, theme: { ...cfg.theme, font: resolve(base, font) } };
 }
 
 /**

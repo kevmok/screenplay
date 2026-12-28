@@ -13,6 +13,7 @@ import { planAutoZoom } from "./auto-zoom.js";
 import type { RedactPlan, RedactRect } from "./redact.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { typesCharacter } from "../keys.js";
+import { localeReadingTime } from "../i18n/subtitles-i18n.js";
 
 export const MAX_PLAN_FRAMES = 600_000;
 
@@ -985,8 +986,7 @@ export function keyHudAt(toasts: KeyToast[], t: number): KeyHud | null {
   return null;
 }
 
-/** How long a caption stays up when the scenario does not say: long enough to read it. */
-export function readingTime(text: string): number {
-  const words = text.trim().split(/\s+/).length;
-  return clamp(900 + words * 320, 1800, 8000);
+/** How long a caption stays up when the scenario does not say: locale-aware character/script budget. */
+export function readingTime(text: string, locale?: string): number {
+  return localeReadingTime(text, locale);
 }

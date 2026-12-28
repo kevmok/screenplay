@@ -6,6 +6,7 @@ import { drawDevice, type DeviceSetup } from "./device.js";
 import { drawMenus, type MenuDraw } from "./menus.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
 import type { LabelLook } from "./theme.js";
+import { wrapText } from "../i18n/segmenter.js";
 import type { Tilt } from "./tilt.js";
 
 export interface Box {
@@ -534,21 +535,8 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     }
   };
 
-  const wrap = (text: string, maxW: number): string[] => {
-    const lines: string[] = [];
-    for (const para of text.split("\n")) {
-      let line = "";
-      for (const word of para.split(/\s+/)) {
-        const next = line ? line + " " + word : word;
-        if (line && ctx.measureText(next).width > maxW) {
-          lines.push(line);
-          line = word;
-        } else line = next;
-      }
-      lines.push(line);
-    }
-    return lines;
-  };
+  const wrap = (text: string, maxW: number): string[] =>
+    wrapText((s) => ctx.measureText(s).width, text, maxW);
 
   /** Draws the caption and returns the top edge it occupies, so the key pill can sit above it. */
   const drawCaption = (): number | null => {

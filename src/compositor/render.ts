@@ -110,7 +110,17 @@ import { contactSheet, sampleTile, type PixelTile } from "../contact-sheet.js";
 import { Ffmpeg } from "../ffmpeg.js";
 import { clamp, lerp, resolveEasing } from "../motion.js";
 import { decodeManifest } from "../schema/manifest.js";
-import { overlayFont, overlayFontFiles, themeFace, type FontFace } from "./fonts.js";
+import { overlayFont, overlayFontFiles, themeFaces, type FontFace } from "./fonts.js";
+import {
+  applyLocaleConfig,
+  findLocaleConfig,
+  loadCatalog,
+  localeDirection,
+  localizeCards,
+  localizeManifest,
+  normalizeLocale,
+} from "../i18n/catalog.js";
+import { lintSubtitleCues } from "../i18n/subtitles-i18n.js";
 import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
 import type { Box, CompositorSetup, CursorDraw, FrameInstruction, LogoSetup } from "./draw.js";
@@ -189,6 +199,7 @@ import {
   linesToSpeak,
   planSpeech,
   speakLines,
+  voiceoverCacheDir,
   type SpeechPlan,
   type VoiceClips,
 } from "./voiceover.js";
@@ -239,6 +250,10 @@ export interface RenderOptions {
   onFailureFrame?: (file: string) => void;
   /** Filled in with where the render workers' time went. scripts/profile-render.mjs reads it. */
   profile?: DrawStats;
+  /** Active BCP 47 locale for catalog localization, font/voiceover overrides, subtitles, and CPS linting. */
+  locale?: string;
+  /** Skip persisting `config` into `manifest.renderConfig` (used by `--locales` matrix fan-out). */
+  noSaveLook?: boolean;
 }
 
 /** One file a render wrote. */
@@ -528,6 +543,7 @@ export function planTake(
     relativeDir: string,
     m: RecordingManifest,
   ) => ((file: string) => BusyGrid | null) | null,
+  locale?: string,
 ) {
   return Effect.try({
     try: (): RenderPlan | ChapteredPlan => {
@@ -539,6 +555,8 @@ export function planTake(
           clips,
           undefined,
           layout ? framesOf?.("", manifest) : null,
+          0,
+          locale,
         );
       const fade =
         cfg.chapters.transition === "fade"
@@ -554,6 +572,7 @@ export function planTake(
           unedited,
           ch.layout ? framesOf?.(ch.rel, m) : null,
           reserved,
+          locale,
         );
         reserved += plan.instructions.length;
         return plan;
@@ -580,6 +599,7 @@ export function planRender(
   unedited: Unedited = { manifest: recorded, cfg },
   readFrame: ((file: string) => BusyGrid | null) | null = null,
   reservedFrames = 0,
+  locale?: string,
 ): RenderPlan {
   // Chapter edits are resolved before chapter cards are inserted. Keep their original clock.
   const edited =
@@ -844,7 +864,7 @@ export function planRender(
       color: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR,
       maxWidth: calloutMaxW,
     },
-    font: overlayFont(cfg.theme.font),
+    font: overlayFont(cfg.theme.font, locale),
     ...labelLook(cfg.theme, H),
     ...(progressBar
       ? {
@@ -1138,6 +1158,22 @@ export const render = Effect.fn("render.render")(function* (
     opts.resetLook || !manifest.renderConfig
       ? undefined
       : sanitizeLookForSave(manifest.renderConfig);
+  const activeLocale = opts.locale ? normalizeLocale(opts.locale) : undefined;
+  const baseForI18n = resolveConfig(manifest.config, saved, opts.config);
+  const catalog = activeLocale
+    ? yield* loadCatalog(baseForI18n.i18n?.catalog, dir).pipe(
+        Effect.mapError(
+          (cause) => new RenderError({ message: cause.message, recording: dir, cause }),
+        ),
+      )
+    : undefined;
+  const defaultLocale = baseForI18n.i18n?.defaultLocale;
+  const renderManifest =
+    activeLocale && catalog
+      ? localizeManifest(manifest, catalog, activeLocale, defaultLocale)
+      : manifest;
+  const activeLocaleCfg = activeLocale ? findLocaleConfig(baseForI18n, activeLocale) : undefined;
+  const activeDir = activeLocale ? localeDirection(activeLocale, activeLocaleCfg) : undefined;
   if (saved)
     log(
       `Using the look saved by earlier renders (renderConfig in ${chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`,
@@ -1191,7 +1227,7 @@ export const render = Effect.fn("render.render")(function* (
   for (const spec of specs) {
     // Relative theme fonts from outside a scenario resolve from cwd; relative logos in a
     // recording's manifest or saved look resolve from the recording folder.
-    const resolved = withThemeFontFrom(
+    const merged = withThemeFontFrom(
       resolveConfig(
         withLogoFrom(manifest.config, dir),
         saved && withLogoFrom(saved, dir),
@@ -1199,6 +1235,14 @@ export const render = Effect.fn("render.render")(function* (
         spec.preset && presets[spec.preset].config,
       ),
     );
+    const localized = activeLocale ? applyLocaleConfig(merged, activeLocale) : merged;
+    const resolved =
+      activeLocale && catalog
+        ? {
+            ...localized,
+            cards: localizeCards(localized.cards, catalog, activeLocale, defaultLocale),
+          }
+        : localized;
     // The file's extension names the format, so `-o demo.gif` makes a GIF without a config.
     const subtitles = spec.file && subtitleFormatOfFile(spec.file);
     if (subtitles) {
@@ -1374,7 +1418,7 @@ export const render = Effect.fn("render.render")(function* (
       ? chapterEdits(chaptered, t.cfg)
       : stray
         ? { error: stray }
-        : applyEdits(manifest, t.cfg, layoutLog);
+        : applyEdits(renderManifest, t.cfg, layoutLog);
     if ("error" in check) return yield* new RenderError({ message: check.error, recording: dir });
     edits.push(check);
   }
@@ -1411,8 +1455,9 @@ export const render = Effect.fn("render.render")(function* (
       yield* speakLines(
         [...lines],
         resolveVoiceover(t.cfg.voiceover)!,
-        join(dir, "voiceover"),
+        voiceoverCacheDir(dir, activeLocale),
         log,
+        activeLocale,
       ),
     );
   }
@@ -1425,10 +1470,17 @@ export const render = Effect.fn("render.render")(function* (
       ? yield* nativeCanvas
       : null;
   const planOf = (cfg: ScenarioConfig) =>
-    planTake(manifest, cfg, layoutLog, clipsFor(cfg), chaptered, (rel, m) =>
-      canvas
-        ? frameReader(canvas, join(dir, rel, "frames"), m.viewport.width, m.viewport.height)
-        : null,
+    planTake(
+      renderManifest,
+      cfg,
+      layoutLog,
+      clipsFor(cfg),
+      chaptered,
+      (rel, m) =>
+        canvas
+          ? frameReader(canvas, join(dir, rel, "frames"), m.viewport.width, m.viewport.height)
+          : null,
+      activeLocale,
     );
 
   // Outputs that draw the same frames, in the order they were first asked for.
@@ -1469,8 +1521,8 @@ export const render = Effect.fn("render.render")(function* (
           dir,
         )),
       );
-      if (theme.font && !themeFonts.some((f) => f.path === theme.font))
-        themeFonts.push(themeFace(theme.font));
+      for (const face of themeFaces(theme.font))
+        if (!themeFonts.some((f) => f.path === face.path)) themeFonts.push(face);
     }
   }
 
@@ -1801,8 +1853,7 @@ export const render = Effect.fn("render.render")(function* (
                 targetFrames[i] = completedFrames;
                 updateGroupProgress();
               }
-              const theme = t.cfg.theme.font;
-              const fonts = [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])];
+              const fonts = [...overlayFontFiles(), ...themeFaces(t.cfg.theme.font)];
               yield* Effect.forEach(
                 dirty,
                 (entry) =>
@@ -2131,11 +2182,16 @@ export const render = Effect.fn("render.render")(function* (
 
   // Subtitles on the clock of the video they go with: a sidecar reads the plan its video was
   // drawn from, and a `-o x.vtt` plans its own, which draws nothing.
+  const sidecarFor = (videoFile: string, format: SubtitleFormat) => {
+    const stem = videoFile.replace(/\.[^./\\]+$/, "");
+    const suffix = activeLocale && !stem.endsWith(`.${activeLocale}`) ? activeLocale : undefined;
+    return sidecarFile(videoFile, format, suffix);
+  };
   const asks = [
     ...plans.flatMap(({ group, plan }) =>
       group.flatMap((t) =>
         subtitleFormats(t.cfg.output.subtitles).map((format) => ({
-          file: sidecarFile(t.file, format),
+          file: sidecarFor(t.file, format),
           format,
           plan,
           cfg: t.cfg,
@@ -2163,8 +2219,16 @@ export const render = Effect.fn("render.render")(function* (
       );
       continue;
     }
+    for (const w of lintSubtitleCues(cues, activeLocale)) warnings.push(w.message);
     mkdirSync(dirname(ask.file), { recursive: true });
-    writeFileSync(ask.file, formatSubtitles(cues, ask.format));
+    writeFileSync(
+      ask.file,
+      formatSubtitles(
+        cues,
+        ask.format,
+        activeLocale ? { locale: activeLocale, dir: activeDir } : undefined,
+      ),
+    );
     subtitles.push({ file: ask.file, format: ask.format, cues: cues.length });
     log(`Wrote ${cues.length} caption${cues.length > 1 ? "s" : ""} to ${ask.file}`);
   }
@@ -2182,8 +2246,8 @@ export const render = Effect.fn("render.render")(function* (
   const look = deepMerge<UserScenarioConfig>(saved ?? {}, changes);
   // `edits: []` has done its job of replacing the saved edits.
   if (look.edits?.length === 0) delete look.edits;
-  if (opts.draft) {
-    if (opts.config && Object.keys(changes).length)
+  if (opts.draft || opts.noSaveLook) {
+    if (opts.draft && opts.config && Object.keys(changes).length)
       log("A draft does not save the look: render without --draft to keep it");
   } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
     const lookFile = chaptered?.takePath ?? manifestPath;
@@ -2361,7 +2425,6 @@ const bloodTarget = Effect.fnUntraced(function* (
     cfg.output.encoder !== "x264" &&
     !noVideotoolbox(cfg);
   const picture = withAudio && !useDirectAudio ? join(segDir, `picture.${format}`) : file;
-  const theme = cfg.theme.font;
   const limit = sizeLimit(cfg);
   const v1 = yield* Effect.try({
     try: () =>
@@ -2371,7 +2434,7 @@ const bloodTarget = Effect.fnUntraced(function* (
         setup: plan.setup,
         instructions: plan.instructions,
         outputPath: picture,
-        fonts: [...overlayFontFiles(), ...(theme ? [themeFace(theme)] : [])],
+        fonts: [...overlayFontFiles(), ...themeFaces(cfg.theme.font)],
         draft: t.draft,
         fastStart: withAudio && !useDirectAudio ? false : !t.draft,
         ...(useDirectAudio && audioInfo ? { audioFile: audioInfo.wavFile } : {}),
