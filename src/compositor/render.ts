@@ -26,6 +26,8 @@ import type {
   OutputSpec,
   PresetName,
 } from "../types.js";
+import { auditStage, openStage, prepareStage, stageIO } from "../stage/take.js";
+import { stageFrames } from "../stage/compositor.js";
 import { auditTake } from "../privacy/audit.js";
 import { autoConfig, createScanner, scanUrl } from "../privacy/auto-pii.js";
 import { presets } from "../presets.js";
@@ -594,6 +596,7 @@ export function planTake(
     m: RecordingManifest,
   ) => ((file: string) => BusyGrid | null) | null,
   locale?: string,
+  sourceTimes?: number[],
 ) {
   return Effect.try({
     try: (): RenderPlan | ChapteredPlan => {
@@ -607,6 +610,7 @@ export function planTake(
           layout ? framesOf?.("", manifest) : null,
           0,
           locale,
+          sourceTimes,
         );
       const fade =
         cfg.chapters.transition === "fade"
@@ -650,6 +654,7 @@ export function planRender(
   readFrame: ((file: string) => BusyGrid | null) | null = null,
   reservedFrames = 0,
   locale?: string,
+  sourceTimes?: number[],
 ): RenderPlan {
   // Chapter edits are resolved before chapter cards are inserted. Keep their original clock.
   const edited =
@@ -747,6 +752,7 @@ export function planRender(
     const tAll = (i * 1000) / fps;
     const tBody = clamp(tAll - introMs, 0, bodyDuration);
     const tSrc = outToSource(ranges, tBody);
+    sourceTimes?.push(tSrc);
     const fi = frameIndexAt(manifest.frames, tSrc);
     const cam = camAt(tSrc);
     const s = cam.scale * baseScale;
@@ -1298,11 +1304,13 @@ export const render = Effect.fn("render.render")(function* (
   const log = opts.log ?? (() => {});
   const dir = resolve(opts.recordingDir);
   const manifestPath = join(dir, "manifest.json");
-  // A take recorded in chapters is planned chapter by chapter (./chapters.ts); a folder without take.json is one take.
-  const chaptered = yield* openChapters(dir, opts.resetLook);
-  if (!chaptered && !existsSync(manifestPath))
+  // Parallel tracks share one timeline. Only v1 takes concatenate independent chapter plans.
+  const stage = yield* openStage(dir, !!opts.resetLook, readManifest);
+  const chaptered = stage ? undefined : yield* openChapters(dir, opts.resetLook);
+  if (!stage && !chaptered && !existsSync(manifestPath))
     return yield* new RenderError({ message: `No manifest.json in ${dir}`, recording: dir });
-  const { manifest, dropped } = chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
+  const { manifest, dropped } =
+    stage ?? chaptered ?? (yield* readManifest(manifestPath, opts.resetLook));
   for (const w of chaptered?.left ?? []) log(`! ${w}`);
   const saved =
     opts.resetLook || !manifest.renderConfig
@@ -1326,7 +1334,7 @@ export const render = Effect.fn("render.render")(function* (
   const activeDir = activeLocale ? localeDirection(activeLocale, activeLocaleCfg) : undefined;
   if (saved)
     log(
-      `Using the look saved by earlier renders (renderConfig in ${chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`,
+      `Using the look saved by earlier renders (renderConfig in ${stage || chaptered ? "take.json" : "manifest.json"}; --reset-look drops it)`,
     );
   if (!manifest.frames.length) {
     return yield* new RenderError({
@@ -1563,8 +1571,15 @@ export const render = Effect.fn("render.render")(function* (
     for (const ch of chaptered.chapters)
       yield* auditTake(join(dir, ch.rel), ch.manifest, privacyLook, ch.layout, log);
   } else yield* auditTake(dir, manifest, privacyLook, layoutLog, log);
+  const layouts = new Map<ScenarioConfig, ReturnType<typeof prepareStage>>();
+  if (stage) yield* auditStage(stage, privacyLook, log);
   const edits: Edited[] = [];
   for (const t of all) {
+    if (stage)
+      layouts.set(
+        t.cfg,
+        yield* stageIO(() => prepareStage(stage, renderManifest, t.cfg, layoutLog)),
+      );
     const stray = chaptered ? undefined : singleTakeEditError(t.cfg);
     const check = chaptered
       ? chapterEdits(chaptered, t.cfg)
@@ -1621,7 +1636,7 @@ export const render = Effect.fn("render.render")(function* (
     (chaptered ? chaptered.chapters.some((c) => c.layout) : layoutLog)
       ? yield* nativeCanvas
       : null;
-  const planOf = (cfg: ScenarioConfig) =>
+  const planOf = (cfg: ScenarioConfig, sourceTimes?: number[]) =>
     planTake(
       renderManifest,
       cfg,
@@ -1633,6 +1648,7 @@ export const render = Effect.fn("render.render")(function* (
           ? frameReader(canvas, join(dir, rel, "frames"), m.viewport.width, m.viewport.height)
           : null,
       activeLocale,
+      sourceTimes,
     );
 
   // Outputs that draw the same frames, in the order they were first asked for.
@@ -1642,12 +1658,19 @@ export const render = Effect.fn("render.render")(function* (
     const key = `${isImage(t.cfg.output.format) ? "rgba" : "yuv"} ${drawingKey(t.cfg)}`;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
-  const plans = yield* Effect.forEach([...groups.values()], (group) =>
-    Effect.map(planOf(group[0].cfg), (plan) => ({ group, plan })),
-  );
-  const recorded = chaptered
-    ? chaptered.chapters.flatMap((c) => c.manifest.events)
-    : manifest.events;
+  const plans = yield* Effect.forEach([...groups.values()], (group) => {
+    const sourceTimes: number[] = [];
+    return Effect.map(planOf(group[0].cfg, stage ? sourceTimes : undefined), (plan) => ({
+      group,
+      plan,
+      sourceTimes,
+    }));
+  });
+  const recorded = stage
+    ? stage.surfaces.flatMap((s) => s.manifest.events)
+    : chaptered
+      ? chaptered.chapters.flatMap((c) => c.manifest.events)
+      : manifest.events;
   if (targets.some((t) => t.cfg.redact === false) && recorded.some((e) => e.type === "redact"))
     log(
       "! redact: false: this render shows what the take's redactions hide. Its look is not saved, so the next render hides them again",
@@ -1749,7 +1772,7 @@ export const render = Effect.fn("render.render")(function* (
     clamp(cfg.output.workers ?? Math.min(6, cpus().length - 2), 1, 16);
   // The screenplay-gpu to draw each look with, or null for Skia.
   const gpus = yield* Effect.forEach(plans, ({ group, plan }) =>
-    plan.instructions.some((f) => f.touches && f.touches.length > 0)
+    stage || plan.instructions.some((f) => f.touches && f.touches.length > 0)
       ? Effect.succeed(null)
       : bloodRenderer(
           group.map((t) => t.cfg),
@@ -1773,7 +1796,7 @@ export const render = Effect.fn("render.render")(function* (
   const poolSize = Math.max(
     0,
     ...plans.map(({ group, plan }, g) =>
-      gpus[g] ? 0 : workersFor(plan.instructions.length, workersOf(group[0].cfg)),
+      stage || gpus[g] ? 0 : workersFor(plan.instructions.length, workersOf(group[0].cfg)),
     ),
   );
   let usedCache = false;
@@ -1789,7 +1812,7 @@ export const render = Effect.fn("render.render")(function* (
       );
       const pool = yield* renderPool(poolSize, opts.profile, themeFonts);
       const runGroup = Effect.fnUntraced(function* (
-        { group, plan }: (typeof plans)[number],
+        { group, plan, sourceTimes }: (typeof plans)[number],
         g: number,
       ) {
         const cfg = group[0].cfg;
@@ -1798,7 +1821,7 @@ export const render = Effect.fn("render.render")(function* (
         const gpu = gpus[g];
         const names = group.map((t) => basename(t.file)).join(", ");
         log(
-          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${gpu ? "screenplay-gpu" : `${workers} native worker${workers > 1 ? "s" : ""}`}${targets.length > 1 ? ` for ${names}` : ""}`,
+          `Rendering ${group[0].draft ? "a draft of " : ""}${plan.instructions.length} frames at ${W}x${H}@${fps} (${(plan.outDuration / 1000).toFixed(1)}s) with ${stage ? "the Skia stage" : gpu ? "screenplay-gpu" : `${workers} native worker${workers > 1 ? "s" : ""}`}${targets.length > 1 ? ` for ${names}` : ""}`,
         );
         if (plan.loading.length) log(loadingLine(plan.loading));
         const segDir = join(root, `draw-${g}`);
@@ -1848,7 +1871,9 @@ export const render = Effect.fn("render.render")(function* (
             pipVideo,
           });
         const firstCodec =
-          isRenderCacheEnabled(group[0].draft) && (indices.size || cfg.output.format === "mp4")
+          !stage &&
+          isRenderCacheEnabled(group[0].draft) &&
+          (indices.size || cfg.output.format === "mp4")
             ? outputCodecKey(cfg, gpu ? "blood" : "native", gpu, digests)
             : undefined;
         const fullDrawing = firstCodec ? drawingHash(plan.instructions, firstCodec) : undefined;
@@ -1917,6 +1942,7 @@ export const render = Effect.fn("render.render")(function* (
             ),
           );
         const canCacheMp4 = (t: Target) =>
+          !stage &&
           isRenderCacheEnabled(t.draft) &&
           t.cfg.output.format === "mp4" &&
           !t.cfg.output.lossless &&
@@ -2242,27 +2268,23 @@ export const render = Effect.fn("render.render")(function* (
             return;
           }
         }
-        const pixels = isImage(cfg.output.format) ? "rgba" : "yuv420p";
+        const pixels = stage || isImage(cfg.output.format) ? "rgba" : "yuv420p";
         const tiles: PixelTile[] = [];
         let index = 0;
-        const frames = pool
-          .frames(plan.instructions, {
-            setup: plan.setup,
-            framesDir,
-            background,
-            pixels,
-          })
-          .pipe(
-            Stream.tap((bytes) =>
-              Effect.sync(() => {
-                if (indices.has(index))
-                  tiles.push(sampleTile(bytes, W, H, pixels === "rgba", label(index)));
-                index++;
-                groupProgress[g] = index;
-                if (index % 30 === 0) report();
-              }),
-            ),
-          );
+        const stream = stage
+          ? yield* stageFrames(stage, cfg, plan, background, sourceTimes, layouts.get(cfg)!)
+          : pool.frames(plan.instructions, { setup: plan.setup, framesDir, background, pixels });
+        const frames = stream.pipe(
+          Stream.tap((bytes) =>
+            Effect.sync(() => {
+              if (indices.has(index))
+                tiles.push(sampleTile(bytes, W, H, pixels === "rgba", label(index)));
+              index++;
+              groupProgress[g] = index;
+              if (index % 30 === 0) report();
+            }),
+          ),
+        );
         const encodeAll = (
           streams: ReadonlyArray<
             Stream.Stream<Uint8Array, RenderError | BrowserError, Worker.WorkerPlatform>
@@ -2270,7 +2292,7 @@ export const render = Effect.fn("render.render")(function* (
         ) =>
           Effect.forEach(
             group,
-            (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log),
+            (t, i) => encodeTarget(t, streams[i], plan, join(segDir, `out-${i}`), dir, log, pixels),
             { concurrency: "unbounded" },
           );
         // One output takes the frames as they come. Several share them: the drawing waits for the
@@ -2404,8 +2426,8 @@ export const render = Effect.fn("render.render")(function* (
     if (opts.draft && opts.config && Object.keys(changes).length)
       log("A draft does not save the look: render without --draft to keep it");
   } else if (dropped || JSON.stringify(look) !== JSON.stringify(manifest.renderConfig ?? {})) {
-    const lookFile = chaptered?.takePath ?? manifestPath;
-    yield* chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
+    const lookFile = stage?.takePath ?? chaptered?.takePath ?? manifestPath;
+    yield* stage || chaptered ? saveTakeLook(lookFile, look) : saveLook(manifestPath, look);
     log(
       Object.keys(look).length
         ? `Saved the look in ${lookFile}; later renders start from it`
@@ -2461,6 +2483,7 @@ const encodeTarget = Effect.fnUntraced(function* (
   segDir: string,
   dir: string,
   log: (m: string) => void,
+  pixels: "rgba" | "yuv420p",
 ): Effect.fn.Return<
   { output: RenderedOutput; warning?: string },
   RenderError | FfmpegError | BrowserError,
@@ -2475,7 +2498,7 @@ const encodeTarget = Effect.fnUntraced(function* (
     "-f",
     "rawvideo",
     "-pix_fmt",
-    isImage(format) ? "rgba" : "yuv420p",
+    pixels,
     "-s",
     `${W}x${H}`,
     "-framerate",
@@ -2515,6 +2538,9 @@ const encodeTarget = Effect.fnUntraced(function* (
   yield* ffmpeg.run(
     [
       ...raw,
+      ...(pixels === "rgba"
+        ? ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"]
+        : []),
       ...encoder,
       ...COLOR,
       "-r",

@@ -9,6 +9,7 @@ import type {
   ScenarioConfig,
   UserScenarioConfig,
 } from "../types.js";
+import { makeSessionStage } from "../stage/actors.js";
 import { auditRecording } from "../privacy/audit.js";
 import { networkFixture } from "../privacy/har.js";
 import { autoConfig } from "../privacy/auto-pii.js";
@@ -305,6 +306,7 @@ export type RecordError =
 
 /** A take while it runs and once its scope has closed. */
 interface Take extends ChapterReview {
+  stage: Effect.Success<ReturnType<typeof makeSessionStage>>;
   session: Session;
   /** Every loading indicator the page showed, as spans, for the render to speed up. */
   loading: LoadingLog;
@@ -830,15 +832,26 @@ const startTake = Effect.fnUntraced(function* (
         }),
       ),
   };
+  const stage = yield* makeSessionStage({
+    page: target.page,
+    config: takeConfig,
+    capture,
+    outDir,
+    log,
+    storedConfig,
+    baseDir: scenario.file && dirname(scenario.file),
+    chaptered: () => chapters.active,
+  });
   const session: Session = new Session(
     target.page,
     takeConfig,
     () => capture.now(),
     {
       dry: false,
+      stage: stage.controller,
       replay: waitingForStep,
       timeline: capture.timeline,
-      probeLastFrame: capture.probeLastFrame,
+      probeLastFrame: stage.probeLastFrame,
       isLoading: () => loading.active(),
       baseDir: scenario.file && dirname(scenario.file),
       app: target.app,
@@ -866,6 +879,7 @@ const startTake = Effect.fnUntraced(function* (
         capture.setWriting(false);
         return;
       }
+      stage.setWriting(state === "start" || state === "resume");
       capture.setWriting(state === "start" || state === "resume");
       log(`Recording ${state}`);
     },
@@ -878,7 +892,7 @@ const startTake = Effect.fnUntraced(function* (
   if (typeof recordTab === "function")
     hooks.chapters = chapters.batchHook(session, () => capture.now(), log, recordTab);
 
-  const take: Take = { session, steps, loadingAtStart, loading, pageProblems, chapters };
+  const take: Take = { session, stage, steps, loadingAtStart, loading, pageProblems, chapters };
   return { take, capture };
 });
 
@@ -1111,6 +1125,12 @@ const finishTake = (
     if (Exit.isFailure(stopped)) take.lost = stopped.cause;
     if (Exit.isSuccess(frames))
       take.saved = save(take, ended, capture, config, outDir, framesDir, frames.value, log);
+    if (take.saved?.manifest && !take.chapters.active) {
+      const stage = yield* Effect.exit(take.stage.save(take.saved.manifest));
+      if (Exit.isFailure(stage))
+        take.lost = take.lost ? Cause.combine(take.lost, stage.cause) : stage.cause;
+      else if (stage.value) take.saved.manifestPath = stage.value;
+    }
     if (Exit.hasInterrupts(exit)) {
       const by = (yield* StoppedBy)();
       const stoppedBy = `Stopped${by ? ` by ${by}` : ""}.`;
@@ -1574,12 +1594,22 @@ export const dryRun = Effect.fn("Runner.dryRun")(function* (
       // The scenario calls back from outside Effect; the step's screenshot runs with the dry run's services.
       const services = yield* Effect.context();
 
+      const stage = yield* makeSessionStage({
+        page: target.page,
+        config: dryConfig,
+        outDir,
+        log,
+        storedConfig,
+        fast: opts.fast,
+        baseDir: scenario.file && dirname(scenario.file),
+      });
       const session = new Session(
         target.page,
         dryConfig,
         () => Date.now() - start,
         {
           dry: true,
+          stage: stage.controller,
           fast: opts.fast,
           baseDir: scenario.file && dirname(scenario.file),
           app: target.app,

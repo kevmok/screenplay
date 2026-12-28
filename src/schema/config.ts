@@ -165,6 +165,9 @@ export const EditSeconds = Schema.Union([
 ]);
 export type EditSeconds = typeof EditSeconds.Type;
 
+export const StagePreset = Schema.Literals(["single", "split", "main-pip", "grid"]);
+export type StagePreset = typeof StagePreset.Type;
+
 const Nth = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
 export const CalloutStyle = Schema.Literals(["arrow", "box"]);
@@ -180,6 +183,10 @@ export const CalloutSide = Schema.Literals(["top", "bottom", "left", "right"]);
  * recorded in chapters, `chapter` names the chapter, and numbers and times count within it.
  */
 export const Edit = Schema.Struct({
+  /** Change the stage layout at a video time, in seconds. */
+  layout: Schema.optional(StagePreset),
+  surfaces: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+  focus: Schema.optional(Schema.String),
   /** In a take recorded in chapters, the chapter: its name, or its number from 1. */
   chapter: Schema.optional(Schema.Union([Schema.String, Nth])),
   /** The zoom to change, from 1, or the element or box to add one on. Without any kind, an edit with `box` adds a zoom. */
