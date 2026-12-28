@@ -59,11 +59,11 @@ const video = (file, keyframes) => ({
   file,
   take: true,
   batch: {
-    extra: (out) => ({ [keyframes]: out.replace(/\.[^.]+$/, "-keyframes.jpg") }),
+    extra: (out, rendered) => ({ [keyframes]: keyframesFor(out, rendered) }),
   },
   make: async (t, out, ex) => {
-    await render(t, [out], undefined, [], ex.warnings);
-    return { [keyframes]: out.replace(/\.[^.]+$/, "-keyframes.jpg") };
+    const rendered = await render(t, [out], undefined, [], ex.warnings);
+    return { [keyframes]: keyframesFor(out, rendered) };
   },
 });
 
@@ -316,12 +316,12 @@ async function recordExample(name) {
       for (const m of batchable) {
         if (m.batch.config) mergedConfig = mergeConfig(mergedConfig ?? {}, m.batch.config);
       }
-      await render(take, outs, mergedConfig, [], result.warnings);
+      const rendered = await render(take, outs, mergedConfig, [], result.warnings);
       for (let i = 0; i < batchable.length; i++) {
         const m = batchable[i];
         const out = outs[i];
         made.push([m.file, out]);
-        if (m.batch.extra) made.push(...Object.entries(m.batch.extra(out)));
+        if (m.batch.extra) made.push(...Object.entries(m.batch.extra(out, rendered)));
       }
     } else {
       others.unshift(...batchable);
@@ -426,6 +426,17 @@ function mergeConfig(base, over) {
   return out;
 }
 
+function keyframesFor(out, rendered) {
+  const fromJson =
+    rendered?.outputs?.find((o) => o.video && resolve(o.video) === resolve(out))?.keyframes ??
+    (rendered?.video && resolve(rendered.video) === resolve(out) ? rendered.keyframes : undefined);
+  if (fromJson) return fromJson;
+  const ext = extname(out).slice(1);
+  const disambiguated = out.replace(/\.[^.]+$/, `-${ext}-keyframes.jpg`);
+  if (ext && existsSync(disambiguated)) return disambiguated;
+  return out.replace(/\.[^.]+$/, "-keyframes.jpg");
+}
+
 /** Render a take into `outs` from its recorded look, with `config` on top, and a file for each of `presets` (`name=file`). */
 async function render(take, outs, config, presets = [], warnings = []) {
   const args = [
@@ -442,8 +453,9 @@ async function render(take, outs, config, presets = [], warnings = []) {
     throw new Error(
       `Rendering ${[...outs, ...presets.map((p) => p.slice(p.indexOf("=") + 1))].map((o) => basename(o)).join(", ")} failed:\n${errorText(res.stderr)}`,
     );
-  for (const w of lastJson(res.stdout)?.warnings ?? []) if (!warnings.includes(w)) warnings.push(w);
-  return undefined;
+  const json = lastJson(res.stdout);
+  for (const w of json?.warnings ?? []) if (!warnings.includes(w)) warnings.push(w);
+  return json;
 }
 
 // ---------------------------------------------------------------------------

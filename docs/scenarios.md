@@ -20,6 +20,7 @@ await s.sound("chime.wav");
 - Spotlights and callouts follow their target element as the page scrolls. A second spotlight glides directly to its new target.
 - Callouts accept `{ style: "box" }` to outline the target or `{ side: "left" }` to pin a side. Without a `side`, screenplay checks the layout log and pixels to pick the side that covers the least content. Labels stay clear of captions, key pills, and other callouts.
 - Set `callouts: false` in the look config to hide callouts, or `callouts: {}` to show them again.
+- Call `s.lift(target, { elevation, backdropBlur, dim, scale, specular })` and `s.unlift()` to isolate a modal, card, or popover onto a masked transparent plate with depth-of-field blur, elevated drop shadow, 3D tilt parallax, and a specular light sweep on both Skia and Blood Metal. Active redactions are baked into the isolated plate before writing to disk.
 
 ## Smart auto-zoom
 
@@ -189,6 +190,22 @@ export default defineScenario(
 ```
 
 Taps appear as touch indicators. Zooms happen inside the device screen while the device body stays still.
+
+For responsive touch apps, drive multi-touch CDP gestures directly with `s.tap`, `s.longPress`, `s.swipe`, `s.fling`, `s.pinch`, `s.rotate`, and `s.shake`. To record a real native iOS Simulator or Android Emulator instead of Chromium, configure `mobile: { platform: "ios" | "android", device, app, bundleId }` (clean 9:41 / 100% status bars are enabled automatically) or compile an existing Maestro flow with `npx screenplay import-maestro flow.yaml -o mobile.ts`.
+
+## Terminals, code diffs, multi-actor stages, and live director
+
+- **Native PTY terminal (`s.terminal.*`):** Configure `terminal: { cols, rows, shell, theme, secrets }` to spawn a real PTY shell rendered onto a cell grid, with `type()`, `key()`, `run()`, `waitFor(/regex/)`, `waitForExit()`, and `.cast` asciicast replay (`playCast()`). Secrets listed under `terminal.secrets` (`env`, `literals`, `patterns`) plus built-in API key/JWT/Stripe patterns are masked on the cell grid before capture.
+- **Code and diff surfaces (`s.code()`):** Render syntax-highlighted files or unified diffs with progressive line reveal and highlighted line ranges.
+- **Multi-window and multiplayer stage (`s.actor()`, `s.layout()`, `s.focus()`):** Open isolated browser contexts with separate cookies, storage, and colored cursor badges on one shared clock. Arrange them with `"single"`, `"split"`, `"main-pip"`, or `"grid"` layouts (`take.json` v2).
+- **Live multi-app director (`s.director.enable()`, `s.surface()`, `s.emit()`):** Run terminal, code, browser, and native surfaces together on one clock with automatic layout cuts and animated causal pulse arrows.
+
+## Checkpoints, localization, Playwright bridge, and templates
+
+- **Checkpoints (`s.checkpoint("name", { restore? })`):** Save URL, storage state, and prefix fingerprints mid-scenario, then resume from that step with `npx screenplay record demo.ts --from-step <name|n>`.
+- **Localization (`t("key")` + `i18n`):** Wrap scenario captions, callouts, and `s.say()` lines in `t("key")` backed by `i18n.catalog`, record once in the default locale (`--locale en`), and fan out localized videos with `screenplay render <take> --locales all`.
+- **Playwright E2E bridge:** Wrap an existing Playwright `page` with `withScreenplay(page)` (`screenplay-video/playwright`), drop zero-cost `demo.*` cues (`screenplay-video/demo`, active only when `SCREENPLAY_RECORD=1`), attach `ScreenplayReporter` (`screenplay-video/reporter`), or compile a trace archive with `npx screenplay import-trace trace.zip -o demo.ts`.
+- **Data-bound templates (`defineTemplate`):** Export a typed Effect Schema template so `npx screenplay render-batch template.ts --data rows.jsonl` records shared `captureKey` groups once and renders personalized variants in parallel.
 
 ## Fast capture pacing
 

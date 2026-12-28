@@ -1,6 +1,6 @@
 ---
 name: screenplay-look
-description: Restyle or re-export a screenplay take with screenplay render or the native Metal editor (screenplay preview) without recording again. Use for backgrounds, CSS colours, window and device frames, perspective tilt, corner logos, picture-in-picture video, auto-zoom, cursor and key overlays, brand fonts, title cards, chapter progress bars, music, click and keystroke sounds, voiceover, redactions and timing fixes. Covers drafts, edits to zooms, captions, spotlights and callouts, size limits, subtitles, H.264 or HEVC MP4, VP9 WebM, GIF, animated WebP, lossless masters and presets for docs and social feeds. Also covers choosing these settings before a take and deterministic capture on Linux. For recording use screenplay. For changing the steps use screenplay-scenarios.
+description: Restyle, edit, localize, compare, or re-export a screenplay take without recording again. Use for Preview Studio (Metal on Apple Silicon or cross-platform --web Studio), promote-edits back to .ts, launch-film motion craft (spring zoom physics, kinetic captions, dynamic shadows, backdrop parallax/grain, staggered title cards, live whip-pan/slide/zoom-through transitions, context cursors), brand kits, smart vertical reflow and safe zones, dual light/dark bundles, multi-language matrix renders (--locales, CJK/RTL), interactive HTML tours, MDX/Markdown guides, web player, A/B compare, App Store/Play presets, ProRes .mov, batch templates, plugins, audio, voiceover, redactions, and timing edits. For recording use screenplay. For scenario steps use screenplay-scenarios.
 ---
 
 # screenplay looks
@@ -61,14 +61,77 @@ What is this render for?
 
 ## Edit in the Metal preview
 
-On a Mac with Apple silicon, run `npx screenplay preview <take>` on the folder containing `manifest.json`. Without a take it opens a demo.
+Run `npx screenplay preview <take>` on any folder containing `manifest.json` (or `take.json`). On Apple Silicon Macs it launches the native Metal Preview Studio; on Linux, Windows, and Intel Macs (or anywhere with `--web`) it opens the browser-based Web Studio on `127.0.0.1` with zero external dependencies.
 
-1. In **Look**, set the background and padding. Switch between desktop and light or dark phone and tablet frames.
-2. Scrub to the action. In **Cam & Trim**, press `K`, then click the preview to aim the zoom. Select a zoom to adjust its scale, start and duration. Set in and out points with `[` and `]`.
-3. In **Overlays**, add, rewrite or retime captions. Check playback with Space.
-4. Resolve overlapping zooms. **Save Look** merges the frame, caption position and zoom and caption edits into `manifest.json` without dropping unrelated fields. **Export MP4** writes `preview-export.mp4` via VideoToolbox. Trim applies only to playback and this export.
+1. **Look:** pick from all 10 background presets, padding, corner radius, shadow, 3D tilt, corner logo, PiP video, and device frames (Desktop, Phone Dark/Light, Tablet Dark/Light).
+2. **Timeline (5 lanes):** scrub and drag directly on Camera/Zoom, Captions, Spotlights, Callouts, and Temporal (`cut`, `freeze`, `speed`) lanes. Press `K` to add a zoom and click the stage to aim it; drag on the canvas to draw spotlight/callout boxes; set trim in/out with `[` and `]`. Press `Cmd+Z` / `Cmd+Shift+Z` (64-step history) to undo or redo.
+3. **Save Look:** writes frame settings, overlays, and temporal edits atomically into `manifest.json` while leaving untouched and step-anchored edits intact. **Export MP4** writes `preview-export.mp4` via VideoToolbox (Metal) or FFmpeg (Web Studio).
+4. **Promote back to code:** run `npx screenplay promote-edits <take> demo.ts` to preview the diff, then `--apply` to merge saved look and timeline edits cleanly into `defineScenario({ ... })`.
 
-Use `render` for the full audio mix, other formats and chaptered takes. Check the final file and its keyframe sheet.
+Use `screenplay render` for full multi-track audio mixes, batch formats, and multi-locale fan-out.
+
+## Launch-film motion craft
+
+All motion-craft keys render identically on both Skia and Blood Metal:
+
+```
+Which polish does the take need?
+├── Snappier, physical camera movement → `zoom: { spring: "snappy" | "smooth" | "gentle" }`
+│   (or `{ stiffness, damping, mass }`). Overrides cubic easing with damped harmonic physics.
+├── Floating window depth during camera moves → `frame: { dynamicShadow: true }`
+│   and `frame: { backdropMotion: { parallax: 0.2, grain: 0.12, animatedMesh: true } }`.
+├── Word-by-word animated captions → `captions: { style: "kinetic" }`.
+├── Staggered title card entrances → `cards: { entrance: "spring" | "slide-up" }`, plus
+│   composable `badge`, `logo`, `ctaLabel`, `ctaUrl`, and `align: "left" | "center"`.
+├── Live chapter transitions (no black hold) → `chapters: { transition: "whip-pan" | "slide" | "zoom-through" }`.
+└── Context-aware pointer shapes → `cursor: { variant: "arrow" | "pointer" | "ibeam" | "grab" | "grabbing" }`.
+```
+
+Never stack high `frame.tilt` (>8 deg) with `frame.backdropMotion.parallax` >0.4 on dense text screens, because combined parallax and tilt reduce small-font legibility.
+
+## Non-video exports and A/B comparisons
+
+Every recorded take already holds click boxes, layout labels, captions, callouts, and redacted frames. Never re-record to make docs, tours, or comparisons:
+
+```
+What artifact does the audience need?
+├── Clickable self-serve walkthrough (docs, sales, onboarding)
+│   → `npx screenplay export-tour <take> -o tour.html` (or `render <take> --format tour`).
+│     Emits one zero-dependency HTML file with pulsing click hotspots, tooltips, keyboard
+│     navigation, chapter pills, optional `--cta-label`/`--cta-url`, and `--sidecar` folder mode.
+├── Annotated Markdown or MDX step guide (Mintlify, Starlight, Docusaurus, RAG/LLMs)
+│   → `npx screenplay render <take> --format mdx -o guide.mdx` (or `--format md`).
+│     Writes `<Steps>` blocks, redacted annotated WebP stills, and synthesized `alt` text.
+├── Embeddable chaptered web player (`<screenplay-player>`)
+│   → `npx screenplay render <take> --format player -o player.html` (+ `timeline.json`).
+└── Before/after A/B comparison of two takes (perf win, redesign, bug fix)
+    → `npx screenplay compare <takeA> <takeB> --mode split|wipe|stack --sync start|stretch|step:<name> --timers --labels "Before,After" -o compare.mp4`.
+```
+
+## Brand kits, dual light/dark, and smart vertical reflow
+
+- **Centralize brand styling in `screenplay.config.ts` or `screenplay.brand.json`** instead of repeating `theme` and `frame` across scenarios. Import tokens directly from W3C DTCG JSON, CSS custom properties, or Tailwind v4 `@theme` via `importDesignTokensFile()`. Select a kit with `--brand <name>`.
+- **Dual light/dark bundles:** run `npx screenplay record demo.ts --themes light,dark` to capture both schemes and emit a `prefers-color-scheme` HTML embed bundle.
+- **Smart vertical reflow (`9:16`, `1:1`, `4:5`):** set `frame: { reflow: "auto" | "track-element" | "contain-branded", safeZone: "reels" | "shorts" | "tiktok" | "linkedin" }`. Always set `safeZone` for vertical social posts so captions and corner logos never hide under platform UI buttons.
+- **Enforce brand rules in CI:** run `npx screenplay lint <take-or-scenario> --strict-brand` to exit non-zero on WCAG contrast failures (<4.5:1), non-allowlisted colors/fonts, logo/PiP overlap, or safe-zone collisions.
+
+## Multi-language localization (`render --locales`)
+
+Record once in the base language, then render every target locale from the same raw take:
+
+```bash
+npx screenplay render <take> --locales all           # or --locales en,de,ja,ar
+npx screenplay render <take> --locale ja -o demo-ja.mp4
+```
+
+- **Supply a fallback font stack (`theme.font: ["Inter.woff2", "NotoSansJP.ttf", "NotoSansArabic.ttf"]`)** when rendering CJK or RTL locales, because Inter lacks CJK and Arabic glyphs and single-font renders fail missing letters.
+- **Keep `--locale` single-language renders non-destructive:** `--locale` never overwrites `manifest.json`'s base look. Subtitles automatically apply BiDi isolation (`LRI`/`RLI`/`PDI`) and CJK reading-speed checks.
+
+## Store presets, ProRes, batch templates, and plugins
+
+- **App Store and Google Play deliverables:** use `--preset appstore-iphone-69` (886x1920), `appstore-iphone-55` (1080x1920), `appstore-iphone-47` (750x1334), `appstore-ipad-13` (1200x1600), `play-promo` (1920x1080), or `play-feature-graphic` (1024x500). All six render frameless (no device bezel) at 30 fps to pass store review. For App Store ProRes submission, pass `-o preview.mov -c '{"output":{"codec":"prores"}}'`. For device-framed marketing clips with full-bleed mobile apps, use `frame.device: { statusBarMode: "overlay", time: "9:41", battery: 100 }` and `frame.tilt: true`.
+- **Batch rendering:** run `npx screenplay render-batch template.ts --data rows.jsonl --out-dir batch-out` (`--dry-run` validates rows and cache groups before recording). Shared `captureKey` groups record once and cache in `.batch-cache`.
+- **Plugins (ABI v1):** load SHA-256-verified custom presets, exporters, RGBA overlay layers, frames, cursors, or capture drivers with `--plugin ./my-plugin.js` (or `plugins: [...]` in config).
 
 ## Which file
 

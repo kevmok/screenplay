@@ -2,28 +2,32 @@
 
 ## Cut a release
 
-On a clean, up to date `main`, run `bun run validate` first. CI and the release workflow skip the test files that launch Chromium or start the CLI (see [ci.md](ci.md)), so this is where they run before a release:
+On a clean, up to date `main` on Apple Silicon macOS, run `bun run validate` first. CI and the release workflow skip the test files that launch Chromium or start the CLI (see [ci.md](ci.md)), and macOS binaries are built locally so releases never block on GitHub's macOS runner pool:
 
 ```bash
 bun run validate
-bun run release 0.3.1
-git push --atomic origin main v0.3.1
+bun run release 0.8.1
+bun run build:macos-release 0.8.1
+git push --atomic origin main v0.8.1
 ```
 
-`bun run release` sets package.json's version, renames CHANGELOG.md's `## Unreleased` to `## 0.3.1` under a fresh empty `## Unreleased`, commits that as "Release 0.3.1", and tags it `v0.3.1`. It refuses a dirty tree, a branch other than `main`, a tag that exists, a version not above the current one and an empty `## Unreleased`. It never pushes. To undo it before pushing: `git tag -d v0.3.1 && git reset --hard HEAD~1`.
+1. `bun run release <version>` bumps `package.json`, `native/screenplay-native/Cargo.toml`, `native/Cargo.lock`, `blood-render/screenplay_gpu/package.blood`, and `blood-render/screenplay_gpu/src/main.blood`, renames `CHANGELOG.md`'s `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, commits `"Release <version>"`, and creates the annotated tag `v<version>`. It never pushes. To undo before pushing: `git tag -d v<version> && git reset --hard HEAD~1`.
+2. `bun run build:macos-release <version>` runs locally on Apple Silicon macOS:
+   - Tests and builds `screenplay-native` in Rust for `darwin-arm64` and cross-compiles `darwin-x64` (`x86_64-apple-darwin`).
+   - Tests and builds `screenplay-gpu` with Blood (`v0.0.25`, `--opt 3`).
+   - Ad-hoc signs all three macOS binaries, verifies their architectures (`arm64` / `x86_64`), and smoke-tests `screenplay-native` (`hello`) and `screenplay-gpu --version`.
+   - Stages `@screenplay-video/native-darwin-arm64` (carrying both `bin/screenplay-native` and `bin/screenplay-gpu` plus Blood's third-party notices) and `@screenplay-video/native-darwin-x64`, packs `native-darwin-arm64.tar.gz`, `native-darwin-x64.tar.gz`, and `native-darwin-SHA256SUMS.txt`, and uploads them to the draft GitHub Release `v<version>`.
+3. Pushing `main` and `v<version>` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml) on Linux and Windows only (no GitHub macOS runner):
+   - **validate** (`ubuntu-latest`) checks the tag against `package.json` and `CHANGELOG.md`, then runs `bun run validate:ci`.
+   - **build-native** (`windows-latest`) tests, builds, smoke-tests, and stages `@screenplay-video/native-win32-x64`.
+   - **publish-native** (`ubuntu-latest`) downloads the Windows artifact plus the locally built `native-darwin-*.tar.gz` and `native-darwin-SHA256SUMS.txt` from the draft `v<version>` GitHub Release, verifies every SHA-256 checksum and package version, restores `0755` executable modes, and publishes all three `@screenplay-video/native-*` packages to npm via OIDC Trusted Publishing (`--access public`).
+   - **publish** (`ubuntu-latest`) wires all published platform packages into `package.json`'s `optionalDependencies` pinned to the exact release version and runs `npm publish` with npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) and provenance. Versions with a hyphen (`0.9.0-beta.1`) publish to the `next` dist-tag. Versions already on npm are skipped so failed runs can be retried.
+   - **github-release** (`ubuntu-latest`) edits the draft release `v<version>` with the `CHANGELOG.md` release notes and publishes it (`--draft=false`).
+   - **readme-media** (`ubuntu-latest`) records the README examples again and opens or updates the `readme-media` PR if any media changed.
 
 The demo-video skill's own `VERSION` is separate from screenplay's, because setup stamps it on the toolkit it copies; bump it, with an entry in `skills/demo-video/CHANGELOG.md`, when the skill changes.
 
-Pushing the tag runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
-
-1. **validate** checks that the tag is `v` plus package.json's version and that CHANGELOG.md has a `## <version>` section, then runs `bun run validate:ci`, the checks CI runs.
-2. **build-native** builds and tests `screenplay-native` in Rust on `macos-latest` (`darwin-arm64`) and `windows-latest` (`win32-x64`), cross-compiles `darwin-x64` (`x86_64-apple-darwin`, without running Intel tests) on `macos-latest`, and builds `screenplay-gpu` in Blood (`v0.0.25`, pinned by commit and archive SHA-256, with `--opt 3`) on `macos-latest` (`darwin-arm64`) as a non-blocking step. It ad-hoc signs the macOS binaries, smoke-tests the native host binaries (`screenplay-native` `hello` and `screenplay-gpu --version`, since GitHub's macOS VMs have no Metal GPU for `preview --smoke`), and stages the three `@screenplay-video/native-*` packages with `scripts/native-packages.mjs` — keeping the 4-package layout by bundling `bin/screenplay-gpu` alongside `bin/screenplay-native` inside `@screenplay-video/native-darwin-arm64`.
-3. **publish-native** restores `0755` executable permissions on both `bin/screenplay-native` and optional `bin/screenplay-gpu` after artifact download, verifies the packed tarball modes, and publishes `@screenplay-video/native-darwin-arm64`, `@screenplay-video/native-darwin-x64`, and `@screenplay-video/native-win32-x64` to npm with trusted publishing (`--access public`).
-4. **publish** injects those three packages into `package.json`'s `optionalDependencies` pinned to the exact release version and runs `npm publish` with npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm takes the run's OIDC token in place of an npm token, so no token is stored in the repository and no passkey prompt comes up, and the package gets a provenance statement. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. A version already on npm is skipped, so the run can be retried.
-5. **github-release** makes the GitHub release, named after the version, with the CHANGELOG section as its notes.
-6. **readme-media** records the README's media again (see below).
-
-A failed job can be re-run from the Actions tab. To publish by hand instead, `npm publish` from your own terminal still works.
+A failed job can be re-run from the Actions tab. If you ever need an emergency release without a Mac on hand, dispatch `.github/workflows/release.yml` manually with `skip_macos=true` to ship Windows + Skia fallback only.
 
 ## One-time setup
 

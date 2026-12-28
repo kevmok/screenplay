@@ -1,13 +1,16 @@
 name: Release
 
-# `bun run release <version>` commits the version and tags it. Pushing the tag runs this.
+# `bun run release <version>` commits the version and tags it.
+# `bun run build:macos-release <version>` builds and uploads the signed macOS arm64 (native + Blood
+# GPU) and macOS x64 packages to the draft GitHub release for `v<version>`.
+# Pushing `main` and `v<version>` runs this workflow on Linux and Windows only (no GitHub macOS runner).
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       skip_macos:
-        description: Skip macOS native and Blood GPU builds when GitHub macOS runners are unavailable
+        description: Skip downloading locally built macOS packages (emergency Windows-only release)
         type: boolean
         default: false
 
@@ -51,34 +54,13 @@ jobs:
 
   build-native:
     needs: validate
-    name: build-native (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # Build both darwin-arm64 (native + Blood GPU) and darwin-x64 (cross-compiled Rust) on
-        # a single macos-15 runner (with Xcode 26 selected for the macOS 26 SDK) so releases do
-        # not stall in the scarce macos-latest (macos-26) queue.
-        name: [macos, win32-x64]
-        exclude:
-          - name: ${{ inputs.skip_macos == true && 'macos' || '' }}
-    runs-on: ${{ matrix.name == 'macos' && 'macos-15' || 'windows-latest' }}
-    # Up to 10 of these are the optional screenplay-gpu step's, which has its own limit.
-    timeout-minutes: 30
+    name: build-native (win32-x64)
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Select Xcode 26 for macOS 26 SDK (apple-metal Swift bridge)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$xcode" ]; then
-            sudo xcode-select -s "$xcode/Contents/Developer"
-          fi
-          xcodebuild -version
-          xcrun --show-sdk-version
 
       - name: Build and test screenplay-native
         working-directory: native
@@ -86,109 +68,21 @@ jobs:
         run: |
           cargo test --release --locked
           cargo build --release --locked
-          if [ "${{ matrix.name }}" = macos ]; then
-            rustup target add x86_64-apple-darwin
-            cargo build --release --locked --target x86_64-apple-darwin
-          fi
 
-      - name: Ad-hoc sign macOS binaries
-        if: runner.os == 'macOS'
-        run: |
-          for bin in native/target/release/screenplay-native native/target/x86_64-apple-darwin/release/screenplay-native; do
-            codesign --force --sign - "$bin"
-            codesign --verify "$bin"
-          done
-
-      # Optional: without screenplay-gpu in the package, screenplay renders with Skia. So nothing
-      # that goes wrong here fails the job, and `binary` is set only once every check has passed.
-      - name: Build screenplay-gpu with Blood (optional)
-        id: gpu
-        if: matrix.name == 'macos' && hashFiles('blood-render/workspace.blood') != ''
-        continue-on-error: true
-        timeout-minutes: 10
+      - name: Stage Windows platform npm package
         shell: bash
-        env:
-          BLOOD_VERSION: 0.0.25
-          # The commit v0.0.25 tags, and the SHA-256 of its blood-0.0.25-macos-arm64.tar.gz.
-          BLOOD_COMMIT: 427981f4d5a53da52eaa1f70b75170bd23c2de46
-          BLOOD_ARCHIVE_SHA256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
-        run: |
-          installer="$RUNNER_TEMP/blood-install.sh"
-          curl -fsSL --proto '=https' --retry 3 -o "$installer" \
-            "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
-          sh "$installer" --version "$BLOOD_VERSION" --root "$HOME/.blood"
-          toolchain="$HOME/.blood/toolchains/v$BLOOD_VERSION"
-          if [ "$(cat "$toolchain/.archive-sha256")" != "$BLOOD_ARCHIVE_SHA256" ]; then
-            echo "::error::The Blood $BLOOD_VERSION archive is not the one pinned here."
-            exit 1
-          fi
-
-          # Absolute, because `blood build -o` is relative to blood-render/.
-          gpu="$GITHUB_WORKSPACE/blood-render/target/screenplay-gpu"
-          (
-            cd blood-render
-            "$toolchain/blood" pkg fetch
-            "$toolchain/blood" build screenplay_gpu.main --opt 3 -o "$gpu"
-          )
-          codesign --force --sign - "$gpu"
-          codesign --verify "$gpu"
-          "$gpu" --version
-
-          # The project's own notices when it has them, and otherwise the toolchain's.
-          notices=blood-render/THIRD-PARTY-NOTICES-BLOOD.md
-          [ -f "$notices" ] || notices="$toolchain/THIRD-PARTY-NOTICES.md"
-          test -f "$notices"
-          echo "notices=$notices" >> "$GITHUB_OUTPUT"
-          echo "binary=$gpu" >> "$GITHUB_OUTPUT"
-
-      - name: Stage platform npm packages
-        shell: bash
-        env:
-          GPU_BINARY: ${{ steps.gpu.outputs.binary }}
-          GPU_NOTICES: ${{ steps.gpu.outputs.notices }}
         run: |
           version=$(node -p "require('./package.json').version")
-          if [ "${{ matrix.name }}" = macos ]; then
-            stage=(node scripts/native-packages.mjs stage darwin-arm64 native/target/release/screenplay-native staged/darwin-arm64 "$version")
-            if [ -n "$GPU_BINARY" ]; then
-              stage+=(--gpu "$GPU_BINARY" --blood-notices "$GPU_NOTICES")
-            elif [ "${{ steps.gpu.outcome }}" = failure ]; then
-              echo "::warning::screenplay-gpu did not build, so this release ships without it."
-            fi
-            "${stage[@]}"
-            node scripts/native-packages.mjs stage darwin-x64 native/target/x86_64-apple-darwin/release/screenplay-native staged/darwin-x64 "$version"
-          else
-            node scripts/native-packages.mjs stage win32-x64 native/target/release/screenplay-native.exe staged/win32-x64 "$version"
-          fi
+          node scripts/native-packages.mjs stage win32-x64 native/target/release/screenplay-native.exe staged/win32-x64 "$version"
 
       - name: Smoke test staged binary
         shell: bash
         run: |
-          if [ "${{ matrix.name }}" = macos ]; then
-            bin="staged/darwin-arm64/bin/screenplay-native"
-          else
-            bin="staged/win32-x64/bin/screenplay-native.exe"
-          fi
-          out=$(printf '{"id":1,"cmd":"hello"}\n' | "$bin")
+          out=$(printf '{"id":1,"cmd":"hello"}\n' | staged/win32-x64/bin/screenplay-native.exe)
           echo "$out"
           printf '%s\n' "$out" | grep -q '"ok":true'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.name == 'macos'
-        with:
-          name: native-darwin-arm64
-          path: staged/darwin-arm64
-          retention-days: 1
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.name == 'macos'
-        with:
-          name: native-darwin-x64
-          path: staged/darwin-x64
-          retention-days: 1
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.name == 'win32-x64'
         with:
           name: native-win32-x64
           path: staged/win32-x64
@@ -199,7 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      # contents: write is required to read assets from a draft release before it is published.
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -219,13 +114,49 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: native-*
-          path: staged
+          name: native-win32-x64
+          path: staged/native-win32-x64
+
+      - name: Download and verify locally built macOS packages
+        if: inputs.skip_macos != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version package.json)
+          mkdir -p macos-assets
+          if ! gh release download "$TAG" --pattern 'native-darwin-*' --dir macos-assets; then
+            rel_id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+            if [ -z "$rel_id" ]; then
+              echo "::error::No GitHub release (draft or published) found for $TAG with locally built macOS assets. Run 'bun run build:macos-release $version' on Apple Silicon macOS first, or dispatch with skip_macos=true."
+              exit 1
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/releases/$rel_id/assets" --jq '.[] | select(.name | startswith("native-darwin-")) | "\(.id) \(.name)"' | while read -r aid aname; do
+              gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$aid" > "macos-assets/$aname"
+            done
+          fi
+
+          test -f macos-assets/native-darwin-SHA256SUMS.txt
+          test -f macos-assets/native-darwin-arm64.tar.gz
+          test -f macos-assets/native-darwin-x64.tar.gz
+          (cd macos-assets && sha256sum -c native-darwin-SHA256SUMS.txt)
+
+          tar -xzf macos-assets/native-darwin-arm64.tar.gz -C staged
+          tar -xzf macos-assets/native-darwin-x64.tar.gz -C staged
+
+          for dir in staged/native-darwin-arm64 staged/native-darwin-x64; do
+            pkg_ver=$(jq -r .version "$dir/package.json")
+            if [ "$pkg_ver" != "$version" ]; then
+              echo "::error::$dir/package.json version ($pkg_ver) does not match $version."
+              exit 1
+            fi
+          done
+          test -f staged/native-darwin-arm64/bin/screenplay-gpu
 
       - name: Restore executable permissions and verify staged packages
         run: |
           shopt -s nullglob
-          pkgs=(staged/package.json staged/native-*/package.json)
+          pkgs=(staged/native-*/package.json)
           if [ "${#pkgs[@]}" -eq 0 ]; then
             echo "::error::No staged native packages found under staged/."
             exit 1
@@ -235,7 +166,6 @@ jobs:
             for name in screenplay-native screenplay-gpu; do
               bin="$dir/bin/$name"
               if [ -f "$bin" ]; then
-                # actions/upload-artifact strips Unix execute bits; restore 0755 before packing.
                 chmod 0755 "$bin"
                 test -x "$bin"
               fi
@@ -262,7 +192,7 @@ jobs:
           version=$(jq -r .version package.json)
           tag=latest
           case "$version" in *-*) tag=next ;; esac
-          for pkg in staged/package.json staged/native-*/package.json; do
+          for pkg in staged/native-*/package.json; do
             dir=$(dirname "$pkg")
             name=$(jq -r .name "$pkg")
             if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
@@ -340,7 +270,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Create the GitHub release from CHANGELOG.md
+      - name: Publish the GitHub release from CHANGELOG.md
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -350,7 +280,7 @@ jobs:
           prerelease=()
           case "$version" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release edit "$TAG" --title "$version" --notes-file notes.md "${prerelease[@]}"
+            gh release edit "$TAG" --draft=false --verify-tag --title "$version" --notes-file notes.md "${prerelease[@]}"
           else
             gh release create "$TAG" --verify-tag --title "$version" --notes-file notes.md "${prerelease[@]}"
           fi

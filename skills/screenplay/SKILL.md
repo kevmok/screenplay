@@ -1,19 +1,37 @@
 ---
 name: screenplay
-description: Record a web app, hidden Electron app such as VS Code, or native macOS or Windows desktop app in the background with screenplay (the screenplay-video npm package). Use for a demo video, GIF, walkthrough, tutorial, screen recording or feature clip for a README, pull request, docs, launch or social feed. Covers setup, MCP and CLI, rehearsal scripts, exporting scenarios, recording takes and reviewing results. Also use with existing screenplay scenarios, a .screenplay folder or recordings/ takes. For editing scenario steps use screenplay-scenarios. For the interactive Metal preview, changing a look, auto-zoom, audio or re-exporting a take use screenplay-look. For planning and publishing a video use demo-video.
+description: Record web apps, terminals, hidden Electron apps, native desktop apps, or mobile simulators with screenplay (the screenplay-video npm package). Use for demo videos, GIFs, interactive tours, MDX guides, PR walkthroughs, or Playwright E2E recordings. Covers setup, MCP 2026 resources, worktree auto-sessions, rehearsal scripts, capture-human, dev watch, self-healing selectors (heal), Playwright trace import, recording takes, and reviewing results. For editing scenario files use screenplay-scenarios. For preview studios, looks, motion craft, comparisons, tours, localization, or re-exporting use screenplay-look. For planning and publishing a video use demo-video.
 ---
 
 # screenplay
 
 screenplay records web apps in headless Chromium. On macOS and Windows it can launch Electron apps hidden or attach to a running native window in the background. For those, start with [Desktop apps](#desktop-apps-electron-and-native). Rehearse the steps, export a scenario and record its replay so thinking time stays off camera. The cursor, camera, frame and overlays are drawn afterwards.
 
-The loop — **Fast First Cut → Slow Down & Edit** — in this order:
+The loop, Fast First Cut then Slow Down and Edit, runs in this order:
 
-1. **Plan** three to six beats, and where the video goes.
-2. **Rehearse** them in the live session, one script per look at the page. Pass `screenshot: false` on `screenplay_run` when you only need the text diff or returned elements.
-3. **Mark** where the video starts, then capture fast in 1 pass: `capture.pacing: "fast"` is the default (synthetic Bezier cursor moves, fast typing, quiet-detect waits; independent `s.chapters([...])` run in parallel). Over MCP, call `screenplay_record { fromSession: true, file: "demo.ts", draft: true }` (or `render: false`) to export with `verify: false` and record immediately on the warm session browser without a redundant replay. Over CLI, export then record.
-4. **Review and slow down to edit in post** without re-recording: inspect with `screenplay_preview_sheet` (`npx screenplay preview-sheet <take>`, ~60–150ms, zero video encoding), apply zooms, overlays, and timing edits (`cut`, `freeze`, `speed`) with `screenplay_edits`, inspect exact pixels with `screenplay_frame`, and export final files with `screenplay_render`.
-5. **Fix** with the tree in "After the review": edit in post first, edit the scenario only for new page behavior, or rehearse again for new targets.
+1. **Plan** three to six beats, and where the output goes.
+2. **Author** by picking the fastest source path below: reuse a Playwright test, record a human walkthrough, or rehearse in code mode. Always pass `screenshot: false` on `screenplay_run` when you only need text diffs or returned elements, because inline images consume vision context without helping element lookup.
+3. **Mark** where the video starts, then capture fast in one pass: `capture.pacing: "fast"` is the default (synthetic Bezier cursor moves, fast typing, quiet-detect waits; independent `s.chapters([...])` run in parallel). Over MCP, call `screenplay_record { fromSession: true, file: "demo.ts", draft: true }` (or `render: false`) to export with `verify: false` and record on the warm session browser without a redundant replay. Over CLI, export then record.
+4. **Review and edit in post** without re-recording: inspect with `screenplay_preview_sheet` (`npx screenplay preview-sheet <take>`, ~60 to 150 ms, zero video encoding), apply zooms, overlays, and timing edits (`cut`, `freeze`, `speed`) with `screenplay_edits`, inspect exact pixels with `screenplay_frame`, and export final files with `screenplay_render`.
+5. **Fix** with the tree in "After the review": edit in post first, run `screenplay heal` for drifted selectors, run `screenplay dev` while iterating, edit the scenario only for new page behavior, or rehearse again for new targets.
+
+## Pick the authoring path
+
+Walk this tree before starting a browser session. Never hand-type selectors when an existing test or live DOM can prove them.
+
+```
+How do you already have the flow?
+├── An existing Playwright test → wrap its page with `withScreenplay(page)` or
+│   `import { demo } from "screenplay-video/demo"` (zero-cost no-op unless
+│   `SCREENPLAY_RECORD=1`), or run `ScreenplayReporter` from `screenplay-video/reporter`.
+├── A Playwright `trace.zip` → `npx screenplay import-trace trace.zip -o demo.ts`.
+│   Drops failed retries and places `startRecording()` after login setup.
+├── A Maestro mobile `.yaml` flow → `npx screenplay import-maestro flow.yaml -o mobile.ts`.
+├── A human wants to click through the app once → `npx screenplay capture-human <url> -o demo.ts`.
+│   Coalesces typing, skips password values, strips detours, and writes verified TypeScript.
+└── An agent is discovering and scripting the flow → rehearse with `screenplay_run`
+    (MCP) or `npx screenplay run` (CLI), then export.
+```
 
 ## Install and set up
 
@@ -37,16 +55,20 @@ Once per project. Every step is safe to repeat.
 
 To update: `npm i -D screenplay-video@latest`, then stop the session (below).
 
-Check `npx screenplay --version` before planning. Use `npx screenplay record --help` to confirm support for `--auto-zoom` and `--codec` before relying on the new settings.
+Check `npx screenplay --version` before planning. Use `npx screenplay --help` to confirm subcommands (`capture-human`, `dev`, `heal`, `compare`, `export-tour`, `lint`, `render-batch`, `promote-edits`) before relying on them.
 
 ## MCP or CLI
 
 ```
 Is screenplay_run in your tool list?
-├── Yes → rehearse with screenplay_run (pass screenshot: false when reading data only),
-│   capture in 1 pass with screenplay_record { fromSession: true }, and edit/render in
+├── Yes → rehearse with screenplay_run (always pass screenshot: false when reading data),
+│   capture in one pass with screenplay_record { fromSession: true }, and edit/render in
 │   post with screenplay_preview_sheet, screenplay_edits, screenplay_frame and
-│   screenplay_render. Replies carry images inline, and `state` lasts between scripts.
+│   screenplay_render.
+│   ├── Need images only on demand? → omit inline screenshots and read lazy MCP resources
+│   │   at `screenplay://take/<id>/*` (manifest, steps.jpg, keyframes, warnings).
+│   ├── Long encode or capture? → wait for streamed `notifications/progress` instead of
+│   │   re-calling tools. Read structured failure frames and error codes before retrying.
 │   └── Does your host write code that calls MCP tools itself?
 │       └── Yes → register `screenplay mcp --tools all` instead. It adds one tool per
 │                 step (screenplay_do, screenplay_look, screenplay_mark, screenplay_journal,
@@ -55,14 +77,14 @@ Is screenplay_run in your tool list?
           takes the same scripts, and `preview-sheet`, `frame` and `render` handle post.
 ```
 
-Every MCP call and its CLI command are in `references/code-mode-api.md` ("MCP and CLI").
+MCP tool annotations mark read-only inspection tools (`screenplay_frame`, `screenplay_preview_sheet`, `screenplay_dry_run`) separately from mutating or destructive tools (`screenplay_stop`, `screenplay_edits` clear), and `scriptState` persists across MCP restarts until `screenplay_stop`. Every MCP call and its CLI command are in `references/code-mode-api.md` ("MCP and CLI").
 
 ## The session
 
 For a web app, the first step starts one headless Chrome that every later step, the MCP server and the CLI all share. It runs until you stop it.
 
 - **Stop it when you finish, and after every update** (`screenplay_stop` or `npx screenplay session stop`), because a session keeps running the code it started with.
-- **One port, one session.** The default port is 9222. A second agent on the same machine sets `SCREENPLAY_SESSION_PORT=9322` (any free port) on every command, `record` and `dry-run` included, and in the MCP server's environment. A command without it looks on 9222, doesn't find your session, and records in a fresh browser that isn't logged in.
+- **Worktree-scoped ports prevent collisions automatically.** Each git worktree hashes to its own default session port, so parallel agents in separate worktrees never collide on port 9222. Set `SCREENPLAY_SESSION_PORT=<free-port>` only when two agents run inside the exact same checkout directory, and pass that same port to every command, `record` and `dry-run` included.
 - **Start the session with the scenario whose config the take will use** (`screenplay_start {scenario: "demo.ts"}`, or `--scenario demo.ts` on the first command): a login, a `clean` page, a phone viewport. The session keeps the settings it started with, so a rehearsal without them waits for text and clicks a layout the take won't have.
 - **Web takes can run in a tab of the session**, with its login and data. A record log line `Not using the session browser: <why>` means the scenario's browser settings differ from the session's, and the take runs in a fresh browser, logged out unless the scenario logs in itself (exported scenarios do). `--no-session` always uses a fresh browser.
 
@@ -258,27 +280,37 @@ A take recorded in chapters reviews each chapter as a take, and a failed chapter
 
 ```
 What needs to change?
+├── A target broke after a UI copy or layout change
+│   → run `npx screenplay heal demo.ts` (add `--take <dir>` if a previous take exists).
+│     Inspect the proposed diff and confidence score, then run `npx screenplay heal demo.ts --apply`
+│     so screenplay verifies a clean replay before writing. Never apply a repair on a login,
+│     404, or error page; `heal` refuses those automatically.
+├── You are iterating on a scenario and its local helpers
+│   → run `npx screenplay dev demo.ts --draft`. Look-only changes re-render through
+│     `.render-cache` without relaunching Chromium; step changes re-record from the
+│     earliest changed checkpoint.
 ├── The path: a different click order, a missing or wrong step
 │   → rehearse that part again and export (to a new file if you edited the steps block).
 │     A rehearsed target is proven by the export's replay; a typed one is a guess.
 ├── What happens on the page while it records: timing, typing speed, a pause, a wait's
 │   time-lapse or trim, an s.sound cue, what is redacted, the viewport or device
-│   scale, and the zooms, captions, spotlights and callouts of takes still to record
-│   → edit the scenario (screenplay-scenarios), then record again
+│   scale, 3D lifts, terminals, multi-actor stages, and overlays of takes still to record
+│   → edit the scenario (screenplay-scenarios), then record again (or resume with
+│     `record --from-step <name|n>` when checkpoints exist)
 └── How the recorded take looks, its timing edits, or which file it becomes: background,
-    window, device frame, tilt, logo, PiP video, cursor, cards, progress bar, click and key
-    sounds, music, voiceover, codec, size, aspect ratio, GIF, WebP, subtitles, auto-zoom,
-    a size limit, how fast spinners play, a redaction box, timing edits (`cut`, `freeze`,
-    `speed`), or a zoom, caption, spotlight or callout of this take in the wrong place, with
-    the wrong words, missing or extra
+    window, device frame, tilt, logo, PiP video, cursor, keys, motion physics, kinetic
+    captions, cards, progress bar, click and key sounds, music, voiceover, codec, size,
+    aspect ratio, brand kit, localization, interactive tour, MDX guide, A/B compare, GIF,
+    WebP, subtitles, auto-zoom, a size limit, loading speed, redaction box, timing edits
+    (`cut`, `freeze`, `speed`), or a zoom, caption, spotlight or callout of this take
     → edit in post (screenplay-look). Never record again for these: the take keeps its raw
-      frames and where each named element was. Check changes in ~60–150ms with
+      frames and where each named element was. Check changes in ~60 to 150 ms with
       `screenplay_preview_sheet` (`npx screenplay preview-sheet <take>`), save edits with
       `screenplay_edits`, inspect pixels with `screenplay_frame` (`npx screenplay frame`),
       and export with `screenplay_render` (`npx screenplay render <take>`).
 ```
 
-On Macs with Apple silicon, `npx screenplay preview <take>` opens the [Metal editor](../screenplay-look/SKILL.md#edit-in-the-metal-preview). Scrub, aim zooms, edit captions and switch device frames. **Save Look** merges the edits into `manifest.json`. Trim affects only playback and **Export MP4**. Use `render` for the full audio mix.
+Open `npx screenplay preview <take>` for visual editing: on Apple Silicon it opens the native Metal Preview Studio; on Linux, Windows, and Intel Macs (or with `--web`) it opens the browser-based Web Studio on `127.0.0.1`. Run `npx screenplay promote-edits <take> demo.ts --apply` to merge saved look and timeline edits back into `defineScenario({ ... })`. See [Edit in the Metal preview](../screenplay-look/SKILL.md#edit-in-the-metal-preview).
 
 ## Desktop apps (Electron and native)
 

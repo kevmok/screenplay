@@ -2,6 +2,10 @@
 
 What each version of the demo-video skill changed. `VERSION` holds the current one. Setup stamps it on every toolkit file it copies, so a workspace's `_shared/.toolkit.json` shows the version it came from.
 
+## 0.5.0
+
+- Updated skill descriptions and sibling skill routing for screenplay 0.8: `capture-human`, `dev`, `heal`, Playwright bridge, worktree auto-sessions, MCP 2026 resources, 3D lifted UI layers (`s.lift`), PTY terminal and code/diff surfaces, multi-actor stages, live multi-app director, auto-PII and HAR fixtures, checkpoints, mobile simulators, brand kits, smart vertical reflow, multi-language matrix renders, interactive HTML tours, MDX guides, A/B `compare`, Preview Studio Pro and `--web` Studio, `promote-edits`, store presets, data templates, and Plugin ABI v1.
+
 ## 0.4.2
 
 - Updated recording and review guidance for screenplay 0.7.0's fast capture by default (`capture.pacing: "fast"`), post-capture temporal edits (`cut`, `freeze`, `speed`), instant `preview-sheet` visual QA, and the default MCP studio tools (`screenplay_preview_sheet`, `screenplay_edits`, `screenplay_frame`, `screenplay_render`, `screenplay_record { fromSession: true }`).

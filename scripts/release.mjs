@@ -91,12 +91,14 @@ git("tag", "-a", tag, "-m", `screenplay-video ${version}`);
 
 console.log(`Committed "Release ${version}" and tagged ${tag}. Nothing is pushed yet.
 
-Push both to publish:
+Build and upload the macOS native + Blood GPU binaries on Apple Silicon, then push both:
 
+  bun run build:macos-release ${version}
   git push --atomic origin main ${tag}
 
-The tag runs .github/workflows/release.yml, which checks, publishes to npm and makes the GitHub
-release. To undo before pushing: git tag -d ${tag} && git reset --hard HEAD~1`);
+The tag runs .github/workflows/release.yml, which checks Linux, builds Windows, pulls the staged
+macOS tarballs, publishes all packages to npm, and publishes the GitHub release. To undo before
+pushing: git tag -d ${tag} && git reset --hard HEAD~1`);
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

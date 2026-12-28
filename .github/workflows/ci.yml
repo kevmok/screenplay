@@ -15,18 +15,9 @@ concurrency:
 
 jobs:
   validate:
-    name: validate (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
-        # A pull request is checked on Linux only. macOS runs after a merge into main, or from the
-        # Actions tab, on a single macos-15 runner (both JS validation and Rust native build) so
-        # pushes never fight release builds for scarce macos-latest capacity. docs/ci.md has more.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-15' || '' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 15 || 4 }}
+    name: validate (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,26 +35,10 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
-      - name: Select Xcode 26 for macOS 26 SDK (apple-metal Swift bridge)
-        if: matrix.os == 'macos-15'
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$xcode" ]; then
-            sudo xcode-select -s "$xcode/Contents/Developer"
-          fi
-          xcodebuild -version
-          xcrun --show-sdk-version
-
-      - name: Test and build screenplay-native (macOS)
-        if: matrix.os == 'macos-15'
-        working-directory: native
-        run: |
-          cargo test --release --locked
-          cargo build --release --locked
-
   native:
     name: native (windows-latest)
     # Runs on pushes to main and manual runs, so pull requests stay fast on Linux (docs/ci.md).
+    # macOS validation and native/Blood GPU builds run locally on Apple Silicon (docs/releasing.md).
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 15

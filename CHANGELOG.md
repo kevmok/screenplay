@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **Local Apple Silicon macOS release packaging (`bun run build:macos-release`).** Builds, tests, ad-hoc signs, verifies, and stages `@screenplay-video/native-darwin-arm64` (including Blood `v0.0.25` `screenplay-gpu` and `screenplay-native`) and `@screenplay-video/native-darwin-x64` (`screenplay-native`) locally, uploading SHA-256-verified tarballs to the draft GitHub release so `.github/workflows/release.yml` publishes all three platform packages plus `screenplay-video` without waiting on GitHub's macOS runner pool.
+
+### Changed
+
+- **Removed GitHub's hosted macOS runner from CI and release workflows.** `.github/workflows/ci.yml` now runs Linux validation on pull requests and Linux + Windows native builds on `main`, and `.github/workflows/release.yml` combines GitHub's Windows build with locally built macOS packages.
+- **Updated all four agent skills (`screenplay`, `screenplay-scenarios`, `screenplay-look`, `demo-video` `0.5.0`) and guides (`docs/scenarios.md`, `docs/styling-and-export.md`, `docs/rehearsing.md`, `docs/ci.md`, `docs/releasing.md`)** for all v0.8 capabilities using strict decision trees and plain English.
+
+### Fixed
+
+- **Fixed `readme-media` `hero` example failing with `ENOENT: hero-keyframes.jpg`.** `scripts/record-examples.mjs` now reads the actual disambiguated keyframe sheet path (`hero-mp4-keyframes.jpg`) returned by batched `screenplay render` outputs instead of hardcoding `-keyframes.jpg`.
+
 ## 0.8.0
 
 ### Added

@@ -24,7 +24,8 @@ frame: {
 
 - **Backgrounds.** Pass a CSS color, a gradient, an image (`{ image: "bg.png", fit: "cover" }`), or a preset name. Ten presets ship built in: `midnight`, `sunset`, `ocean`, `emerald`, `graphite`, `aurora`, `paper`, `slate`, `cobalt`, and `amber`. CSS Color 4 functions (`oklch()`, `oklab()`, `color-mix()`) work on both Skia and Metal.
 - **Window chrome:** Use `"macos"`, `"minimal"`, `{ style: "macos", dark: true, url: true }`, `"native"` (keeps a native desktop app's title bar), or `false`.
-- **3D perspective tilt:** `frame.tilt: true` tilts the page up to 5 degrees during zooms and pans. Cursor, ripples, and callouts track the tilted plane. Phone and tablet frames stay flat.
+- **3D perspective tilt:** `frame.tilt: true` tilts the page up to 5 degrees during zooms and pans. Cursor, ripples, and callouts track the tilted plane. Phone and tablet frames stay flat unless explicitly enabled on a device take.
+- **Launch-film motion craft:** Set `zoom: { spring: "snappy" | "smooth" | "gentle" }` (or `{ stiffness, damping, mass }`) for damped harmonic camera springs, `frame: { dynamicShadow: true }` for velocity-coupled shadows, `frame: { backdropMotion: { parallax, grain, animatedMesh } }` for animated dithered backdrops, `captions: { style: "kinetic" }` for word-by-word accent captions, `cards: { entrance: "spring" | "slide-up" }` for staggered title/CTA cards, `chapters: { transition: "whip-pan" | "slide" | "zoom-through" }` for live overlapping chapter cuts, and `cursor: { variant: "arrow" | "pointer" | "ibeam" | "grab" | "grabbing" }` for context-aware cursor poses. All render identically on Skia and Blood Metal.
 - **Motion blur:** Fast zooms and cursor moves blur across the shutter by default. Tune or disable it with `output.motionBlur`.
 
 ## Logo watermark and picture-in-picture video
@@ -65,7 +66,25 @@ theme: {
 }
 ```
 
-Every field is optional. Overlay-specific keys (such as `callouts.color`) override `theme`. Before drawing, render checks the font file and maps variable fonts to weights 500, 600, and 700. Missing symbols like `⌘` fall back to Inter, and contrast below 4.5:1 prints a warning.
+Every field is optional. Overlay-specific keys (such as `callouts.color`) override `theme`. Before drawing, render checks the font file and maps variable fonts to weights 500, 600, and 700. Pass an ordered font array (`theme.font: ["Inter.woff2", "NotoSansJP.ttf", "NotoSansArabic.ttf"]`) for CJK and RTL glyph fallback. Missing symbols like `⌘` fall back to Inter, and contrast below 4.5:1 prints a warning.
+
+### Brand kits, dual light/dark, and smart vertical reflow
+
+- **Brand kits:** Define reusable brand palettes, fonts, logos, and backdrops in `screenplay.config.ts` or `screenplay.brand.json`, or import design tokens from W3C DTCG JSON, CSS custom properties, or Tailwind v4 `@theme` with `importDesignTokensFile()`. Apply a kit with `--brand <name>`.
+- **Dual light/dark bundles:** Run `npx screenplay record demo.ts --themes light,dark` to capture both schemes and write a `prefers-color-scheme` HTML embed bundle.
+- **Smart vertical reflow and safe zones:** Set `frame: { reflow: "auto" | "track-element" | "contain-branded", safeZone: "reels" | "shorts" | "tiktok" | "linkedin" }` so narrow `9:16`, `1:1`, and `4:5` renders follow active elements, fall back cleanly on wide dialogs, and keep captions and logos clear of platform UI chrome.
+- **Brand linting:** Run `npx screenplay lint <take-or-scenario> --strict-brand` in CI to fail on contrast violations, disallowed colors/fonts, logo/PiP overlap, or safe-zone collisions.
+
+### Multi-language matrix renders
+
+Render every language in your `i18n.catalog` from a single recorded take without re-recording:
+
+```bash
+npx screenplay render recordings/demo-<time> --locales all
+npx screenplay render recordings/demo-<time> --locale ja -o demo-ja.mp4
+```
+
+CJK text wraps with `Intl.Segmenter`, RTL text shapes through CoreText on Blood Metal and Skia elsewhere, and WebVTT/SRT outputs automatically insert BiDi isolation marks and check locale reading speed.
 
 ## Restyle a take and render drafts
 
@@ -105,21 +124,23 @@ const { outFile, contactSheet } = await compareRecordings({
 });
 ```
 
-## Interactive Metal preview editor
+## Interactive Preview Studio (Metal and Web)
 
 ![Interactive Metal preview editor showing live GPU canvas, Look, Cam & Trim, and Overlays tabs, and timeline scrubber](media/preview-editor.png)
 
-On Apple silicon Macs, open any take (or omit the path for the built-in demo) in the native Metal editor:
+Open any take in the interactive studio:
 
 ```bash
 npx screenplay preview recordings/demo-<time>
+npx screenplay preview recordings/demo-<time> --web --scenario demo.ts
 ```
 
-- **Look tab:** Adjust background presets, padding, corner radius, shadow, and device frames (Desktop, Phone Dark, Phone Light, Tablet Dark, Tablet Light).
-- **Cam & Trim tab.** Press `K` to add a zoom keyframe, then click the stage to aim it. Tune start time, duration, and scale, add temporal `cut`, `freeze`, or `speed` edits, and set trim points with `[` and `]`.
-- **Overlays tab.** Add, edit, remove, retime, and reposition captions.
-- **Save Look.** Writes frame, zoom, caption, and temporal edits atomically into `manifest.json` while preserving untouched and step-anchored edits verbatim.
-- **Export MP4.** Encodes `preview-export.mp4` with pipelined VideoToolbox in one click, honoring trim and temporal edits. Use `screenplay render` for full audio mixes.
+On Apple Silicon Macs, `screenplay preview` launches the native Metal Preview Studio. On Linux, Windows, and Intel Macs (or anywhere with `--web`), it serves the zero-dependency HTML5 Web Studio on `127.0.0.1`.
+
+- **Look tab:** All 10 background presets, padding, corner radius, shadow, 3D tilt, corner logo, PiP video, and Desktop / Phone / Tablet frames.
+- **5-lane timeline:** Drag directly on Camera/Zoom, Captions, Spotlights, Callouts, and Temporal (`cut`, `freeze`, `speed`) lanes, press `K` and click to aim a zoom, draw spotlight/callout boxes directly on the canvas, set trim points with `[` and `]`, and undo/redo across 64 steps (`Cmd+Z` / `Cmd+Shift+Z`).
+- **Save Look and Promote Edits:** **Save Look** writes changes atomically into `manifest.json` while keeping untouched and step-anchored edits verbatim. Run `npx screenplay promote-edits <take> demo.ts --apply` to merge saved look and timeline edits back into `defineScenario({ ... })`.
+- **Export MP4:** Encodes `preview-export.mp4` via VideoToolbox (Metal) or FFmpeg (Web Studio). Use `screenplay render` for full audio mixes and multi-format exports.
 
 ## Render-time edits and instant preview sheets
 
@@ -172,18 +193,26 @@ One render can write several outputs. Identical looks draw once:
 npx screenplay render recordings/demo-<time> -o demo.mp4 --preset readme --preset webp --preset vertical
 ```
 
-| Preset      | Output                                               |
-| ----------- | ---------------------------------------------------- |
-| `readme`    | GIF under GitHub's 10 MB limit (960 px, 20 fps)      |
-| `webp`      | Animated WebP under 10 MB, about a third of GIF size |
-| `github`    | 1080p, 30 fps MP4 under 10 MB                        |
-| `landscape` | 16:9 at 1920x1080 with the whole page in frame       |
-| `vertical`  | 9:16 at 1080x1920, cropped to follow the action      |
-| `square`    | 1:1 at 1080x1080, cropped to follow the action       |
-| `portrait`  | 4:5 at 1080x1350 for Instagram and LinkedIn feeds    |
-| `phone`     | 9:16 at 1080x1920 inside a phone frame               |
+| Preset                 | Output                                                    |
+| ---------------------- | --------------------------------------------------------- |
+| `readme`               | GIF under GitHub's 10 MB limit (960 px, 20 fps)           |
+| `webp`                 | Animated WebP under 10 MB, about a third of GIF size      |
+| `github`               | 1080p, 30 fps MP4 under 10 MB                             |
+| `landscape`            | 16:9 at 1920x1080 with the whole page in frame            |
+| `vertical`             | 9:16 at 1080x1920, cropped to follow the action           |
+| `square`               | 1:1 at 1080x1080, cropped to follow the action            |
+| `portrait`             | 4:5 at 1080x1350 for Instagram and LinkedIn feeds         |
+| `phone`                | 9:16 at 1080x1920 inside a phone frame                    |
+| `appstore-iphone-69`   | 886x1920, 30 fps frameless App Store 6.9" iPhone preview  |
+| `appstore-iphone-55`   | 1080x1920, 30 fps frameless App Store 5.5" iPhone preview |
+| `appstore-iphone-47`   | 750x1334, 30 fps frameless App Store 4.7" iPhone preview  |
+| `appstore-ipad-13`     | 1200x1600, 30 fps frameless App Store 13" iPad preview    |
+| `play-promo`           | 1920x1080, 30 fps frameless Google Play promo video       |
+| `play-feature-graphic` | 1024x500 frameless Google Play feature graphic            |
 
-- **MP4 codecs and encoders:** MP4 defaults to H.264. Pass `--codec hevc` (or `output.codec: "hevc"`) for H.265 with `hvc1` tags. Pass `--encoder auto|videotoolbox|x264` to choose hardware or software encoding (`x264` uses `libx264` for H.264 and `libx265` for HEVC).
+- **Interactive tours, MDX guides, and web player:** Export any take without re-recording using `npx screenplay export-tour <take> -o tour.html` (or `--sidecar`), `npx screenplay render <take> --format mdx -o guide.mdx` (or `--format md`), or `--format player -o player.html`.
+- **MP4, ProRes MOV, codecs, and encoders:** MP4 defaults to H.264. Pass `--codec hevc` for H.265 with `hvc1` tags, or `-o preview.mov -c '{"output":{"codec":"prores"}}'` for QuickTime ProRes 422 HQ. Pass `--encoder auto|videotoolbox|x264` to choose hardware or software encoding (`x264` uses `libx264` for H.264 and `libx265` for HEVC).
 - **WebM, GIF, and WebP:** `.webm` encodes VP9. GIFs default to pure-Blood `blood_gif` on Apple silicon (`output.gif.loop`, `output.gif.colors`, or `output.gif.encoder: "gifski"`). GIF and WebP default to a 10 MB `output.maxBytes` cap and automatically step down FPS and size to fit. Set `maxBytes: false` to disable the cap.
+- **Batch rendering and Plugin ABI v1:** Run `npx screenplay render-batch template.ts --data rows.jsonl` to validate rows and fan out personalized variants with `.batch-cache`. Pass `--plugin ./my-plugin.js` (or `plugins: [...]` in config) to load SHA-256-verified custom presets, exporters, RGBA overlay layers, frames, cursors, or capture drivers.
 - **Subtitles:** Export `-o captions.vtt` or `-o captions.srt` without drawing frames, or set `output.subtitles: ["vtt", "srt"]` alongside video outputs.
 - **Lossless masters.** Set `output.lossless: true` for archival editing. Lossless MP4 composites on Metal (with `x264`/`x265` lossless encoding) and on Skia elsewhere. QuickTime and Safari cannot play lossless H.264.

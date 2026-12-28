@@ -88,6 +88,13 @@ The command output also prints warnings for zooms that do not fit, typing that l
 
 Use `npx screenplay dry-run demo.ts` to verify pacing without capturing frames when a take creates data that is slow to reset.
 
+## Faster authoring (`capture-human`, `dev`, `heal`, and Playwright import)
+
+- **Record a human walkthrough:** Run `npx screenplay capture-human <url> -o demo.ts` to click through your app in a headed browser with a compact recorder bar. Screenplay coalesces typing, skips password values, strips detours, and writes a clean TypeScript scenario.
+- **Watch mode:** Run `npx screenplay dev demo.ts --draft` to watch the scenario and its local imports. Look-only edits re-render through `.render-cache` without relaunching Chromium; step edits re-record from the earliest changed checkpoint.
+- **Self-healing selectors:** When UI copy or layout changes break a target, run `npx screenplay heal demo.ts` (optionally `--take <dir>`) to score candidate repairs against live DOM and `layout.jsonl`, then `--apply` to verify a clean replay before writing. Login, 404, and error pages are refused automatically.
+- **Import Playwright traces:** Run `npx screenplay import-trace trace.zip -o demo.ts` to convert an existing Playwright test trace directly into a scenario.
+
 ## The MCP server
 
 Register the MCP server so coding agents run code-mode scripts instead of one shell call per step:
@@ -97,7 +104,9 @@ claude mcp add screenplay -- npx -y screenplay-video mcp
 codex mcp add screenplay -- npx -y screenplay-video mcp
 ```
 
-For other MCP clients, configure `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and CLI share one active session.
+For other MCP clients, configure `{"command": "npx", "args": ["-y", "screenplay-video", "mcp"]}`. The MCP server and CLI share one active session, and each git worktree hashes automatically to its own default session port so parallel agents in separate worktrees never collide.
+
+The MCP server sets read-only and destructive tool annotations, returns typed `structuredContent` alongside text replies, streams `notifications/progress` during long captures and encodes, persists `scriptState` across server restarts until `screenplay_stop`, attaches a failure screenshot on capture errors, and exposes take artifacts (`manifest`, `steps.jpg`, keyframes, warnings) as lazy `screenplay://take/<id>/*` MCP Resources so agents fetch images only when needed.
 
 Default studio tools (`screenplay mcp`):
 

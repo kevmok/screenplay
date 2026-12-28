@@ -1,6 +1,6 @@
 ---
 name: screenplay-scenarios
-description: Write or edit screenplay scenario files, the defineScenario TypeScript modules that screenplay-video records. Use for changing the steps, targets, pacing, waits, time-lapses or trims in an exported scenario, recording hidden Electron or background native macOS and Windows apps, planning manual zooms or auto-zoom, adding spotlights, callouts, captions, sounds or s.say narration, redacting private data, recording phone and tablet layouts, splitting takes into chapters, recording a failed chapter again, signing in with withExplore or saved state, cleaning a page, checking a dry run or using the SDK. Includes scenario methods and config keys. Rehearsing and exporting is the screenplay skill. Restyling a take or editing it in the Metal preview is the screenplay-look skill.
+description: Write or edit screenplay scenario files, defineScenario TypeScript modules, and defineTemplate data templates. Use for changing steps, targets, pacing, waits, checkpoints (--from-step), 3D lifted UI layers (s.lift), PTY terminal and code/diff surfaces (s.terminal, s.code), multi-window/multiplayer stages (s.actor, s.layout), live multi-app director (s.director, s.surface), hidden Electron, native desktop, or iOS/Android mobile simulators and multi-touch gestures, auto-PII redaction, synthetic data (s.substitute), HAR network replay, localization (t()), chapters, or SDK recording. Rehearsing and exporting is the screenplay skill. Restyling, preview studios, motion craft, tours, compare, and exports are the screenplay-look skill.
 ---
 
 # screenplay scenarios
@@ -105,6 +105,8 @@ All of these are drawn after capture, and the page is never touched. Pick one pe
 
 ```
 What should the viewer notice?
+├── A modal, card, or popover that needs depth and foreground focus
+│   → s.lift(target, { elevation, backdropBlur, dim, scale, specular }); s.wait(1500); s.unlift()
 ├── Something small they must read: a status, an id, a value
 │   → s.zoom(target); s.wait(1500); s.zoomOut()
 ├── A large region a zoom would crop: a panel, a table, a form
@@ -116,6 +118,8 @@ What should the viewer notice?
 ├── A series of controls the viewer needs to follow → enable auto-zoom for that stretch
 └── A moment to hear → s.sound("chime.wav")
 ```
+
+- **Use `s.lift(target)` for floating UI components (modals, cards, popovers), never full-screen panels.** Lifting isolates the element onto a masked transparent plate with background blur, Z-elevation shadow, 3D tilt parallax, and diagonal light sweep on both Skia and Blood Metal. Active redactions are baked into the isolated plate before writing to disk. Always call `s.unlift()` before navigating away so the plate exits cleanly. Retune elevation, blur, dim, or specular in post with `{ lift: true, at, until, elevation, backdropBlur, dim, specular }`.
 
 A spotlight says where, so it suits a region. A callout says where and what, so it suits one control or value. A caption says what without where, so it suits the beat. Never put a callout and a caption up at once with the same words, because the viewer reads them twice.
 
@@ -151,7 +155,55 @@ an account number, a balance, a P&L figure? A staging copy of production data co
 - **Redact the column, not the value**: `.amount`, not `{ text: "$12,400" }`, because a selector covers every row, the ones that load later included.
 - **Use `redact: { style: "solid" }` for figures whose size is private** (balances, P&L), because a blur keeps the width of the digits. The default blur suits names and emails.
 - **Check `steps.jpg` after every take** for a name or figure left showing; each tile is redacted as the video is.
-- **Never share the take folder.** `frames/` holds the raw capture and `layout.jsonl` the names of the elements on screen, both unredacted. Share the video, the GIF or WebP, the sheets and `frame` images, which are redacted.
+- **Turn on `redact: { auto: "fail" }` (or `"blur"` / `"warn"`) for CI and customer-facing demos** so stray emails, JWTs, Stripe keys, API keys, phone numbers, SSNs, credit cards, and IPs never slip through. Every take writes `redactions.report.json`.
+- **Replace live data before first paint with `s.substitute([...])` and `clean: { seed: "..." }`** when you want crisp, believable names, emails, avatars, and balances instead of blur boxes. Call `s.substitute()` before `s.goto()`, because replacement runs on DOM paint and cannot fix pixels already captured.
+- **Record offline API fixtures with `network: { mode: "record", har: "fixtures/demo.har" }`**, then switch to `mode: "replay"` so recordings never flake or leak credentials. Recording scrubs Authorization headers, cookies, and bearer tokens automatically.
+- **Never share a raw take folder without sanitizing it.** `frames/` holds raw captures and `layout.jsonl` holds unredacted element names. Run `npx screenplay sanitize-take <dir>` (or pass `--sanitize-take` to `record`/`render`) to permanently paint opaque masks into raw frames and scrub layout names, or share only the rendered outputs.
+
+## Terminals, code diffs, multi-actor stages, and live director
+
+Walk this tree when the story spans more than one browser tab:
+
+```
+What surfaces does the demo show?
+├── One CLI, TUI, or shell command → set `terminal: { cols, rows, shell, theme, secrets }`
+│   and drive `s.terminal.type()`, `.run()`, `.key()`, `.waitFor(/regex/)`, `.waitForExit()`,
+│   or replay an asciicast with `s.terminal.playCast("demo.cast")`.
+├── A syntax-highlighted file or unified git diff → call `s.code({ file, diff, lang, reveal })`.
+├── Two or more browser users/windows in one video (chat, collab, admin + user)
+│   → create isolated contexts with `const bob = await s.actor("bob", { color, storageState })`,
+│     arrange them with `await s.layout("split" | "main-pip" | "grid" | "single", ["alice", "bob"])`,
+│     and highlight the speaker with `await s.focus("bob")`.
+└── Live workflow across terminal + code + browser + native app on one shared clock
+    → enable `s.director.enable({ mode: "auto", causalLinks: true })`, open named surfaces
+      with `s.surface("cli", { kind: "terminal" })`, `s.surface("web", { kind: "browser" })`,
+      and emit triggers with `s.emit({ kind, from, to, label })`.
+```
+
+- **Always declare terminal secrets in `terminal.secrets` (`env`, `literals`, `patterns`).** Screenplay masks secrets on the VT cell grid before pixels ever reach Chromium or disk, so tokens never enter raw frames or keystroke overlays.
+- **Never capture Terminal.app or Windows Terminal through OS native capture.** Focus stealing, custom fonts, and accessibility gaps break takes; the built-in PTY surface is deterministic and secret-safe.
+
+## Mobile simulators and multi-touch gestures
+
+```
+What mobile target are you recording?
+├── A responsive web app → keep Chromium with `viewport: viewports.phone` (390x844 at 3x)
+│   and `frame: { device: "phone" }`. Use CDP multi-touch steps (`s.tap`, `s.longPress`,
+│   `s.swipe`, `s.fling`, `s.pinch`, `s.rotate`, `s.shake`) whenever the app handles
+│   real touch or pinch/zoom gestures.
+└── A native iOS or Android app → set `mobile: { platform: "ios" | "android", device, app, bundleId }`.
+    iOS uses `xcrun simctl` / `idb` and sets a clean 9:41 / 100% status bar automatically;
+    Android uses `adb` / `uiautomator` and enables SystemUI demo mode automatically.
+```
+
+- **Compile existing Maestro flows instead of rewriting them:** run `npx screenplay import-maestro flow.yaml --platform ios -o mobile.ts`.
+- **Use App Store / Play Store presets frameless (`frame: { device: false }`)** because Apple rejects App Previews wrapped in device bezels. See screenplay-look ("Store presets and ProRes").
+
+## Checkpoints, localization, and templates
+
+- **Checkpoints (`s.checkpoint("name", { restore? })`):** Place a checkpoint after expensive setup or before a delicate beat so `npx screenplay record demo.ts --from-step <name|n>` restores URL, cookies, storage, and prefix cache without re-running earlier steps. Always supply a `restore` hook when the app keeps state only in JS memory, because browser storage alone cannot rebuild in-memory SPA state.
+- **Localization (`t("key")` + `i18n`):** Wrap scenario captions, callouts, and `s.say()` lines in `t("key")` and point `i18n.catalog` at a JSON catalog. Record once in `defaultLocale` (`record --locale en`), then render every other language without re-recording (`render <take> --locales all`; screenplay-look).
+- **Data-bound templates (`defineTemplate`):** When one flow needs 5 to 1,000 personalized outputs (customer name, logo, locale, captions), export `defineTemplate({ params, captureKey, capture, render })` instead of copying scenario files. Rows sharing a `captureKey` record once and fan out in parallel via `npx screenplay render-batch template.ts --data rows.jsonl`.
 
 ## A clean page
 

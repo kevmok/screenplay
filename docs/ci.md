@@ -1,6 +1,6 @@
 # CI
 
-`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`): on Linux for every pull request, and on Linux and macOS for every push to `main` and every run from the Actions tab.
+`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`) on Linux (`ubuntu-latest`) for every pull request, push to `main`, and manual run. On pushes to `main` and manual runs, it also tests and builds `screenplay-native` on Windows (`windows-latest`). macOS validation and native/GPU builds run locally on Apple Silicon (see [Why macOS builds run locally](#why-macos-builds-run-locally) and [releasing.md](releasing.md)).
 
 ## Which tests run where
 
@@ -50,13 +50,11 @@ All side by side, code-mode failed "out of budget in a sleep, or waiting on a pr
 
 The budget now starts when the script does, and code-mode runs beside the others. In the 4-CPU container, with 8 busy loops running beside the 28 files, `bun run test:ci` passed 6 of 6 (36 to 45 s). With the old budget it passed 1 of 6, failing "out of budget in a sleep" in the other 5. Without the busy loops both passed 6 of 6, in 12 to 14 s.
 
-## macOS only after a merge
+## Why macOS builds run locally
 
-A pull request is checked on Linux alone. The macOS job runs after a merge into `main`, and from the Actions tab (**Run workflow**), because GitHub has few free macOS runners: pull request #12's macOS job waited 10m05s for one and then ran in 75 s, so the pull request took 11m29s where Linux alone took 1m17s.
+GitHub Actions no longer runs a hosted macOS job in CI or releases. Free and shared GitHub macOS runner pools routinely stall in queue or fail to acquire a runner altogether, and hosted macOS VMs have no Metal GPU to test `screenplay-gpu` anyway.
 
-With no browser in CI, macOS checks little that Linux does not: speaking lines with macOS `say` (`voiceover.test.ts` runs that group only on a Mac), and that the macOS builds of `@napi-rs/canvas` and ffmpeg load and draw. `bun run validate` on a Mac checks all of it, and the other macOS-only code (Chromium's Metal flags, refusing deterministic capture) runs only on the way to launching a browser, which CI does on neither OS. In the runs below, from before this pipeline, macOS failed alone once, on tests running out of time on its 3 cores, not on anything macOS does differently.
-
-So a change that breaks only macOS shows up in `main`'s run, after the merge and before a release. To check a branch on macOS before merging it, run CI on that branch from the Actions tab.
+Instead, maintainers validate macOS locally on Apple Silicon (`bun run validate`, `cargo test --release --locked` in `native/`, and `blood test && blood lint` in `blood-render/`) before merging or releasing, and upload the signed macOS binaries with `bun run build:macos-release <version>` when cutting a release ([releasing.md](releasing.md)). CI covers Linux (`ubuntu-latest`) on every pull request and push, plus Windows (`windows-latest`) native Rust tests and builds on pushes to `main`.
 
 ## Setup and caches
 
