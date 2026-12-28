@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Canvas, Image, SKRSContext2D } from "@napi-rs/canvas";
 import { Effect, Stream } from "effect";
 import { resolveCursorStyle, resolveWindow } from "../config.js";
+import { drawCausalLink, type WindowPose } from "../director/overlay.js";
 import { RenderError } from "../errors.js";
 import { clamp } from "../motion.js";
 import type { ScenarioConfig } from "../types.js";
@@ -15,7 +16,7 @@ import { cursorAt, cursorPose, extractCursor, frameIndexAt } from "../compositor
 import { planRedactions } from "../compositor/redact.js";
 import { redactStill } from "../compositor/redact-pixels.js";
 import type { RenderPlan } from "../compositor/render.js";
-import { stageIO, surfaceConfig, type OpenStage } from "./take.js";
+import { stageIO, surfaceConfig, type OpenStage, type prepareStage } from "./take.js";
 import type { StageLayerRect } from "./types.js";
 
 type Skia = typeof import("@napi-rs/canvas");
@@ -188,6 +189,12 @@ function drawWindow(
     ctx.fillRect(x, y, w, h);
   }
   ctx.restore();
+  return {
+    content: { x, y: y + bar, width: w, height: h - bar },
+    viewport,
+    opacity,
+    color: layer.accentColor,
+  };
 }
 
 function compositor(
@@ -196,6 +203,7 @@ function compositor(
   cfg: ScenarioConfig,
   plan: RenderPlan,
   background: BackgroundSpec,
+  direction: ReturnType<typeof prepareStage>,
 ) {
   for (const f of [...overlayFontFiles(), ...themeFaces(cfg.theme.font)])
     skia.GlobalFonts.registerFromPath(f.path, f.family, { weight: f.weight });
@@ -247,14 +255,20 @@ function compositor(
     setup: { ...setup, logo: undefined, progressBar: undefined, pip: undefined },
   };
   const readers = new Map(stage.surfaces.map((s) => [s.track.id, surfaceReader(skia, s, cfg)]));
-  return (index: number, t: number, layers: StageLayerRect[]) => {
+  return (index: number, t: number) => {
+    const layers = direction.layers(t);
+    const link = direction.linkAt(t);
+    const windows = link && new Map<string, WindowPose>();
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(bg, 0, 0);
     for (const layer of layers) {
       if (layer.opacity <= 0) continue;
       const src = readers.get(layer.id)!(t);
-      if (src) drawWindow(ctx, scratch, cfg, layer, src, t);
+      if (!src) continue;
+      const pose = drawWindow(ctx, scratch, cfg, layer, src, t);
+      windows?.set(layer.id, pose);
     }
+    if (link && windows) drawCausalLink(ctx, link, windows, t, setup.font);
     // Only the director's overlays belong above the stack. Each window already owns its cursor and masks.
     const { caption, card, progress, pipFile, hud } = plan.instructions[index];
     drawComposite(env, {
@@ -279,15 +293,15 @@ export const stageFrames = Effect.fn("Stage.frames")(function* (
   plan: RenderPlan,
   background: BackgroundSpec,
   sourceTimes: number[],
-  layers: (t: number) => StageLayerRect[],
+  direction: ReturnType<typeof prepareStage>,
 ): Effect.fn.Return<Stream.Stream<Uint8Array, RenderError>, RenderError> {
   const skia = yield* nativeCanvas;
-  const draw = yield* stageIO(() => compositor(skia, stage, cfg, plan, background));
+  const draw = yield* stageIO(() => compositor(skia, stage, cfg, plan, background, direction));
   return Stream.range(0, plan.instructions.length - 1, 1).pipe(
     Stream.mapEffect((index) =>
       stageIO(() => {
         const t = sourceTimes[index];
-        return draw(index, t, layers(t));
+        return draw(index, t);
       }),
     ),
   );

@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { signalBus } from "../director/signals.js";
 import { StepError } from "../errors.js";
 import {
   SurfaceTrack,
@@ -8,16 +9,25 @@ import {
 } from "./types.js";
 import { selectSurfaces } from "./layouts.js";
 
-export function createStageOrchestrator(clock: StageClock, root?: SurfaceTrack): StageOrchestrator {
+export function createStageOrchestrator(
+  clock: StageClock,
+  root?: SurfaceTrack,
+  mask?: (s: string) => string,
+): StageOrchestrator {
   const tracks: SurfaceTrack[] = [];
   const stageEvents: StageLayoutEvent[] = [];
+  const bus = signalBus(clock, mask);
   const stage: StageOrchestrator = {
+    ...bus,
     origin: clock.origin,
     now: () => clock.now(),
     toTake: (wall) => clock.toTake(wall),
     // With two or more actors the root is normally only the director. Keep it addressable by ID.
     get surfaces() {
-      return root && (tracks.length < 2 || stageEvents.some((e) => e.surfaces?.includes(root.id)))
+      return root &&
+        (tracks.length < 2 ||
+          stageEvents.some((e) => e.surfaces?.includes(root.id)) ||
+          bus.signals.some((e) => e.from === root.id || e.to === root.id))
         ? [root, ...tracks]
         : tracks;
     },
@@ -43,7 +53,11 @@ export function createStageOrchestrator(clock: StageClock, root?: SurfaceTrack):
       tracks.push(reserved);
       return () => {
         const index = tracks.indexOf(reserved);
-        if (index >= 0) tracks.splice(index, 1);
+        if (index >= 0) {
+          tracks.splice(index, 1);
+          for (let i = bus.signals.length - 1; i >= 0; i--)
+            if (bus.signals[i].from === reserved.id) bus.signals.splice(i, 1);
+        }
       };
     },
     layout(layout, ids, opts = {}) {

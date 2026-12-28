@@ -12,9 +12,7 @@ const invalid = () =>
 const decodeTerminal = Schema.decodeOption(TerminalConfig, { onExcessProperty: "error" });
 const builtin = createScanner({ rules: ["apiKey", "jwt", "stripe"] });
 
-// A soft wrap is still one logical line. Offsets throughout the scanner are UTF-16,
-// so map them back to cells only after taking the union of overlapping matches.
-export function secretMask(config: TerminalConfig) {
+export function secretRules(config: TerminalConfig) {
   if (Option.isNone(decodeTerminal(config))) throw invalid();
   const { env = [], literals = {}, regex = {} } = config.secrets ?? {};
   const values = new Map(Object.entries(literals));
@@ -41,12 +39,39 @@ export function secretMask(config: TerminalConfig) {
     )
       throw invalid();
   }
+  return { values, patterns };
+}
+
+// Serialized into Chromium's isolated world as well as used by the VT emulator.
+export function secretMatches(
+  text: string,
+  values: Map<string, string>,
+  patterns: { id: string; re: RegExp }[],
+  scan: (text: string) => Match[],
+) {
+  const hits = scan(text);
+  for (const [id, value] of values)
+    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1))
+      hits.push({ id, index: i, value });
+  for (const { id, re } of patterns)
+    for (const m of text.matchAll(re)) hits.push({ id, index: m.index, value: m[0] });
+  return hits;
+}
+
+// A soft wrap is still one logical line. Offsets throughout the scanner are UTF-16,
+// so map them back to cells only after taking the union of overlapping matches.
+export function secretMask(config: TerminalConfig) {
+  const { values, patterns } = secretRules(config);
   return (text: string, open: boolean) => {
-    const hits: (Match & { provisional?: boolean })[] = [];
-    for (const [id, value] of values) {
-      for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1))
-        hits.push({ id, index: i, value });
-      if (open) {
+    const hits: (Match & { provisional?: boolean })[] = secretMatches(
+      text,
+      values,
+      patterns,
+      builtin.scan,
+    );
+    if (hits.some((hit) => !hit.value)) throw invalid();
+    if (open && text) {
+      for (const [id, value] of values) {
         // A frame between writes must not expose the beginning of a literal.
         for (let n = Math.min(value.length - 1, text.length); n > 0; n--) {
           if (text.endsWith(value.slice(0, n))) {
@@ -55,14 +80,6 @@ export function secretMask(config: TerminalConfig) {
           }
         }
       }
-    }
-    for (const { id, re } of patterns)
-      for (const m of text.matchAll(re)) {
-        if (!m[0]) throw invalid();
-        hits.push({ id, index: m.index, value: m[0] });
-      }
-    hits.push(...builtin.scan(text));
-    if (open && text) {
       // Arbitrary regexes have no bounded lookbehind. Withhold an unfinished
       // line until a line feed or EOF makes the match decidable.
       if (patterns.length) return [{ id: "pending", index: 0, value: text, provisional: true }];
@@ -91,5 +108,16 @@ export function secretMask(config: TerminalConfig) {
       } else merged.push(hit);
     }
     return merged;
+  };
+}
+
+/** Mask a complete value before highlighting or sending it across a process boundary. */
+export function maskText(config: TerminalConfig) {
+  const scan = secretMask(config);
+  return (text: string) => {
+    for (const hit of scan(text, false).reverse())
+      text =
+        text.slice(0, hit.index) + `[secret:${hit.id}]` + text.slice(hit.index + hit.value.length);
+    return text;
   };
 }

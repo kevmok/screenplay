@@ -105,7 +105,16 @@ export async function showCode(host: SurfaceHost, options: CodeOptions) {
       message: "Supply a source file, code or unified diff on a Chromium page.",
     });
   const source = diff ?? code ?? (await readFile(resolve(host.baseDir ?? "", file!), "utf8"));
-  const { html, count } = codeHtml(options, source);
+  const mask = host.mask ?? ((value: string) => value);
+  const { html, count } = codeHtml(
+    {
+      ...options,
+      title:
+        options.title !== undefined ? mask(options.title) : file ? mask(basename(file)) : undefined,
+      lang: mask(options.lang ?? extname(file ?? "").slice(1)),
+    },
+    mask(source),
+  );
   if (host.page.url() !== "about:blank") await host.page.goto("about:blank");
   await host.page.setContent(html);
   if (reveal) {
@@ -146,6 +155,18 @@ export async function showCode(host: SurfaceHost, options: CodeOptions) {
         );
         await host.wait(1000 / 45);
       }
+  }
+  if (host.emit) {
+    const rect = await host.page.evaluate(() => {
+      const row =
+        document.querySelector(".line.focus") ??
+        document.querySelector(".added") ??
+        document.querySelector(".line");
+      if (!row) return;
+      const { x, y, width, height } = row.getBoundingClientRect();
+      return { x, y, width, height };
+    });
+    host.emit("code.reveal", { rect });
   }
   await host.step("code");
 }

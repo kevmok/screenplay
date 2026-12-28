@@ -72,6 +72,20 @@ export type {
   ChapterStep,
   YoutubeChapters,
 } from "./compositor/chapters.js";
+export type {
+  SurfaceOptions,
+  BrowserSurface,
+  TerminalSurface,
+  CodeSurface,
+  NativeSurface,
+} from "./director/surfaces.js";
+export {
+  CausalSignal,
+  DirectorConfig,
+  type SignalOptions,
+  type Director,
+} from "./director/signals.js";
+export { planDirectedStage, type DirectorInput, type CausalLinkDraw } from "./director/reactive.js";
 export { createStageOrchestrator } from "./stage/orchestrator.js";
 export { stageLayout, stageEvaluator, type StageSize } from "./stage/layouts.js";
 export {
@@ -86,12 +100,8 @@ export {
   type FocusOptions,
 } from "./stage/types.js";
 export { TakeManifest, StageTake, type TakeChapter, type ChapterStatus } from "./schema/take.js";
-export {
-  renderRecording,
-  type RenderOptions,
-  type RenderResult,
-  type RenderedOutput,
-} from "./compositor/render.js";
+export { renderRecording, type RenderOptions } from "./director/render.js";
+export { type RenderResult, type RenderedOutput } from "./compositor/render.js";
 export {
   compareRecordings,
   type CompareOptions,

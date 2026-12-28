@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { Effect, Predicate, Schema } from "effect";
 import type { Types } from "effect";
 import { RenderError, messageOf } from "../errors.js";
+import { CausalSignal, DirectorConfig } from "../director/signals.js";
 import { StageLayoutEvent, SurfaceTrack } from "../stage/types.js";
 import { UserScenarioConfig } from "./config.js";
 import { describeIssue } from "./issue.js";
@@ -68,6 +69,10 @@ export const StageTake = Schema.Struct({
     ),
   ),
   stageEvents: Schema.mutable(Schema.Array(StageLayoutEvent)),
+  signals: Schema.mutable(Schema.Array(CausalSignal)).pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => [])),
+  ),
+  director: Schema.optional(DirectorConfig),
   // Existing chapter consumers can enumerate either version.
   chapters: chapters
     .check(Schema.isMaxLength(0))

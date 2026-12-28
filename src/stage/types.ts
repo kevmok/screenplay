@@ -1,4 +1,6 @@
 import { Schema, type Types } from "effect";
+import type { CausalSignal, Director, Emit } from "../director/signals.js";
+import type { TerminalConfig } from "../surfaces/config.js";
 import type { PlaywrightStorageState } from "../browser.js";
 import { Easing, StagePreset, ViewportConfig } from "../schema/config.js";
 import type { Rect, ScenarioConfig } from "../types.js";
@@ -43,6 +45,9 @@ export interface ActorOptions {
   viewport?: Partial<ScenarioConfig["viewport"]>;
   colorScheme?: ScenarioConfig["browser"]["colorScheme"];
   url?: string;
+  /** A request or response header to match across surfaces, e.g. x-request-id. */
+  correlationHeader?: string;
+  secrets?: TerminalConfig["secrets"];
 }
 export type FocusOptions = Pick<StageLayoutEvent, "duration" | "easing">;
 export type LayoutOptions = FocusOptions & Pick<StageLayoutEvent, "focus">;
@@ -70,6 +75,9 @@ export interface StageClock {
 export interface StageOrchestrator extends StageClock {
   readonly surfaces: readonly SurfaceTrack[];
   readonly stageEvents: readonly StageLayoutEvent[];
+  readonly signals: readonly CausalSignal[];
+  readonly emit: Emit;
+  readonly director: Director;
   /** Reserve before asynchronous setup, return a rollback for a failed acquisition. */
   register(track: SurfaceTrack): () => void;
   layout(preset: StagePreset, surfaces?: readonly string[], opts?: LayoutOptions): void;

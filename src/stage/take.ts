@@ -1,6 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { Effect } from "effect";
+import { frameIndexAt } from "../compositor/plan.js";
+import { planDirectedStage } from "../director/reactive.js";
+import { RenderDirector } from "../director/signals.js";
 import { resolveConfig } from "../config.js";
 import { RenderError, messageOf } from "../errors.js";
 import { readLayoutLog, type LayoutLog } from "../layout-log.js";
@@ -28,6 +31,7 @@ export interface OpenStage {
     layout: LayoutLog | null;
   }[];
   dropped: boolean;
+  direction?: ReturnType<typeof planDirectedStage>;
 }
 
 export const openStage = Effect.fn("Stage.open")(function* (
@@ -76,7 +80,31 @@ export const openStage = Effect.fn("Stage.open")(function* (
     renderConfig: take.renderConfig,
     frames: master.frames.length ? master.frames : surfaces[0].manifest.frames,
   };
-  return { takePath: join(dir, TAKE_FILE), take, manifest, surfaces, dropped: reset };
+  const director = (yield* RenderDirector) ?? take.director;
+  const direction =
+    director &&
+    planDirectedStage({
+      take,
+      rules: director === true ? {} : director,
+      durationMs: manifest.duration,
+      activity: surfaces.map((s) => s.manifest),
+      masterEvents: master.events,
+    });
+  // A spinner on the master alone must never speed up a busy neighbor. Retain
+  // authored trims and lapses, replacing single-page automatic pacing only.
+  if (direction)
+    manifest.events = [
+      ...manifest.events.filter((e) => e.type !== "loading"),
+      ...direction.idle,
+    ].sort((a, b) => a.t - b.t);
+  return {
+    takePath: join(dir, TAKE_FILE),
+    take,
+    manifest,
+    surfaces,
+    dropped: reset,
+    direction: direction || undefined,
+  };
 });
 
 export const surfaceConfig = (manifest: RecordingManifest, cfg: ScenarioConfig) =>
@@ -99,7 +127,9 @@ export function prepareStage(
   cfg: ScenarioConfig,
   layout: LayoutLog | null,
 ) {
-  const events = stageEdits(stage.take.stageEvents, manifest, cfg, layout);
+  const manual = stageEdits(stage.take.stageEvents, manifest, cfg, layout);
+  const override = manual[0]?.t ?? Infinity;
+  const events = [...(stage.direction?.stageEvents.filter((e) => e.t < override) ?? []), ...manual];
   const start = manifest.events.find((e) => e.type === "recording" && e.state === "start")?.t ?? 0;
   const layers = stageEvaluator(
     { ...cfg.output, padding: cfg.frame.padding, radius: cfg.frame.borderRadius },
@@ -108,5 +138,13 @@ export function prepareStage(
     start,
   );
   cfg.edits = cfg.edits?.filter((e) => e.layout === undefined);
-  return layers;
+  const links = stage.direction?.links.map((link) => ({ t: link.start, link })) ?? [];
+  return {
+    layers,
+    linkAt(t: number) {
+      if (!links.length || t >= override) return;
+      const { link } = links[frameIndexAt(links, t)];
+      if (t >= link.start && t < link.end) return link;
+    },
+  };
 }
