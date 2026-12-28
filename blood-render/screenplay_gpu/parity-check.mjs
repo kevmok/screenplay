@@ -8,7 +8,10 @@ import { createCanvas, GlobalFonts, Image, Path2D } from "@napi-rs/canvas";
 import { compare, page } from "./parity-fixture.mjs";
 import { paintBackground } from "../../src/compositor/background.ts";
 import { deviceLayout } from "../../src/compositor/device.ts";
-import { drawComposite } from "../../src/compositor/draw.ts";
+import { resolveConfig } from "../../src/config.ts";
+import { buildRenderPlanV1 } from "../../src/compositor/blood-bridge.ts";
+import { cardEntrance } from "../../src/compositor/plan.ts";
+import { drawFrame } from "../../src/compositor/draw.ts";
 import { overlayFont, overlayFontFiles } from "../../src/compositor/fonts.ts";
 
 const binary = join(import.meta.dirname, "../target/screenplay-gpu");
@@ -61,7 +64,46 @@ const instruction = {
   uiScale: 1,
   hud: null,
 };
+const motion = {
+  dynamicShadow: true,
+  backdropMotion: { parallax: 0.25, grain: 0.65, animatedMesh: true },
+};
+const tilted = { px: 478, py: 270, scale: 1.06, tilt: { rx: -0.06, ry: 0.07, perspective: 1300 } };
 const looks = [
+  ["Moving plate", motion, { cam: tilted, backdropTime: 1.2 }],
+  [
+    "Kinetic caption",
+    { captions: { ...desktop.captions, style: "kinetic", accent: "#ef9822" } },
+    { caption: { text: "Create your first project", alpha: 1, word: { index: 2, scale: 1.11 } } },
+  ],
+  [
+    "Staggered card",
+    {},
+    {
+      card: {
+        title: "Launch",
+        subtitle: "First release",
+        alpha: 1,
+        entrance: cardEntrance("spring", 210, 2000, 544),
+      },
+    },
+  ],
+  ...["slide", "whip-pan", "zoom-through"].map((kind) => [
+    kind,
+    motion,
+    {
+      fade: {
+        from: { ...instruction, cam: tilted },
+        alpha: 0.4,
+        motion: { kind, blur: kind === "whip-pan" ? 0.17 : 0.06 },
+      },
+    },
+  ]),
+  ...["pointer", "grab", "grabbing", "ibeam", "arrow"].map((variant) => [
+    variant,
+    { cursor: { ...desktop.cursor, variant, size: 38 } },
+    { cursor: { variant, x: 370, y: 320, pressed: true, visible: true, press: 0.84, angle: 0.14 } },
+  ]),
   ["Layered gradients", {}, {}],
   [
     "16x zoom and blur",
@@ -186,7 +228,7 @@ try {
     const canvas = createCanvas(width, height);
     const bg = createCanvas(width, height);
     assert.ok(paintBackground(bg.getContext("2d"), background.css, width, height));
-    drawComposite(
+    drawFrame(
       {
         ctx: canvas.getContext("2d"),
         canvas,
@@ -198,26 +240,20 @@ try {
         cache: {},
       },
       frame,
+      () => img,
     );
-    writeFileSync(
-      plan,
-      JSON.stringify({
-        version: 1,
-        setup,
-        framesDir,
-        outputPath,
-        background,
-        fonts,
-        format: "rgba",
-        encoder: "videotoolbox",
-        fps: 25,
-        crf: 18,
-        lossless: false,
-        draft: false,
-        maxBytes: null,
-        frames: [{ instruction: frame, repeat: 1, ptsNs: 0, durationNs: 40000000 }],
-      }),
-    );
+    const render = buildRenderPlanV1({
+      cfg: resolveConfig({ output: { width, height, fps: 25 } }),
+      setup,
+      framesDir,
+      outputPath,
+      background,
+      fonts,
+      draft: false,
+      withAudio: false,
+      instructions: [frame],
+    });
+    writeFileSync(plan, JSON.stringify({ ...render, format: "rgba" }));
     execFileSync(binary, ["render", plan]);
     const gpu = readFileSync(outputPath);
     const { ssim, psnr, mae } = compare(canvas.data(), gpu, width, height);

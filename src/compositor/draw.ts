@@ -1,5 +1,8 @@
 /** Drawing one output frame on a Skia canvas, in a render worker. */
 import type { Image, SKRSContext2D } from "@napi-rs/canvas";
+import type { ScenarioConfig } from "../types.js";
+import { clamp } from "../motion.js";
+import type { cardEntrance, kineticWord } from "./plan.js";
 import type { ResolvedPip } from "../config.js";
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
 import {
@@ -58,6 +61,8 @@ export interface CompositorSetup {
   borderRadius: number;
   /** Output px per page CSS px at camera scale 1. Overlay sizes are given at this scale. */
   uiBase: number;
+  backdropMotion?: ScenarioConfig["frame"]["backdropMotion"];
+  dynamicShadow?: boolean;
   shadow: { blur: number; offsetY: number; color: string } | false;
   /** A phone or tablet around the page, instead of the window. `content` is then the page on its screen. */
   device?: DeviceSetup | null;
@@ -66,9 +71,15 @@ export interface CompositorSetup {
     x: number;
     y: number;
   };
-  cursor: { size: number; style: "arrow" | "dot" | "touch"; color: string; clickScale: boolean };
+  cursor: {
+    variant?: ScenarioConfig["cursor"]["variant"];
+    size: number;
+    style: "arrow" | "dot" | "touch";
+    color: string;
+    clickScale: boolean;
+  };
   keys: { fontSize: number; position: "bottom" | "top"; offset: number };
-  captions: { fontSize: number; position: "bottom" | "top"; offset: number; maxWidth: number };
+  captions: ScenarioConfig["captions"] & { accent?: string };
   /** Callout labels: font size and the widest a label gets, output px, and the arrow's colour. */
   callouts?: { fontSize: number; color: string; maxWidth: number };
   /** CSS font family list for every overlay. */
@@ -86,6 +97,9 @@ export interface CompositorSetup {
 }
 
 export interface CursorDraw {
+  variant?: ScenarioConfig["cursor"]["variant"];
+  angle?: number;
+  press?: number;
   x: number;
   y: number;
   pressed: boolean;
@@ -110,6 +124,8 @@ export interface TouchIndicatorDraw {
 
 export interface FrameInstruction {
   file: string;
+  /** Seconds on the output clock, only for animated backdrops. */
+  backdropTime?: number;
   /** Absolute path of the square picture-in-picture frame while the clip is playing. */
   pipFile?: string;
   cam: { px: number; py: number; scale: number; tilt?: Tilt };
@@ -123,7 +139,11 @@ export interface FrameInstruction {
   url?: string;
   /** Dim everything but this box (composition px), at this strength 0..1. */
   spotlight?: { x: number; y: number; w: number; h: number; alpha: number } | null;
-  caption?: { text: string; alpha: number } | null;
+  caption?: {
+    text: string;
+    alpha: number;
+    word?: ReturnType<typeof kineticWord> & { box?: Box };
+  } | null;
   /**
    * Boxes of the page to hide, in composition px, worked out from the source frame and drawn with
    * the page under the camera. `amount` is in composition px.
@@ -141,11 +161,20 @@ export interface FrameInstruction {
   /** An Electron app's open context menus, in composition px, drawn with the page under the camera. */
   menus?: MenuDraw[];
   /** A title card over the frame: alpha 1 hides the composition entirely. */
-  card?: CardDrawPayload | null;
+  card?:
+    | (CardDrawPayload & {
+        entrance?: ReturnType<typeof cardEntrance>;
+        split?: number;
+      })
+    | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
   blur?: (FrameInstruction["cam"] & { cursor: CursorDraw | null })[];
   /** A crossfade from another frame, drawn whole under this one: alpha 0 shows only `from`. */
-  fade?: { from: FrameInstruction; alpha: number };
+  fade?: {
+    from: FrameInstruction;
+    alpha: number;
+    motion?: { kind: "slide" | "whip-pan" | "zoom-through"; blur: number };
+  };
   /** Video progress 0..1 when `chapters.progressBar` is enabled. Omitted otherwise. */
   progress?: number;
 }
@@ -184,6 +213,7 @@ function warpPlane(
   out: Uint8ClampedArray,
   W: number,
   H: number,
+  transparent = false,
 ) {
   const { pixels, w, h, scale } = plane;
   const sx = Math.sin(rx),
@@ -211,14 +241,133 @@ function warpPlane(
       const a = (y0 * w + x0) * 4,
         b = a + (x0 + 1 < w ? 4 : 0);
       const stride = y0 + 1 < h ? w * 4 : 0;
+      if (transparent && (d + dx * x <= 0 || u === 0 || u === w - 1 || v === 0 || v === h - 1)) {
+        at += 4;
+        continue;
+      }
+      const remaining = transparent
+        ? 1 -
+          (((1 - fx) * pixels[a + 3] + fx * pixels[b + 3]) * (1 - fy) +
+            ((1 - fx) * pixels[a + stride + 3] + fx * pixels[b + stride + 3]) * fy) /
+            255
+        : 0;
       for (let c = 0; c < 3; c++) {
         const top = pixels[a + c] * (1 - fx) + pixels[b + c] * fx;
         const bottom = pixels[a + stride + c] * (1 - fx) + pixels[b + stride + c] * fx;
-        out[at++] = top * (1 - fy) + bottom * fy;
+        out[at] = top * (1 - fy) + bottom * fy + remaining * out[at];
+        at++;
       }
       out[at++] = 255;
     }
   }
+}
+
+/** Triangular, zero-mean dither in output pixels. The same integer hash runs in Metal. */
+function dither(pixel: number) {
+  let n = Math.imul(pixel ^ 0x9e3779b9, 0x7feb352d);
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b);
+  return ((n & 65535) - (n >>> 16)) / 65535;
+}
+
+/** Sample the clean plate separately so the shadow always follows the page.
+ * Pixel centres and the inverse projection match composite_fs, even at the horizon. */
+function paintBackdrop(env: DrawEnv, cam: FrameInstruction["cam"], seconds: number) {
+  const { setup, cache, ctx } = env;
+  const { width: w, height: h, window: win, shadow, backdropMotion: motion } = setup;
+  const image = (cache.warp ??= ctx.createImageData(w, h));
+  const out: Uint8ClampedArray = image.data;
+  if (!cache.plate) {
+    const plate = env.makeCanvas(w, h).getContext("2d");
+    plate.fillStyle = "#000";
+    plate.fillRect(0, 0, w, h);
+    if (env.bg) plate.drawImage(env.bg, 0, 0, w, h);
+    cache.plate = plate.getImageData(0, 0, w, h).data;
+    if (shadow) {
+      plate.clearRect(0, 0, 1, 1);
+      plate.fillStyle = shadow.color;
+      plate.fillRect(0, 0, 1, 1);
+      cache.shadowColor = plate.getImageData(0, 0, 1, 1).data;
+    }
+  }
+  const pixels: Uint8ClampedArray = cache.plate;
+  const color: Uint8ClampedArray = cache.shadowColor;
+  const { rx, ry, perspective } = cam.tilt ?? { rx: 0, ry: 0, perspective: 1 };
+  const sx = Math.sin(rx),
+    cx = Math.cos(rx),
+    sy = Math.sin(ry),
+    cy = Math.cos(ry);
+  const parallax = motion?.parallax ?? 1,
+    grain = 6 * (motion?.grain ?? 0);
+  const mesh = motion?.animatedMesh;
+  const radius = clamp(setup.borderRadius, 0, Math.min(win.w, win.h) / 2);
+  const lift = setup.dynamicShadow ? Math.max(0, cam.scale - 1) * 0.35 + Math.hypot(rx, ry) * 2 : 0;
+  const blur = shadow ? Math.max(0.5, shadow.blur * (1 + lift)) : 1;
+  const ox = win.x + win.w / 2 + (setup.dynamicShadow ? sy * h * 0.28 : 0);
+  const oy =
+    win.y +
+    win.h / 2 +
+    (shadow ? shadow.offsetY * (1 + lift) : 0) -
+    (setup.dynamicShadow ? sx * h * 0.28 : 0);
+  for (let y = 0; y < h; y++) {
+    const dy = y + 0.5 - h / 2;
+    const shift = mesh ? 0.045 * w * Math.sin(((y + 0.5) / h) * 5 + seconds * 0.73) : 0;
+    for (let x = 0; x < w; x++) {
+      const dx = x + 0.5 - w / 2;
+      const denom = cx * cy + (cx * sy * dx - sx * dy) / perspective;
+      const t = 1 / (Math.max(1e-6, denom) * cam.scale);
+      const qx = cam.px + (cx * dx - sx * sy * dy) * t;
+      const qy = cam.py + cy * dy * t;
+      const at = (y * w + x) * 4;
+      // Skip the opaque interior. A PNG with no shadow can be transparent.
+      if (
+        shadow &&
+        denom > 0 &&
+        qx > win.x + radius + 2 &&
+        qx < win.x + win.w - radius - 2 &&
+        qy > win.y + radius + 2 &&
+        qy < win.y + win.h - radius - 2
+      ) {
+        out[at] = out[at + 1] = out[at + 2] = 0;
+        out[at + 3] = 255;
+        continue;
+      }
+      const u = clamp(x + (qx - x - 0.5) * parallax + shift, 0, w - 1);
+      const v = clamp(
+        y +
+          (qy - y - 0.5) * parallax +
+          (mesh ? 0.045 * h * Math.sin(((x + 0.5) / w) * 4 - seconds * 0.61) : 0),
+        0,
+        h - 1,
+      );
+      const ix = Math.floor(u),
+        iy = Math.floor(v),
+        fx = u - ix,
+        fy = v - iy;
+      const a = (iy * w + ix) * 4,
+        b = a + (ix + 1 < w ? 4 : 0),
+        stride = iy + 1 < h ? w * 4 : 0;
+      const noise = grain ? dither(y * w + x) * grain : 0;
+      let alpha = 0;
+      if (shadow && denom > 0) {
+        const ex = Math.abs(qx - ox) - win.w / 2 + radius;
+        const ey = Math.abs(qy - oy) - win.h / 2 + radius;
+        const distance =
+          Math.sqrt(Math.max(0, ex) ** 2 + Math.max(0, ey) ** 2) +
+          Math.min(Math.max(ex, ey), 0) -
+          radius;
+        const z = clamp(0.5 - (0.5 * distance) / blur, 0, 1);
+        alpha = (z * z * (3 - 2 * z) * color[3]) / 255;
+      }
+      for (let c = 0; c < 3; c++) {
+        const top = pixels[a + c] * (1 - fx) + pixels[b + c] * fx;
+        const bottom = pixels[a + stride + c] * (1 - fx) + pixels[b + stride + c] * fx;
+        out[at + c] =
+          ((1 - fy) * top + fy * bottom + noise) * (1 - alpha) + (alpha ? color[c] * alpha : 0);
+      }
+      out[at + 3] = 255;
+    }
+  }
+  return image;
 }
 
 function drawPip(ctx: SKRSContext2D, pip: NonNullable<CompositorSetup["pip"]>, image: Image) {
@@ -248,6 +397,73 @@ function drawPip(ctx: SKRSContext2D, pip: NonNullable<CompositorSetup["pip"]>, i
   ctx.restore();
 }
 
+// Coordinates in units of 1/19.5 of the cursor height, relative to its
+// hotspot. The Metal path distance uses these same contours.
+const cursorPaths = {
+  arrow: "M0 0 L0 17 L4.5 13 L7.5 19.5 L10 18.5 L7 12.5 L12.5 12.5 Z",
+  ibeam:
+    "M-4 -9.75 L0 -9 L4 -9.75 L4 -7.75 L1 -7 L1 7 L4 7.75 L4 9.75 L0 9 L-4 9.75 L-4 7.75 L-1 7 L-1 -7 L-4 -7.75 Z",
+  pointer:
+    "M-1.5 11 L-1.5 1 L0 0 L1.5 1 L1.5 7 L3 6 L5 7 L6.5 6.5 L8 8 L9.5 8 L11 10 L11 14 L9 19.5 L0 19.5 L-5.5 12 L-5 10 L-3.5 10 Z",
+  grab: "M-8 3 L-10 -2 L-9 -3.5 L-7 -3 L-5 0 L-7 -7 L-6 -8.5 L-4.5 -8 L-2 -2 L-2 -9 L0 -10 L1 -9 L1 -2 L3 -8 L5 -8 L6 -7 L4 -1 L7 -5 L9 -4 L9 -2 L6 6 L4 9.5 L-4 9.5 Z",
+  grabbing:
+    "M-7 4 L-9 0 L-8 -2 L-6 -2 L-6 -5 L-4 -6 L-2 -5 L-2 -6 L0 -7 L2 -6 L2 -5 L4 -6 L6 -5 L6 -3 L8 -3 L9 -1 L8 5 L5 9 L-4 9 Z",
+};
+
+function wrap(ctx: SKRSContext2D, text: string, maxW: number) {
+  return wrapText((s) => ctx.measureText(s).width, text, maxW);
+}
+
+/** Identical bounds for the Skia fill and the cropped CoreText mask on Metal. */
+export function captionLayout(ctx: SKRSContext2D, cfg: CompositorSetup, text: string) {
+  const { width: W, height: H, captions: look } = cfg;
+  const fs = look.fontSize,
+    padX = fs * 0.8,
+    padY = fs * 0.5,
+    lh = fs * 1.3;
+  ctx.font = `600 ${fs}px ${cfg.font}`;
+  const lines = wrap(ctx, text, W * look.maxWidth - 2 * padX);
+  const widths = lines.map((line) => ctx.measureText(line).width);
+  const bw = Math.max(...widths) + 2 * padX,
+    bh = lines.length * lh + 2 * padY;
+  const x = (W - bw) / 2;
+  const y = look.position === "top" ? H * look.offset : H - H * look.offset - bh;
+  const words: (Box & { text: string })[] = [];
+  if (look.style === "kinetic") {
+    for (const [i, line] of lines.entries()) {
+      for (const match of line.matchAll(/\S+/gu)) {
+        const left = (W - widths[i]) / 2 + ctx.measureText(line.slice(0, match.index)).width;
+        words.push({
+          text: match[0],
+          x: left,
+          y: y + padY + lh * i,
+          w: ctx.measureText(match[0]).width,
+          h: lh,
+        });
+      }
+    }
+  }
+  return { lines, words, x, y, bw, bh, lh, padY };
+}
+
+export function titleLayout(
+  ctx: SKRSContext2D,
+  cfg: CompositorSetup,
+  card: NonNullable<FrameInstruction["card"]>,
+) {
+  const { width: W, height: H } = cfg;
+  const ts = Math.round(H * 0.07),
+    ss = Math.round(H * 0.032);
+  ctx.font = `700 ${ts}px ${cfg.font}`;
+  const titleLines = wrap(ctx, card.title, W * 0.8);
+  ctx.font = `500 ${ss}px ${cfg.font}`;
+  const subLines = card.subtitle ? wrap(ctx, card.subtitle, W * 0.7) : [];
+  const titleHeight = titleLines.length * ts * 1.15;
+  const total = titleHeight + (subLines.length ? ss * 0.9 + subLines.length * ss * 1.35 : 0);
+  const top = (H - total) / 2;
+  return { ts, ss, titleLines, subLines, top, split: top + titleHeight + ss * 0.45 };
+}
+
 export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const { ctx, setup: cfg, img } = env;
   const label = cfg.label ?? {};
@@ -273,7 +489,8 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
 
   // The background with the window's shadow on it, drawn once per worker and look: the camera moves
   // the two together, so every sample of a blurred frame draws one layer instead of two.
-  if (cfg.shadow && !cfg.device && !env.cache.backdrop) {
+  const movingBackdrop = !cfg.device && !!(cfg.dynamicShadow || cfg.backdropMotion);
+  if (cfg.shadow && !cfg.device && !movingBackdrop && !env.cache.backdrop) {
     const layer = env.makeCanvas(W, H);
     const sc = layer.getContext("2d");
     if (env.bg) sc.drawImage(env.bg, 0, 0, W, H);
@@ -285,16 +502,16 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     sc.fill();
     env.cache.backdrop = layer;
   }
-  if (!env.cache.arrow)
-    env.cache.arrow = env.makePath("M0 0 L0 17 L4.5 13 L7.5 19.5 L10 18.5 L7 12.5 L12.5 12.5 Z");
-  const arrow = env.cache.arrow;
   const ARROW_H = 19.5;
 
   const drawCursor = (cur: CursorDraw, alpha: number) => {
     // The configured size is the cursor's height at camera scale 1; zooming grows it a little.
     const grow = f.uiScale / cfg.uiBase;
+    const variant = cur.variant ?? cfg.cursor.variant;
     const s =
-      (cfg.cursor.size / ARROW_H) * grow * (cur.pressed && cfg.cursor.clickScale ? 0.86 : 1);
+      (cfg.cursor.size / ARROW_H) *
+      grow *
+      (!variant && cur.pressed && cfg.cursor.clickScale ? 0.86 : 1);
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cur.x, cur.y);
@@ -323,7 +540,11 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.globalAlpha = 0.9 * alpha;
       ctx.fill();
     } else {
-      ctx.scale(s, s);
+      const shape = variant ?? "arrow";
+      const arrow = (env.cache[shape] ??= env.makePath(cursorPaths[shape]));
+      const press = variant && cfg.cursor.clickScale ? (cur.press ?? Number(cur.pressed)) : 0;
+      if (cur.angle) ctx.rotate(cur.angle);
+      ctx.scale(s * (1 + 0.08 * press), s * (1 - 0.19 * press));
       ctx.shadowBlur = 4 / s;
       ctx.shadowOffsetY = 2 / s;
       ctx.shadowColor = "rgba(0,0,0,0.55)";
@@ -448,8 +669,13 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   const drawPlane = (ctx: any, cam: FrameInstruction["cam"], V: Box) => {
     const s = cam.scale;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, cfg.device ? W : V.w, cfg.device ? H : V.h);
+    if (movingBackdrop) {
+      if (ctx === env.ctx) ctx.putImageData(paintBackdrop(env, cam, f.backdropTime ?? 0), 0, 0);
+      else ctx.clearRect(0, 0, V.w, V.h);
+    } else {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, cfg.device ? W : V.w, cfg.device ? H : V.h);
+    }
     const toView = () =>
       ctx.setTransform(s, 0, 0, s, V.x + V.w / 2 - cam.px * s, V.y + V.h / 2 - cam.py * s);
     const drawPage = () => {
@@ -489,10 +715,14 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       });
       return;
     }
-    drawBackdrop(ctx, cam, toView);
+    if (!movingBackdrop) drawBackdrop(ctx, cam, toView);
     toView();
     ctx.save();
     roundRect(ctx, Wn.x, Wn.y, Wn.w, Wn.h, cfg.borderRadius);
+    if (movingBackdrop && cfg.shadow) {
+      ctx.fillStyle = "#000";
+      ctx.fill();
+    }
     ctx.clip();
     if (cfg.bar) drawBar(ctx);
     drawPage();
@@ -526,8 +756,10 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       drawPlane(canvas.getContext("2d"), centre, { x: 0, y: 0, w, h });
       plane = { pixels: canvas.data(), x, y, w, h, scale };
     }
-    const output = (env.cache.warp ??= ctx.createImageData(W, H));
-    warpPlane(plane, cam, cam.tilt, output.data, W, H);
+    const output = movingBackdrop
+      ? paintBackdrop(env, cam, f.backdropTime ?? 0)
+      : (env.cache.warp ??= ctx.createImageData(W, H));
+    warpPlane(plane, cam, cam.tilt, output.data, W, H, movingBackdrop);
     ctx.putImageData(output, 0, 0);
   };
 
@@ -560,27 +792,15 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     }
   };
 
-  const wrap = (text: string, maxW: number): string[] =>
-    wrapText((s) => ctx.measureText(s).width, text, maxW);
-
   /** Draws the caption and returns the top edge it occupies, so the key pill can sit above it. */
   const drawCaption = (): number | null => {
     const cap = f.caption;
     if (!cap || cap.alpha <= 0.001 || !cap.text) return null;
-    const fs = cfg.captions.fontSize,
-      padX = fs * 0.8,
-      padY = fs * 0.5,
-      lh = fs * 1.3;
+    const fs = cfg.captions.fontSize;
     ctx.save();
     ctx.globalAlpha = Math.min(1, cap.alpha);
-    ctx.font = `600 ${fs}px ${cfg.font}`;
     ctx.textBaseline = "middle";
-    const lines = wrap(cap.text, W * cfg.captions.maxWidth - 2 * padX);
-    const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 2 * padX;
-    const bh = lines.length * lh + 2 * padY;
-    const x = (W - bw) / 2;
-    const y =
-      cfg.captions.position === "top" ? H * cfg.captions.offset : H - H * cfg.captions.offset - bh;
+    const { lines, words, x, y, bw, bh, lh, padY } = captionLayout(ctx, cfg, cap.text);
     ctx.shadowBlur = fs * 0.8;
     ctx.shadowColor = "rgba(0,0,0,0.35)";
     ctx.shadowOffsetY = fs * 0.15;
@@ -591,7 +811,19 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
     ctx.shadowOffsetY = 0;
     ctx.fillStyle = label.text ?? "#fff";
     ctx.textAlign = "center";
-    lines.forEach((l, i) => ctx.fillText(l, W / 2, y + padY + lh * (i + 0.5) + fs * 0.05));
+    if (cap.word && words.length) {
+      for (const [i, word] of words.entries()) {
+        ctx.save();
+        ctx.translate(word.x + word.w / 2, word.y + lh / 2);
+        if (i === cap.word.index) {
+          ctx.fillStyle = cfg.captions.accent ?? "#ffd166";
+          const scale = Math.min(cap.word.scale, 1 + (fs * 0.22) / Math.max(1, word.w));
+          ctx.scale(scale, scale);
+        }
+        ctx.fillText(word.text, 0, fs * 0.05);
+        ctx.restore();
+      }
+    } else lines.forEach((l, i) => ctx.fillText(l, W / 2, y + padY + lh * (i + 0.5) + fs * 0.05));
     ctx.restore();
     return cfg.captions.position === "bottom" ? y : null;
   };
@@ -777,27 +1009,21 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
       ctx.fillStyle = "#000";
       ctx.fillRect(0, 0, W, H);
     }
-    const ts = Math.round(H * 0.07),
-      ss = Math.round(H * 0.032);
+    const { ts, ss, titleLines, subLines, top } = titleLayout(ctx, cfg, card);
+    const entrance = card.entrance;
+    let y = top;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#fff";
-    ctx.font = `700 ${ts}px ${cfg.font}`;
-    const titleLines = wrap(card.title, W * 0.8);
-    const subLines = card.subtitle
-      ? ((ctx.font = `500 ${ss}px ${cfg.font}`), wrap(card.subtitle, W * 0.7))
-      : [];
-    const total =
-      titleLines.length * ts * 1.15 +
-      (subLines.length ? ss * 0.9 + subLines.length * ss * 1.35 : 0);
-    let y = H / 2 - total / 2;
+    if (entrance) ctx.globalAlpha = card.alpha * entrance.title.alpha;
     ctx.font = `700 ${ts}px ${cfg.font}`;
     for (const l of titleLines) {
-      ctx.fillText(l, W / 2, y + ts * 0.575);
+      ctx.fillText(l, W / 2, y + ts * 0.575 + (entrance?.title.offset ?? 0));
       y += ts * 1.15;
     }
     if (subLines.length) {
-      y += ss * 0.9;
+      if (entrance) ctx.globalAlpha = card.alpha * entrance.subtitle.alpha;
+      y += ss * 0.9 + (entrance?.subtitle.offset ?? 0);
       ctx.font = `500 ${ss}px ${cfg.font}`;
       ctx.fillStyle = "rgba(255,255,255,0.78)";
       for (const l of subLines) {
@@ -927,6 +1153,38 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
   if (f.card && f.card.alpha > 0.001) drawCard();
 }
 
+/** Average the same shutter samples as transition_fs. Each input is a
+ * complete live frame, including its own camera, redactions and overlays. */
+function drawTransition(env: DrawEnv, under: any, fade: NonNullable<FrameInstruction["fade"]>) {
+  const { width: w, height: h } = env.setup;
+  const { ctx, cache } = env;
+  const incoming = (cache.incoming ??= env.makeCanvas(w, h));
+  incoming.getContext("2d").drawImage(env.canvas, 0, 0);
+  const sample = (cache.join ??= env.makeCanvas(w, h));
+  const sc = sample.getContext("2d");
+  const { kind, blur } = fade.motion!;
+  const count = blur * w > 1 ? 9 : 1;
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const t = clamp(fade.alpha + (count === 1 ? 0 : i / (count - 1) - 0.5) * blur, 0, 1);
+    if (kind === "zoom-through") {
+      const zoom = (canvas: any, z: number) =>
+        sc.drawImage(canvas, (w * (1 - z)) / 2, (h * (1 - z)) / 2, w * z, h * z);
+      zoom(under, 1 + 0.85 * t);
+      sc.globalAlpha = t;
+      zoom(incoming, 1 + 0.3 * (1 - t));
+      sc.globalAlpha = 1;
+    } else {
+      const x = Math.round(t * w);
+      sc.drawImage(under, -x, 0);
+      sc.drawImage(incoming, w - x, 0);
+    }
+    ctx.globalAlpha = 1 / (i + 1);
+    ctx.drawImage(sample, 0, 0);
+  }
+  ctx.restore();
+}
+
 /**
  * One output frame, its source image loaded by `load`. In a crossfade between chapters, the frame
  * it fades from is drawn whole first and laid over this one, so the two dissolve into each other.
@@ -946,6 +1204,7 @@ export function drawFrame(env: DrawEnv, f: FrameInstruction, load: (file: string
   uctx.drawImage(env.canvas, 0, 0);
   env.img = load(f.file);
   drawComposite(env, f);
+  if (f.fade.motion) return drawTransition(env, under, f.fade);
   const { ctx } = env;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);

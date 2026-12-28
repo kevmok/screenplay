@@ -1,4 +1,4 @@
-import { clamp, lerp } from "../motion.js";
+import { clamp, lerp, springStep } from "../motion.js";
 import type { Point, ScenarioConfig } from "../types.js";
 import type { FrameInstruction } from "./draw.js";
 
@@ -30,22 +30,47 @@ export function addTilt(
   cuts: boolean[],
   { width: w, height: h, fps, motionBlur }: ScenarioConfig["output"],
   { maxDeg, perspective }: { maxDeg: number; perspective: number },
+  inertia = false,
 ) {
   const limit = (maxDeg * Math.PI) / 180;
   if (!limit) return;
-  // A centred difference in screens per second. Ignore jumps at cuts and damp fast pans
-  // to at most a small fraction of the angle, with no lingering motion on a still frame.
+  // The camera may hit a crop boundary or start following the cursor. Drive
+  // the gimbal from that actual travel, with an impulse when velocity changes.
+  const rest = { position: 0, velocity: 0 };
+  let pitch = rest,
+    yaw = rest,
+    vx = 0,
+    vy = 0;
   const lean = frames.map(({ cam }, i) => {
     const a = cuts[i] ? cam : (frames[i - 1]?.cam ?? cam);
     const b = cuts[i + 1] ? cam : (frames[i + 1]?.cam ?? cam);
-    return {
-      x: 0.16 * Math.tanh(((b.px - a.px) * fps) / (2 * w)),
-      y: 0.16 * Math.tanh(((b.py - a.py) * fps) / (2 * h)),
-    };
+    if (!inertia)
+      return {
+        x: 0.16 * Math.tanh(((b.px - a.px) * fps) / (2 * w)),
+        y: 0.16 * Math.tanh(((b.py - a.py) * fps) / (2 * h)),
+      };
+    if (cuts[i]) {
+      pitch = yaw = rest;
+      vx = vy = 0;
+    }
+    const dx = Math.tanh(((cam.px - a.px) * fps) / w);
+    const dy = Math.tanh(((cam.py - a.py) * fps) / h);
+    const swing = (last: typeof rest, speed: number, previous: number) =>
+      springStep(
+        { position: last.position, velocity: last.velocity + 1.8 * (speed - previous) },
+        0.26 * speed,
+        1 / fps,
+        { stiffness: 270, damping: 19 },
+      );
+    yaw = swing(yaw, dx, vx);
+    pitch = swing(pitch, dy, vy);
+    vx = dx;
+    vy = dy;
+    return { x: yaw.position, y: pitch.position };
   });
   const pose = (cam: FrameInstruction["cam"], i: number, offset: number) => {
     const a = lean[i],
-      b = lean[i + Math.sign(offset)] ?? a;
+      b = cuts[offset < 0 ? i : i + 1] ? a : (lean[i + Math.sign(offset)] ?? a);
     const zoom = cam.scale <= 1.001 ? 0 : Math.min(1, cam.scale - 1);
     const x = zoom * ((2 * cam.px) / w - 1) + lerp(a.x, b.x, Math.abs(offset));
     const y = zoom * ((2 * cam.py) / h - 1) + lerp(a.y, b.y, Math.abs(offset));

@@ -411,6 +411,18 @@ export const FrameConfig = Schema.Struct({
   borderRadius: Schema.Finite,
   /** Drop shadow behind the content. `false` disables. */
   shadow: FrameShadow,
+  /** Let the window cast a shifting, softer shadow as the camera lifts and rotates. */
+  dynamicShadow: Schema.optional(Schema.Boolean),
+  backdropMotion: Schema.optional(
+    Schema.Struct({
+      /** Fraction of camera travel and zoom, from fixed (0) to locked to the page (1). */
+      parallax: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+      /** Triangular dither strength from 0 to 1. */
+      grain: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+      /** Slowly move the background's gradient mesh. */
+      animatedMesh: Schema.optional(Schema.Boolean),
+    }),
+  ),
   /**
    * Tilt the page (or device frame, when `frame.device` is set) with zooms and pans. Default false.
    * `true` uses up to 5 degrees and a perspective distance of 1400 output pixels.
@@ -469,6 +481,8 @@ export const FrameConfig = Schema.Struct({
 export interface FrameConfig extends Types.DeepMutable<typeof FrameConfig.Type> {}
 
 export const CaptionsConfig = Schema.Struct({
+  /** Kinetic captions accent each spoken word in turn. Default pill. */
+  style: Schema.optional(Schema.Literals(["pill", "kinetic"])),
   /** Font size in output px at 1080p. Default 36. */
   fontSize: Schema.Finite,
   /** Default bottom. */
@@ -502,6 +516,8 @@ export const TitleCard = Schema.Struct({
 export interface TitleCard extends Types.DeepMutable<typeof TitleCard.Type> {}
 
 export const CardsConfig = Schema.Struct({
+  /** Stagger the title and subtitle. Omit for the original whole-card fade. */
+  entrance: Schema.optional(Schema.Literals(["fade", "spring", "slide-up"])),
   /** A title card before the first frame, fading into the video. */
   intro: Schema.optional(Schema.Union([TitleCard, Schema.Literal(false)])),
   /** A card after the last frame, fading in over it. */
@@ -526,10 +542,10 @@ export interface ProgressBarConfig extends Types.DeepMutable<typeof ProgressBarC
 export const ChaptersConfig = Schema.Struct({
   /**
    * How one chapter gives way to the next in a take recorded in chapters: `"cut"`, `"card"` (a
-   * title card naming the next chapter) or `"fade"` (a crossfade). Default "cut".
+   * title card naming the next chapter), a held crossfade or an overlap of live frames. Default "cut".
    */
-  transition: Schema.Literals(["cut", "card", "fade"]),
-  /** How long a card or a fade lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
+  transition: Schema.Literals(["cut", "card", "fade", "whip-pan", "slide", "zoom-through"]),
+  /** How long a card, fade or live overlap lasts, ms. Default 2400 for a card, its fades included, and 500 for a fade. */
   duration: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   /** Draw an animated segmented progress bar along the top or bottom edge. Default false. */
   progressBar: Schema.optional(Schema.Union([Schema.Boolean, ProgressBarConfig])),
@@ -610,6 +626,8 @@ export const CursorSpeedPreset = Schema.Literals(["slow", "normal", "fast"]);
 export type CursorSpeedPreset = typeof CursorSpeedPreset.Type;
 
 export const CursorConfig = Schema.Struct({
+  /** Override the mouse cursor shape and animate its tilt and press. */
+  variant: Schema.optional(Schema.Literals(["arrow", "pointer", "ibeam", "grab", "grabbing"])),
   /** Draw a synthetic cursor in post. Default true. */
   enabled: Schema.Boolean,
   /**
@@ -632,7 +650,21 @@ export const CursorConfig = Schema.Struct({
 });
 export interface CursorConfig extends Types.DeepMutable<typeof CursorConfig.Type> {}
 
+const SpringPreset = Schema.Literals(["snappy", "smooth", "gentle"]);
+const Spring = Schema.Union([
+  Schema.Boolean,
+  SpringPreset,
+  Schema.Struct({
+    preset: Schema.optional(SpringPreset),
+    stiffness: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+    damping: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+    mass: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  }),
+]);
+
 export const ZoomConfig = Schema.Struct({
+  /** Use physical springs for all camera moves. A preset may be tuned per parameter. */
+  spring: Schema.optional(Spring),
   /** Zoom onto clicks and typing. Set true for the defaults, or tune individual settings. Default false. */
   auto: Schema.optional(
     Schema.Union([
@@ -1110,6 +1142,8 @@ export const ScenarioConfig = Schema.Struct({
   frame: FrameConfig,
   cursor: CursorConfig,
   zoom: ZoomConfig,
+  /** Explicit physics takes precedence over zoom.spring. */
+  camera: Schema.optional(Schema.Struct({ physics: Schema.Literals(["bezier", "spring"]) })),
   motion: MotionConfig,
   idleTrim: IdleTrimConfig,
   /**
@@ -1240,20 +1274,17 @@ function partialStruct<F extends Schema.Struct.Fields>(
   return Schema.Struct(fields) as unknown as Schema.Struct<PartialFields<F>>;
 }
 
-/**
- * `edits` was called `camera` in builds before its release, and a saved look may still have it.
- * Decoding drops an unknown key, which would render the take unedited without a word, so the old
- * key is refused by its new name. It never decodes, so its type is `any`. Not
- * `frame.device.camera`, a phone's cutout.
- */
-const RenamedToEdits = Schema.Any.check(
-  Schema.makeFilter(() => 'is now called "edits": rename the key and keep the list as it is'),
-);
+// Pre-release looks called their edit list "camera". Keep the migration error for those lists.
+const Camera = Schema.Unknown.check(
+  Schema.makeFilter((v) =>
+    Array.isArray(v) ? 'is now called "edits": rename the key and keep the list as it is' : true,
+  ),
+).pipe(Schema.decodeTo(ScenarioConfig.fields.camera));
 
 /** What a scenario, `--config` or a saved look may set: any part of the config. */
 export const UserScenarioConfig = Schema.Struct({
   ...partialStruct(ScenarioConfig).fields,
-  camera: Schema.optional(RenamedToEdits),
+  camera: Schema.optional(Camera),
 });
 
 const decodeUser = Schema.decodeUnknownEffect(UserScenarioConfig);
