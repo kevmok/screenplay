@@ -142,3 +142,13 @@ export * from "./types.js";
 export { sanitizeTake } from "./privacy/audit.js";
 export type { SubstituteRule, SyntheticKind } from "./privacy/synthetic.js";
 export type { AutoPii, Network } from "./privacy/config.js";
+export type { TerminalConfig } from "./surfaces/config.js";
+export type {
+  Terminal,
+  TerminalTypeOptions,
+  TerminalWaitOptions,
+  CastOptions,
+} from "./surfaces/terminal.js";
+export type { TerminalCell, TerminalSnapshot } from "./surfaces/vt-emulator.js";
+export type { CodeOptions } from "./surfaces/code-diff.js";
+export { parseAsciicast, type CastEvent } from "./surfaces/asciicast.js";
