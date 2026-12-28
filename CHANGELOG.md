@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.1
+
 ### Added
 
 - **Local Apple Silicon macOS release packaging (`bun run build:macos-release`).** Builds, tests, ad-hoc signs, verifies, and stages `@screenplay-video/native-darwin-arm64` (including Blood `v0.0.25` `screenplay-gpu` and `screenplay-native`) and `@screenplay-video/native-darwin-x64` (`screenplay-native`) locally, uploading SHA-256-verified tarballs to the draft GitHub release so `.github/workflows/release.yml` publishes all three platform packages plus `screenplay-video` without waiting on GitHub's macOS runner pool.
