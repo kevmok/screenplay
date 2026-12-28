@@ -118,6 +118,72 @@ export {
   type PlayerExportResult,
 } from "./exporters/player.js";
 export { presets, presetNames, type Preset } from "./presets.js";
+export {
+  discoverBrandConfig,
+  loadBrandWorkspace,
+  resolveBrandKit,
+  brandKitToConfig,
+  loadBrandFor,
+  BRAND_CONFIG_FILES,
+  type BrandKit,
+  type BrandWorkspaceConfig,
+  type ResolvedBrandKit,
+  type ResolvedBrandTheme,
+} from "./brand/brand-config.js";
+export {
+  importDesignTokens,
+  importDesignTokensFile,
+  parseDtcgTokens,
+  parseCssTokens,
+  parseTailwindThemeTokens,
+  parseRadiusValue,
+  type TokenFormat,
+  type BrandLogoPair,
+  type BrandThemeSlot,
+  type PairedBrandThemes,
+} from "./brand/tokens.js";
+export {
+  SAFE_ZONE_INSETS,
+  REFLOW_WIDE_THRESHOLD,
+  safeZoneRect,
+  safeZoneCaptionOffset,
+  containBrandedLayout,
+  findActiveSubjectBox,
+  solveReflowFrame,
+  isReflowEnabled,
+  clampLogoToSafeZone,
+  type SafeZoneInsets,
+  type SafeZoneRect,
+  type ReflowFrameInput,
+  type ReflowFrameSolution,
+} from "./brand/reflow.js";
+export {
+  parseThemesFlag,
+  buildSchemeVariantConfig,
+  buildPrefersColorSchemeHtml,
+  dualThemeVideoPath,
+  writeDualThemeBundle,
+  type ColorSchemeMode,
+  type DualThemeBundle,
+  type DualThemeBundleEntry,
+  type EmbedHtmlOptions,
+} from "./brand/dual-theme.js";
+export {
+  hasComposableCardFields,
+  bestContrastInk,
+  layoutComposableCard,
+  drawComposableCard,
+  type CardDrawPayload,
+  type ComposableCardLayout,
+} from "./brand/cards.js";
+export {
+  lintBrand,
+  extractBackdropColors,
+  type BrandLintSeverity,
+  type BrandLintFinding,
+  type BrandLintReport,
+  type BrandLintInput,
+} from "./brand/brand-lint.js";
 export { defaultConfig, resolveConfig, viewports } from "./config.js";
 export {
   withScreenplay,

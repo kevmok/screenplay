@@ -365,6 +365,12 @@ const Pip = Schema.Struct({
   volume: Schema.optional(NonNegative),
 });
 
+export const ReflowMode = Schema.Literals(["auto", "track-element", "contain-branded"]);
+export type ReflowMode = typeof ReflowMode.Type;
+
+export const SafeZoneName = Schema.Literals(["none", "reels", "shorts", "tiktok", "linkedin"]);
+export type SafeZoneName = typeof SafeZoneName.Type;
+
 export const FrameConfig = Schema.Struct({
   /**
    * Picture-in-picture video, as a path or a clip with a custom look. Plays from the start of
@@ -430,6 +436,17 @@ export const FrameConfig = Schema.Struct({
    * it for 9:16 and 1:1 cuts of a 16:9 capture.
    */
   fit: Schema.Literals(["contain", "fill"]),
+  /**
+   * Subject-aware multi-aspect reflow strategy for narrow outputs (`9:16`, `1:1`, `4:5`).
+   * `auto` tracks the active element when it fits cleanly and falls back to `contain-branded`
+   * when a wide dialog or table exceeds the narrow crop width.
+   */
+  reflow: Schema.optional(ReflowMode),
+  /**
+   * Social platform UI safe-zone preset that clears captions, logos, and contained cards from
+   * platform chrome overlays (Reels, Shorts, TikTok, LinkedIn).
+   */
+  safeZone: Schema.optional(SafeZoneName),
 });
 export interface FrameConfig extends Types.DeepMutable<typeof FrameConfig.Type> {}
 
@@ -445,11 +462,24 @@ export const CaptionsConfig = Schema.Struct({
 });
 export interface CaptionsConfig extends Types.DeepMutable<typeof CaptionsConfig.Type> {}
 
+export const TitleCardAlign = Schema.Literals(["center", "left"]);
+export type TitleCardAlign = typeof TitleCardAlign.Type;
+
 export const TitleCard = Schema.Struct({
   title: Schema.String,
   subtitle: Schema.optional(Schema.String),
   /** How long the card is on screen, including its fade, ms. Default 2400. */
   duration: Schema.optional(Schema.Finite),
+  /** Optional logo image path drawn on the card. */
+  logo: Schema.optional(Schema.String),
+  /** Optional call-to-action button label (e.g. "Try it free"). */
+  ctaLabel: Schema.optional(Schema.String),
+  /** Optional call-to-action URL displayed alongside or below the button. */
+  ctaUrl: Schema.optional(Schema.String),
+  /** Optional short eyebrow badge pill (e.g. "NEW IN V2"). */
+  badge: Schema.optional(Schema.String),
+  /** Horizontal text and element alignment. Default "center". */
+  align: Schema.optional(TitleCardAlign),
 });
 export interface TitleCard extends Types.DeepMutable<typeof TitleCard.Type> {}
 
@@ -1034,6 +1064,10 @@ export const ScenarioConfig = Schema.Struct({
   callouts: Callouts,
   /** The brand every overlay is drawn in: font, accent, label surface and text, corner radius. */
   theme: ThemeConfig,
+  /** Optional brand kit name resolved from `screenplay.config.ts` or `screenplay.brand.json`. */
+  brand: Schema.optional(Schema.String),
+  /** Optional list of color schemes to capture for dual light/dark bundles. */
+  themes: Schema.optional(Schema.mutable(Schema.Array(ColorScheme))),
   /** How a take recorded in chapters joins them. Saved with the look like any other. */
   chapters: ChaptersConfig,
   /**

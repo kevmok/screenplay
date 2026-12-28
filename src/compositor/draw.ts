@@ -2,6 +2,11 @@
 import type { Image, SKRSContext2D } from "@napi-rs/canvas";
 import type { ResolvedPip } from "../config.js";
 import { drawCallouts, type CalloutDraw } from "./callouts.js";
+import {
+  drawComposableCard,
+  hasComposableCardFields,
+  type CardDrawPayload,
+} from "../brand/cards.js";
 import { drawDevice, type DeviceSetup } from "./device.js";
 import { drawMenus, type MenuDraw } from "./menus.js";
 import { clip, drawPatch, makePatch, type Patch } from "./redact-pixels.js";
@@ -71,6 +76,10 @@ export interface CompositorSetup {
   label?: LabelLook;
   /** Corner logo or watermark, sized and positioned in output px. Omitted when unset. */
   logo?: LogoSetup;
+  /** Preloaded title-card logo paths keyed by card logo path string. Omitted when unset. */
+  cardLogos?: Record<string, string>;
+  /** Brand styling for composable CTA title cards. */
+  cardStyle?: { accent: string; text?: string; radius?: number };
   /** Segmented chapter progress bar along the top or bottom edge. Omitted when disabled. */
   progressBar?: ProgressBarSetup;
 }
@@ -117,7 +126,7 @@ export interface FrameInstruction {
   /** An Electron app's open context menus, in composition px, drawn with the page under the camera. */
   menus?: MenuDraw[];
   /** A title card over the frame: alpha 1 hides the composition entirely. */
-  card?: { title: string; subtitle?: string; alpha: number } | null;
+  card?: CardDrawPayload | null;
   /** Camera positions to average for motion blur, when the camera moves fast enough to need it. */
   blur?: (FrameInstruction["cam"] & { cursor: CursorDraw | null })[];
   /** A crossfade from another frame, drawn whole under this one: alpha 0 shows only `from`. */
@@ -139,6 +148,8 @@ export interface DrawEnv {
   bg: any;
   /** Preloaded corner logo image, when `setup.logo` is set. */
   logo?: any;
+  /** Preloaded title-card logo images keyed by path, when `setup.cardLogos` is set. */
+  cardLogos?: Record<string, any>;
   makeCanvas: (w: number, h: number) => any;
   makePath: (d?: string) => any;
   /** Lazily built, cached between frames. */
@@ -740,6 +751,23 @@ export function drawComposite(env: DrawEnv, f: FrameInstruction) {
 
   const drawCard = () => {
     const card = f.card!;
+    if (hasComposableCardFields(card)) {
+      drawComposableCard(
+        ctx,
+        {
+          bg: env.bg,
+          width: W,
+          height: H,
+          font: cfg.font,
+          accent: cfg.cardStyle?.accent ?? cfg.callouts?.color ?? "#ffb020",
+          text: cfg.cardStyle?.text ?? label.text,
+          radius: cfg.cardStyle?.radius,
+          cardLogo: card.logo ? env.cardLogos?.[card.logo] : undefined,
+        },
+        card,
+      );
+      return;
+    }
     ctx.save();
     ctx.globalAlpha = Math.min(1, card.alpha);
     if (env.bg) ctx.drawImage(env.bg, 0, 0, W, H);

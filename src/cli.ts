@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { basename, join, resolve, dirname } from "node:path";
-import { writeFileSync, readFileSync, mkdirSync } from "node:fs";
+import { existsSync, writeFileSync, readFileSync, mkdirSync, statSync } from "node:fs";
 import type { BrowserContext, Page } from "playwright";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import * as NodeWorkerPlatform from "@effect/platform-node/NodeWorker";
@@ -250,6 +250,18 @@ const shared = {
 
 const autoZoomFlag = on("auto-zoom", "zoom automatically onto clicks and typing targets");
 
+const brandFlag = value(
+  "brand",
+  "name",
+  "brand kit name from screenplay.config.ts or screenplay.brand.json",
+);
+
+const themesFlag = value(
+  "themes",
+  "list",
+  'capture paired color schemes into one bundle (e.g. "light,dark")',
+);
+
 const codecFlag = Flag.Literals("codec", ["h264", "hevc"]).pipe(
   Flag.withMetavar("h264|hevc"),
   Flag.withDescription("MP4 video codec, h264 (default) or hevc (H.265)"),
@@ -375,6 +387,8 @@ const record = command(
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
     codec: codecFlag,
+    brand: brandFlag,
+    themes: themesFlag,
     out: value("out", "dir", "output directory", "o"),
     preset: presetFlag("after the take's own video, also write a file"),
     draft: on(
@@ -418,7 +432,17 @@ const record = command(
       );
       const file = o.scenario;
       const scenario = yield* importScenario(file);
-      const overrides = yield* parseOverrides(o);
+      const rawOverrides = yield* parseOverrides(o);
+      const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
+      const requestedBrand = o.brand ?? scenario.config.brand;
+      const brand = yield* brandMod.loadBrandFor(dirname(resolve(file)), requestedBrand);
+      const dualMod = yield* Effect.promise(() => import("./brand/dual-theme.js"));
+      const themes =
+        o.themes !== undefined
+          ? yield* dualMod.parseThemesFlag(o.themes)
+          : scenario.config.themes?.length
+            ? scenario.config.themes
+            : null;
       const outputs = yield* parsePresets(o.preset);
       // Said before the take, not after it.
       if (o.draft && outputs.length)
@@ -429,6 +453,102 @@ const record = command(
       const chapters =
         o.chapter.length || o.from !== undefined ? { only: o.chapter, from: o.from } : undefined;
       let outDir = o.out ?? runner.defaultOutDir(file, scenario.config.name);
+      if (themes && themes.length > 0 && !chapters) {
+        const takeName = scenario.config.name ?? basename(file).replace(/\.[^.]+$/, "");
+        const variants: import("./brand/dual-theme.js").DualThemeBundleEntry[] = [];
+        const allWarnings: string[] = [];
+        let width: number | undefined;
+        let height: number | undefined;
+        for (const scheme of themes) {
+          const schemeDir = join(outDir, scheme);
+          const schemeOverrides = dualMod.buildSchemeVariantConfig(scheme, {
+            base: rawOverrides,
+            brand,
+            name: takeName,
+          });
+          log(`Recording "${scheme}" variant into ${schemeDir}`);
+          const rec = yield* runner.record(scenario, {
+            outDir: schemeDir,
+            config: schemeOverrides,
+            log,
+            session: !o.noSession,
+            scenarioFile: file,
+            ...(o.fromStep !== undefined ? { fromStep: o.fromStep } : {}),
+          });
+          if (o.sanitizeTake) yield* sanitizeDirectory(rec.outDir);
+          allWarnings.push(...rec.warnings.map((w) => `[${scheme}] ${w}`));
+          let videoFile: string | undefined;
+          let contactSheet: string | undefined;
+          if (!o.noRender) {
+            videoFile = dualMod.dualThemeVideoPath(outDir, takeName, scheme);
+            const res = yield* render({
+              recordingDir: rec.outDir,
+              outFile: videoFile,
+              draft: o.draft || undefined,
+              contactSheet: !o.noContactSheet,
+              log,
+              onProgress: progress,
+            });
+            videoFile = res.outFile;
+            contactSheet = res.contactSheet;
+            width = res.outputs[0]?.width ?? width;
+            height = res.outputs[0]?.height ?? height;
+            allWarnings.push(...res.warnings.map((w) => `[${scheme}] ${w}`));
+          }
+          variants.push({
+            scheme,
+            dir: rec.outDir,
+            manifest: rec.manifestPath,
+            ...(videoFile ? { video: videoFile } : {}),
+            ...(contactSheet ? { contactSheet } : {}),
+            ...(schemeOverrides.frame?.logo && typeof schemeOverrides.frame.logo === "string"
+              ? { logo: schemeOverrides.frame.logo }
+              : {}),
+            windowDark:
+              typeof schemeOverrides.frame?.window === "object"
+                ? !!schemeOverrides.frame.window.dark
+                : scheme === "dark",
+          });
+        }
+        const { bundlePath, htmlPath } = dualMod.writeDualThemeBundle(outDir, {
+          name: takeName,
+          brand: brand?.name,
+          variants,
+          width,
+          height,
+        });
+        console.log(
+          JSON.stringify(
+            {
+              outDir: resolve(outDir),
+              bundle: bundlePath,
+              htmlSnippet: htmlPath,
+              ...(brand ? { brand: brand.name } : {}),
+              variants,
+              ...warn(allWarnings),
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      const schemeForBrand =
+        rawOverrides.browser?.colorScheme ?? scenario.config.browser?.colorScheme ?? "dark";
+      const overrides: UserScenarioConfig = brand
+        ? {
+            ...brandMod.brandKitToConfig(brand, schemeForBrand),
+            ...rawOverrides,
+            frame: {
+              ...brandMod.brandKitToConfig(brand, schemeForBrand).frame,
+              ...rawOverrides.frame,
+            },
+            theme: {
+              ...brandMod.brandKitToConfig(brand, schemeForBrand).theme,
+              ...rawOverrides.theme,
+            },
+          }
+        : rawOverrides;
       if (chapters && !o.out) {
         // Re-recording a chapter adds to a take, so it goes into the newest one of this scenario.
         const name = scenario.config.name ?? basename(file).replace(/\.[^.]+$/, "");
@@ -1172,6 +1292,7 @@ const render = command(
     encoder: encoderFlag,
     autoZoom: autoZoomFlag,
     codec: codecFlag,
+    brand: brandFlag,
     out: Flag.String("out").pipe(
       Flag.withMetavar("file"),
       Flag.withDescription(
@@ -1204,7 +1325,35 @@ const render = command(
   (o) =>
     Effect.gen(function* () {
       const { render: renderTake } = yield* Effect.promise(() => import("./compositor/render.js"));
-      const config = yield* parseOverrides(o);
+      const rawConfig = yield* parseOverrides(o);
+      let config: UserScenarioConfig = rawConfig;
+      if (o.brand !== undefined) {
+        const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
+        const foundFile =
+          brandMod.discoverBrandConfig(resolve(o.recordingDir)) ??
+          brandMod.discoverBrandConfig(process.cwd());
+        const brand = foundFile
+          ? yield* brandMod.resolveBrandKit(
+              yield* brandMod.loadBrandWorkspace(foundFile),
+              o.brand,
+              foundFile,
+            )
+          : yield* brandMod.loadBrandFor(resolve(o.recordingDir), o.brand);
+        if (brand) {
+          const scheme =
+            rawConfig.browser?.colorScheme ??
+            (typeof rawConfig.frame?.window === "object" && rawConfig.frame.window.dark === false
+              ? "light"
+              : "dark");
+          const brandPatch = brandMod.brandKitToConfig(brand, scheme);
+          config = {
+            ...brandPatch,
+            ...rawConfig,
+            frame: { ...brandPatch.frame, ...rawConfig.frame },
+            theme: { ...brandPatch.theme, ...rawConfig.theme },
+          };
+        }
+      }
       if (o.format) config.output = { ...config.output, format: o.format };
       if (o.sanitizeTake && (o.draft || config.redact === false))
         return yield* new UsageError({
@@ -1228,6 +1377,81 @@ const render = command(
       });
       if (o.sanitizeTake) yield* sanitizeDirectory(o.recordingDir);
       console.log(JSON.stringify({ ...renderedJson(res), ...warn(res.warnings) }, null, 2));
+    }),
+);
+
+const lintCommand = command(
+  "lint",
+  "Check WCAG contrast, brand palette/font allowlists, logo/PiP collisions, and social safe zones",
+  {
+    target: Argument.String("takeOrScenario").pipe(
+      Argument.withDescription("recording directory (manifest.json) or scenario .ts/.js file"),
+    ),
+    brand: brandFlag,
+    strictBrand: on(
+      "strict-brand",
+      "exit non-zero when any brand, contrast, collision, or safe-zone error is found",
+    ),
+    config: shared.config,
+  },
+  (o) =>
+    Effect.gen(function* () {
+      const targetPath = resolve(o.target);
+      if (!existsSync(targetPath)) {
+        return yield* new UsageError({ message: `Path not found: ${targetPath}` });
+      }
+      const brandMod = yield* Effect.promise(() => import("./brand/brand-config.js"));
+      const { lintBrand } = yield* Effect.promise(() => import("./brand/brand-lint.js"));
+      const { logoDimensions } = yield* Effect.promise(() => import("./compositor/render.js"));
+      const { decodeManifest } = yield* Effect.promise(() => import("./schema/manifest.js"));
+      const { resolveLogo } = yield* Effect.promise(() => import("./config.js"));
+
+      const isDir = statSync(targetPath).isDirectory();
+      const rawOverrides = yield* parseOverrides({ config: o.config });
+      let baseCfg: UserScenarioConfig;
+      let startDir = isDir ? targetPath : dirname(targetPath);
+      if (isDir) {
+        const manifestFile = join(targetPath, "manifest.json");
+        if (!existsSync(manifestFile)) {
+          return yield* new UsageError({ message: `No manifest.json in ${targetPath}` });
+        }
+        const parsedManifest = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+          readFileSync(manifestFile, "utf8"),
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ConfigError({
+                message: `Could not parse ${manifestFile} as JSON: ${messageOf(cause)}.`,
+              }),
+          ),
+        );
+        const manifest = yield* decodeManifest(parsedManifest, manifestFile);
+        baseCfg = resolveConfig(manifest.config, manifest.renderConfig, rawOverrides);
+      } else {
+        const { importScenario } = yield* Effect.promise(() => import("./load-scenario.js"));
+        const scenario = yield* importScenario(targetPath);
+        baseCfg = resolveConfig(scenario.config, rawOverrides);
+      }
+      const requestedBrand = o.brand ?? baseCfg.brand;
+      const brand = yield* brandMod.loadBrandFor(startDir, requestedBrand);
+      const scheme = baseCfg.browser?.colorScheme ?? "dark";
+      const cfg = brand
+        ? resolveConfig(brandMod.brandKitToConfig(brand, scheme), baseCfg)
+        : resolveConfig(baseCfg);
+      const logoCfg = resolveLogo(cfg.frame.logo);
+      let logoSize: { width: number; height: number } | undefined;
+      if (logoCfg) {
+        const logoFile = existsSync(logoCfg.path) ? logoCfg.path : join(startDir, logoCfg.path);
+        if (existsSync(logoFile)) logoSize = logoDimensions(readFileSync(logoFile));
+      }
+      const report = yield* lintBrand({
+        cfg,
+        brand,
+        strict: o.strictBrand,
+        logoSize,
+      });
+      console.log(JSON.stringify(report, null, 2));
+      if (o.strictBrand && !report.ok) process.exitCode = 1;
     }),
 );
 
@@ -2284,6 +2508,7 @@ const cli = Command.make("screenplay").pipe(
     explore,
     importTrace,
     render,
+    lintCommand,
     compareCommand,
     exportTourCommand,
     preview,

@@ -7,7 +7,7 @@ import type { Scenario } from "./scenario.js";
 import { ConfigError, ScenarioLoadError, messageOf } from "./errors.js";
 import { decodeUserConfig } from "./schema/config.js";
 import { packageRoot } from "./paths.js";
-import { mapPipPath, withLogoFrom, withThemeFontFrom } from "./config.js";
+import { mapPipPath, withCardLogosFrom, withLogoFrom, withThemeFontFrom } from "./config.js";
 
 /**
  * Import a .ts/.js scenario file and return its default (or `scenario`) export, with its config
@@ -43,9 +43,12 @@ export const importScenario = Effect.fn("LoadScenario.importScenario")(function*
     });
   const scenario = sc as unknown as Scenario;
   // The scenario's theme font, logo, and picture-in-picture clip live relative to its own folder.
-  const config = withLogoFrom(
-    withThemeFontFrom(
-      yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`),
+  const config = withCardLogosFrom(
+    withLogoFrom(
+      withThemeFontFrom(
+        yield* decodeUserConfig(scenario.config ?? {}, `The config in ${file}`),
+        dirname(abs),
+      ),
       dirname(abs),
     ),
     dirname(abs),

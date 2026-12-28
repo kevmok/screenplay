@@ -99,10 +99,20 @@ import {
   resolveTilt,
   resolveVoiceover,
   resolveWindow,
+  withCardLogosFrom,
   withLogoFrom,
   withThemeFontFrom,
   type ResolvedLogo,
 } from "../config.js";
+import { hasComposableCardFields } from "../brand/cards.js";
+import {
+  clampLogoToSafeZone,
+  containBrandedLayout,
+  findActiveSubjectBox,
+  isReflowEnabled,
+  safeZoneCaptionOffset,
+  solveReflowFrame,
+} from "../brand/reflow.js";
 import { deviceLayout, deviceWarning } from "./device.js";
 import { ensureChromium, resolveExecutablePath } from "../browser.js";
 import { BrowserError, RenderError, messageOf, type FfmpegError } from "../errors.js";
@@ -328,9 +338,19 @@ export function layout(
     const device = deviceLayout(look, W, H, cfg.frame.padding, vw, vh, cfg.frame.shadow);
     return { content: device.page, window: device.body, bar: null, device };
   }
-  const win = cfg.frame.fit === "fill" ? null : resolveWindow(cfg.frame.window);
-  const pad = cfg.frame.fit === "fill" ? 0 : cfg.frame.padding;
+  const reflowActive = isReflowEnabled(cfg);
+  const win = cfg.frame.fit === "fill" && !reflowActive ? null : resolveWindow(cfg.frame.window);
+  const pad = cfg.frame.fit === "fill" && !reflowActive ? 0 : cfg.frame.padding;
   const barH = win ? Math.round(H * 0.04) : 0;
+  if (reflowActive) {
+    const contained = containBrandedLayout(W, H, vw, vh, pad, cfg.frame.safeZone ?? "none", barH);
+    return {
+      content: contained.content,
+      window: contained.window,
+      bar: win ? { height: barH, style: win.style, dark: win.dark, url: win.url } : null,
+      device: null,
+    };
+  }
   const aspect = vw / vh;
   const availW = W - 2 * pad,
     availH = H - 2 * pad;
@@ -381,44 +401,69 @@ export const setupLogo = Effect.fnUntraced(function* (
   dir: string,
 ) {
   const logo = resolveLogo(cfg.frame.logo);
-  if (!logo) return;
-  const candidates = isAbsolute(logo.path)
-    ? [logo.path]
-    : [resolve(logo.path), join(dir, logo.path)];
-  const logoPath = candidates.find((p) => existsSync(p));
-  if (!logoPath) {
-    return yield* new RenderError({
-      message: `Logo file not found: ${logo.path}`,
-      recording: dir,
-    });
-  }
-
-  const bytes = yield* Effect.try({
-    try: () => readFileSync(logoPath),
-    catch: (cause) =>
-      new RenderError({
-        message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
+  let logoPath: string | undefined;
+  let im: { width: number; height: number } | undefined;
+  if (logo) {
+    const candidates = isAbsolute(logo.path)
+      ? [logo.path]
+      : [resolve(logo.path), join(dir, logo.path)];
+    logoPath = candidates.find((p) => existsSync(p));
+    if (!logoPath) {
+      return yield* new RenderError({
+        message: `Logo file not found: ${logo.path}`,
         recording: dir,
-        cause,
-      }),
-  });
-  let im = logoDimensions(bytes);
-  if (!im) {
-    const skia = yield* nativeCanvas;
-    const img = new skia.Image();
-    img.src = bytes;
-    im = img;
-  }
-  if (!(im.width > 0 && im.height > 0)) {
-    return yield* new RenderError({
-      message: `Could not decode logo image ${logoPath}`,
-      recording: dir,
+      });
+    }
+
+    const bytes = yield* Effect.try({
+      try: () => readFileSync(logoPath!),
+      catch: (cause) =>
+        new RenderError({
+          message: `Could not read logo image ${logoPath}: ${messageOf(cause)}`,
+          recording: dir,
+          cause,
+        }),
     });
+    im = logoDimensions(bytes);
+    if (!im) {
+      const skia = yield* nativeCanvas;
+      const img = new skia.Image();
+      img.src = bytes;
+      im = img;
+    }
+    if (!(im.width > 0 && im.height > 0)) {
+      return yield* new RenderError({
+        message: `Could not decode logo image ${logoPath}`,
+        recording: dir,
+      });
+    }
   }
   const { width: W, height: H } = cfg.output;
+  let logoSetup: LogoSetup | undefined;
+  if (logo && logoPath && im) {
+    const raw = logoLayout(logo, logoPath, im.width, im.height, W, H, plan.setup.uiBase);
+    const clamped = clampLogoToSafeZone(raw, W, H, cfg.frame.safeZone);
+    logoSetup = { ...raw, x: clamped.x, y: clamped.y };
+  }
+  const cardLogoPaths: Record<string, string> = {};
+  for (const card of [cfg.cards.intro, cfg.cards.outro]) {
+    if (!card || !card.logo) continue;
+    const cardCandidates = isAbsolute(card.logo)
+      ? [card.logo]
+      : [resolve(card.logo), join(dir, card.logo)];
+    const found = cardCandidates.find((p) => existsSync(p));
+    if (!found) {
+      return yield* new RenderError({
+        message: `Card logo file not found: ${card.logo}`,
+        recording: dir,
+      });
+    }
+    cardLogoPaths[card.logo] = found;
+  }
   plan.setup = {
     ...plan.setup,
-    logo: logoLayout(logo, logoPath, im.width, im.height, W, H, plan.setup.uiBase),
+    ...(logoSetup ? { logo: logoSetup } : {}),
+    ...(Object.keys(cardLogoPaths).length ? { cardLogos: cardLogoPaths } : {}),
   };
 });
 
@@ -633,7 +678,11 @@ export function planRender(
   const calloutMaxW = W * 0.32;
   const placeCallouts = calloutPlacer(W, H, calloutFont, calloutMaxW);
   const overlayLook = {
-    captions: { ...cfg.captions, fontSize: cfg.captions.fontSize * (H / 1080) },
+    captions: {
+      ...cfg.captions,
+      fontSize: cfg.captions.fontSize * (H / 1080),
+      offset: safeZoneCaptionOffset(cfg.frame.safeZone, cfg.captions.position, cfg.captions.offset),
+    },
     keys: {
       fontSize: cfg.keys.fontSize * (H / 1080),
       position: cfg.keys.position,
@@ -642,7 +691,8 @@ export function planRender(
   };
 
   const { content, window, bar, device } = layout(cfg, vw, vh);
-  const fill = cfg.frame.fit === "fill";
+  const reflowActive = !device && isReflowEnabled(cfg);
+  const fill = cfg.frame.fit === "fill" && !reflowActive;
   const cursorStyle = resolveCursorStyle(cfg.cursor.style, manifest.viewport);
   // In fill mode the page is magnified until it covers the output; the camera then pans inside it.
   const baseScale = fill ? Math.max(W / content.w, H / content.h) : 1;
@@ -711,12 +761,33 @@ export function planRender(
       followOffset = { x: lerp(followOffset.x, 0, k), y: lerp(followOffset.y, 0, k) };
     }
     // Keep the visible window inside the bounds so no empty edges appear.
-    const px = clampCentre(target.x + followOffset.x, visW, bounds.x, bounds.w);
-    const py = clampCentre(target.y + followOffset.y, visH, bounds.y, bounds.h);
+    let px = clampCentre(target.x + followOffset.x, visW, bounds.x, bounds.w);
+    let py = clampCentre(target.y + followOffset.y, visH, bounds.y, bounds.h);
+    let effScale = s;
+    if (reflowActive) {
+      const vpCursor = cursorAt(samples, tSrc);
+      const subjectBox = findActiveSubjectBox(events, layoutLog, tSrc, vpCursor);
+      const reflow = solveReflowFrame({
+        mode: cfg.frame.reflow ?? "auto",
+        safeZone: cfg.frame.safeZone ?? "none",
+        outputWidth: W,
+        outputHeight: H,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        content,
+        subjectBox,
+        focusPoint: vpCursor,
+        framed: cam.framed,
+        cameraScale: cam.scale,
+      });
+      px = reflow.cam.px;
+      py = reflow.cam.py;
+      effScale = reflow.cam.scale;
+    }
     prevSrc = tSrc;
     const toOut = (p: Point) => ({
-      x: view.x + view.w / 2 + (p.x - px) * s,
-      y: view.y + view.h / 2 + (p.y - py) * s,
+      x: view.x + view.w / 2 + (p.x - px) * effScale,
+      y: view.y + view.h / 2 + (p.y - py) * effScale,
     });
     const pressed = downs.some((d) => tSrc >= d.t && tSrc <= d.up);
     const ripples = cfg.cursor.clickRipple
@@ -771,7 +842,7 @@ export function planRender(
       : [];
     instructions.push({
       file: manifest.frames[fi].file,
-      cam: { px, py, scale: s },
+      cam: { px, py, scale: effScale },
       cursor: !cfg.cursor.enabled
         ? null
         : cursorStyle === "touch"
@@ -846,6 +917,16 @@ export function planRender(
     },
     font: overlayFont(cfg.theme.font),
     ...labelLook(cfg.theme, H),
+    ...(hasComposableCardFields(cfg.cards.intro || null) ||
+    hasComposableCardFields(cfg.cards.outro || null)
+      ? {
+          cardStyle: {
+            accent: calloutLook.color ?? cfg.theme.accent ?? CALLOUT_COLOR,
+            ...(cfg.theme.text ? { text: cfg.theme.text } : {}),
+            ...(cfg.theme.radius !== undefined ? { radius: cfg.theme.radius } : {}),
+          },
+        }
+      : {}),
     ...(progressBar
       ? {
           progressBar: {
@@ -1010,11 +1091,29 @@ function cardAt(
   const { intro, outro } = cfg.cards;
   if (intro && t < introMs) {
     const alpha = t < introMs - CARD_FADE ? 1 : (introMs - t) / CARD_FADE;
-    return { title: intro.title, subtitle: intro.subtitle, alpha: clamp(alpha, 0, 1) };
+    return {
+      title: intro.title,
+      subtitle: intro.subtitle,
+      alpha: clamp(alpha, 0, 1),
+      ...(intro.logo ? { logo: intro.logo } : {}),
+      ...(intro.ctaLabel ? { ctaLabel: intro.ctaLabel } : {}),
+      ...(intro.ctaUrl ? { ctaUrl: intro.ctaUrl } : {}),
+      ...(intro.badge ? { badge: intro.badge } : {}),
+      ...(intro.align ? { align: intro.align } : {}),
+    };
   }
   if (outro && t > introMs + bodyMs) {
     const alpha = Math.min(1, (t - introMs - bodyMs) / Math.min(CARD_FADE, outroMs));
-    return { title: outro.title, subtitle: outro.subtitle, alpha: clamp(alpha, 0, 1) };
+    return {
+      title: outro.title,
+      subtitle: outro.subtitle,
+      alpha: clamp(alpha, 0, 1),
+      ...(outro.logo ? { logo: outro.logo } : {}),
+      ...(outro.ctaLabel ? { ctaLabel: outro.ctaLabel } : {}),
+      ...(outro.ctaUrl ? { ctaUrl: outro.ctaUrl } : {}),
+      ...(outro.badge ? { badge: outro.badge } : {}),
+      ...(outro.align ? { align: outro.align } : {}),
+    };
   }
   return null;
 }
@@ -1193,9 +1292,9 @@ export const render = Effect.fn("render.render")(function* (
     // recording's manifest or saved look resolve from the recording folder.
     const resolved = withThemeFontFrom(
       resolveConfig(
-        withLogoFrom(manifest.config, dir),
-        saved && withLogoFrom(saved, dir),
-        opts.config && withLogoFrom(opts.config),
+        withCardLogosFrom(withLogoFrom(manifest.config, dir), dir),
+        saved && withCardLogosFrom(withLogoFrom(saved, dir), dir),
+        opts.config && withCardLogosFrom(withLogoFrom(opts.config)),
         spec.preset && presets[spec.preset].config,
       ),
     );
@@ -1358,7 +1457,9 @@ export const render = Effect.fn("render.render")(function* (
   }
   const layoutLog =
     !chaptered &&
-    (all.some((t) => t.cfg.edits?.length || t.cfg.zoom.auto || autoConfig(t.cfg)) ||
+    (all.some(
+      (t) => t.cfg.edits?.length || t.cfg.zoom.auto || autoConfig(t.cfg) || isReflowEnabled(t.cfg),
+    ) ||
       manifest.events.some((e) => e.type === "callout" || e.type === "autoZoomOn"))
       ? yield* readLayoutLog(dir)
       : null;
@@ -3106,7 +3207,7 @@ export function sanitizeLookForSave(config: UserScenarioConfig, dir?: string): U
     look.frame = { ...look.frame, background: { ...bg, image: resolve(bg.image) } };
   if (typeof look.audio?.music === "string" && !isAbsolute(look.audio.music))
     look.audio = { ...look.audio, music: resolve(look.audio.music) };
-  return withLogoFrom(withThemeFontFrom(look));
+  return withCardLogosFrom(withLogoFrom(withThemeFontFrom(look)));
 }
 
 /** Re-read before writing so manifest edits made during the render survive, and rename so a crash never leaves half a manifest. */

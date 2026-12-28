@@ -48,6 +48,9 @@ export function overlayText(instructions: FrameInstruction[], url: boolean): str
     for (const g of f.hud?.groups ?? []) for (const k of g) add(k);
     add(f.card?.title);
     add(f.card?.subtitle);
+    add(f.card?.badge);
+    add(f.card?.ctaLabel);
+    add(f.card?.ctaUrl);
     add(menuText(f.menus));
     if (url) add(f.url);
     if (f.fade) visit(f.fade.from);
