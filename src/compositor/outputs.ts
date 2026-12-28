@@ -13,6 +13,8 @@ import { findGifski, gifskiArgs, runGifski, Y4M_FILTER, Y4M_OUTPUT } from "./gif
 import { checkWebpEncoder, webpEncoder } from "./webp.js";
 
 export type OutputFormat = ScenarioConfig["output"]["format"];
+export type ExportFormat = "tour" | "mdx" | "md" | "player";
+export type MediaFormat = Exclude<OutputFormat, ExportFormat>;
 
 /** The tags every video carries: the frames are BT.709 video range. */
 export const COLOR = [
@@ -29,8 +31,15 @@ export const COLOR = [
 /** The format an output file's extension names, if it names one. */
 export const formatOfFile = (file: string): OutputFormat | undefined => {
   const ext = extname(file).slice(1).toLowerCase();
-  return ext === "mp4" || ext === "webm" || ext === "gif" || ext === "webp" ? ext : undefined;
+  if (ext === "mp4" || ext === "webm" || ext === "gif" || ext === "webp") return ext;
+  if (ext === "html" || ext === "htm") return "tour";
+  if (ext === "mdx" || ext === "md") return ext;
+  return undefined;
 };
+
+/** Non-video interactive/document export formats that bypass ffmpeg and screenplay-gpu. */
+export const isExportFormat = (format: OutputFormat): format is ExportFormat =>
+  format === "tour" || format === "mdx" || format === "md" || format === "player";
 
 const UNITS: Record<string, number> = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9 };
 

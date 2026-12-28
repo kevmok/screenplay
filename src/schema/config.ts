@@ -221,11 +221,13 @@ export const OutputConfig = Schema.Struct({
   /** Output frames per second. Default 60. A GIF uses `gif.fps` instead, and a WebP `webp.fps`. */
   fps: Schema.Finite,
   /**
-   * Container/codec. Default mp4 (H.264). `webm` is VP9. `gif` is a silent GIF, shaped by `gif`,
-   * and `webp` a silent animated WebP, shaped by `webp`. An output file ending in `.mp4`,
-   * `.webm`, `.gif` or `.webp` picks the format itself.
+   * Container/codec or interactive export format. Default mp4 (H.264). `webm` is VP9. `gif` is a
+   * silent GIF, shaped by `gif`, and `webp` a silent animated WebP, shaped by `webp`. `tour`,
+   * `mdx`, `md`, and `player` emit interactive non-video outputs and bypass ffmpeg/GPU encoding.
+   * An output file ending in `.mp4`, `.webm`, `.gif`, `.webp`, `.html`, `.mdx` or `.md` picks the
+   * format itself.
    */
-  format: Schema.Literals(["mp4", "webm", "gif", "webp"]),
+  format: Schema.Literals(["mp4", "webm", "gif", "webp", "tour", "mdx", "md", "player"]),
   /** MP4 video codec. Default H.264. HEVC uses H.265 with the hvc1 sample entry. */
   codec: Schema.Literals(["h264", "hevc"]),
   /** Constant rate factor for the encoder. Lower is better quality. Default 18. Ignored for a GIF. */
