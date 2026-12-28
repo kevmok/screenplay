@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 ### Added
 
 - **3D lifted UI layers (`s.lift()` / `s.unlift()`).** Isolates a modal, card, or popover onto a masked transparent plate with Z-elevation, shallow depth-of-field background blur, elevated drop shadow, 3D tilt parallax, and diagonal specular light sweep across both Skia and Blood Metal (0.996–0.999 SSIM parity). Active redactions are baked into the isolated plate before writing to disk.
