@@ -157,9 +157,11 @@ function observe(
           const replacement =
             m.id === "email"
               ? fake("email", m.value, o.seed)
-              : ["apiKey", "jwt", "stripe"].includes(m.id)
-                ? fake("apiKey", m.value, o.seed)
-                : "••••";
+              : m.id === "connectionString"
+                ? fake("connectionString", m.value, o.seed)
+                : ["apiKey", "jwt", "stripe"].includes(m.id)
+                  ? fake("apiKey", m.value, o.seed)
+                  : "••••";
           out += value.slice(start, m.index) + replacement;
           start = m.index + m.value.length;
         }
@@ -335,7 +337,9 @@ export class PagePrivacy {
         const detected = ids.has(id);
         if (
           !detected &&
-          !/^substitute\.(?:auto|name|domain|company|currency|email|avatar|apiKey)$/.test(id)
+          !/^substitute\.(?:auto|name|domain|company|currency|email|avatar|apiKey|connectionString)$/.test(
+            id,
+          )
         )
           return;
         const t = this.now();

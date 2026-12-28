@@ -9,6 +9,7 @@ export const detectors = [
   "phone",
   "ssn",
   "ip",
+  "connectionString",
 ] as const;
 const pattern = Schema.String.check(
   Schema.makeFilter((value) => {

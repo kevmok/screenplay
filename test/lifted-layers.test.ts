@@ -81,6 +81,20 @@ describe("lift timing and geometry", () => {
     }
   });
 
+  it("applies 3D perspective tilt and Z-parallax to centered lifts when frame.tilt is enabled", () => {
+    const tiltedCfg = resolveConfig(config, {
+      frame: { padding: 24, tilt: { maxDeg: 12, perspective: 950 } },
+    });
+    const frames = planRender(take, tiltedCfg).instructions;
+    const early = frames[18];
+    const late = frames[55];
+    assert.ok(early.lift && late.lift);
+    assert.ok(early.cam.tilt && late.cam.tilt);
+    assert.ok(Math.abs(early.cam.tilt.ry) > 0.05);
+    assert.ok(Math.sign(early.cam.tilt.ry) !== Math.sign(late.cam.tilt.ry));
+    assert.ok(Math.abs(early.lift.rect.x - late.lift.rect.x) > 4);
+  });
+
   it("retimes an existing plate on the unedited clock and retains the original take", () => {
     const changed = resolveConfig(
       config,

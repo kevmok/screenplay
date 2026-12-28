@@ -2,6 +2,8 @@
 
 Your coding agent records demo videos of web apps, hidden Electron apps, and native macOS and Windows apps. It adds a smooth cursor, click ripples, eased zooms, and a padded frame after capture.
 
+**Website:** [screenplay.kevinmok.com](https://screenplay.kevinmok.com)
+
 ![In a deploy dashboard, a preview branch is promoted to production inside a macOS window on a blue gradient](docs/media/hero.gif)
 
 <sub>Recorded from [`examples/hero.ts`](examples/hero.ts). [Watch in 1080p](docs/media/hero.mp4).</sub>

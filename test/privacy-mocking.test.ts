@@ -32,6 +32,12 @@ for (const [id, samples] of Object.entries({
   phone: ["+1 (415) 555-0101", "+442079460958", "312-555-0199"],
   ssn: ["123-45-6789"],
   ip: ["192.168.0.1", "255.255.255.255"],
+  connectionString: [
+    "postgres://app@db.internal:5432/dashboard",
+    "postgresql://admin:s3cr3t@10.0.0.5:5432/prod",
+    "mongodb+srv://svc:pass@cluster0.acme.net/app",
+    "redis://:token@cache.internal:6379/0",
+  ],
 })) {
   test("detect " + id, () => {
     for (const value of samples)

@@ -5,6 +5,7 @@ export type SyntheticKind =
   | "company"
   | "currency"
   | "apiKey"
+  | "connectionString"
   | "avatar"
   | "auto";
 export interface SubstituteRule {
@@ -59,15 +60,20 @@ export function synthetic(
     ["Labs", "Studio", "Works", "Group"][(h >>> 21) % 4];
   const domain = company.toLowerCase().replace(" ", "") + ".example";
   if (kind === "auto")
-    kind = value.includes("@")
-      ? "email"
-      : /^(?:sk_|gh[op]_|AKIA|eyJ)/.test(value)
-        ? "apiKey"
-        : /^[€£$]/.test(value)
-          ? "currency"
-          : /^[\w.-]+\.\w+$/.test(value)
-            ? "domain"
-            : "name";
+    kind =
+      /^(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\//i.test(
+        value,
+      )
+        ? "connectionString"
+        : value.includes("@")
+          ? "email"
+          : /^(?:sk_|gh[op]_|AKIA|eyJ)/.test(value)
+            ? "apiKey"
+            : /^[€£$]/.test(value)
+              ? "currency"
+              : /^[\w.-]+\.\w+$/.test(value)
+                ? "domain"
+                : "name";
   switch (kind) {
     case "email":
       return (first + "." + last + "@" + domain).toLowerCase();
@@ -79,6 +85,10 @@ export function synthetic(
       return (value.match(/^[€£$]/)?.[0] ?? "$") + (((h % 980000) + 10000) / 100).toFixed(2);
     case "apiKey":
       return "sk_demo_••••" + h.toString(16).padStart(8, "0").slice(-4);
+    case "connectionString": {
+      const scheme = (value.match(/^([a-z][a-z0-9+.-]*):\/\//i)?.[1] ?? "postgres").toLowerCase();
+      return `${scheme}://demo:••••@db.${domain}:5432/demo`;
+    }
     case "avatar":
       return (
         "data:image/svg+xml," +

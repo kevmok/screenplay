@@ -155,6 +155,26 @@ export function planLifts(events: RecordedEvent[], clock: Unedited, layout: Layo
   return spans;
 }
 
+/** Smooth 3D showcase orbit while a lifted plate is elevated, so centered dialogs
+ * still show perspective tilt and Z-axis parallax when `frame.tilt` is enabled. */
+export function liftTiltBias(
+  spans: readonly Span[],
+  t: number,
+): { x: number; y: number } | undefined {
+  let span: Span | undefined;
+  for (const candidate of spans) if (candidate.start <= t) span = candidate;
+  if (!span) return;
+  const rising = ease((Math.min(t, span.end) - span.start) / LIFT_IN);
+  const progress = rising * (1 - ease((t - span.end) / LIFT_OUT));
+  if (progress <= 0) return;
+  const hold = Number.isFinite(span.end) ? Math.max(1200, span.end - span.start) : 2400;
+  const phase = clamp((t - span.start) / hold, 0, 1);
+  return {
+    x: -Math.cos(phase * Math.PI) * 0.95 * progress,
+    y: -0.55 * progress,
+  };
+}
+
 /** Resolve after addTilt, on the same source clock as the page and its redactions. */
 export function applyLift(
   frame: FrameInstruction,

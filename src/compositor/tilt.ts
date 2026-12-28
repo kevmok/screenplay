@@ -31,6 +31,7 @@ export function addTilt(
   { width: w, height: h, fps, motionBlur }: ScenarioConfig["output"],
   { maxDeg, perspective }: { maxDeg: number; perspective: number },
   inertia = false,
+  extraBias?: (index: number) => { x: number; y: number } | undefined,
 ) {
   const limit = (maxDeg * Math.PI) / 180;
   if (!limit) return;
@@ -72,8 +73,9 @@ export function addTilt(
     const a = lean[i],
       b = cuts[offset < 0 ? i : i + 1] ? a : (lean[i + Math.sign(offset)] ?? a);
     const zoom = cam.scale <= 1.001 ? 0 : Math.min(1, cam.scale - 1);
-    const x = zoom * ((2 * cam.px) / w - 1) + lerp(a.x, b.x, Math.abs(offset));
-    const y = zoom * ((2 * cam.py) / h - 1) + lerp(a.y, b.y, Math.abs(offset));
+    const bias = extraBias?.(i);
+    const x = zoom * ((2 * cam.px) / w - 1) + lerp(a.x, b.x, Math.abs(offset)) + (bias?.x ?? 0);
+    const y = zoom * ((2 * cam.py) / h - 1) + lerp(a.y, b.y, Math.abs(offset)) + (bias?.y ?? 0);
     const magnitude = Math.hypot(x, y);
     if (magnitude < 1e-6) return;
     const k = limit / Math.max(1, magnitude);

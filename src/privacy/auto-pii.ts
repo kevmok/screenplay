@@ -29,6 +29,8 @@ export function scanner(
       /(?<![\d+])(?:\+1[ .-]?)?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[ .-])[2-9]\d{2}[ .-]\d{4}\b|\+[1-9]\d{9,13}\b/g,
     ssn: /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g,
     ip: /(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.]\d|\w)/g,
+    connectionString:
+      /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/[^\s"'<>`()]+/gi,
   };
   const luhn = (value: string) => {
     const digits = value.replace(/\D/g, "");
@@ -52,7 +54,16 @@ export function scanner(
         if (m[0] && !allowed.has(m[0]) && (!card || luhn(m[0])))
           hits.push({ id, index: m.index, value: m[0] });
       }
-    return hits.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
+    hits.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
+    const deduped: Match[] = [];
+    let end = -1;
+    for (const hit of hits) {
+      const hitEnd = hit.index + hit.value.length;
+      if (hit.index < end && hitEnd <= end) continue;
+      deduped.push(hit);
+      if (hitEnd > end) end = hitEnd;
+    }
+    return deduped;
   };
   return { ids: rules.map((r) => r.id), scan };
 }

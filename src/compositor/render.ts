@@ -177,6 +177,7 @@ import {
   applyLift,
   chapterLifts,
   liftFingerprint,
+  liftTiltBias,
   materializeLifts,
   planLifts,
   withoutLifts,
@@ -955,7 +956,21 @@ export function planRender(
   }
   if (cfg.output.motionBlur.enabled) addMotionBlur(instructions, cuts, cfg, introMs, bodyDuration);
   const tilt = resolveTilt(cfg.frame.tilt);
-  if (tilt) addTilt(instructions, cuts, cfg.output, tilt, !!cameraKeys[0]?.spring);
+  if (tilt)
+    addTilt(
+      instructions,
+      cuts,
+      cfg.output,
+      tilt,
+      !!cameraKeys[0]?.spring,
+      lifts.length && cfg.frame.padding > 0
+        ? (i) =>
+            liftTiltBias(
+              lifts,
+              outToSource(ranges, clamp((i * 1000) / fps - introMs, 0, bodyDuration)),
+            )
+        : undefined,
+    );
 
   if (lifts.length)
     instructions.forEach((f, i) => {
