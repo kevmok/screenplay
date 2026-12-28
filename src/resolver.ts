@@ -877,15 +877,19 @@ export const nearMissDetailsEffect = Effect.fnUntraced(function* (
   }
   const page_inv = inventory.success;
   const rawScored = page_inv.elements
-    .map((el) => ({
-      el,
-      score: Math.max(
-        similarity(`${el.role} ${el.name}`, `${wantedRole} ${wantedName}`),
-        wantedName ? nameSimilarity(el.name, wantedName) * 0.9 : 0,
-      ),
-    }))
+    .map((el) => {
+      const reportScore = similarity(`${el.role} ${el.name}`, `${wantedRole} ${wantedName}`);
+      return {
+        el,
+        reportScore,
+        score: Math.max(reportScore, wantedName ? nameSimilarity(el.name, wantedName) * 0.9 : 0),
+      };
+    })
     .sort((a, b) => b.score - a.score);
-  const scored = rawScored.filter((s) => s.score > 0.25).slice(0, limit);
+  const scored = rawScored
+    .filter((s) => s.reportScore > 0.25)
+    .sort((a, b) => b.reportScore - a.reportScore)
+    .slice(0, limit);
   const candidatePool = rawScored.slice(0, Math.max(limit * 4, 25));
   const candidates: NearMissCandidate[] = candidatePool.map((s) => ({
     handle: s.el.handle,
