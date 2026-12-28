@@ -45,6 +45,8 @@ import {
   type PageRule,
   type Tracked,
 } from "./track.js";
+import type { SessionStage } from "../stage/actors.js";
+import type { ActorOptions, FocusOptions, LayoutOptions, StagePreset } from "../stage/types.js";
 import type { TimelineClock, WaitQuietOptions } from "./clock.js";
 import { clockSkew } from "./loading.js";
 
@@ -329,6 +331,7 @@ export interface ChapterSpec {
 }
 
 export interface SessionMode {
+  stage?: SessionStage;
   timeline?: TimelineClock;
   probeLastFrame?: () => Promise<number>;
   /** True while a watched loading indicator is currently visible on the page. */
@@ -582,6 +585,55 @@ export class Session {
         this.noteUrl(frame.url());
       }
     });
+  }
+
+  /** The take's shared clock and surface registry, also available on actor handles. */
+  get stage() {
+    if (!this.mode.stage)
+      throw new StepError({ step: "stage", message: "Use a stage during recording or a dry run." });
+    return this.mode.stage.stage;
+  }
+
+  readonly actorEffect = Effect.fn("Session.actor")(
+    { self: this },
+    function* (id: string, opts?: ActorOptions): Effect.fn.Return<Session, StepError> {
+      if (!this.mode.stage)
+        return yield* new StepError({
+          step: "actor",
+          message: "Open actors during recording or a dry run.",
+        });
+      return yield* this.mode.stage.actor(id, opts);
+    },
+  );
+
+  /** Open an isolated browser on the master recording clock. */
+  actor(id: string, opts?: ActorOptions): Promise<Session> {
+    return this.runtime.runPromise(this.actorEffect(id, opts));
+  }
+
+  readonly layoutEffect = (
+    preset: StagePreset,
+    surfaces?: readonly string[],
+    opts?: LayoutOptions,
+  ) =>
+    Effect.try({
+      try: () => this.stage.layout(preset, surfaces, opts),
+      catch: (cause) => new StepError({ step: "layout", message: messageOf(cause), cause }),
+    });
+
+  /** Cue a layout transition. The scenario can keep interacting while it plays. */
+  layout(preset: StagePreset, surfaces?: readonly string[], opts?: LayoutOptions) {
+    return this.runtime.runPromise(this.layoutEffect(preset, surfaces, opts));
+  }
+
+  readonly focusEffect = (id: string, opts?: FocusOptions) =>
+    Effect.try({
+      try: () => this.stage.focus(id, opts),
+      catch: (cause) => new StepError({ step: "focus", message: messageOf(cause), cause }),
+    });
+
+  focus(id: string, opts?: FocusOptions) {
+    return this.runtime.runPromise(this.focusEffect(id, opts));
   }
 
   private get surfaceHost(): SurfaceHost {
@@ -1256,6 +1308,12 @@ export class Session {
    * the same recorded alone as in a full run.
    */
   private checkChapter(name: string) {
+    const stage = this.mode.stage?.stage;
+    if (stage && (stage.surfaces.length > 1 || stage.stageEvents.length))
+      throw new StepError({
+        step: "chapter",
+        message: "Record a multi-surface stage as one continuous take.",
+      });
     if (this.chapterState === "inside")
       throw new StepError({
         step: `chapter ${name}`,

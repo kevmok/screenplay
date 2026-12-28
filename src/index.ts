@@ -72,7 +72,20 @@ export type {
   ChapterStep,
   YoutubeChapters,
 } from "./compositor/chapters.js";
-export type { TakeManifest, TakeChapter, ChapterStatus } from "./schema/take.js";
+export { createStageOrchestrator } from "./stage/orchestrator.js";
+export { stageLayout, stageEvaluator, type StageSize } from "./stage/layouts.js";
+export {
+  StageLayoutEvent,
+  StagePreset,
+  SurfaceTrack,
+  type StageOrchestrator,
+  type StageLayerRect,
+  type StageClock,
+  type ActorOptions,
+  type LayoutOptions,
+  type FocusOptions,
+} from "./stage/types.js";
+export { TakeManifest, StageTake, type TakeChapter, type ChapterStatus } from "./schema/take.js";
 export {
   renderRecording,
   type RenderOptions,
