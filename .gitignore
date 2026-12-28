@@ -4,3 +4,4 @@ recordings
 *.log
 .DS_Store
 .screenplay
+.alchemy

@@ -1,0 +1,27 @@
+{
+  "name": "screenplay-site",
+  "private": true,
+  "description": "Showcase site for screenplay (screenplay.kevinmok.com)",
+  "type": "module",
+  "scripts": {
+    "preview": "node serve.mjs",
+    "typecheck": "tsc --noEmit",
+    "dev": "alchemy dev --config alchemy.run.ts",
+    "plan": "alchemy plan --config alchemy.run.ts --stage dev",
+    "plan:prod": "alchemy plan --config alchemy.run.ts --stage prod --detailed",
+    "deploy": "alchemy deploy --config alchemy.run.ts --stage dev",
+    "deploy:prod": "alchemy deploy --config alchemy.run.ts --stage prod"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@distilled.cloud/cloudflare": "1.0.0-rc.23",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}
