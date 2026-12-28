@@ -55,17 +55,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Build both darwin-arm64 (native + Blood GPU) and darwin-x64 (cross-compiled Rust) on
-          # a single macos-15 runner (with Xcode 26 selected for the macOS 26 SDK) so releases do
-          # not stall in the scarce macos-latest (macos-26) queue.
-          - name: macos
-            os: macos-15
-          - name: win32-x64
-            os: windows-latest
+        # Build both darwin-arm64 (native + Blood GPU) and darwin-x64 (cross-compiled Rust) on
+        # a single macos-15 runner (with Xcode 26 selected for the macOS 26 SDK) so releases do
+        # not stall in the scarce macos-latest (macos-26) queue.
+        name: [macos, win32-x64]
         exclude:
           - name: ${{ inputs.skip_macos == true && 'macos' || '' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.name == 'macos' && 'macos-15' || 'windows-latest' }}
     # Up to 10 of these are the optional screenplay-gpu step's, which has its own limit.
     timeout-minutes: 30
     steps:
