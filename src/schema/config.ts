@@ -1209,6 +1209,8 @@ export const ScenarioConfig = Schema.Struct({
   voiceover: Schema.Union([Schema.Boolean, VoiceoverConfig]),
   /** Multi-language localization settings: default locale, per-locale overrides, and translation catalog. */
   i18n: Schema.optional(I18nConfig),
+  /** Optional list of plugin module paths to load for presets, exporters, overlays, frames, cursors, or capture drivers. */
+  plugins: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
 });
 export interface ScenarioConfig extends Types.DeepMutable<typeof ScenarioConfig.Type> {}
 

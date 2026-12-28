@@ -251,3 +251,25 @@ export class InventoryError extends Schema.TaggedError<
   file: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
+
+/** A plugin manifest, integrity check, capability check, or module failed. */
+export class PluginError extends Schema.TaggedError<
+  PluginError,
+  { readonly brand: unique symbol }
+>()("PluginError", {
+  message: Schema.String,
+  plugin: Schema.optional(Schema.String),
+  capability: Schema.optional(Schema.String),
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** A template file, row schema validation, or batch render failed. */
+export class TemplateError extends Schema.TaggedError<
+  TemplateError,
+  { readonly brand: unique symbol }
+>()("TemplateError", {
+  message: Schema.String,
+  template: Schema.optional(Schema.String),
+  row: Schema.optional(Schema.Finite),
+  cause: Schema.optional(Schema.Defect()),
+}) {}

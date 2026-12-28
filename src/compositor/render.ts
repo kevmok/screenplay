@@ -24,11 +24,12 @@ import type {
   Point,
   RecordedEvent,
   OutputSpec,
-  PresetName,
 } from "../types.js";
 import { auditTake } from "../privacy/audit.js";
 import { autoConfig, createScanner, scanUrl } from "../privacy/auto-pii.js";
-import { presets } from "../presets.js";
+import { resolvePreset } from "../presets.js";
+import { rasterizeOverlayLayer, type OverlayLayerSpec } from "../plugins/abi.js";
+import { defaultPluginRegistry, type PluginRegistry } from "../plugins/registry.js";
 import {
   applyEdits,
   editManifest,
@@ -133,7 +134,15 @@ import {
 import { lintSubtitleCues } from "../i18n/subtitles-i18n.js";
 import { CALLOUT_COLOR, checkTheme, labelLook, overlayText } from "./theme.js";
 import { distFile, fromSource, packageRoot } from "../paths.js";
-import type { Box, CompositorSetup, CursorDraw, FrameInstruction, LogoSetup } from "./draw.js";
+import type {
+  Box,
+  CompositorSetup,
+  CursorDraw,
+  CursorPackSetup,
+  FrameInstruction,
+  LogoSetup,
+  OverlaySpriteSetup,
+} from "./draw.js";
 import type {
   BackgroundSpec,
   DrawStats,
@@ -239,10 +248,10 @@ export interface RenderOptions {
   /** Output file. Default <recordingDir>/output.<format>. Its extension picks the format. */
   outFile?: string;
   /**
-   * More files to write from the same take, each with its own preset. With neither this nor
-   * `outFile`, the config's `outputs` are written, or one `output.<format>`.
+   * More files to write from the same take, each with its own preset (built-in or plugin). With
+   * neither this nor `outFile`, the config's `outputs` are written, or one `output.<format>`.
    */
-  outputs?: ReadonlyArray<OutputSpec>;
+  outputs?: ReadonlyArray<OutputSpec | { preset?: string; file?: string }>;
   /**
    * Overrides on top of the config stored in the manifest and the look saved by earlier renders.
    * Their look (frame, cursor, zoom, output...) is saved in the manifest for later renders.
@@ -269,14 +278,26 @@ export interface RenderOptions {
   locale?: string;
   /** Skip persisting `config` into `manifest.renderConfig` (used by `--locales` matrix fan-out). */
   noSaveLook?: boolean;
+  /** Optional plugin module paths to load for this render. */
+  plugins?: ReadonlyArray<string>;
+  /** Optional PluginRegistry instance. Defaults to `defaultPluginRegistry`. */
+  pluginRegistry?: PluginRegistry;
+  /** Additional declarative/RGBA overlay layers pre-rasterized before frame rendering. */
+  pluginOverlays?: ReadonlyArray<OverlayLayerSpec>;
+  /** Named plugin frame chrome descriptor to apply. */
+  framePlugin?: string;
+  /** Named plugin cursor sprite pack to apply. */
+  cursorPack?: string;
+  /** Custom plugin exporter format name (e.g. from `--format <plugin-exporter>`). */
+  extraFormat?: string;
 }
 
 /** One file a render wrote. */
 export interface RenderedOutput {
   file: string;
   contactSheet?: string;
-  preset?: PresetName;
-  format: OutputFormat;
+  preset?: string;
+  format: OutputFormat | string;
   /** The file's own size and frame rate: a GIF's, once fitted under its size limit. */
   width: number;
   height: number;
@@ -1266,7 +1287,7 @@ function addMotionBlur(
 /** A BT.709-tagged stream, so players do not guess the colours. */
 /** An output with its settings worked out: the render's, then its preset's. */
 interface Target {
-  readonly spec: OutputSpec;
+  readonly spec: { preset?: string; file?: string };
   readonly cfg: ScenarioConfig;
   readonly file: string;
   readonly staged: string;
@@ -1310,6 +1331,109 @@ export const render = Effect.fn("render.render")(function* (
       : sanitizeLookForSave(manifest.renderConfig);
   const activeLocale = opts.locale ? normalizeLocale(opts.locale) : undefined;
   const baseForI18n = resolveConfig(manifest.config, saved, opts.config);
+  const pluginPaths = [...new Set([...(baseForI18n.plugins ?? []), ...(opts.plugins ?? [])])];
+  const activeRegistry: PluginRegistry = pluginPaths.length
+    ? (opts.pluginRegistry ?? defaultPluginRegistry).clone()
+    : (opts.pluginRegistry ?? defaultPluginRegistry);
+  if (pluginPaths.length) {
+    for (const pluginPath of pluginPaths) {
+      yield* activeRegistry
+        .loadModuleEffect(pluginPath)
+        .pipe(
+          Effect.mapError(
+            (cause) => new RenderError({ message: cause.message, recording: dir, cause }),
+          ),
+        );
+    }
+  }
+  const activeFrameEntry = opts.framePlugin ? activeRegistry.getFrame(opts.framePlugin) : undefined;
+  if (opts.framePlugin && !activeFrameEntry) {
+    return yield* new RenderError({
+      message: `No frame plugin named "${opts.framePlugin}" is registered.`,
+      recording: dir,
+    });
+  }
+  const activeCursorEntry = opts.cursorPack ? activeRegistry.getCursor(opts.cursorPack) : undefined;
+  if (opts.cursorPack && !activeCursorEntry) {
+    return yield* new RenderError({
+      message: `No cursor pack plugin named "${opts.cursorPack}" is registered.`,
+      recording: dir,
+    });
+  }
+  const framePluginPatch: UserScenarioConfig | undefined = activeFrameEntry
+    ? {
+        frame: {
+          padding: Math.max(
+            activeFrameEntry.item.padding.top,
+            activeFrameEntry.item.padding.right,
+            activeFrameEntry.item.padding.bottom,
+            activeFrameEntry.item.padding.left,
+          ),
+          borderRadius: activeFrameEntry.item.borderRadius,
+          shadow: activeFrameEntry.item.shadow,
+          ...(activeFrameEntry.item.background
+            ? { background: activeFrameEntry.item.background }
+            : {}),
+        },
+      }
+    : undefined;
+  // Custom plugin exporter short-circuit (e.g. `--format my-bundle`).
+  if (opts.extraFormat) {
+    const exporter = activeRegistry.getExporter(opts.extraFormat);
+    if (!exporter) {
+      return yield* new RenderError({
+        message: `No exporter plugin named "${opts.extraFormat}" is registered.`,
+        recording: dir,
+      });
+    }
+    const outFile = opts.outFile ?? opts.outputs?.[0]?.file;
+    const expCfg = framePluginPatch
+      ? resolveConfig(manifest.config, saved, opts.config, framePluginPatch)
+      : baseForI18n;
+    const res = yield* Effect.suspend(() => {
+      const produced = exporter.run({
+        recordingDir: dir,
+        outFile: outFile ? resolve(outFile) : undefined,
+        config: expCfg,
+        manifest,
+        log,
+      });
+      return Effect.isEffect(produced)
+        ? produced
+        : Effect.tryPromise({
+            try: () => produced,
+            catch: (cause) =>
+              new RenderError({
+                message: `Exporter plugin "${exporter.name}" failed: ${messageOf(cause)}`,
+                recording: dir,
+                cause,
+              }),
+          });
+    });
+    return {
+      outFile: res.file,
+      durationMs: manifest.duration,
+      frames: 0,
+      renderer: "native",
+      outputs: [
+        {
+          file: res.file,
+          format: res.format,
+          width: res.width ?? expCfg.viewport.width,
+          height: res.height ?? expCfg.viewport.height,
+          fps: res.fps ?? 0,
+          bytes: res.bytes,
+        },
+      ],
+      subtitles: [],
+      warnings: chaptered?.left ?? [],
+      zooms: [],
+      captions: [],
+      spotlights: [],
+      callouts: [],
+      timeline: [],
+    };
+  }
   const catalog = activeLocale
     ? yield* loadCatalog(baseForI18n.i18n?.catalog, dir).pipe(
         Effect.mapError(
@@ -1353,7 +1477,7 @@ export const render = Effect.fn("render.render")(function* (
       });
   }
   // A draft of a preset has the preset's look, at half its size.
-  const specs: ReadonlyArray<OutputSpec> = opts.draft
+  const specs: ReadonlyArray<{ preset?: string; file?: string }> = opts.draft
     ? [{ ...asked[0], file: asked[0]?.file ?? join(dir, "draft.mp4") }]
     : asked.length
       ? asked
@@ -1366,7 +1490,7 @@ export const render = Effect.fn("render.render")(function* (
   const targets: Target[] = [];
   // Non-video interactive/doc outputs (`tour`, `mdx`, `md`, `player`): bypass ffmpeg and GPU.
   const exportTargets: {
-    spec: OutputSpec;
+    spec: { preset?: string; file?: string };
     cfg: ScenarioConfig;
     format: ExportFormat;
     file?: string;
@@ -1375,6 +1499,17 @@ export const render = Effect.fn("render.render")(function* (
   const subtitleTargets: (Omit<Target, "staged"> & { format: SubtitleFormat })[] = [];
   const silentImages: string[] = [];
   for (const spec of specs) {
+    let presetConfig: UserScenarioConfig | undefined;
+    if (spec.preset) {
+      const found = resolvePreset(spec.preset, activeRegistry);
+      if (!found) {
+        return yield* new RenderError({
+          message: `No preset named "${spec.preset}". Register a preset plugin or use a built-in preset.`,
+          recording: dir,
+        });
+      }
+      presetConfig = found.config;
+    }
     // Relative theme fonts from outside a scenario resolve from cwd; relative logos in a
     // recording's manifest or saved look resolve from the recording folder.
     const merged = withThemeFontFrom(
@@ -1382,7 +1517,8 @@ export const render = Effect.fn("render.render")(function* (
         withCardLogosFrom(withLogoFrom(manifest.config, dir), dir),
         saved && withCardLogosFrom(withLogoFrom(saved, dir), dir),
         opts.config && withCardLogosFrom(withLogoFrom(opts.config)),
-        spec.preset && presets[spec.preset].config,
+        framePluginPatch,
+        presetConfig,
       ),
     );
     const localized = activeLocale ? applyLocaleConfig(merged, activeLocale) : merged;
@@ -1678,9 +1814,108 @@ export const render = Effect.fn("render.render")(function* (
     }
   }
 
-  const root = join(dir, ".segments");
+  const root = opts.noSaveLook
+    ? join(dir, `.segments-${randomUUID().slice(0, 12)}`)
+    : join(dir, ".segments");
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
+  // Pre-rasterize plugin overlay sprites and custom cursor packs once before frame rendering.
+  const rawOverlaySpecs: ReadonlyArray<{ layer: OverlayLayerSpec; baseDir?: string }> = [
+    ...activeRegistry
+      .listOverlays()
+      .map((entry) => ({ layer: entry.item, baseDir: entry.baseDir })),
+    ...(opts.pluginOverlays ?? []).map((layer) => ({ layer })),
+  ];
+  const overlayCacheDir = join(root, "plugin-overlays");
+  const rasterizedOverlays: OverlaySpriteSetup[] = [];
+  for (const entry of rawOverlaySpecs) {
+    const sprite = yield* rasterizeOverlayLayer(entry.layer, overlayCacheDir, entry.baseDir).pipe(
+      Effect.mapError(
+        (cause) => new RenderError({ message: cause.message, recording: dir, cause }),
+      ),
+    );
+    rasterizedOverlays.push({
+      key: sprite.key,
+      path: sprite.path,
+      at: sprite.at,
+      until: sprite.until,
+      rect: { x: sprite.rect.x, y: sprite.rect.y, w: sprite.rect.w, h: sprite.rect.h },
+      opacity: sprite.opacity,
+    });
+  }
+  const cursorPackSetup: CursorPackSetup | undefined = activeCursorEntry
+    ? {
+        arrow: {
+          path: activeCursorEntry.baseDir
+            ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.arrow.path)
+            : resolve(activeCursorEntry.item.arrow.path),
+          hotspot: { ...activeCursorEntry.item.arrow.hotspot },
+          ...(activeCursorEntry.item.arrow.width !== undefined
+            ? { width: activeCursorEntry.item.arrow.width }
+            : {}),
+          ...(activeCursorEntry.item.arrow.height !== undefined
+            ? { height: activeCursorEntry.item.arrow.height }
+            : {}),
+        },
+        ...(activeCursorEntry.item.pointer
+          ? {
+              pointer: {
+                path: activeCursorEntry.baseDir
+                  ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.pointer.path)
+                  : resolve(activeCursorEntry.item.pointer.path),
+                hotspot: { ...activeCursorEntry.item.pointer.hotspot },
+              },
+            }
+          : {}),
+        ...(activeCursorEntry.item.ibeam
+          ? {
+              ibeam: {
+                path: activeCursorEntry.baseDir
+                  ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.ibeam.path)
+                  : resolve(activeCursorEntry.item.ibeam.path),
+                hotspot: { ...activeCursorEntry.item.ibeam.hotspot },
+              },
+            }
+          : {}),
+        ...(activeCursorEntry.item.grab
+          ? {
+              grab: {
+                path: activeCursorEntry.baseDir
+                  ? resolve(activeCursorEntry.baseDir, activeCursorEntry.item.grab.path)
+                  : resolve(activeCursorEntry.item.grab.path),
+                hotspot: { ...activeCursorEntry.item.grab.hotspot },
+              },
+            }
+          : {}),
+      }
+    : undefined;
+  if (rasterizedOverlays.length || cursorPackSetup) {
+    for (const { group, plan } of plans) {
+      const fps = group[0].cfg.output.fps;
+      if (rasterizedOverlays.length) {
+        plan.setup.overlaySprites = rasterizedOverlays;
+        for (let i = 0; i < plan.instructions.length; i++) {
+          const tSec = i / fps;
+          const active = rasterizedOverlays
+            .filter((sp) => tSec >= sp.at && tSec <= sp.until)
+            .map((sp) => ({
+              key: sp.key,
+              x: sp.rect.x,
+              y: sp.rect.y,
+              w: sp.rect.w,
+              h: sp.rect.h,
+              opacity: sp.opacity,
+            }));
+          if (active.length) {
+            plan.instructions[i] = { ...plan.instructions[i], overlaySprites: active };
+          }
+        }
+      }
+      if (cursorPackSetup) {
+        plan.setup.cursorPack = cursorPackSetup;
+      }
+    }
+  }
   const start = Date.now();
   const groupProgress = plans.map(() => 0);
   const report = () => {
