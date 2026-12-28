@@ -277,36 +277,36 @@
      ------------------------------------------------------------------------ */
   const SPOTLIGHTS = [
     {
-      title: "3D Lifted UI",
-      desc: "Pop dialogs and cards into 3D space with perspective tilt, Z-axis parallax, depth blur, raised shadow, and diagonal light sweep.",
-      code: 's.lift({ role: "dialog" })',
+      title: "3D Popped-Out UI",
+      desc: "Lift any modal or card off the page with background blur, depth shadows, 3D tilt, and a smooth light sweep.",
+      code: "No video editor needed",
       poster: "/media/poster-lifted-ui.webp",
       mp4: "/media/lifted-ui.mp4",
-      alt: "3D Lifted UI showing a modal popped off the page with perspective tilt and depth blur",
+      alt: "A dialog popped off the page in 3D space with perspective tilt and blurred background",
     },
     {
-      title: "Terminal + Code + Browser",
-      desc: "Bind a live PTY shell with pre-capture secret masking, syntax-highlighted diffs, and a browser on one clock with automatic layout cuts and causal pulse arrows.",
-      code: "s.director.enable()",
+      title: "Terminal, Code & Browser",
+      desc: "Show a live terminal, highlighted code changes, and a browser side by side while the camera cuts between them automatically.",
+      code: "Auto layout cuts",
       poster: "/media/poster-devflow.webp",
       mp4: "/media/devflow-director.mp4",
-      alt: "Split terminal and browser with pre-capture secret masking and a causal request pulse arrow",
+      alt: "Split terminal and browser with hidden secrets and a live animated arrow linking them",
     },
     {
-      title: "Auto-PII & Synthetic Data",
-      desc: "Detect emails, API keys, JWTs, credit cards, SSNs, and database connection strings automatically, swapping real records for seeded fake data before first paint.",
-      code: 'redact: { auto: true, style: "replace" }',
+      title: "Auto-Hide Private Data",
+      desc: "Spots emails, API keys, passwords, and database links on its own, then swaps in realistic fake data before recording.",
+      code: "Protected before capture",
       poster: "/media/poster-privacy.webp",
       mp4: "/media/privacy-replace.mp4",
-      alt: "Wipe comparison showing real database credentials and emails replaced with synthetic data",
+      alt: "Wipe comparison showing real database credentials and emails replaced with realistic fake data",
     },
     {
-      title: "Multiplayer Split Screen",
-      desc: "Record two or more isolated users with separate cookies, light/dark themes, and colored cursor badges on one synchronized timeline.",
-      code: 's.actor("alice") / s.actor("bob")',
+      title: "Two Users Side by Side",
+      desc: "Record two logged-in accounts at once with separate light and dark themes and labeled cursors on one timeline.",
+      code: "Split-screen sync",
       poster: "/media/poster-multiplayer.webp",
       mp4: "/media/multiplayer.mp4",
-      alt: "Split screen of Alice in light theme and Bob in dark theme synced with colored cursor badges",
+      alt: "Split screen of two users collaborating in light and dark mode with labeled cursors",
     },
   ];
 
@@ -401,8 +401,8 @@
     if (catalogCount) {
       catalogCount.textContent =
         category === "all"
-          ? `Showing all ${visible} capabilities`
-          : `Showing ${visible} capabilities in ${activeLabel}`;
+          ? `Showing all ${visible} features`
+          : `Showing ${visible} features in ${activeLabel}`;
     }
   }
 
