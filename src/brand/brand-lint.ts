@@ -272,15 +272,18 @@ export const lintBrand = Effect.fnUntraced(function* (
 
   if (brand && brand.allowedFonts.length > 0 && cfg.theme.font) {
     const allowed = new Set(brand.allowedFonts.map(normalizeFontToken));
-    const current = normalizeFontToken(cfg.theme.font);
-    if (!allowed.has(current)) {
-      push({
-        severity: "error",
-        code: "font-disallowed",
-        target: "theme.font",
-        value: cfg.theme.font,
-        message: `theme.font "${cfg.theme.font}" is not in brand "${brand.name}" approved fonts (${brand.allowedFonts.join(", ")}).`,
-      });
+    const fonts = Array.isArray(cfg.theme.font) ? cfg.theme.font : [cfg.theme.font];
+    for (const font of fonts) {
+      const current = normalizeFontToken(font);
+      if (!allowed.has(current)) {
+        push({
+          severity: "error",
+          code: "font-disallowed",
+          target: "theme.font",
+          value: font,
+          message: `theme.font "${font}" is not in brand "${brand.name}" approved fonts (${brand.allowedFonts.join(", ")}).`,
+        });
+      }
     }
   }
 
