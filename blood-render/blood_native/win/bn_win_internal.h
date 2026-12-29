@@ -26,9 +26,19 @@
 #include <windows.h>
 #include <objbase.h>
 #include <oleauto.h>
-#include <uiautomation.h>
 #include <dwmapi.h>
 #include <wtsapi32.h>
+#ifdef BN_WIN_INCLUDE_UIA
+/* Windows SDK uiautomationclient.h emits non-static const UIA_* symbols in C mode, so only
+ * bn_win_uia.c includes it to avoid duplicate-symbol link errors across translation units. */
+#include <uiautomation.h>
+#else
+typedef struct IUIAutomation IUIAutomation;
+typedef struct IUIAutomation2 IUIAutomation2;
+typedef struct IUIAutomation6 IUIAutomation6;
+typedef struct IUIAutomationElement IUIAutomationElement;
+#endif
+#ifdef BN_WIN_INCLUDE_CAPTURE
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wincodec.h>
@@ -36,6 +46,7 @@
 #include <winstring.h>
 #include <inspectable.h>
 #include <process.h>
+#endif
 
 #include <math.h>
 #include <stdarg.h>
@@ -144,7 +155,9 @@ void bn_win_capture_guard(BnWinGuard *out);
 bool bn_win_guard_eq(const BnWinGuard *a, const BnWinGuard *b);
 int32_t bn_win_menu_command(BnWinHost *host, HWND hwnd, const BnJsonVal *path_arr, UINT *out_cmd_id);
 
-/* Ref table lifecycle (bn_win_uia.c). */
+/* UIA lifecycle & ref table (bn_win_uia.c). */
+void bn_win_uia_init(BnWinHost *host);
+void bn_win_uia_shutdown(BnWinHost *host);
 void bn_win_refs_begin(BnWinRefTable *refs, const char *window_id);
 bool bn_win_refs_push(BnWinRefTable *refs, IUIAutomationElement *elem, char out_ref[64]);
 int32_t bn_win_refs_get(

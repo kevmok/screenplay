@@ -1,3 +1,4 @@
+#define BN_WIN_INCLUDE_CAPTURE
 #include "bn_win_internal.h"
 
 #ifdef _WIN32

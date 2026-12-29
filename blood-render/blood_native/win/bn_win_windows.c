@@ -728,52 +728,7 @@ uint64_t bn_create(const uint8_t *version_ptr, size_t version_len) {
         return (uint64_t)(uintptr_t)host;
     }
 
-    IUIAutomation *uia = NULL;
-    HRESULT hr = CoCreateInstance(
-        &CLSID_CUIAutomation8,
-        NULL,
-        CLSCTX_INPROC_SERVER,
-        &IID_IUIAutomation,
-        (void **)&uia
-    );
-    if (FAILED(hr) || !uia) {
-        char msg[128];
-        snprintf(msg, sizeof(msg), "CoCreateInstance(CUIAutomation8) failed: 0x%08lx", (unsigned long)hr);
-        host->init_error = bn_win_dup(msg);
-        return (uint64_t)(uintptr_t)host;
-    }
-
-    IUIAutomation2 *uia2 = NULL;
-    hr = IUIAutomation_QueryInterface(uia, &IID_IUIAutomation2, (void **)&uia2);
-    if (SUCCEEDED(hr) && uia2) {
-        HRESULT h1 = IUIAutomation2_put_AutoSetFocus(uia2, FALSE);
-        HRESULT h2 = IUIAutomation2_put_ConnectionTimeout(uia2, 2000u);
-        HRESULT h3 = IUIAutomation2_put_TransactionTimeout(uia2, 3000u);
-        if (FAILED(h1) || FAILED(h2) || FAILED(h3)) {
-            IUIAutomation2_Release(uia2);
-            IUIAutomation_Release(uia);
-            char msg[160];
-            snprintf(
-                msg,
-                sizeof(msg),
-                "IUIAutomation2 configuration failed (focus=0x%08lx conn=0x%08lx txn=0x%08lx)",
-                (unsigned long)h1,
-                (unsigned long)h2,
-                (unsigned long)h3
-            );
-            host->init_error = bn_win_dup(msg);
-            return (uint64_t)(uintptr_t)host;
-        }
-    }
-
-    IUIAutomation6 *uia6 = NULL;
-    if (FAILED(IUIAutomation_QueryInterface(uia, &IID_IUIAutomation6, (void **)&uia6))) {
-        uia6 = NULL;
-    }
-
-    host->uia = uia;
-    host->uia2 = uia2;
-    host->uia6 = uia6;
+    bn_win_uia_init(host);
     return (uint64_t)(uintptr_t)host;
 }
 
@@ -785,9 +740,7 @@ void bn_destroy(uint64_t host_handle) {
         host->capture = NULL;
     }
     bn_win_refs_free(&host->refs);
-    if (host->uia6) IUIAutomation6_Release(host->uia6);
-    if (host->uia2) IUIAutomation2_Release(host->uia2);
-    if (host->uia) IUIAutomation_Release(host->uia);
+    bn_win_uia_shutdown(host);
     if (host->com_initialized && GetCurrentThreadId() == host->init_thread_id) {
         CoUninitialize();
     }
