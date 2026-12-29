@@ -55,17 +55,19 @@ jobs:
       - uses: ./.github/actions/setup-blood-windows
 
       - name: Test, check, lint, and build Blood screenplay-engine.exe
-        working-directory: blood-render/blood_native
+        working-directory: blood-render
         shell: pwsh
         run: |
-          blood test
+          blood pkg fetch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          blood check
+          blood test blood_native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          blood lint
+          blood check blood_native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path "$PWD\..\target" | Out-Null
-          $out = (Resolve-Path "$PWD\..\target").Path + "\screenplay-engine.exe"
+          blood lint blood_native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$PWD\target" | Out-Null
+          $out = (Resolve-Path "$PWD\target").Path + "\screenplay-engine.exe"
           blood build blood_native.main --opt 3 -o $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
