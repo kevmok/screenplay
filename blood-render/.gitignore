@@ -1,6 +1,8 @@
 .blood/
 target/
 screenplay-gpu
+screenplay-engine
+blood_native/harness/build/
 *.o
 *.a
 *.dylib

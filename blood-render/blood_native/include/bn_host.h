@@ -34,7 +34,7 @@ void bn_destroy(uint64_t host);
 
 /*
  * Execute one already-validated command.
- * `req_json` is canonical UTF-8 JSON matching native/PROTOCOL.md:
+ * `req_json` is canonical UTF-8 JSON matching blood-render/blood_native/PROTOCOL.md:
  *   BN_CMD_HELLO         {}
  *   BN_CMD_WINDOWS       {"app":{"bundleId"?:...,"name"?:...,"pid"?:...,"exe"?:...,"path"?:...}}
  *   BN_CMD_LAUNCH        {"app":{...},"args":[...],"urls":[...]}

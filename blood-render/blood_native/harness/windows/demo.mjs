@@ -1,15 +1,16 @@
-// Run after native/build.ps1, native/harness/windows/build.ps1 and bun run build. All visible
-// windows belong to the fixture.
+// Run after `blood build blood_native.main --opt 3 -o target/screenplay-engine.exe`,
+// blood-render/blood_native/harness/windows/build.ps1, and `bun run build`. All visible windows
+// belong to the fixture.
 import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { client, delay, metrics } from "./client.mjs";
-import { resolveConfig } from "../../../dist/config.js";
-import { decodeManifestSync } from "../../../dist/schema/manifest.js";
+import { resolveConfig } from "../../../../dist/config.js";
+import { decodeManifestSync } from "../../../../dist/schema/manifest.js";
 
-const native = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const bloodRender = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const { positionals } = parseArgs({ allowPositionals: true });
 const root = positionals[0] || join(homedir(), "screenplay-native-test", "native-spike");
 const take = positionals[1] || join(root, `take-${Date.now()}`);
@@ -40,8 +41,8 @@ try {
   await delay(250);
   const f = await measured("launch fixture", () => monitor.request({ op: "fixture" }));
   helper = client(
-    join(native, "target", "debug", "screenplay-native.exe"),
-    [],
+    join(bloodRender, "target", "screenplay-engine.exe"),
+    ["native"],
     join(logs, "helper.jsonl"),
   );
   const { windowId } = f;

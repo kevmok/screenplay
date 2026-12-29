@@ -25,7 +25,7 @@ Read the full [Screenplay 0.8.0 release post](docs/releases/v0.8.0.md) with 15 r
 
 ## Benchmarks and the Blood GPU engine
 
-Video rendering used to be the slowest step in screenplay. On Apple silicon Macs, screenplay now ships `screenplay-gpu`, a native renderer written in Blood (`v0.0.25`) inside `@screenplay-video/native-darwin-arm64`.
+Video rendering used to be the slowest step in screenplay. On macOS (Apple Silicon and Intel) and Windows, screenplay ships `screenplay-engine`, a single unified native binary written in Blood (`v0.0.25`) inside `@screenplay-video/native-*` (replacing both the old Rust helper and separate GPU binary). On macOS, `screenplay-engine` handles both Metal GPU rendering/preview and native desktop automation; on Windows, it handles native UI Automation/Windows.Graphics.Capture with zero external DLLs.
 
 ![Benchmark comparison of Blood Metal and VideoToolbox against Skia on Apple M5 Pro](docs/media/bench-chart.png)
 
@@ -37,7 +37,7 @@ Why Blood matters here:
 - **Zero-copy VideoToolbox encoding and direct audio.** Metal writes NV12 frames straight into Apple hardware buffers for H.264 and HEVC encoding and muxes AAC audio directly in `AVAssetWriter` with no extra remux pass. Lossless MP4 masters also composite on Metal.
 - **Pure-Blood SIMD GIFs.** `blood_gif` encodes animated GIFs in pure Blood with SIMD instructions and no FFmpeg process. The files are 25% to 35% smaller than FFmpeg GIFs and score higher on SSIM.
 - **Fast capture and incremental render cache.** Scenarios record with virtual-timeline fast pacing by default (skipping idle synthetic waits and cursor travel while keeping live animations and spinners real-time) and support parallel chapter recording (`s.chapters([...])`). Localized caption, zoom, timing, and chapter edits re-render only dirty segments from `<take>/.render-cache/`.
-- **Automatic Skia fallback.** Intel Macs, Windows, and Linux run on Skia worker threads and FFmpeg without extra config.
+- **Automatic Skia fallback.** Windows and Linux render on Skia worker threads and FFmpeg without extra config while native desktop automation runs through Blood `screenplay-engine`.
 
 Measured on an Apple M5 Pro (median of 3 fresh-process runs, startup and encoding included):
 
@@ -113,7 +113,7 @@ Read [docs/rehearsing.md](docs/rehearsing.md) for numbered views, code-mode scri
 
 - **Web apps.** Headless Chromium records at 2x scale on macOS, Windows, and Linux. On Linux, `capture.mode: "deterministic"` steps the browser frame by frame so zero frames drop.
 - **Electron apps.** screenplay starts apps like VS Code with hidden windows and records native context menus while you keep working.
-- **Native desktop apps.** On macOS and Windows, `screenplay-native` operates an open window through OS accessibility APIs and captures it in the background without stealing focus.
+- **Native desktop apps.** On macOS and Windows, Blood `screenplay-engine native` operates an open window through OS accessibility APIs and captures it in the background without stealing focus.
 
 ![Visual Studio Code recorded hidden in the background with native context menus, Command Palette zoom, and app menu picks](docs/media/desktop-apps.gif)
 

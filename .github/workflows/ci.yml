@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, all-blood-engine]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
 
   engine-windows:
     name: engine (windows-latest, Blood)
-    # Runs on pushes to main (or all-blood-engine), PRs touching blood-render or CI, and manual runs.
+    # Runs on pushes to main, PRs with "blood" in the title, and manual runs.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.title, 'blood')
     runs-on: windows-latest
     timeout-minutes: 20

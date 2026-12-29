@@ -11,9 +11,10 @@ import { fileURLToPath } from "node:url";
 
 export const HARNESS = dirname(fileURLToPath(import.meta.url));
 export const NATIVE = join(HARNESS, "..");
-export const REPO = join(NATIVE, "..");
+export const BLOOD_RENDER = join(NATIVE, "..");
+export const REPO = join(BLOOD_RENDER, "..");
 export const BUILD = join(HARNESS, "build");
-export const HELPER_BIN = join(NATIVE, "target", "release", "screenplay-native");
+export const HELPER_BIN = join(BLOOD_RENDER, "target", "screenplay-engine");
 export const CUA_BIN = join(process.env.HOME ?? "", ".local", "bin", "cua-driver");
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -92,7 +93,10 @@ export class Helper {
   }
   static start(env: Record<string, string> = {}) {
     const proc = own(
-      spawn(HELPER_BIN, [], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] }),
+      spawn(HELPER_BIN, ["native"], {
+        env: { ...process.env, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      }),
     );
     return new Helper(proc);
   }

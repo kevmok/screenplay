@@ -11,7 +11,7 @@ import type { Rect } from "../types.js";
 import { findNativeBinary, usesNativeSubcommand } from "./binary.js";
 
 // ---------------------------------------------------------------------------
-// Wire types (native/PROTOCOL.md)
+// Wire types (blood-render/blood_native/PROTOCOL.md)
 // ---------------------------------------------------------------------------
 
 export interface NativePermissionHost {

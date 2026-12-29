@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Replaced the Rust `native/` crate with a single unified Blood `screenplay-engine` binary across macOS and Windows.** Ported the native automation protocol core (`blood_native`), macOS Objective-C Accessibility/ScreenCaptureKit bridge, and zero-external-DLL Windows C23 UI Automation/Windows.Graphics.Capture bridge into `blood-render/blood_native/`. Merged native automation (`screenplay-engine native`) and Metal GPU rendering/preview (`render`, `preview`, `bench`) into one `screenplay-engine` binary shipped inside `@screenplay-video/native-darwin-arm64`, `@screenplay-video/native-darwin-x64` (now with Metal GPU support too), and `@screenplay-video/native-win32-x64` (`screenplay-engine.exe`), and deleted `native/` and Cargo completely.
+
 ## 0.8.1
 
 ### Added

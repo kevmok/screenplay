@@ -165,7 +165,7 @@ static inline bool bn_append_spread(BnStrBuf *sb, double *vals, size_t n) {
     return bn_sb_append_char(sb, '}');
 }
 
-/* Build the exact `captureStop` result JSON matching native/PROTOCOL.md. */
+/* Build the exact `captureStop` result JSON matching blood-render/blood_native/PROTOCOL.md. */
 static inline bool bn_build_capture_stop_json(
     BnStrBuf *sb,
     BnFrameRec *frames,

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { client, delay, metrics } from "./client.mjs";
 
-const native = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const bloodRender = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -64,8 +64,8 @@ try {
   const f = await step("fixture launch", () => monitor.request({ op: "fixture" }));
   writeFileSync(join(run, "target.json"), JSON.stringify(f));
   helper = client(
-    join(native, "target", "debug", "screenplay-native.exe"),
-    [],
+    join(bloodRender, "target", "screenplay-engine.exe"),
+    ["native"],
     join(run, "helper.jsonl"),
   );
   await step("hello", () => request("hello"));

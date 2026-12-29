@@ -1,6 +1,6 @@
 # CI
 
-`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`) on Linux (`ubuntu-latest`) for every pull request, push to `main`, and manual run. On pushes to `main` and manual runs, it also tests and builds `screenplay-native` on Windows (`windows-latest`). macOS validation and native/GPU builds run locally on Apple Silicon (see [Why macOS builds run locally](#why-macos-builds-run-locally) and [releasing.md](releasing.md)).
+`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`) on Linux (`ubuntu-latest`) for every pull request, push to `main`, and manual run. On pushes to `main`, Blood PRs, and manual runs, it also tests, lints, builds, and smoke-tests the Blood `screenplay-engine.exe` binary on Windows (`windows-latest`). macOS validation and unified Blood engine builds run locally on Apple Silicon (see [Why macOS builds run locally](#why-macos-builds-run-locally) and [releasing.md](releasing.md)).
 
 ## Which tests run where
 
@@ -52,9 +52,9 @@ The budget now starts when the script does, and code-mode runs beside the others
 
 ## Why macOS builds run locally
 
-GitHub Actions no longer runs a hosted macOS job in CI or releases. Free and shared GitHub macOS runner pools routinely stall in queue or fail to acquire a runner altogether, and hosted macOS VMs have no Metal GPU to test `screenplay-gpu` anyway.
+GitHub Actions no longer runs a hosted macOS job in CI or releases. Free and shared GitHub macOS runner pools routinely stall in queue or fail to acquire a runner altogether, and hosted macOS VMs have no Metal GPU to test `screenplay-engine` anyway.
 
-Instead, maintainers validate macOS locally on Apple Silicon (`bun run validate`, `cargo test --release --locked` in `native/`, and `blood test && blood lint` in `blood-render/`) before merging or releasing, and upload the signed macOS binaries with `bun run build:macos-release <version>` when cutting a release ([releasing.md](releasing.md)). CI covers Linux (`ubuntu-latest`) on every pull request and push, plus Windows (`windows-latest`) native Rust tests and builds on pushes to `main`.
+Instead, maintainers validate macOS locally on Apple Silicon (`bun run validate` and `blood test && blood check && blood lint` in `blood-render/`) before merging or releasing, and upload the signed macOS binaries with `bun run build:macos-release <version>` when cutting a release ([releasing.md](releasing.md)). CI covers Linux (`ubuntu-latest`) on every pull request and push, plus Windows (`windows-latest`) Blood `screenplay-engine.exe` tests, builds, and live protocol smoke tests.
 
 ## Setup and caches
 
