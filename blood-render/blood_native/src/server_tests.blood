@@ -1,0 +1,130 @@
+namespace blood_native
+
+priv service MockControl {
+    fn created() -> u64
+    fn destroyed() -> u64
+    fn dispatch_count() -> u64
+    fn stop_count() -> u64
+    fn last_cmd() -> u32
+}
+
+priv layer MockHost(fail_code: i32): NativeBridge, MockControl {
+    let created_n: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0)
+    let destroyed_n: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0)
+    let last_cmd_n: std.cell.Cell<u32> = std.cell.Cell.new<u32>(0)
+    let dispatch_n: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0)
+    let stop_n: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0)
+
+    fn create(_version: [u8]) -> u64 {
+        created_n.set(created_n.get() + 1)
+        42
+    }
+    fn destroy(_host: u64) {
+        destroyed_n.set(destroyed_n.get() + 1)
+    }
+    fn dispatch(_host: u64, cmd_id: u32, _req_json: [u8]) -> i32 {
+        last_cmd_n.set(cmd_id)
+        dispatch_n.set(dispatch_n.get() + 1)
+        if cmd_id == CMD_CAPTURE_STOP {
+            stop_n.set(stop_n.get() + 1)
+            return 0
+        }
+        fail_code
+    }
+    fn result_len(_host: u64) -> u64 {
+        if last_cmd_n.get() == CMD_CAPTURE_STOP {
+            return 2
+        }
+        if fail_code == 0 {
+            let body = r#"{"os":"macos","arch":"arm64","version":"0.8.1"}"#
+            body.len()
+        } else {
+            let body = r#"{"code":"app_not_found","message":"No running app matches."}"#
+            body.len()
+        }
+    }
+    fn result_copy(_host: u64, mut dst: [u8]) -> i32 {
+        let body = if last_cmd_n.get() == CMD_CAPTURE_STOP {
+            "{}"
+        } else if fail_code == 0 {
+            r#"{"os":"macos","arch":"arm64","version":"0.8.1"}"#
+        } else {
+            r#"{"code":"app_not_found","message":"No running app matches."}"#
+        }
+        if dst.len() < body.len() {
+            return -1
+        }
+        for i in 0..body.len() {
+            dst[i] = body.byte(i)
+        }
+        0
+    }
+    fn created() -> u64 { created_n.get() }
+    fn destroyed() -> u64 { destroyed_n.get() }
+    fn dispatch_count() -> u64 { dispatch_n.get() }
+    fn stop_count() -> u64 { stop_n.get() }
+    fn last_cmd() -> u32 { last_cmd_n.get() }
+}
+
+test "server ignores blank lines, handles hello and quit, stops capture" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, MockHost(0) } {
+        std.sys.Stdio.Capture.feed_text("\n   \n{\"id\":1,\"cmd\":\"hello\"}\r\n{\"id\":2,\"cmd\":\"quit\"}\n")
+        let rc = run_loop("0.8.1")?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = out.trim_end().split("\n")
+        assert lines.len() == 2
+        assert lines[0] == r#"{"id":1,"ok":true,"result":{"os":"macos","arch":"arm64","version":"0.8.1"}}"#
+        assert lines[1] == r#"{"id":2,"ok":true,"result":{}}"#
+        assert MockControl.created() == 1
+        assert MockControl.destroyed() == 1
+        assert MockControl.stop_count() == 1
+        assert MockControl.dispatch_count() == 2
+    }
+}
+
+test "server handles malformed json, unknown cmd, bad params, and eof stop" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, MockHost(0) } {
+        std.sys.Stdio.Capture.feed_text("not json\n{\"id\":7,\"cmd\":\"dance\"}\n{\"id\":8,\"cmd\":\"inventory\",\"windowId\":42}")
+        let rc = run_loop("0.8.1")?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = out.trim_end().split("\n")
+        assert lines.len() == 3
+
+        let v0 = std.json.Value.parse(lines[0])?
+        assert std.json.Value.get(v0, "id")?.as_i64() == .Some(0)
+        assert std.json.Value.get(v0, "ok")?.as_bool() == .Some(false)
+        let e0 = std.json.Value.get(v0, "error")?
+        assert std.json.Value.get(e0, "code")?.as_str() == .Some("bad_json")
+
+        let v1 = std.json.Value.parse(lines[1])?
+        assert std.json.Value.get(v1, "id")?.as_i64() == .Some(7)
+        let e1 = std.json.Value.get(v1, "error")?
+        assert std.json.Value.get(e1, "code")?.as_str() == .Some("unknown_cmd")
+
+        let v2 = std.json.Value.parse(lines[2])?
+        assert std.json.Value.get(v2, "id")?.as_i64() == .Some(8)
+        let e2 = std.json.Value.get(v2, "error")?
+        assert std.json.Value.get(e2, "code")?.as_str() == .Some("bad_params")
+
+        assert MockControl.created() == 1
+        assert MockControl.destroyed() == 1
+        // Only captureStop on EOF was dispatched.
+        assert MockControl.dispatch_count() == 1
+        assert MockControl.stop_count() == 1
+    }
+}
+
+test "server forwards host error JSON" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, MockHost(1) } {
+        std.sys.Stdio.Capture.feed_text("{\"id\":3,\"cmd\":\"windows\",\"app\":{\"bundleId\":\"com.example.Missing\"}}\n")
+        let rc = run_loop("0.8.1")?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = out.trim_end().split("\n")
+        assert lines.len() == 1
+        assert lines[0] == r#"{"id":3,"ok":false,"error":{"code":"app_not_found","message":"No running app matches."}}"#
+        assert MockControl.stop_count() == 1
+    }
+}

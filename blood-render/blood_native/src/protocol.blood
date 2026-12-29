@@ -1,0 +1,1299 @@
+namespace blood_native
+
+/// Canonical command IDs matching blood-render/blood_native/include/bn_host.h.
+pub const CMD_HELLO: u32 = 1
+pub const CMD_WINDOWS: u32 = 2
+pub const CMD_LAUNCH: u32 = 3
+pub const CMD_INVENTORY: u32 = 4
+pub const CMD_ACT: u32 = 5
+pub const CMD_RECTS: u32 = 6
+pub const CMD_SCREENSHOT: u32 = 7
+pub const CMD_CAPTURE_START: u32 = 8
+pub const CMD_CAPTURE_STOP: u32 = 9
+
+/// The default and the ceiling for `inventory`'s `max`.
+pub const INVENTORY_MAX_DEFAULT: u64 = 500
+pub const INVENTORY_MAX_LIMIT: u64 = 20000
+
+/// A failure the caller can act on: a snake_case code and one sentence that says what to do.
+@derive(Eq, Show)
+pub struct ProtoError {
+    pub code: str
+    pub message: str
+}
+
+pub fn ProtoError.new(code: str, message: str) -> ProtoError {
+    ProtoError { code: code.clone(), message: message.clone() }
+}
+
+priv fn bad(message: str) -> ProtoError {
+    ProtoError.new("bad_params", message)
+}
+
+/// Which app a `windows` or `launch` call means. Any field narrows the match.
+@derive(Eq, Show)
+pub struct AppSelector {
+    pub bundle_id: Option<str> = .None
+    pub name: Option<str> = .None
+    pub pid: Option<i64> = .None
+    pub exe: Option<str> = .None
+    pub path: Option<str> = .None
+}
+
+pub fn AppSelector.is_empty(s: AppSelector) -> bool {
+    s.bundle_id.is_none()
+        && s.name.is_none()
+        && s.pid.is_none()
+        && s.exe.is_none()
+        && s.path.is_none()
+}
+
+/// The element an `act` or `rects` call means: a ref from the last inventory, a developer id, or
+/// a role and name (with `nth` to pick among equals).
+@derive(Eq, Show)
+pub enum Target {
+    Ref(str)
+    Id(str)
+    Role { role: str, name: Option<str>, nth: Option<u64> }
+}
+
+/// What `act` does, with its checked arguments.
+@derive(Eq, Show)
+pub enum Verb {
+    Press
+    Type { text: str }
+    SetValue { value: std.json.Value }
+    SelectAll
+    Menu { path: Vec<str> }
+    Scroll { dx: f64, dy: f64, to_visible: bool }
+    Increment
+    Decrement
+    SetRange { value: f64 }
+}
+
+pub fn Verb.name(v: Verb) -> str {
+    match v {
+        .Press => "press"
+        .Type { .. } => "type"
+        .SetValue { .. } => "setValue"
+        .SelectAll => "selectAll"
+        .Menu { .. } => "menu"
+        .Scroll { .. } => "scroll"
+        .Increment => "increment"
+        .Decrement => "decrement"
+        .SetRange { .. } => "setRange"
+    }
+}
+
+@derive(Eq, Show)
+pub struct ActParams {
+    pub window_id: str
+    /// Required for every verb but `menu`, which acts on the app's menu bar.
+    pub target: Option<Target>
+    pub verb: Verb
+    /// Spike only: force a named route, to measure it against the default.
+    pub route: Option<str>
+    /// How long to wait for the effect before failing with `no_effect`. Default 1000 ms.
+    pub verify_ms: Option<u64>
+    /// Opt-in flag to allow Cua Driver routes (macOS). Off by default.
+    pub allow_cua: bool
+}
+
+@derive(Eq, Show)
+pub struct CaptureParams {
+    pub window_id: str
+    pub quality: f64
+    pub cursor: bool
+    /// Spike only: which ScreenCaptureKit filter. `window` (default), `app`, `windows` or `windows-nochild`.
+    pub filter: str
+}
+
+@derive(Eq, Show)
+pub enum Command {
+    Hello
+    Windows { app: AppSelector }
+    Launch { app: AppSelector, args: Vec<str>, urls: Vec<str> }
+    Inventory { window_id: str, max: u64 }
+    Act(ActParams)
+    Rects { window_id: str, targets: Vec<Target> }
+    Screenshot { params: CaptureParams, path: str }
+    CaptureStart { params: CaptureParams, dir: str, fps: u32 }
+    CaptureStop
+    Quit
+}
+
+pub fn Command.cmd_id(cmd: Command) -> Option<u32> {
+    match cmd {
+        .Hello => .Some(CMD_HELLO)
+        .Windows { .. } => .Some(CMD_WINDOWS)
+        .Launch { .. } => .Some(CMD_LAUNCH)
+        .Inventory { .. } => .Some(CMD_INVENTORY)
+        .Act(_) => .Some(CMD_ACT)
+        .Rects { .. } => .Some(CMD_RECTS)
+        .Screenshot { .. } => .Some(CMD_SCREENSHOT)
+        .CaptureStart { .. } => .Some(CMD_CAPTURE_START)
+        .CaptureStop => .Some(CMD_CAPTURE_STOP)
+        .Quit => .None
+    }
+}
+
+@derive(Eq, Show)
+pub struct Request {
+    pub id: i64
+    pub command: Command
+}
+
+@derive(Eq, Show)
+pub struct RequestError {
+    pub id: i64
+    pub error: ProtoError
+}
+
+priv fn is_int_text(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '.' || b == 'e' || b == 'E' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn val_as_i64(v: view std.json.Value) -> Option<i64> {
+    match v {
+        .Number { value } => {
+            if !is_int_text(value.text) {
+                return .None
+            }
+            try {
+                .Some(std.num.parse_i64(value.text)?)
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn val_as_u64(v: view std.json.Value) -> Option<u64> {
+    match v {
+        .Number { value } => {
+            if !is_int_text(value.text) || value.text.starts_with("-") {
+                return .None
+            }
+            try {
+                .Some(std.num.parse_u64(value.text)?)
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn val_as_f64(v: view std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => {
+            try {
+                let x = std.num.parse_f64(value.text)?
+                if std.f64.is_finite(x) { .Some(x) } else { .None }
+            } catch {
+                std.Malformed { .. } => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn val_as_str(v: view std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone())
+        _ => .None
+    }
+}
+
+priv fn val_as_bool(v: view std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value)
+        _ => .None
+    }
+}
+
+priv fn opt_str_field(v: view std.json.Value, key: str, label: str) -> Result<Option<str>, ProtoError> {
+    let .Some(fv) = std.json.Value.get_view(v, key) else {
+        return .Ok(.None)
+    }
+    match fv {
+        .Null => .Ok(.None)
+        .Str { value } => .Ok(.Some(value.clone()))
+        _ => .Err(bad("app is not valid: $label must be a string"))
+    }
+}
+
+priv fn opt_i64_field(v: view std.json.Value, key: str, label: str) -> Result<Option<i64>, ProtoError> {
+    let .Some(fv) = std.json.Value.get_view(v, key) else {
+        return .Ok(.None)
+    }
+    match fv {
+        .Null => .Ok(.None)
+        _ => match val_as_i64(fv) {
+            .Some(n) => .Ok(.Some(n))
+            .None => .Err(bad("app is not valid: $label must be an integer"))
+        }
+    }
+}
+
+priv fn parse_app(o: view std.json.Value) -> Result<AppSelector, ProtoError> {
+    let .Some(v) = std.json.Value.get_view(o, "app") else {
+        return .Err(bad("app is required: { bundleId, name, pid or exe }"))
+    }
+    if !std.json.Value.is_object(v) {
+        return .Err(bad("app is not valid: expected object"))
+    }
+    let bundle_id = match opt_str_field(v, "bundleId", "bundleId") {
+        .Ok(x) => x
+        .Err(e) => return .Err(e)
+    }
+    let name = match opt_str_field(v, "name", "name") {
+        .Ok(x) => x
+        .Err(e) => return .Err(e)
+    }
+    let pid = match opt_i64_field(v, "pid", "pid") {
+        .Ok(x) => x
+        .Err(e) => return .Err(e)
+    }
+    let exe = match opt_str_field(v, "exe", "exe") {
+        .Ok(x) => x
+        .Err(e) => return .Err(e)
+    }
+    let path = match opt_str_field(v, "path", "path") {
+        .Ok(x) => x
+        .Err(e) => return .Err(e)
+    }
+    let sel = AppSelector { bundle_id, name, pid, exe, path }
+    if sel.is_empty() {
+        return .Err(bad("app needs one of bundleId, name, pid, exe or path"))
+    }
+    .Ok(sel)
+}
+
+priv fn parse_str_list(o: view std.json.Value, key: str) -> Result<Vec<str>, ProtoError> {
+    let .Some(v) = std.json.Value.get_view(o, key) else {
+        return .Ok([])
+    }
+    match v {
+        .Null => .Ok([])
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() {
+                match items.get(i) {
+                    .Str { value } => out.push(value.clone())
+                    _ => return .Err(bad("$key must be a list of strings"))
+                }
+            }
+            .Ok(out)
+        }
+        _ => .Err(bad("$key must be a list of strings"))
+    }
+}
+
+priv fn parse_window_id(o: view std.json.Value) -> Result<str, ProtoError> {
+    let .Some(v) = std.json.Value.get_view(o, "windowId") else {
+        return .Err(bad("windowId is required: the string the windows command gave"))
+    }
+    match v {
+        .Str { value } => {
+            if value.is_empty() {
+                .Err(bad("windowId is required: the string the windows command gave"))
+            } else {
+                .Ok(value.clone())
+            }
+        }
+        _ => .Err(bad("windowId is required: the string the windows command gave"))
+    }
+}
+
+priv fn parse_target(v: view std.json.Value) -> Result<Target, ProtoError> {
+    if !std.json.Value.is_object(v) {
+        return .Err(bad("target must be an object: {ref}, {id} or {role, name, nth?}"))
+    }
+    if std.json.Value.get_view(v, "ref") is .Some(rv) {
+        return match rv {
+            .Str { value } => .Ok(.Ref(value.clone()))
+            .Number { value } => .Ok(.Ref(value.text.clone()))
+            _ => .Err(bad("target.ref must be the string an inventory gave"))
+        }
+    }
+    if std.json.Value.get_view(v, "id") is .Some(iv) {
+        return match iv {
+            .Str { value } => .Ok(.Id(value.clone()))
+            _ => .Err(bad("target.id must be a string"))
+        }
+    }
+    if std.json.Value.get_view(v, "role") is .Some(rv) {
+        let .Some(role) = val_as_str(rv) else {
+            return .Err(bad("target.role must be a string"))
+        }
+        let name: Option<str> = match std.json.Value.get_view(v, "name") {
+            .None => .None
+            .Some(nv) => match nv {
+                .Null => .None
+                .Str { value } => .Some(value.clone())
+                _ => return .Err(bad("target.name must be a string"))
+            }
+        }
+        let nth: Option<u64> = match std.json.Value.get_view(v, "nth") {
+            .None => .None
+            .Some(nv) => match nv {
+                .Null => .None
+                _ => match val_as_u64(nv) {
+                    .Some(n) => .Some(n)
+                    .None => return .Err(bad("target.nth must be a whole number from 0"))
+                }
+            }
+        }
+        return .Ok(.Role { role, name, nth })
+    }
+    .Err(bad("target needs one of ref, id or role"))
+}
+
+priv fn parse_opt_num(args: view std.json.Value, key: str) -> Result<Option<f64>, ProtoError> {
+    let .Some(v) = std.json.Value.get_view(args, key) else {
+        return .Ok(.None)
+    }
+    match v {
+        .Null => .Ok(.None)
+        _ => match val_as_f64(v) {
+            .Some(x) => .Ok(.Some(x))
+            .None => .Err(bad("args.$key must be a number"))
+        }
+    }
+}
+
+priv fn parse_verb(verb: str, args: view std.json.Value) -> Result<Verb, ProtoError> {
+    match verb {
+        "press" => .Ok(.Press)
+        "type" => {
+            let .Some(tv) = std.json.Value.get_view(args, "text") else {
+                return .Err(bad("type needs args.text, a string"))
+            }
+            match val_as_str(tv) {
+                .Some(text) => .Ok(.Type { text })
+                .None => .Err(bad("type needs args.text, a string"))
+            }
+        }
+        "setValue" => {
+            let .Some(vv) = std.json.Value.get_view(args, "value") else {
+                return .Err(bad("setValue needs args.value"))
+            }
+            .Ok(.SetValue { value: vv.to_owned() })
+        }
+        "selectAll" => .Ok(.SelectAll)
+        "menu" => {
+            let .Some(pv) = std.json.Value.get_view(args, "path") else {
+                return .Err(bad("menu needs args.path, e.g. [\"File\", \"Save\"]"))
+            }
+            match pv {
+                .List { items } => {
+                    let path: Vec<str> = []
+                    for i in 0..items.len() {
+                        match items.get(i) {
+                            .Str { value } => path.push(value.clone())
+                            _ => return .Err(bad("menu args.path must hold strings"))
+                        }
+                    }
+                    if path.len() < 2 {
+                        return .Err(bad("menu args.path names a menu and an item, at least two labels"))
+                    }
+                    .Ok(.Menu { path })
+                }
+                _ => .Err(bad("menu needs args.path, e.g. [\"File\", \"Save\"]"))
+            }
+        }
+        "scroll" => {
+            let to_visible = match std.json.Value.get_view(args, "toVisible") {
+                .Some(tv) => val_as_bool(tv) ?? false
+                .None => false
+            }
+            let dx = match parse_opt_num(args, "dx") {
+                .Ok(x) => x ?? 0.0
+                .Err(e) => return .Err(e)
+            }
+            let dy = match parse_opt_num(args, "dy") {
+                .Ok(x) => x ?? 0.0
+                .Err(e) => return .Err(e)
+            }
+            if !to_visible && dx == 0.0 && dy == 0.0 {
+                return .Err(bad("scroll needs args.dx or args.dy, or args.toVisible: true"))
+            }
+            .Ok(.Scroll { dx, dy, to_visible })
+        }
+        "increment" => .Ok(.Increment)
+        "decrement" => .Ok(.Decrement)
+        "setRange" => {
+            let n = match parse_opt_num(args, "value") {
+                .Ok(x) => x
+                .Err(e) => return .Err(e)
+            }
+            match n {
+                .Some(value) => .Ok(.SetRange { value })
+                .None => .Err(bad("setRange needs args.value, a number"))
+            }
+        }
+        other => .Err(ProtoError {
+            code: "unknown_verb",
+            message: "No verb \"$other\": use press, type, setValue, selectAll, menu, scroll, increment, decrement or setRange.",
+        })
+    }
+}
+
+priv fn parse_capture_params(o: view std.json.Value) -> Result<CaptureParams, ProtoError> {
+    let format = match std.json.Value.get_view(o, "format") {
+        .Some(fv) => val_as_str(fv) ?? "jpeg"
+        .None => "jpeg"
+    }
+    if format != "jpeg" {
+        return .Err(ProtoError {
+            code: "unsupported_format",
+            message: "format \"$format\" is not supported: use \"jpeg\".",
+        })
+    }
+    let quality = match std.json.Value.get_view(o, "quality") {
+        .Some(qv) => val_as_f64(qv) ?? 92.0
+        .None => 92.0
+    }
+    if !(quality >= 1.0 && quality <= 100.0) {
+        return .Err(bad("quality is 1 to 100"))
+    }
+    let window_id = match parse_window_id(o) {
+        .Ok(w) => w
+        .Err(e) => return .Err(e)
+    }
+    let cursor = match std.json.Value.get_view(o, "cursor") {
+        .Some(cv) => val_as_bool(cv) ?? false
+        .None => false
+    }
+    let filter = match std.json.Value.get_view(o, "filter") {
+        .Some(fv) => val_as_str(fv) ?? "window"
+        .None => "window"
+    }
+    .Ok(CaptureParams { window_id, quality, cursor, filter })
+}
+
+priv fn parse_command(cmd: str, o: view std.json.Value, allow_cua_env: bool) -> Result<Command, ProtoError> {
+    match cmd {
+        "hello" => .Ok(.Hello)
+        "windows" => match parse_app(o) {
+            .Ok(app) => .Ok(.Windows { app })
+            .Err(e) => .Err(e)
+        }
+        "launch" => {
+            let app = match parse_app(o) {
+                .Ok(a) => a
+                .Err(e) => return .Err(e)
+            }
+            let args = match parse_str_list(o, "args") {
+                .Ok(xs) => xs
+                .Err(e) => return .Err(e)
+            }
+            let urls = match parse_str_list(o, "urls") {
+                .Ok(xs) => xs
+                .Err(e) => return .Err(e)
+            }
+            .Ok(.Launch { app, args, urls })
+        }
+        "inventory" => {
+            let window_id = match parse_window_id(o) {
+                .Ok(w) => w
+                .Err(e) => return .Err(e)
+            }
+            let raw_max = match std.json.Value.get_view(o, "max") {
+                .Some(mv) => val_as_u64(mv) ?? INVENTORY_MAX_DEFAULT
+                .None => INVENTORY_MAX_DEFAULT
+            }
+            let max = std.num.clamp<u64>(raw_max, 1, INVENTORY_MAX_LIMIT)
+            .Ok(.Inventory { window_id, max })
+        }
+        "act" => {
+            let .Some(verb_val) = std.json.Value.get_view(o, "verb") else {
+                return .Err(bad("verb is required"))
+            }
+            let .Some(verb_name) = val_as_str(verb_val) else {
+                return .Err(bad("verb is required"))
+            }
+            let empty_keys: Vec<str> = []
+            let empty_vals: Vec<std.json.Value> = []
+            let empty_args = std.json.Value.Object { keys: empty_keys.items, values: empty_vals.items }
+            let args_view: view std.json.Value = match std.json.Value.get_view(o, "args") {
+                .None => empty_args
+                .Some(av) => match av {
+                    .Null => empty_args
+                    .Object { .. } => av
+                    _ => return .Err(bad("args must be an object"))
+                }
+            }
+            let verb = match parse_verb(verb_name, args_view) {
+                .Ok(v) => v
+                .Err(e) => return .Err(e)
+            }
+            let target: Option<Target> = match std.json.Value.get_view(o, "target") {
+                .None => .None
+                .Some(tv) => match tv {
+                    .Null => .None
+                    _ => match parse_target(tv) {
+                        .Ok(t) => .Some(t)
+                        .Err(e) => return .Err(e)
+                    }
+                }
+            }
+            let is_menu = match verb {
+                .Menu { .. } => true
+                _ => false
+            }
+            if target.is_none() && !is_menu {
+                return .Err(bad("${verb.name()} needs a target"))
+            }
+            let window_id = match parse_window_id(o) {
+                .Ok(w) => w
+                .Err(e) => return .Err(e)
+            }
+            let route: Option<str> = match std.json.Value.get_view(args_view, "route") {
+                .Some(rv) => val_as_str(rv)
+                .None => .None
+            }
+            let verify_ms: Option<u64> = match std.json.Value.get_view(args_view, "verifyMs") {
+                .Some(vv) => val_as_u64(vv)
+                .None => .None
+            }
+            let allow_cua_arg = match std.json.Value.get_view(args_view, "allowCua") {
+                .Some(cv) => val_as_bool(cv) ?? false
+                .None => false
+            }
+            .Ok(.Act(ActParams {
+                window_id,
+                target,
+                verb,
+                route,
+                verify_ms,
+                allow_cua: allow_cua_arg || allow_cua_env,
+            }))
+        }
+        "rects" => {
+            let .Some(tv) = std.json.Value.get_view(o, "targets") else {
+                return .Err(bad("targets is required: a list of targets"))
+            }
+            let targets: Vec<Target> = match tv {
+                .List { items } => {
+                    let out: Vec<Target> = []
+                    for i in 0..items.len() {
+                        match parse_target(items.get(i)) {
+                            .Ok(t) => out.push(t)
+                            .Err(e) => return .Err(e)
+                        }
+                    }
+                    out
+                }
+                _ => return .Err(bad("targets is required: a list of targets"))
+            }
+            let window_id = match parse_window_id(o) {
+                .Ok(w) => w
+                .Err(e) => return .Err(e)
+            }
+            .Ok(.Rects { window_id, targets })
+        }
+        "screenshot" => {
+            let params = match parse_capture_params(o) {
+                .Ok(p) => p
+                .Err(e) => return .Err(e)
+            }
+            let path = match std.json.Value.get_view(o, "path") {
+                .Some(pv) => val_as_str(pv) ?? ""
+                .None => ""
+            }
+            if path.is_empty() {
+                return .Err(bad("path is required: the file the screenshot goes in"))
+            }
+            .Ok(.Screenshot { params, path })
+        }
+        "captureStart" => {
+            let params = match parse_capture_params(o) {
+                .Ok(p) => p
+                .Err(e) => return .Err(e)
+            }
+            let .Some(dv) = std.json.Value.get_view(o, "dir") else {
+                return .Err(bad("dir is required: the folder the frames go in"))
+            }
+            let .Some(dir) = val_as_str(dv) else {
+                return .Err(bad("dir is required: the folder the frames go in"))
+            }
+            let raw_fps = match std.json.Value.get_view(o, "fps") {
+                .Some(fv) => val_as_u64(fv) ?? 60
+                .None => 60
+            }
+            let fps = std.num.clamp<u64>(raw_fps, 1, 240).to_u32()
+            .Ok(.CaptureStart { params, dir, fps })
+        }
+        "captureStop" => .Ok(.CaptureStop)
+        "quit" => .Ok(.Quit)
+        other => .Err(ProtoError {
+            code: "unknown_cmd",
+            message: "No command \"$other\": see PROTOCOL.md for the list.",
+        })
+    }
+}
+
+/// Pure request parser with explicit `allow_cua_env` flag (corresponding to `SCREENPLAY_NATIVE_CUA=1`).
+pub fn parse_request_with_env(line: str, allow_cua_env: bool) -> Result<Request, RequestError> {
+    let parsed: Result<std.json.Value, std.json.Bad> = try {
+        .Ok(std.json.Value.parse(line)?)
+    } catch {
+        e => .Err(e)
+    }
+    let .Ok(v) = parsed else {
+        let .Err(e) = parsed else { return .Err(RequestError { id: 0, error: ProtoError { code: "bad_json", message: "The line is not JSON: send one object per line." } }) }
+        return .Err(RequestError {
+            id: 0,
+            error: ProtoError {
+                code: "bad_json",
+                message: "The line is not JSON ($e): send one object per line.",
+            },
+        })
+    }
+    if !std.json.Value.is_object(v) {
+        return .Err(RequestError {
+            id: 0,
+            error: ProtoError {
+                code: "bad_json",
+                message: "The line is not a JSON object: send {\"id\", \"cmd\", ...}.",
+            },
+        })
+    }
+    let id: i64 = match std.json.Value.get_view(v, "id") {
+        .Some(iv) => match val_as_i64(iv) {
+            .Some(n) => n
+            .None => return .Err(RequestError {
+                id: 0,
+                error: bad("id is required: a whole number the reply will echo"),
+            })
+        }
+        .None => return .Err(RequestError {
+            id: 0,
+            error: bad("id is required: a whole number the reply will echo"),
+        })
+    }
+    let cmd: str = match std.json.Value.get_view(v, "cmd") {
+        .Some(cv) => match val_as_str(cv) {
+            .Some(s) => s
+            .None => return .Err(RequestError { id, error: bad("cmd is required") })
+        }
+        .None => return .Err(RequestError { id, error: bad("cmd is required") })
+    }
+    match parse_command(cmd, v, allow_cua_env) {
+        .Ok(command) => .Ok(Request { id, command })
+        .Err(error) => .Err(RequestError { id, error })
+    }
+}
+
+/// Parse one request line reading `SCREENPLAY_NATIVE_CUA` from `std.sys.Env`.
+pub fn parse_request(line: str) -> Result<Request, RequestError> needs { std.sys.Env } {
+    let allow_cua_env = match std.sys.Env.var("SCREENPLAY_NATIVE_CUA") {
+        .Some(v) => v == "1"
+        .None => false
+    }
+    parse_request_with_env(line, allow_cua_env)
+}
+
+priv fn push_app_selector_json(mut out: std.bytes.Bytes, app: AppSelector) {
+    out.push_byte('{')
+    let first = true
+    if app.bundle_id is .Some(s) {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("\"bundleId\":")
+        std.json.push_str(mut out, s)
+    }
+    if app.name is .Some(s) {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("\"name\":")
+        std.json.push_str(mut out, s)
+    }
+    if app.pid is .Some(n) {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("\"pid\":")
+        out.push_i64(n)
+    }
+    if app.exe is .Some(s) {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("\"exe\":")
+        std.json.push_str(mut out, s)
+    }
+    if app.path is .Some(s) {
+        if !first { out.push_byte(',') }
+        out.push_str("\"path\":")
+        std.json.push_str(mut out, s)
+    }
+    out.push_byte('}')
+}
+
+priv fn push_str_list_json(mut out: std.bytes.Bytes, xs: [str]) {
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, xs[i])
+    }
+    out.push_byte(']')
+}
+
+priv fn push_target_json(mut out: std.bytes.Bytes, target: Target) {
+    match target {
+        .Ref(r) => {
+            out.push_str("{\"ref\":")
+            std.json.push_str(mut out, r)
+            out.push_byte('}')
+        }
+        .Id(id) => {
+            out.push_str("{\"id\":")
+            std.json.push_str(mut out, id)
+            out.push_byte('}')
+        }
+        .Role { role, name, nth } => {
+            out.push_str("{\"role\":")
+            std.json.push_str(mut out, role)
+            if name is .Some(n) {
+                out.push_str(",\"name\":")
+                std.json.push_str(mut out, n)
+            }
+            if nth is .Some(k) {
+                out.push_str(",\"nth\":")
+                out.push_u64(k)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+priv fn push_f64_json(mut out: std.bytes.Bytes, x: f64) {
+    if std.f64.is_finite(x) {
+        out.push_str(std.json.encode(x))
+    } else {
+        out.push_str("null")
+    }
+}
+
+/// Emit canonical validated JSON for `bn_dispatch`, matching `blood_native/include/bn_host.h`.
+pub fn Command.to_canonical_json(cmd: Command) -> str {
+    let out = std.bytes.Bytes.new()
+    match cmd {
+        .Hello | .CaptureStop | .Quit => out.push_str("{}")
+        .Windows { app } => {
+            out.push_str("{\"app\":")
+            push_app_selector_json(mut out, app)
+            out.push_byte('}')
+        }
+        .Launch { app, args, urls } => {
+            out.push_str("{\"app\":")
+            push_app_selector_json(mut out, app)
+            out.push_str(",\"args\":")
+            push_str_list_json(mut out, args.view_of())
+            out.push_str(",\"urls\":")
+            push_str_list_json(mut out, urls.view_of())
+            out.push_byte('}')
+        }
+        .Inventory { window_id, max } => {
+            out.push_str("{\"windowId\":")
+            std.json.push_str(mut out, window_id)
+            out.push_str(",\"max\":")
+            out.push_u64(max)
+            out.push_byte('}')
+        }
+        .Act(p) => {
+            out.push_str("{\"windowId\":")
+            std.json.push_str(mut out, p.window_id)
+            if p.target is .Some(t) {
+                out.push_str(",\"target\":")
+                push_target_json(mut out, t)
+            }
+            out.push_str(",\"verb\":")
+            std.json.push_str(mut out, p.verb.name())
+            out.push_str(",\"args\":")
+            match p.verb {
+                .Press | .SelectAll | .Increment | .Decrement => out.push_str("{}")
+                .Type { text } => {
+                    out.push_str("{\"text\":")
+                    std.json.push_str(mut out, text)
+                    out.push_byte('}')
+                }
+                .SetValue { value } => {
+                    out.push_str("{\"value\":")
+                    out.push_str(std.json.Value.encode(value))
+                    out.push_byte('}')
+                }
+                .Menu { path } => {
+                    out.push_str("{\"path\":")
+                    push_str_list_json(mut out, path.view_of())
+                    out.push_byte('}')
+                }
+                .Scroll { dx, dy, to_visible } => {
+                    out.push_str("{\"dx\":")
+                    push_f64_json(mut out, dx)
+                    out.push_str(",\"dy\":")
+                    push_f64_json(mut out, dy)
+                    out.push_str(",\"toVisible\":")
+                    out.push_str(if to_visible { "true" } else { "false" })
+                    out.push_byte('}')
+                }
+                .SetRange { value } => {
+                    out.push_str("{\"value\":")
+                    push_f64_json(mut out, value)
+                    out.push_byte('}')
+                }
+            }
+            if p.route is .Some(r) {
+                out.push_str(",\"route\":")
+                std.json.push_str(mut out, r)
+            }
+            if p.verify_ms is .Some(ms) {
+                out.push_str(",\"verifyMs\":")
+                out.push_u64(ms)
+            }
+            out.push_str(",\"allowCua\":")
+            out.push_str(if p.allow_cua { "true" } else { "false" })
+            out.push_byte('}')
+        }
+        .Rects { window_id, targets } => {
+            out.push_str("{\"windowId\":")
+            std.json.push_str(mut out, window_id)
+            out.push_str(",\"targets\":[")
+            for i in 0..targets.len() {
+                if i > 0 { out.push_byte(',') }
+                push_target_json(mut out, targets[i])
+            }
+            out.push_str("]}")
+        }
+        .Screenshot { params, path } => {
+            out.push_str("{\"windowId\":")
+            std.json.push_str(mut out, params.window_id)
+            out.push_str(",\"path\":")
+            std.json.push_str(mut out, path)
+            out.push_str(",\"quality\":")
+            push_f64_json(mut out, params.quality)
+            out.push_str(",\"cursor\":")
+            out.push_str(if params.cursor { "true" } else { "false" })
+            out.push_str(",\"filter\":")
+            std.json.push_str(mut out, params.filter)
+            out.push_byte('}')
+        }
+        .CaptureStart { params, dir, fps } => {
+            out.push_str("{\"windowId\":")
+            std.json.push_str(mut out, params.window_id)
+            out.push_str(",\"dir\":")
+            std.json.push_str(mut out, dir)
+            out.push_str(",\"quality\":")
+            push_f64_json(mut out, params.quality)
+            out.push_str(",\"cursor\":")
+            out.push_str(if params.cursor { "true" } else { "false" })
+            out.push_str(",\"fps\":")
+            out.push_u64(fps.to_u64())
+            out.push_str(",\"filter\":")
+            std.json.push_str(mut out, params.filter)
+            out.push_byte('}')
+        }
+    }
+    out.to_str() ?? "{}"
+}
+
+/// A success reply line, without the trailing newline.
+pub fn reply_ok_line(id: i64, result_json: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    out.push_i64(id)
+    out.push_str(",\"ok\":true,\"result\":")
+    out.push_str(result_json)
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+/// An error reply line from a typed `ProtoError`, without the trailing newline.
+pub fn reply_err_line(id: i64, err: ProtoError) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    out.push_i64(id)
+    out.push_str(",\"ok\":false,\"error\":{\"code\":")
+    std.json.push_str(mut out, err.code)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, err.message)
+    out.push_str("}}")
+    out.to_str() ?? "{}"
+}
+
+/// An error reply line wrapping an already-encoded JSON error object, without the trailing newline.
+pub fn reply_err_json_line(id: i64, err_json: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    out.push_i64(id)
+    out.push_str(",\"ok\":false,\"error\":")
+    out.push_str(err_json)
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+/// A reply line, without the trailing newline.
+priv fn reply_line(id: i64, reply: Result<std.json.Value, ProtoError>) -> str {
+    match reply {
+        .Ok(result) => reply_ok_line(id, std.json.Value.encode(result))
+        .Err(err) => reply_err_line(id, err)
+    }
+}
+
+/// An event line, with no id. No command sends one yet; PROTOCOL.md reserves the shape.
+priv fn event_line(event: str, fields: [(str, std.json.Value)]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    for i in 0..fields.len() {
+        let (k, v) = fields[i]
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, k)
+        out.push_byte(':')
+        out.push_str(std.json.Value.encode(v))
+    }
+    if fields.len() > 0 { out.push_byte(',') }
+    out.push_str("\"event\":")
+    std.json.push_str(mut out, event)
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+}
+
+priv fn Rect.center(r: Rect) -> (f64, f64) {
+    (r.x + r.width / 2.0, r.y + r.height / 2.0)
+}
+
+priv fn Rect.intersects(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width
+        && b.x < a.x + a.width
+        && a.y < b.y + b.height
+        && b.y < a.y + a.height
+}
+
+priv fn Rect.union(a: Rect, b: Rect) -> Rect {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    let right = std.f64.max(a.x + a.width, b.x + b.width)
+    let bottom = std.f64.max(a.y + a.height, b.y + b.height)
+    Rect { x, y, width: right - x, height: bottom - y }
+}
+
+/// The receipt every `act` returns.
+priv fn receipt(route: str, ms: f64, verified: bool, effect: str) -> std.json.Value {
+    let rounded = std.f64.round(ms * 10.0) / 10.0
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"route\":")
+    std.json.push_str(mut out, route)
+    out.push_str(",\"ms\":")
+    push_f64_json(mut out, rounded)
+    out.push_str(",\"verified\":")
+    out.push_str(if verified { "true" } else { "false" })
+    out.push_str(",\"effect\":")
+    std.json.push_str(mut out, effect)
+    out.push_byte('}')
+    std.json.Value.parse(out.to_str() ?? "{}") ?? .Null
+}
+
+/// A verb this element has no route for that passes the no-real-input rule.
+pub fn no_safe_route(what: str) -> ProtoError {
+    ProtoError {
+        code: "no_safe_route",
+        message: "$what, and there is no fallback to real input in your session: record this step in isolated mode (a VM) instead.",
+    }
+}
+
+/// The elements the last `inventory` handed out. A ref is an opaque string, `<generation>.<index>`;
+/// it is good until the next `inventory` call, for any window, whether that call succeeds or not.
+pub struct Refs<T> {
+    generation: u32
+    window: str
+    items: Vec<T>
+}
+
+priv fn Refs.new<T>() -> Refs<T> {
+    Refs { generation: 0, window: "", items: [] }
+}
+
+@overflow(wrap)
+priv fn next_gen(g: u32) -> u32 {
+    g + 1
+}
+
+/// Forget every ref handed out so far. Call it first thing in `inventory`.
+priv fn Refs.begin<T>(mut refs: Refs<T>, window: str) {
+    refs.generation = next_gen(refs.generation)
+    refs.window = window.clone()
+    refs.items.clear()
+}
+
+/// Keep an element and give back its ref.
+priv fn Refs.push<T>(mut refs: Refs<T>, move item: T) -> str {
+    refs.items.push(move item)
+    let idx = refs.items.len() - 1
+    "${refs.generation}.$idx"
+}
+
+/// The element a ref names, or `stale_ref` when it is from an earlier inventory or another window.
+priv fn Refs.get<T: Clone>(refs: Refs<T>, window: str, r: str) -> Result<T, ProtoError> {
+    let dot = try {
+        r.find(".")?
+    } catch {
+        _ => return .Err(bad("ref \"$r\" is not one an inventory gave"))
+    }
+    let g_str = r[0..dot]
+    let i_str = r[(dot + 1)..r.len()]
+    let g: u32 = try {
+        std.num.parse_u32(g_str)?
+    } catch {
+        _ => return .Err(bad("ref \"$r\" is not one an inventory gave"))
+    }
+    let i: u64 = try {
+        std.num.parse_u64(i_str)?
+    } catch {
+        _ => return .Err(bad("ref \"$r\" is not one an inventory gave"))
+    }
+    if g != refs.generation || refs.window != window {
+        return .Err(ProtoError {
+            code: "stale_ref",
+            message: "ref $r is from an earlier inventory: call inventory again and use its refs.",
+        })
+    }
+    match refs.items.get_cloned(i) {
+        .Some(item) => .Ok(item)
+        .None => .Err(ProtoError {
+            code: "stale_ref",
+            message: "ref $r is not in the last inventory.",
+        })
+    }
+}
+
+/// The clock every time in the protocol is on: Unix epoch ms, as Node's `Date.now()`.
+pub fn now_ms() -> f64 needs { std.sys.Clock } {
+    std.time.wall_ns().to_f64() / 1000000.0
+}
+
+priv fn encode_utf16(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        if c <= 0xFFFF {
+            out.push(c.to_u16())
+        } else {
+            let u = c - 0x10000
+            out.push((0xD800 + (u >> 10)).to_u16())
+            out.push((0xDC00 + (u & 0x3FF)).to_u16())
+        }
+    }
+    out
+}
+
+priv fn decode_utf16_lossy(units: [u16]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < units.len() {
+        let w = units[i].to_u32()
+        if w >= 0xD800 && w <= 0xDBFF {
+            if i + 1 < units.len() {
+                let w2 = units[i + 1].to_u32()
+                if w2 >= 0xDC00 && w2 <= 0xDFFF {
+                    let cp = 0x10000 + (((w - 0xD800) << 10) | (w2 - 0xDC00))
+                    std.text.push_scalar(mut out, cp)
+                    i += 2
+                    continue
+                }
+            }
+            std.text.push_scalar(mut out, 0xFFFD)
+            i += 1
+        } else if w >= 0xDC00 && w <= 0xDFFF {
+            std.text.push_scalar(mut out, 0xFFFD)
+            i += 1
+        } else {
+            std.text.push_scalar(mut out, w)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Number of UTF-16 code units in `s`.
+priv fn utf16_len(s: str) -> u64 {
+    let count: u64 = 0
+    for c in s.chars() {
+        count += if c <= 0xFFFF { 1 } else { 2 }
+    }
+    count
+}
+
+/// `s` with `text` put in place of the UTF-16 range `[location, location + length)`.
+priv fn splice_utf16(s: str, location: i64, length: i64, text: str) -> str {
+    let u = encode_utf16(s)
+    let len = u.len()
+    let clamped_loc = if location <= 0 { 0 } else {
+        let loc_u = location.to_u64()
+        if loc_u > len { len } else { loc_u }
+    }
+    let span = if length <= 0 { 0 } else { length.to_u64() }
+    let end = if span > len - clamped_loc { len } else { clamped_loc + span }
+    let out: Vec<u16> = []
+    for i in 0..clamped_loc {
+        out.push(u[i])
+    }
+    let ins = encode_utf16(text)
+    for i in 0..ins.len() {
+        out.push(ins[i])
+    }
+    for i in end..len {
+        out.push(u[i])
+    }
+    decode_utf16_lossy(out.view_of())
+}
+
+priv fn take_chars(s: str, max_chars: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in s.chars() {
+        if count >= max_chars {
+            break
+        }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    out
+}
+
+priv fn short_digest_entry(s: str) -> str {
+    let parts = s.split("|")
+    let raw_role = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let role = try {
+        std.text.strip_prefix(raw_role, "AX")?
+    } catch {
+        NotFound => raw_role
+    }
+    let name = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let raw_val = if parts.len() > 2 { parts[2].clone() } else { "" }
+    let value = take_chars(raw_val, 60)
+    if name.is_empty() {
+        "$role \"$value\""
+    } else {
+        "$role \"$name\" = \"$value\""
+    }
+}
+
+/// What changed between two accessibility digests, in a few words.
+priv fn describe_diff(before: [str], after: [str]) -> Option<str> {
+    let same = if before.len() != after.len() {
+        false
+    } else {
+        loop (i: u64 = 0) {
+            if i >= before.len() { break true }
+            if before[i] != after[i] { break false }
+            continue(i + 1)
+        }
+    }
+    if same {
+        return .None
+    }
+    let n = std.num.min<u64>(before.len(), after.len())
+    for i in 0..n {
+        if before[i] != after[i] {
+            return .Some("${short_digest_entry(before[i])} -> ${short_digest_entry(after[i])}")
+        }
+    }
+    if after.len() > before.len() {
+        .Some("${after.len() - before.len()} new elements, first ${short_digest_entry(after[before.len()])}")
+    } else {
+        .Some("${before.len() - after.len()} elements gone, first ${short_digest_entry(before[after.len()])}")
+    }
+}
+
+test "serializes replies and events" {
+    let ok_line = reply_line(3, .Ok(std.json.Value.parse(r#"{"pid":12}"#)?))
+    let ok = std.json.Value.parse(ok_line)?
+    assert ok == std.json.Value.parse(r#"{"id":3,"ok":true,"result":{"pid":12}}"#)?
+
+    let err_line = reply_line(4, .Err(ProtoError.new("no_effect", "Nothing changed.")))
+    let err = std.json.Value.parse(err_line)?
+    assert err == std.json.Value.parse(r#"{"id":4,"ok":false,"error":{"code":"no_effect","message":"Nothing changed."}}"#)?
+
+    let ev_line = event_line("captureProgress", [("frames", std.json.Value.from_u64(3))])
+    let ev = std.json.Value.parse(ev_line)?
+    assert ev == std.json.Value.parse(r#"{"frames":3,"event":"captureProgress"}"#)?
+    assert std.json.Value.get_view(ev, "id").is_none()
+}
+
+test "receipt rounds ms" {
+    let got = receipt("AXPress", 12.345, true, "count 1 -> 2")
+    let want = std.json.Value.parse(r#"{"route":"AXPress","ms":12.3,"verified":true,"effect":"count 1 -> 2"}"#)?
+    assert got == want
+}
+
+test "refs last until the next inventory of any window" {
+    let refs: Refs<str> = Refs.new()
+    refs.begin("10")
+    let a = refs.push("a")
+    let b = refs.push("b")
+    assert refs.get("10", b) == .Ok("b")
+    assert refs.get("10", a) == .Ok("a")
+    let .Err(e1) = refs.get("11", a) else { assert false; return }
+    assert e1.code == "stale_ref"
+    let .Err(e2) = refs.get("10", "x") else { assert false; return }
+    assert e2.code == "bad_params"
+    let bad_idx = "${a[0..(a.len() - 1)]}9"
+    let .Err(e3) = refs.get("10", bad_idx) else { assert false; return }
+    assert e3.code == "stale_ref"
+    refs.begin("11")
+    let .Err(e4) = refs.get("10", a) else { assert false; return }
+    assert e4.code == "stale_ref"
+    let .Err(e5) = refs.get("11", a) else { assert false; return }
+    assert e5.code == "stale_ref"
+    let c = refs.push("c")
+    assert a != c
+    assert refs.get("11", c) == .Ok("c")
+}
+
+test "rect geometry" {
+    let a = Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }
+    assert a.center() == (5.0, 5.0)
+    assert a.intersects(Rect { x: 9.0, y: 9.0, width: 5.0, height: 5.0 })
+    assert !a.intersects(Rect { x: 10.0, y: 0.0, width: 5.0, height: 5.0 })
+    let rows = Rect { x: 2.0, y: 40.0, width: 6.0, height: 20.0 }
+    assert a.union(rows) == Rect { x: 0.0, y: 0.0, width: 10.0, height: 60.0 }
+}
+
+test "splice inserts and replaces by utf16 range" {
+    assert splice_utf16("hello", 5, 0, "!") == "hello!"
+    assert splice_utf16("hello", 0, 5, "bye") == "bye"
+    assert splice_utf16("a😀b", 3, 0, "c") == "a😀cb"
+    assert splice_utf16("ab", 9, 4, "c") == "abc"
+    assert utf16_len("a😀b") == 4
+}
+
+test "describe names the first change" {
+    let a: Vec<str> = ["AXStaticText||Count: 1||"]
+    let b: Vec<str> = ["AXStaticText||Count: 2||"]
+    assert describe_diff(a.view_of(), a.view_of()).is_none()
+    assert describe_diff(a.view_of(), b.view_of()) == .Some("StaticText \"Count: 1\" -> StaticText \"Count: 2\"")
+    let c: Vec<str> = ["AXStaticText||Count: 1||", "AXSheet|Settings|||"]
+    let .Some(msg) = describe_diff(a.view_of(), c.view_of()) else {
+        assert false
+        return
+    }
+    assert msg.starts_with("1 new elements")
+}
