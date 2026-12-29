@@ -1,6 +1,6 @@
 Package {
     name: "blood_native"
-    version: "0.8.1"
+    version: "0.8.2"
     entry: "blood_native.main"
     caps: [.Stdio, .Fs, .Env, .Process]
     ffi: Ffi {

@@ -1,6 +1,6 @@
 namespace screenplay_gpu
 
-priv const ENGINE_VERSION: str = "0.8.1"
+priv const ENGINE_VERSION: str = "0.8.2"
 
 priv fn rest_args(args: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []

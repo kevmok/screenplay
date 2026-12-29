@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.2
+
 ### Added
 
 - **3D lift showcase orbit (`frame.tilt` + `s.lift()`).** Elevated plates now gently orbit while lifted when `frame.tilt` is enabled so centered dialogs still show perspective tilt and Z-axis parallax.

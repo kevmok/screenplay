@@ -1,6 +1,6 @@
 namespace blood_native
 
-priv const ENGINE_VERSION: str = "0.8.1"
+priv const ENGINE_VERSION: str = "0.8.2"
 
 priv fn dispatch_cli(args: Vec<str>) -> u8
     needs { std.sys.Stdio, std.sys.Env, NativeBridge }
