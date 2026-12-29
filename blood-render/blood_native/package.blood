@@ -1,0 +1,66 @@
+Package {
+    name: "blood_native"
+    version: "0.8.1"
+    entry: "blood_native.main"
+    caps: [.Stdio, .Fs, .Env, .Process]
+    ffi: Ffi {
+        symbols: ["bn_*"]
+        common: Link {
+            include_dirs: ["include"]
+        }
+        macos: Link {
+            c_sources: [
+                "macos/bn_json.m",
+                "macos/bn_screen.m",
+                "macos/bn_ax.m",
+                "macos/bn_cua.m",
+                "macos/bn_act.m",
+                "macos/bn_menu.m",
+                "macos/bn_capture.m",
+                "macos/bn_host_macos.m",
+            ]
+            c_flags: ["-fobjc-arc"]
+            frameworks: [
+                "Foundation",
+                "AppKit",
+                "CoreGraphics",
+                "ApplicationServices",
+                "ScreenCaptureKit",
+                "ImageIO",
+                "CoreMedia",
+                "CoreVideo",
+            ]
+        }
+        windows: Link {
+            c_sources: [
+                "win/bn_win_windows.c",
+                "win/bn_win_uia.c",
+                "win/bn_win_capture.c",
+            ]
+            include_dirs: ["include", "win"]
+            c_flags: [
+                "-std=c23",
+                "-DWIN32_LEAN_AND_MEAN",
+                "-DNOMINMAX",
+                "-DUNICODE",
+                "-D_UNICODE",
+                "-DCOBJMACROS",
+            ]
+            libs: [
+                "user32",
+                "kernel32",
+                "ole32",
+                "oleaut32",
+                "dwmapi",
+                "wtsapi32",
+                "d3d11",
+                "windowscodecs",
+                "runtimeobject",
+                "uuid",
+            ]
+        }
+        linux: Link {
+            c_sources: ["linux/bn_linux_stub.c"]
+        }
+    }
+}

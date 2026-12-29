@@ -15,15 +15,14 @@ const input = (name: string) => {
   writeFileSync(file, `${name}\n`, { mode: 0o644 });
   return file;
 };
-const native = input("native-in");
-const gpu = input("gpu-in");
+const engine = input("engine-in");
 const notices = input("notices-in.md");
 
 const run = (...args: string[]) =>
   spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
 const stage = (name: string, target: string, ...flags: string[]) => {
   const out = join(dir, name);
-  const r = run("stage", target, native, out, "1.2.3", ...flags);
+  const r = run("stage", target, engine, out, "1.2.3", ...flags);
   assert.equal(r.status, 0, r.stderr);
   return { out, pkg: JSON.parse(readFileSync(join(out, "package.json"), "utf8")) };
 };
@@ -44,21 +43,20 @@ const mode = (file: string) => statSync(file).mode & 0o777;
 
 describe("scripts/native-packages.mjs", () => {
   let list: string;
-  let plain: ReturnType<typeof stage>;
-  let withGpu: ReturnType<typeof stage>;
-  let gpuOnly: ReturnType<typeof stage>;
-  let packed: Record<string, number>;
-  let gpuElsewhere: ReturnType<typeof run>;
-  let noticesAlone: ReturnType<typeof run>;
+  let arm64Plain: ReturnType<typeof stage>;
+  let arm64WithNotices: ReturnType<typeof stage>;
+  let x64WithNotices: ReturnType<typeof stage>;
+  let winWithNotices: ReturnType<typeof stage>;
+  let packedArm64: Record<string, number>;
+  let legacyGpuFlag: ReturnType<typeof run>;
   beforeAll(() => {
     list = run("list").stdout;
-    plain = stage("plain", "darwin-arm64");
-    withGpu = stage("gpu", "darwin-arm64", "--gpu", gpu, "--blood-notices", notices);
-    gpuOnly = stage("gpu-only", "darwin-arm64", "--gpu", gpu);
-    packed = packedModes(withGpu.out);
-    gpuElsewhere = run("stage", "darwin-x64", native, join(dir, "x64"), "--gpu", gpu);
-    const alone = join(dir, "alone");
-    noticesAlone = run("stage", "darwin-arm64", native, alone, "--blood-notices", notices);
+    arm64Plain = stage("arm64-plain", "darwin-arm64");
+    arm64WithNotices = stage("arm64-notices", "darwin-arm64", "--blood-notices", notices);
+    x64WithNotices = stage("x64-notices", "darwin-x64", "--blood-notices", notices);
+    winWithNotices = stage("win-notices", "win32-x64", "--blood-notices", notices);
+    packedArm64 = packedModes(arm64WithNotices.out);
+    legacyGpuFlag = run("stage", "darwin-arm64", engine, join(dir, "legacy-gpu"), "--gpu", engine);
   }, 60_000);
 
   test("lists three platform packages, which with screenplay-video make four", () => {
@@ -69,45 +67,51 @@ describe("scripts/native-packages.mjs", () => {
     ]);
   });
 
-  test("stages screenplay-native alone without --gpu", () => {
-    const { out, pkg } = plain;
-    assert.equal(mode(join(out, "bin/screenplay-native")), 0o755);
+  test("stages unified screenplay-engine on darwin-arm64 without notices", () => {
+    const { out, pkg } = arm64Plain;
+    assert.equal(mode(join(out, "bin/screenplay-engine")), 0o755);
+    assert.equal(readFileSync(join(out, "bin/screenplay-engine"), "utf8"), "engine-in\n");
+    assert.equal(existsSync(join(out, "bin/screenplay-native")), false);
     assert.equal(existsSync(join(out, "bin/screenplay-gpu")), false);
     assert.equal(existsSync(join(out, "THIRD-PARTY-NOTICES-BLOOD.md")), false);
     assert.equal(pkg.name, "@screenplay-video/native-darwin-arm64");
     assert.equal(pkg.version, "1.2.3");
-    assert.deepEqual(pkg.files, ["bin", "LICENSE", "LICENSES.md"]);
-    assert.doesNotMatch(pkg.description, /gpu/);
+    assert.deepEqual(pkg.files, ["bin", "LICENSE"]);
+    assert.match(pkg.description, /screenplay-engine/);
   });
 
-  test("stages screenplay-gpu and its notices beside it with --gpu", () => {
-    const { out, pkg } = withGpu;
-    assert.equal(mode(join(out, "bin/screenplay-native")), 0o755);
-    assert.equal(mode(join(out, "bin/screenplay-gpu")), 0o755);
-    assert.equal(readFileSync(join(out, "bin/screenplay-gpu"), "utf8"), "gpu-in\n");
+  test("stages screenplay-engine and Blood notices on arm64, x64, and win32-x64", () => {
+    assert.equal(mode(join(arm64WithNotices.out, "bin/screenplay-engine")), 0o755);
     assert.equal(
-      readFileSync(join(out, "THIRD-PARTY-NOTICES-BLOOD.md"), "utf8"),
+      readFileSync(join(arm64WithNotices.out, "THIRD-PARTY-NOTICES-BLOOD.md"), "utf8"),
       "notices-in.md\n",
     );
-    assert.equal(pkg.name, "@screenplay-video/native-darwin-arm64");
-    assert.match(pkg.description, /screenplay-native .*screenplay-gpu/);
+    assert.deepEqual(arm64WithNotices.pkg.files, [
+      "bin",
+      "LICENSE",
+      "THIRD-PARTY-NOTICES-BLOOD.md",
+    ]);
+
+    assert.equal(mode(join(x64WithNotices.out, "bin/screenplay-engine")), 0o755);
+    assert.equal(x64WithNotices.pkg.name, "@screenplay-video/native-darwin-x64");
+    assert.deepEqual(x64WithNotices.pkg.files, ["bin", "LICENSE", "THIRD-PARTY-NOTICES-BLOOD.md"]);
+
+    assert.equal(
+      readFileSync(join(winWithNotices.out, "bin/screenplay-engine.exe"), "utf8"),
+      "engine-in\n",
+    );
+    assert.equal(winWithNotices.pkg.name, "@screenplay-video/native-win32-x64");
+    assert.deepEqual(winWithNotices.pkg.files, ["bin", "LICENSE", "THIRD-PARTY-NOTICES-BLOOD.md"]);
   });
 
-  test("npm packs both binaries executable, and the notices", () => {
-    assert.equal(packed["bin/screenplay-native"], 0o755);
-    assert.equal(packed["bin/screenplay-gpu"], 0o755);
-    assert.ok("THIRD-PARTY-NOTICES-BLOOD.md" in packed);
+  test("npm packs screenplay-engine executable with Blood notices", () => {
+    assert.equal(packedArm64["bin/screenplay-engine"], 0o755);
+    assert.ok("THIRD-PARTY-NOTICES-BLOOD.md" in packedArm64);
+    assert.equal("bin/screenplay-native" in packedArm64, false);
+    assert.equal("bin/screenplay-gpu" in packedArm64, false);
   });
 
-  test("takes --gpu without notices", () => {
-    assert.equal(mode(join(gpuOnly.out, "bin/screenplay-gpu")), 0o755);
-    assert.deepEqual(gpuOnly.pkg.files, ["bin", "LICENSE", "LICENSES.md"]);
-  });
-
-  test("refuses --gpu for another platform, and notices without --gpu", () => {
-    assert.equal(gpuElsewhere.status, 1);
-    assert.match(gpuElsewhere.stderr, /only for darwin-arm64/);
-    assert.equal(noticesAlone.status, 1);
-    assert.match(noticesAlone.stderr, /goes with --gpu/);
+  test("rejects the removed --gpu option", () => {
+    assert.notEqual(legacyGpuFlag.status, 0);
   });
 });

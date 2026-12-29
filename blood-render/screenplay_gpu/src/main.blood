@@ -1,5 +1,7 @@
 namespace screenplay_gpu
 
+priv const ENGINE_VERSION: str = "0.8.1"
+
 priv fn rest_args(args: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for i in 1..args.len() {
@@ -9,11 +11,23 @@ priv fn rest_args(args: Vec<str>) -> Vec<str> {
 }
 
 priv fn dispatch(args: Vec<str>) -> u8
-    needs { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost, ui.MacUnsafeHost }
+    needs {
+        std.sys.Host,
+        blood_metal.Metal,
+        blood_encode.VideoToolbox,
+        blood_backdrops.CoreGraphics,
+        blood_overlays.CoreTextBridge,
+        blood_native.NativeBridge,
+        ui.WindowHost,
+        ui.MacUnsafeHost
+    }
     fails { std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" {
-        std.sys.Stdio.write_out("screenplay-gpu 0.8.1\n")?
+        std.sys.Stdio.write_out("screenplay-engine $ENGINE_VERSION\n")?
         return 0
+    }
+    if !args.is_empty() && args[0] == "native" {
+        return blood_native.run_native_with_version(ENGINE_VERSION)
     }
     if !args.is_empty() && args[0] == "preview" {
         let sub = rest_args(args)
@@ -24,7 +38,7 @@ priv fn dispatch(args: Vec<str>) -> u8
         return blood_preview_ui.run_bench(sub.view_of())
     }
     if args.is_empty() || args[0] != "render" {
-        std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
+        std.sys.Stdio.eprintln("Usage: screenplay-engine native | render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
         return 2
     }
     let plan_path: Option<str> = .None
@@ -38,12 +52,12 @@ priv fn dispatch(args: Vec<str>) -> u8
             plan_path = .Some(args[i].clone())
             i += 1
         } else {
-            std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
+            std.sys.Stdio.eprintln("Usage: screenplay-engine native | render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
             return 2
         }
     }
     let .Some(pp) = plan_path else {
-        std.sys.Stdio.eprintln("Usage: screenplay-gpu render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
+        std.sys.Stdio.eprintln("Usage: screenplay-engine native | render <plan.json> [--keyframes-out <path>] | preview [take] [--smoke|--bench [--json]] | bench [take] [--json] | --version")
         return 2
     }
     let started = std.sys.Clock.now()
@@ -76,7 +90,17 @@ priv fn dispatch(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, blood_metal.Metal, blood_encode.VideoToolbox, blood_backdrops.CoreGraphics, blood_overlays.CoreTextBridge, ui.WindowHost, ui.MacUnsafeHost } {
+    provide {
+        std.sys.Host,
+        blood_metal.Metal,
+        blood_encode.VideoToolbox,
+        blood_backdrops.CoreGraphics,
+        blood_overlays.CoreTextBridge,
+        blood_native.NativeHost,
+        blood_native.NativeBridge.Live,
+        ui.WindowHost,
+        ui.MacUnsafeHost
+    } {
         dispatch(std.os.args()) catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Stdio.eprintln("Could not write renderer event: $kind")

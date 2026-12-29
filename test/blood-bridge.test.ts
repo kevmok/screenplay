@@ -482,7 +482,7 @@ describe("resolveGpuBinary", () => {
     });
   });
 
-  it("then the package next to screenplay-native, then a local build", () => {
+  it("then the package (screenplay-engine, falling back to screenplay-gpu), then a local build", () => {
     const local = join(root, "blood-render", "target", "release");
     mkdirSync(local, { recursive: true });
     writeFileSync(join(local, "screenplay-gpu"), "");
@@ -501,7 +501,27 @@ describe("resolveGpuBinary", () => {
       path: FAKE_GPU,
       source: "package",
     });
-    expect(asked).toEqual(["@screenplay-video/native-darwin-arm64/bin/screenplay-gpu"]);
+    expect(asked).toEqual(["@screenplay-video/native-darwin-arm64/bin/screenplay-engine"]);
+    const fallbackAsked: string[] = [];
+    expect(
+      resolveGpuBinary({
+        ...mac,
+        env: {},
+        root,
+        resolveModule: (id) => {
+          fallbackAsked.push(id);
+          if (id.endsWith("/bin/screenplay-engine")) throw new Error("missing");
+          return FAKE_GPU;
+        },
+      }),
+    ).toEqual({
+      path: FAKE_GPU,
+      source: "package",
+    });
+    expect(fallbackAsked).toEqual([
+      "@screenplay-video/native-darwin-arm64/bin/screenplay-engine",
+      "@screenplay-video/native-darwin-arm64/bin/screenplay-gpu",
+    ]);
     expect(resolveGpuBinary({ ...mac, env: {}, root, resolveModule: none })).toEqual({
       path: join(local, "screenplay-gpu"),
       source: "local",

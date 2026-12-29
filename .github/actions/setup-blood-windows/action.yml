@@ -1,0 +1,120 @@
+name: Setup Blood on Windows
+description: Configure MSVC SDK, Clang/lld-link, and pinned Blood v0.0.25 on Windows x64 runners.
+outputs:
+  notices:
+    description: Path to Blood THIRD-PARTY-NOTICES.md
+    value: ${{ steps.blood.outputs.notices }}
+
+runs:
+  using: composite
+  steps:
+    - name: Locate MSVC & Windows SDK (vswhere + Enter-VsDevShell amd64)
+      shell: pwsh
+      run: |
+        $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not (Test-Path -LiteralPath $vswhere)) {
+          throw "vswhere.exe not found at $vswhere"
+        }
+        $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ([string]::IsNullOrWhiteSpace($vsPath)) {
+          throw "No Visual Studio installation with VC.Tools.x86.x64 found."
+        }
+        $devShellDll = Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+        Import-Module $devShellDll
+        $beforePath = $env:PATH -split ';'
+        Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+        $afterPath = $env:PATH -split ';'
+        $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($p in $beforePath) { if ($p) { [void]$beforeSet.Add($p) } }
+        foreach ($p in $afterPath) {
+          if ($p -and -not $beforeSet.Contains($p)) {
+            $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+        }
+        foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+          $val = [System.Environment]::GetEnvironmentVariable($v)
+          if (-not [string]::IsNullOrWhiteSpace($val)) {
+            "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+        }
+        Write-Host "Entered VsDevShell amd64: $vsPath (SDK $($env:WindowsSDKVersion))"
+
+    - name: Ensure Clang 16+ and lld-link are available
+      shell: pwsh
+      run: |
+        $llvmCandidates = @(
+          "C:\Program Files\LLVM\bin",
+          "C:\blood-ci-tools\llvm-21.1.8\bin"
+        )
+        $llvmBin = $null
+        foreach ($cand in $llvmCandidates) {
+          if ((Test-Path -LiteralPath (Join-Path $cand "clang.exe")) -and (Test-Path -LiteralPath (Join-Path $cand "lld-link.exe"))) {
+            $llvmBin = $cand
+            break
+          }
+        }
+        if (-not $llvmBin) {
+          $llvmRoot = "C:\blood-ci-tools\llvm-21.1.8"
+          $llvmBin = Join-Path $llvmRoot "bin"
+          $archive = Join-Path $env:RUNNER_TEMP "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+          $expectedSha = "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+          New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM 21.1.8" }
+          $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Remove-Item -LiteralPath $archive -Force
+            throw "LLVM SHA-256 mismatch: expected $expectedSha, got $actualSha"
+          }
+          tar.exe -xf $archive --strip-components=1 -C $llvmRoot
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM archive" }
+          Remove-Item -LiteralPath $archive -Force
+        }
+        $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        "BLOOD_CC=$(Join-Path $llvmBin 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "BLOOD_WIN_DIRECT_LLD=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        & (Join-Path $llvmBin "clang.exe") --version
+        & (Join-Path $llvmBin "lld-link.exe") --version
+
+    - name: Cache Blood v0.0.25 Windows toolchain
+      id: cache-blood
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.4
+      with:
+        path: C:\blood-ci-tools\blood-0.0.25
+        key: win-blood-0.0.25-5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+
+    - name: Install and verify Blood v0.0.25 Windows toolchain
+      id: blood
+      shell: pwsh
+      run: |
+        $bloodVer = "0.0.25"
+        $expectedSha = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+        $bloodRoot = "C:\blood-ci-tools\blood-$bloodVer"
+        $bloodExe = Join-Path $bloodRoot "blood.exe"
+        if (-not (Test-Path -LiteralPath $bloodExe)) {
+          New-Item -ItemType Directory -Force -Path $bloodRoot | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "blood-$bloodVer-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$bloodVer/blood-$bloodVer-windows-x86_64.zip"
+          curl.exe -fsSL --retry 3 --retry-delay 5 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
+          $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Remove-Item -LiteralPath $zip -Force
+            throw "Blood $bloodVer SHA-256 mismatch: expected $expectedSha, got $actualSha"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $bloodRoot -Force
+          Remove-Item -LiteralPath $zip -Force
+        }
+        $binDir = if (Test-Path -LiteralPath (Join-Path $bloodRoot "bin\blood.exe")) { Join-Path $bloodRoot "bin" } else { $bloodRoot }
+        $exePath = Join-Path $binDir "blood.exe"
+        if (-not (Test-Path -LiteralPath $exePath)) {
+          Get-ChildItem -LiteralPath $bloodRoot -Recurse | Select-Object FullName | Out-Host
+          throw "blood.exe not found under $bloodRoot"
+        }
+        $notices = Get-ChildItem -LiteralPath $bloodRoot -Recurse -Filter "THIRD-PARTY-NOTICES.md" | Select-Object -First 1 -ExpandProperty FullName
+        if (-not $notices) { throw "THIRD-PARTY-NOTICES.md not found under $bloodRoot" }
+        $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        "notices=$notices" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        & $exePath --version
+        if ($LASTEXITCODE -ne 0) { throw "blood.exe --version failed" }

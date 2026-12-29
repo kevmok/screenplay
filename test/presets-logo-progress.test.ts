@@ -22,7 +22,9 @@ import type { RecordingManifest, ScenarioConfig, UserScenarioConfig } from "../s
 import type { Unedited } from "../src/compositor/edits.js";
 import { manifest } from "./helpers.js";
 
-const GPU_BINARY = resolve("blood-render/target/screenplay-gpu");
+const GPU_BINARY = existsSync(resolve("blood-render/target/screenplay-engine"))
+  ? resolve("blood-render/target/screenplay-engine")
+  : resolve("blood-render/target/screenplay-gpu");
 const root = mkdtempSync(join(tmpdir(), "screenplay-presets-logo-progress-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 

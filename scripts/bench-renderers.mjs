@@ -231,10 +231,12 @@ async function gpuBinary() {
     return resolve(override);
   }
   for (const target of ["release", "debug", ""]) {
-    const file = join(root, "blood-render/target", target, "screenplay-gpu");
-    if (existsSync(file)) return file;
+    for (const name of ["screenplay-engine", "screenplay-gpu"]) {
+      const file = join(root, "blood-render/target", target, name);
+      if (existsSync(file)) return file;
+    }
   }
-  return probe("which", "screenplay-gpu");
+  return probe("which", "screenplay-engine") || probe("which", "screenplay-gpu");
 }
 
 async function detectEngines(requested) {

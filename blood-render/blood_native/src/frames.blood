@@ -1,0 +1,358 @@
+namespace blood_native
+
+/// One frame on disk.
+pub struct Frame {
+    pub t: f64
+    pub file: str
+    pub arrived: f64
+    pub encode_ms: f64
+}
+
+/// What a capture knows about itself when it stops, besides its frames.
+@derive(Copy)
+pub struct Summary {
+    pub origin: f64
+    pub started: f64
+    pub stopped: f64
+    pub idle: u64
+    pub dropped: u64
+    pub width: u64
+    pub height: u64
+}
+
+priv fn push_zero_padded_u64(mut out: std.bytes.Bytes, n: u64, min_width: u64) {
+    let digits = std.text.show<u64>(n)
+    if digits.len() < min_width {
+        let pad = min_width - digits.len()
+        for _ in 0..pad {
+            out.push_byte('0')
+        }
+    }
+    out.push_str(digits)
+}
+
+/// A frame's file name: its place in the order, then its ms from the capture's origin, rounded.
+priv fn frame_file(index: u64, t: f64, origin: f64) -> str {
+    let rel_ms = std.f64.round(t - origin).to_i64()
+    let out = std.bytes.Bytes.new()
+    out.push_byte('f')
+    push_zero_padded_u64(mut out, index, 6)
+    out.push_str("-t")
+    out.push_i64(rel_ms)
+    out.push_str(".jpg")
+    out.to_str() ?? ""
+}
+
+priv fn join_dir(dir: str, name: str) -> str {
+    std.path.join(dir, name)
+}
+
+priv fn io_msg(err: std.sys.IoError) -> str {
+    "${err.kind}: ${err.path}"
+}
+
+priv fn remove_tmp_best_effort(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Write frame `index` into `dir` with `write`, which gets the temporary path to fill.
+/// Atomically renames the temporary file to the frame's canonical name once `write` returns.
+priv fn write_frame(
+    dir: str,
+    index: u64,
+    t: f64,
+    origin: f64,
+    write: |str| -> Result<(), str>,
+) -> Result<str, str> needs { std.sys.Fs } {
+    let file = frame_file(index, t, origin)
+    let tmp = join_dir(dir, ".$file.part")
+    let final_path = join_dir(dir, file)
+    let wrote = write(tmp)
+    let done: Result<(), str> = match wrote {
+        .Err(e) => .Err(e)
+        .Ok(_) => try {
+            std.sys.Fs.rename(tmp, final_path)?
+            .Ok(())
+        } catch {
+            e => .Err(io_msg(e))
+        }
+    }
+    if done.is_err() {
+        let _ = remove_tmp_best_effort(tmp)
+    }
+    match done {
+        .Ok(_) => .Ok(file)
+        .Err(e) => .Err(e)
+    }
+}
+
+priv fn capture_failed(msg: str) -> ProtoError {
+    ProtoError {
+        code: "capture_failed",
+        message: "Could not save the screenshot ($msg): choose a new writable path.",
+    }
+}
+
+/// Publish a complete still without overwriting a file the caller already owns.
+priv fn write_screenshot(
+    path: str,
+    write: |str| -> Result<(), str>,
+) -> Result<(), ProtoError> needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.sys.Process.pid()
+    let tmp = "$path.$pid.part"
+    let created: Result<(), ProtoError> = try {
+        let fd = std.sys.Fs.open(tmp, std.sys.OpenHow.CreateNew)?
+        std.sys.Fs.close_quiet(move fd)
+        .Ok(())
+    } catch {
+        e => .Err(capture_failed(io_msg(e)))
+    }
+    match created {
+        .Err(e) => return .Err(e)
+        .Ok(_) => ()
+    }
+    let result: Result<(), str> = match write(tmp) {
+        .Err(e) => .Err(e)
+        .Ok(_) => try {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(path))?
+            .Ok(())
+        } catch {
+            e => .Err(io_msg(e))
+        }
+    }
+    let _ = remove_tmp_best_effort(tmp)
+    match result {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err(capture_failed(e))
+    }
+}
+
+priv fn f64_total_cmp(a: f64, b: f64) -> Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        let an = std.f64.is_nan(a)
+        let bn = std.f64.is_nan(b)
+        if an && bn {
+            .Equal
+        } else if an {
+            .Greater
+        } else if bn {
+            .Less
+        } else {
+            let ab = std.f64.to_bits(a)
+            let bb = std.f64.to_bits(b)
+            if ab == bb {
+                .Equal
+            } else if ab > bb {
+                .Less
+            } else {
+                .Greater
+            }
+        }
+    }
+}
+
+priv fn percentile(mut vals: Vec<f64>, q: f64) -> f64 {
+    if vals.is_empty() {
+        return std.f64.from_bits(0x7ff8000000000000)
+    }
+    vals.sort_by { a, b => f64_total_cmp(a, b) }
+    let idx = std.f64.round((vals.len() - 1).to_f64() * q).to_u64()
+    let clamped = if idx >= vals.len() { vals.len() - 1 } else { idx }
+    vals[clamped]
+}
+
+priv fn push_f64_or_null(mut out: std.bytes.Bytes, v: f64) {
+    if !std.f64.is_finite(v) {
+        out.push_str("null")
+    } else {
+        out.push_str(std.json.encode(v))
+    }
+}
+
+priv fn push_spread(mut out: std.bytes.Bytes, move vals: Vec<f64>) {
+    let p50 = percentile(mut vals.clone(), 0.5)
+    let p95 = percentile(mut vals.clone(), 0.95)
+    let mx = percentile(mut vals, 1.0)
+    out.push_str("{\"p50\":")
+    push_f64_or_null(mut out, p50)
+    out.push_str(",\"p95\":")
+    push_f64_or_null(mut out, p95)
+    out.push_str(",\"max\":")
+    push_f64_or_null(mut out, mx)
+    out.push_byte('}')
+}
+
+/// `captureStop`'s result: the frames in time order, their size, the drop count and the stats.
+priv fn index_json(move frames: Vec<Frame>, s: Summary) -> str {
+    frames.sort_by { a, b => f64_total_cmp(a.t, b.t) }
+    let count = frames.len()
+    let span = if count > 1 { frames[count - 1].t - frames[0].t } else { 0.0 }
+    let fps = if span > 0.0 { (count - 1).to_f64() / span * 1000.0 } else { 0.0 }
+
+    let gaps: Vec<f64> = []
+    if count > 1 {
+        for i in 0..(count - 1) {
+            gaps.push(frames[i + 1].t - frames[i].t)
+        }
+    }
+    let pts: Vec<f64> = []
+    let enc: Vec<f64> = []
+    for i in 0..count {
+        pts.push(frames[i].arrived - frames[i].t)
+        enc.push(frames[i].encode_ms)
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"frames\":[")
+    for i in 0..count {
+        if i > 0 {
+            out.push_byte(',')
+        }
+        out.push_str("{\"t\":")
+        push_f64_or_null(mut out, frames[i].t)
+        out.push_str(",\"file\":")
+        std.json.push_str(mut out, frames[i].file)
+        out.push_str(",\"arrived\":")
+        push_f64_or_null(mut out, frames[i].arrived)
+        out.push_byte('}')
+    }
+    out.push_str("],\"frameSize\":{\"width\":")
+    out.push_u64(s.width)
+    out.push_str(",\"height\":")
+    out.push_u64(s.height)
+    out.push_str("},\"dropped\":")
+    out.push_u64(s.dropped)
+    out.push_str(",\"stats\":{\"origin\":")
+    push_f64_or_null(mut out, s.origin)
+    out.push_str(",\"seconds\":")
+    push_f64_or_null(mut out, (s.stopped - s.started) / 1000.0)
+    out.push_str(",\"complete\":")
+    out.push_u64(count)
+    out.push_str(",\"idle\":")
+    out.push_u64(s.idle)
+    out.push_str(",\"fps\":")
+    push_f64_or_null(mut out, fps)
+    out.push_str(",\"gapMs\":")
+    push_spread(mut out, gaps)
+    out.push_str(",\"ptsToArrivalMs\":")
+    push_spread(mut out, pts)
+    out.push_str(",\"encodeMs\":")
+    push_spread(mut out, enc)
+    out.push_str("}}")
+    out.to_str() ?? "{}"
+}
+
+priv fn index(move frames: Vec<Frame>, s: Summary) -> std.json.Value {
+    let text = index_json(move frames, s)
+    std.json.Value.parse(text) ?? .Null
+}
+
+test "names frames as screenplay does" {
+    assert frame_file(0, 1000.0, 1000.0) == "f000000-t0.jpg"
+    assert frame_file(12, 1480.4, 1000.0) == "f000012-t480.jpg"
+    assert frame_file(3, 997.0, 1000.0) == "f000003-t-3.jpg"
+    assert frame_file(1234567, 2000.0, 1000.0) == "f1234567-t1000.jpg"
+}
+
+test "writes under a temporary name then renames" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("blood-native-frames-")?
+        defer dir.close_quiet()
+        let dir_path = dir.path()
+
+        let ok = write_frame(dir_path, 7, 1250.0, 1000.0) { tmp =>
+            assert tmp.contains(".f000007-t250.jpg")
+            try {
+                std.sys.Fs.write(tmp, std.bytes.of_str("jpeg"))?
+                .Ok(())
+            } catch {
+                e => .Err("${e.kind}")
+            }
+        }
+        assert ok == .Ok("f000007-t250.jpg")
+        let data = std.sys.Fs.read_text(std.path.join(dir_path, "f000007-t250.jpg"))?
+        assert data == "jpeg"
+
+        let failed = write_frame(dir_path, 8, 1300.0, 1000.0) { tmp =>
+            try {
+                std.sys.Fs.write(tmp, std.bytes.of_str("half"))?
+                .Err("encoder failed")
+            } catch {
+                e => .Err("${e.kind}")
+            }
+        }
+        assert failed == .Err("encoder failed")
+
+        let entries = std.sys.Fs.list(dir_path)?
+        assert entries.len() == 1
+        assert entries[0].name == "f000007-t250.jpg"
+    }
+}
+
+test "screenshot does not publish partial files or replace existing files" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("blood-native-still-")?
+        defer dir.close_quiet()
+        let path = std.path.join(dir.path(), "still.jpg")
+
+        let err1 = write_screenshot(path) { _ => .Err("encode") }
+        assert err1.is_err()
+        assert !std.sys.Fs.exists(path)?
+
+        let ok = write_screenshot(path) { tmp =>
+            try {
+                std.sys.Fs.write(tmp, std.bytes.of_str("jpeg"))?
+                .Ok(())
+            } catch {
+                e => .Err("${e.kind}")
+            }
+        }
+        assert ok.is_ok()
+
+        let err2 = write_screenshot(path) { _ => .Ok(()) }
+        assert err2.is_err()
+        assert std.sys.Fs.read_text(path)? == "jpeg"
+    }
+}
+
+test "index sorts by time and keeps epoch times" {
+    let f1 = Frame { t: 1050.0, file: frame_file(1, 1050.0, 1000.0), arrived: 1060.0, encode_ms: 2.0 }
+    let f0 = Frame { t: 1016.0, file: frame_file(0, 1016.0, 1000.0), arrived: 1026.0, encode_ms: 2.0 }
+    let f2 = Frame { t: 1083.0, file: frame_file(2, 1083.0, 1000.0), arrived: 1093.0, encode_ms: 2.0 }
+    let v = index(
+        [f1, f0, f2],
+        Summary { origin: 1000.0, started: 1001.0, stopped: 3001.0, idle: 4, dropped: 1, width: 640, height: 480 },
+    )
+    let .Some(frames) = std.json.Value.get_view(v, "frames") else { assert false; return }
+    let .Some(first) = std.json.Value.at_view(frames, 0) else { assert false; return }
+    assert first == std.json.Value.parse(r#"{"t":1016.0,"file":"f000000-t16.jpg","arrived":1026.0}"#)?
+    let .Some(last) = std.json.Value.at_view(frames, 2) else { assert false; return }
+    let .Some(last_t) = std.json.Value.get_view(last, "t") else { assert false; return }
+    assert last_t.as_f64() == .Some(1083.0)
+    let .Some(sz) = std.json.Value.get_view(v, "frameSize") else { assert false; return }
+    assert sz == std.json.Value.parse(r#"{"width":640,"height":480}"#)?
+    let .Some(dropped) = std.json.Value.get_view(v, "dropped") else { assert false; return }
+    assert dropped.as_u64() == .Some(1)
+    let .Some(stats) = std.json.Value.get_view(v, "stats") else { assert false; return }
+    let .Some(seconds) = std.json.Value.get_view(stats, "seconds") else { assert false; return }
+    assert seconds.as_f64() == .Some(2.0)
+    let .Some(complete) = std.json.Value.get_view(stats, "complete") else { assert false; return }
+    assert complete.as_u64() == .Some(3)
+    let .Some(idle) = std.json.Value.get_view(stats, "idle") else { assert false; return }
+    assert idle.as_u64() == .Some(4)
+    let .Some(pts) = std.json.Value.get_view(stats, "ptsToArrivalMs") else { assert false; return }
+    let .Some(p50) = std.json.Value.get_view(pts, "p50") else { assert false; return }
+    assert p50.as_f64() == .Some(10.0)
+    let .Some(fps_v) = std.json.Value.get_view(stats, "fps") else { assert false; return }
+    let .Some(fps) = fps_v.as_f64() else { assert false; return }
+    assert std.f64.abs(fps - (2.0 / 67.0 * 1000.0)) < 1e-9
+}

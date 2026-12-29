@@ -160,7 +160,9 @@ it("changes the zoomed image in Skia and bypasses the warp for zero angles", () 
   expect(compare(flat, skia(zoomed), width, height).ssim).toBeLessThan(0.99);
 });
 
-const binary = resolve("blood-render/target/screenplay-gpu");
+const binary = existsSync(resolve("blood-render/target/screenplay-engine"))
+  ? resolve("blood-render/target/screenplay-engine")
+  : resolve("blood-render/target/screenplay-gpu");
 describe.skipIf(process.platform !== "darwin" || !existsSync(binary))("Metal parity", () => {
   const frames = [zoomed, moving];
   const bytes = width * height * 4;

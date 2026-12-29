@@ -1,0 +1,164 @@
+namespace blood_native
+
+priv struct LineReader {
+    buf: Vec<u8>
+    pos: u64
+    eof: bool
+}
+
+priv fn LineReader.new() -> LineReader {
+    LineReader { buf: [], pos: 0, eof: false }
+}
+
+priv fn LineReader.compact(mut r: LineReader) {
+    if r.pos == 0 {
+        return
+    }
+    if r.pos >= r.buf.len() {
+        r.buf.clear()
+        r.pos = 0
+        return
+    }
+    let rem = r.buf.slice(r.pos, r.buf.len())
+    r.buf = rem
+    r.pos = 0
+}
+
+priv fn LineReader.read_line(mut r: LineReader) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop () {
+        let len = r.buf.len()
+        let nl: Option<u64> = loop (i: u64 = r.pos) {
+            if i >= len {
+                break .None
+            }
+            if r.buf[i] == '\n' {
+                break .Some(i)
+            }
+            continue(i + 1)
+        }
+        if nl is .Some(idx) {
+            let end = if idx > r.pos && r.buf[idx - 1] == '\r' { idx - 1 } else { idx }
+            let text = std.text.from_utf8_lossy(r.buf.view_of()[r.pos..end])
+            r.pos = idx + 1
+            if r.pos >= len {
+                r.buf.clear()
+                r.pos = 0
+            }
+            return .Some(text)
+        }
+        if r.eof {
+            if r.pos >= len {
+                return .None
+            }
+            let end = if len > r.pos && r.buf[len - 1] == '\r' { len - 1 } else { len }
+            let text = std.text.from_utf8_lossy(r.buf.view_of()[r.pos..end])
+            r.buf.clear()
+            r.pos = 0
+            return .Some(text)
+        }
+        if r.pos > 0 && r.pos >= len / 2 {
+            LineReader.compact(mut r)
+        }
+        let chunk = std.bytes.Bytes.new()
+        let got = std.sys.Stdio.read_in(mut chunk)?
+        if got == 0 {
+            r.eof = true
+        } else {
+            let raw = chunk.view_of()
+            for j in 0..raw.len() {
+                r.buf.push(raw[j])
+            }
+        }
+    }
+}
+
+priv fn read_host_result(host: u64) -> Result<str, ProtoError> needs { NativeBridge } {
+    let n = NativeBridge.result_len(host)
+    if n == 0 {
+        return .Ok("{}")
+    }
+    let out: Vec<u8> = Vec.filled<u8>(n, 0)
+    let copy_rc = NativeBridge.result_copy(host, mut out.items.slice_mut(0, n))
+    if copy_rc != 0 {
+        return .Err(ProtoError {
+            code: "os_error",
+            message: "Native host failed to copy its response buffer.",
+        })
+    }
+    try {
+        .Ok(std.text.from_utf8_slice(out.view_of())?)
+    } catch {
+        _ => .Err(ProtoError {
+            code: "os_error",
+            message: "Native host returned invalid UTF-8.",
+        })
+    }
+}
+
+priv fn write_line(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1)
+    out.push_str(line)
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Runs the JSON-lines protocol loop against `NativeBridge`, `std.sys.Stdio` and `std.sys.Env`.
+/// Testable directly with a mock `NativeBridge` layer and `std.sys.Stdio.Capture`.
+pub fn run_loop(version: str) -> u8 needs { std.sys.Stdio, std.sys.Env, NativeBridge } fails { std.sys.IoError } {
+    let host = NativeBridge.create(version)
+    if host == 0 {
+        std.sys.Stdio.eprintln("blood-native: failed to initialize native host")
+        return 1
+    }
+    defer NativeBridge.destroy(host)
+
+    let reader = LineReader.new()
+    while LineReader.read_line(mut reader)? is .Some(line) {
+        if line.trim().is_empty() {
+            continue
+        }
+        match parse_request(line) {
+            .Err(re) => {
+                write_line(reply_err_line(re.id, re.error))?
+            }
+            .Ok(req) => {
+                let is_quit = match req.command {
+                    .Quit => true
+                    _ => false
+                }
+                if is_quit {
+                    write_line(reply_ok_line(req.id, "{}"))?
+                    break
+                }
+                let .Some(cmd_id) = req.command.cmd_id() else {
+                    write_line(reply_ok_line(req.id, "{}"))?
+                    break
+                }
+                let req_json = req.command.to_canonical_json()
+                let rc = NativeBridge.dispatch(host, cmd_id, req_json)
+                match read_host_result(host) {
+                    .Err(e) => write_line(reply_err_line(req.id, e))?
+                    .Ok(body) => {
+                        if rc == 0 {
+                            write_line(reply_ok_line(req.id, body))?
+                        } else {
+                            write_line(reply_err_json_line(req.id, body))?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // stdin closed or quit: stop any capture so its frames are on disk before exit.
+    let _ = NativeBridge.dispatch(host, CMD_CAPTURE_STOP, "{}")
+    0
+}
+
+pub fn run_native_with_version(version: str) -> u8 needs { std.sys.Stdio, std.sys.Env, NativeBridge } {
+    run_loop(version) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("blood-native: stdio error: $kind")
+            1
+        }
+    }
+}

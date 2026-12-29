@@ -61,7 +61,7 @@ export default defineScenario(
 
 ## Native desktop apps (macOS and Windows)
 
-On macOS and Windows, `screenplay-native` installs automatically through optional `@screenplay-video/native-*` packages. It drives an open window through macOS Accessibility or Windows UI Automation. Frames come from ScreenCaptureKit or Windows.Graphics.Capture.
+On macOS and Windows, the unified Blood `screenplay-engine` binary installs automatically through optional `@screenplay-video/native-*` packages. It drives an open window through macOS Accessibility or Windows UI Automation (`screenplay-engine native`). Frames come from ScreenCaptureKit or Windows.Graphics.Capture.
 
 The window can stay covered behind other windows while you work. Leave it open, unminimized, and still during the take.
 

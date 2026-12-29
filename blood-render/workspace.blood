@@ -8,6 +8,7 @@ Workspace {
         "blood_overlays",
         "blood_backdrops",
         "blood_preview_ui",
+        "blood_native",
         "screenplay_gpu",
     ]
 }

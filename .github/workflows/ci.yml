@@ -35,20 +35,73 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
-  native:
-    name: native (windows-latest)
-    # Runs on pushes to main and manual runs, so pull requests stay fast on Linux (docs/ci.md).
-    # macOS validation and native/Blood GPU builds run locally on Apple Silicon (docs/releasing.md).
-    if: github.event_name != 'pull_request'
+  engine-windows:
+    name: engine (windows-latest, Blood)
+    # Runs on pushes to main, PRs with "blood" in the title, and manual runs.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.title, 'blood')
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
+      - name: Preserve canonical LF endings on checkout
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Test and build screenplay-native
-        working-directory: native
+      - uses: ./.github/actions/setup-blood-windows
+
+      - name: Test, check, lint, and build Blood screenplay-engine.exe
+        working-directory: blood-render
+        shell: pwsh
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood test blood_native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood check blood_native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood lint blood_native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$PWD\target" | Out-Null
+          $out = (Resolve-Path "$PWD\target").Path + "\screenplay-engine.exe"
+          blood build blood_native.main --opt 3 -o $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Windows C23 bridge unit tests (JSON, frames, UIA routes/roles/scroll/effects)
+        shell: pwsh
+        run: |
+          $jsonTest = Join-Path $env:RUNNER_TEMP "bn_win_json_test.exe"
+          & $env:BLOOD_CC -std=c23 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS `
+            -I blood-render/blood_native/include -I blood-render/blood_native/win `
+            blood-render/blood_native/win/bn_win_json_test.c -o $jsonTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $jsonTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $uiaTest = Join-Path $env:RUNNER_TEMP "bn_win_uia_test.exe"
+          & $env:BLOOD_CC -std=c23 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS `
+            -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS `
+            -I blood-render/blood_native/include -I blood-render/blood_native/win `
+            blood-render/blood_native/win/bn_win_uia_test.c `
+            blood-render/blood_native/win/bn_win_windows.c `
+            blood-render/blood_native/win/bn_win_capture.c `
+            -luser32 -lkernel32 -lole32 -loleaut32 -ldwmapi -lwtsapi32 -ld3d11 -lwindowscodecs -lruntimeobject -luuid `
+            -o $uiaTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $uiaTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify PE imports and live Windows UIA/WGC fixture end-to-end
+        shell: pwsh
+        run: |
+          $fixtureDir = Join-Path $env:RUNNER_TEMP "win-fixture"
+          & blood-render\blood_native\harness\windows\build.ps1 -OutputDirectory $fixtureDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = (Resolve-Path "blood-render\target\screenplay-engine.exe").Path
+          $fixtureExe = Join-Path $fixtureDir "MonitorFixture.exe"
+          node scripts/verify-windows-engine.mjs $exe --fixture $fixtureExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

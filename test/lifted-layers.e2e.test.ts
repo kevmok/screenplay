@@ -20,7 +20,9 @@ import { drawFrame } from "../src/compositor/draw.js";
 import { planRender } from "../src/compositor/render.js";
 import { RecordingManifest, type Rect } from "../src/schema/manifest.js";
 
-const binary = resolve("blood-render/target/screenplay-gpu");
+const binary = existsSync(resolve("blood-render/target/screenplay-engine"))
+  ? resolve("blood-render/target/screenplay-engine")
+  : resolve("blood-render/target/screenplay-gpu");
 const metal = process.platform === "darwin" && existsSync(binary);
 const dir = mkdtempSync(join(tmpdir(), "screenplay-lift-"));
 const width = 960,

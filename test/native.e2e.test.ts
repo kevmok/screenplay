@@ -1,10 +1,10 @@
 /**
  * End-to-end test for native desktop app recording on macOS: runs the spike's ScreenplayFixture
  * fully covered by the stand-in window (never disturbing the desktop), records a real scenario
- * through `recordScenario` with the real `screenplay-native` binary, verifies `manifest.json`,
+ * through `recordScenario` with the real Blood `screenplay-engine` binary, verifies `manifest.json`,
  * `layout.jsonl` and `steps.jpg`, and renders a real MP4 through `renderRecording`.
  *
- * Skipped automatically when not on macOS, when permissions are off, or when the Rust helper /
+ * Skipped automatically when not on macOS, when permissions are off, or when the Blood engine /
  * Swift fixture have not been built locally.
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -18,7 +18,7 @@ import { findNativeBinary } from "../src/native/binary.js";
 import { describeNativeHelper } from "../src/native/driver.js";
 
 const isMac = process.platform === "darwin";
-const harnessDir = join(process.cwd(), "native", "harness");
+const harnessDir = join(process.cwd(), "blood-render", "blood_native", "harness");
 const buildDir = join(harnessDir, "build");
 const fixtureApp = join(
   buildDir,

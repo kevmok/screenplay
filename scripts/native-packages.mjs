@@ -1,17 +1,13 @@
 #!/usr/bin/env node
 /**
- * Stages the per-platform npm packages that ship the `screenplay-native` binary
+ * Stages the per-platform npm packages that ship the unified Blood `screenplay-engine` binary
  * (`@screenplay-video/native-darwin-arm64`, `darwin-x64`, `win32-x64`), and injects them as exact
  * `optionalDependencies` into the root `package.json` at publish time.
- *
- * The darwin-arm64 package also carries the optional `screenplay-gpu` binary, and the notices of
- * the Blood toolchain that built it, when `stage` is given them. Without it, screenplay renders
- * with Skia.
  *
  * Usage:
  *   node scripts/native-packages.mjs list
  *   node scripts/native-packages.mjs stage <target> <binaryPath> <outDir> [version]
- *     [--gpu <gpuBinaryPath> [--blood-notices <path>]]
+ *     [--blood-notices <path>]
  *   node scripts/native-packages.mjs add-optional-deps [version] [--targets win32-x64,...]
  */
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,23 +23,27 @@ export const TARGETS = {
     name: "@screenplay-video/native-darwin-arm64",
     os: "darwin",
     cpu: "arm64",
-    bin: "screenplay-native",
-    gpuBin: "screenplay-gpu",
+    bin: "screenplay-engine",
     label: "macOS Apple Silicon",
+    description:
+      "Prebuilt Blood screenplay-engine binary (native automation + Metal GPU renderer) for macOS Apple Silicon.",
   },
   "darwin-x64": {
     name: "@screenplay-video/native-darwin-x64",
     os: "darwin",
     cpu: "x64",
-    bin: "screenplay-native",
+    bin: "screenplay-engine",
     label: "macOS Intel",
+    description:
+      "Prebuilt Blood screenplay-engine binary (native automation + Metal GPU renderer) for macOS Intel.",
   },
   "win32-x64": {
     name: "@screenplay-video/native-win32-x64",
     os: "win32",
     cpu: "x64",
-    bin: "screenplay-native.exe",
+    bin: "screenplay-engine.exe",
     label: "Windows x64",
+    description: "Prebuilt Blood screenplay-engine binary for Windows x64.",
   },
 };
 
@@ -55,23 +55,15 @@ if (cmd === "list") {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { gpu: { type: "string" }, "blood-notices": { type: "string" } },
+    options: { "blood-notices": { type: "string" } },
   });
   const [targetKey, binaryPath, outDir, version = rootPkg.version] = positionals;
-  const { gpu, "blood-notices": bloodNotices } = values;
+  const bloodNotices = values["blood-notices"];
   const spec = TARGETS[targetKey];
   if (!spec || !binaryPath || !outDir) {
     console.error(
-      `Usage: node scripts/native-packages.mjs stage <${Object.keys(TARGETS).join("|")}> <binaryPath> <outDir> [version] [--gpu <gpuBinaryPath> [--blood-notices <path>]]`,
+      `Usage: node scripts/native-packages.mjs stage <${Object.keys(TARGETS).join("|")}> <binaryPath> <outDir> [version] [--blood-notices <path>]`,
     );
-    process.exit(1);
-  }
-  if (gpu !== undefined && !spec.gpuBin) {
-    console.error(`--gpu is only for darwin-arm64: ${spec.name} ships no screenplay-gpu.`);
-    process.exit(1);
-  }
-  if (bloodNotices !== undefined && gpu === undefined) {
-    console.error("--blood-notices goes with --gpu, the binary the notices are for.");
     process.exit(1);
   }
   const dir = resolve(outDir);
@@ -82,27 +74,17 @@ if (cmd === "list") {
   copyFileSync(resolve(binaryPath), destBin);
   if (spec.os !== "win32") chmodSync(destBin, 0o755);
 
-  const files = ["bin", "LICENSE", "LICENSES.md"];
-  if (gpu !== undefined) {
-    const destGpu = join(dir, "bin", spec.gpuBin);
-    copyFileSync(resolve(gpu), destGpu);
-    chmodSync(destGpu, 0o755);
-  }
+  const files = ["bin", "LICENSE"];
+  copyFileSync(join(root, "LICENSE"), join(dir, "LICENSE"));
   if (bloodNotices !== undefined) {
     copyFileSync(resolve(bloodNotices), join(dir, "THIRD-PARTY-NOTICES-BLOOD.md"));
     files.push("THIRD-PARTY-NOTICES-BLOOD.md");
   }
 
-  copyFileSync(join(root, "LICENSE"), join(dir, "LICENSE"));
-  copyFileSync(join(root, "native", "LICENSES.md"), join(dir, "LICENSES.md"));
-
   const pkg = {
     name: spec.name,
     version,
-    description:
-      gpu === undefined
-        ? `Prebuilt screenplay-native helper binary for ${spec.label}.`
-        : `Prebuilt screenplay-native helper and screenplay-gpu renderer binaries for ${spec.label}.`,
+    description: spec.description,
     license: rootPkg.license,
     author: rootPkg.author,
     homepage: rootPkg.homepage,

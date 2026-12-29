@@ -31,7 +31,7 @@ describe("resolveGpuBinary", () => {
   const local = file("repo/blood-render/target/screenplay-gpu");
   const mac = { platform: "darwin", arch: "arm64", env: {}, root } as const;
   const installed = (id: string) => {
-    assert.equal(id, `${GPU_PACKAGE}/bin/screenplay-gpu`);
+    assert.equal(id, `${GPU_PACKAGE}/bin/screenplay-engine`);
     return fromPackage;
   };
   const notInstalled = () => {
@@ -62,21 +62,32 @@ describe("resolveGpuBinary", () => {
     );
   });
 
-  test("looks for the package only on darwin-arm64, and says what to do without it", () => {
+  test("looks for the package on macOS arm64 and x64, and says what to do without it", () => {
     const empty = join(dir, "empty");
     assert.match(
       errorOf(resolveGpuBinary({ ...mac, root: empty, resolveModule: notInstalled })),
       /not installed.*blood build screenplay_gpu\.main/,
     );
+    assert.match(
+      errorOf(
+        resolveGpuBinary({
+          platform: "darwin",
+          arch: "x64",
+          env: {},
+          root: empty,
+          resolveModule: notInstalled,
+        }),
+      ),
+      /not installed.*@screenplay-video\/native-darwin-x64/,
+    );
     for (const [platform, arch] of [
-      ["darwin", "x64"],
       ["linux", "x64"],
       ["win32", "x64"],
     ] as const) {
       const opts = { platform, arch, env: {}, root: empty, resolveModule: installed };
       assert.match(
         errorOf(resolveGpuBinary(opts)),
-        new RegExp(`only for macOS on Apple Silicon, not ${platform}-${arch}`),
+        new RegExp(`only for macOS \\(arm64 and x64\\), not ${platform}-${arch}`),
       );
     }
   });

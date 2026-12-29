@@ -11,15 +11,15 @@ bun run build:macos-release 0.8.1
 git push --atomic origin main v0.8.1
 ```
 
-1. `bun run release <version>` bumps `package.json`, `native/screenplay-native/Cargo.toml`, `native/Cargo.lock`, `blood-render/screenplay_gpu/package.blood`, and `blood-render/screenplay_gpu/src/main.blood`, renames `CHANGELOG.md`'s `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, commits `"Release <version>"`, and creates the annotated tag `v<version>`. It never pushes. To undo before pushing: `git tag -d v<version> && git reset --hard HEAD~1`.
+1. `bun run release <version>` bumps `package.json`, `blood-render/blood_native/package.blood`, `blood-render/blood_native/src/main.blood`, `blood-render/screenplay_gpu/package.blood`, and `blood-render/screenplay_gpu/src/main.blood`, renames `CHANGELOG.md`'s `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, commits `"Release <version>"`, and creates the annotated tag `v<version>`. It never pushes. To undo before pushing: `git tag -d v<version> && git reset --hard HEAD~1`.
 2. `bun run build:macos-release <version>` runs locally on Apple Silicon macOS:
-   - Tests and builds `screenplay-native` in Rust for `darwin-arm64` and cross-compiles `darwin-x64` (`x86_64-apple-darwin`).
-   - Tests and builds `screenplay-gpu` with Blood (`v0.0.25`, `--opt 3`).
-   - Ad-hoc signs all three macOS binaries, verifies their architectures (`arm64` / `x86_64`), and smoke-tests `screenplay-native` (`hello`) and `screenplay-gpu --version`.
-   - Stages `@screenplay-video/native-darwin-arm64` (carrying both `bin/screenplay-native` and `bin/screenplay-gpu` plus Blood's third-party notices) and `@screenplay-video/native-darwin-x64`, packs `native-darwin-arm64.tar.gz`, `native-darwin-x64.tar.gz`, and `native-darwin-SHA256SUMS.txt`, and uploads them to the draft GitHub Release `v<version>`.
+   - Tests, checks, and lints the full Blood workspace (`blood test && blood check && blood lint`).
+   - Builds the unified Blood `screenplay-engine` binary (`screenplay_gpu.main`, `--opt 3`) for `darwin-arm64` and cross-compiles `darwin-x64` (`--target x86_64-apple-darwin`) — both include native Accessibility/ScreenCaptureKit automation plus Metal GPU rendering and preview.
+   - Ad-hoc signs both macOS binaries, verifies their architectures (`arm64` / `x86_64`), and smoke-tests `screenplay-engine --version`, `screenplay-engine native` (`hello`), and `screenplay-engine preview --smoke`.
+   - Stages `@screenplay-video/native-darwin-arm64` and `@screenplay-video/native-darwin-x64` (each carrying `bin/screenplay-engine` plus Blood's third-party notices), packs `native-darwin-arm64.tar.gz`, `native-darwin-x64.tar.gz`, and `native-darwin-SHA256SUMS.txt`, and uploads them to the draft GitHub Release `v<version>`.
 3. Pushing `main` and `v<version>` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml) on Linux and Windows only (no GitHub macOS runner):
    - **validate** (`ubuntu-latest`) checks the tag against `package.json` and `CHANGELOG.md`, then runs `bun run validate:ci`.
-   - **build-native** (`windows-latest`) tests, builds, smoke-tests, and stages `@screenplay-video/native-win32-x64`.
+   - **build-native** (`windows-latest`) sets up Blood `v0.0.25` + MSVC/Clang, tests, checks, lints, builds `blood_native.main` into `screenplay-engine.exe`, smoke-tests it, and stages `@screenplay-video/native-win32-x64`.
    - **publish-native** (`ubuntu-latest`) downloads the Windows artifact plus the locally built `native-darwin-*.tar.gz` and `native-darwin-SHA256SUMS.txt` from the draft `v<version>` GitHub Release, verifies every SHA-256 checksum and package version, restores `0755` executable modes, and publishes all three `@screenplay-video/native-*` packages to npm via OIDC Trusted Publishing (`--access public`).
    - **publish** (`ubuntu-latest`) wires all published platform packages into `package.json`'s `optionalDependencies` pinned to the exact release version and runs `npm publish` with npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) and provenance. Versions with a hyphen (`0.9.0-beta.1`) publish to the `next` dist-tag. Versions already on npm are skipped so failed runs can be retried.
    - **github-release** (`ubuntu-latest`) edits the draft release `v<version>` with the `CHANGELOG.md` release notes and publishes it (`--draft=false`).
@@ -33,11 +33,11 @@ A failed job can be re-run from the Actions tab. If you ever need an emergency r
 
 ### 1. Create the `@screenplay-video` npm organization
 
-The prebuilt `screenplay-native` binaries (plus `screenplay-gpu` on Apple Silicon) ship as three optional platform packages under the `@screenplay-video` scope:
+The prebuilt unified Blood `screenplay-engine` binaries ship as three optional platform packages under the `@screenplay-video` scope:
 
-- `@screenplay-video/native-darwin-arm64` (`bin/screenplay-native` and `bin/screenplay-gpu`)
-- `@screenplay-video/native-darwin-x64` (`bin/screenplay-native`)
-- `@screenplay-video/native-win32-x64` (`bin/screenplay-native.exe`)
+- `@screenplay-video/native-darwin-arm64` (`bin/screenplay-engine`)
+- `@screenplay-video/native-darwin-x64` (`bin/screenplay-engine`)
+- `@screenplay-video/native-win32-x64` (`bin/screenplay-engine.exe`)
 
 On npmjs.com:
 

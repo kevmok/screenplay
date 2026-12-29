@@ -48,27 +48,24 @@ const versionLine = /^(\s*"version":\s*")[^"]+(")/m;
 if (!versionLine.test(pkgText)) fail('package.json has no "version" line.');
 writeFileSync(pkgFile, pkgText.replace(versionLine, `$1${version}$2`));
 
-// Keep the Rust native helper and Blood GPU renderer versions in sync with the npm release.
-const cargoTomlFile = join(root, "native", "screenplay-native", "Cargo.toml");
-const cargoLockFile = join(root, "native", "Cargo.lock");
+// Keep the Blood engine packages and --version banners in sync with the npm release.
+const nativePkgFile = join(root, "blood-render", "blood_native", "package.blood");
+const nativeMainFile = join(root, "blood-render", "blood_native", "src", "main.blood");
 const gpuPkgFile = join(root, "blood-render", "screenplay_gpu", "package.blood");
 const gpuMainFile = join(root, "blood-render", "screenplay_gpu", "src", "main.blood");
-const cargoToml = readFileSync(cargoTomlFile, "utf8");
-const cargoLock = readFileSync(cargoLockFile, "utf8");
-const gpuPkg = readFileSync(gpuPkgFile, "utf8");
-const gpuMain = readFileSync(gpuMainFile, "utf8");
-writeFileSync(cargoTomlFile, cargoToml.replace(/^(version\s*=\s*")[^"]+(")/m, `$1${version}$2`));
-writeFileSync(
-  cargoLockFile,
-  cargoLock.replace(/(name = "screenplay-native"\r?\nversion = ")[^"]+(")/, `$1${version}$2`),
-);
-const gpuPkgPattern = /^(\s*version:\s*")[^"]+(")/m;
-if (!gpuPkgPattern.test(gpuPkg)) fail("blood-render/screenplay_gpu/package.blood has no version.");
-writeFileSync(gpuPkgFile, gpuPkg.replace(gpuPkgPattern, `$1${version}$2`));
-const gpuMainPattern = /(screenplay-gpu )[^\\"]+(\\n)/;
-if (!gpuMainPattern.test(gpuMain))
-  fail("blood-render/screenplay_gpu/src/main.blood has no --version banner.");
-writeFileSync(gpuMainFile, gpuMain.replace(gpuMainPattern, `$1${version}$2`));
+const pkgPattern = /^(\s*version:\s*")[^"]+(")/m;
+const bannerPattern = /^(priv const ENGINE_VERSION: str = ")[^"]+(")/m;
+
+for (const file of [nativePkgFile, gpuPkgFile]) {
+  const text = readFileSync(file, "utf8");
+  if (!pkgPattern.test(text)) fail(`${file} has no version line.`);
+  writeFileSync(file, text.replace(pkgPattern, `$1${version}$2`));
+}
+for (const file of [nativeMainFile, gpuMainFile]) {
+  const text = readFileSync(file, "utf8");
+  if (!bannerPattern.test(text)) fail(`${file} has no ENGINE_VERSION constant.`);
+  writeFileSync(file, text.replace(bannerPattern, `$1${version}$2`));
+}
 
 writeFileSync(
   changelogFile,
@@ -81,8 +78,8 @@ git(
   "add",
   "package.json",
   "CHANGELOG.md",
-  "native/screenplay-native/Cargo.toml",
-  "native/Cargo.lock",
+  "blood-render/blood_native/package.blood",
+  "blood-render/blood_native/src/main.blood",
   "blood-render/screenplay_gpu/package.blood",
   "blood-render/screenplay_gpu/src/main.blood",
 );

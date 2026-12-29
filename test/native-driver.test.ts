@@ -72,23 +72,69 @@ describe("native binary resolution", () => {
     expect("error" in missing).toBe(true);
   });
 
-  it("resolves installed optional npm package when present", () => {
+  it("resolves installed optional npm package when present (and falls back to legacy screenplay-native)", () => {
     const pkgBin = join(tmp, "pkg-bin");
     writeFileSync(pkgBin, "");
+    const asked: string[] = [];
     const found = findNativeBinary({
       platform: "darwin",
       arch: "arm64",
       env: {},
       resolveModule: (id) => {
-        expect(id).toBe("@screenplay-video/native-darwin-arm64/bin/screenplay-native");
+        asked.push(id);
         return pkgBin;
       },
     });
+    expect(asked).toEqual(["@screenplay-video/native-darwin-arm64/bin/screenplay-engine"]);
     expect(found).toEqual({
       path: pkgBin,
       source: "package",
       packageName: "@screenplay-video/native-darwin-arm64",
     });
+
+    const legacyAsked: string[] = [];
+    const legacy = findNativeBinary({
+      platform: "darwin",
+      arch: "arm64",
+      env: {},
+      resolveModule: (id) => {
+        legacyAsked.push(id);
+        if (id.endsWith("/bin/screenplay-engine")) throw new Error("missing");
+        return pkgBin;
+      },
+    });
+    expect(legacyAsked).toEqual([
+      "@screenplay-video/native-darwin-arm64/bin/screenplay-engine",
+      "@screenplay-video/native-darwin-arm64/bin/screenplay-native",
+    ]);
+    expect(legacy).toEqual({
+      path: pkgBin,
+      source: "package",
+      packageName: "@screenplay-video/native-darwin-arm64",
+    });
+  });
+
+  it("honours SCREENPLAY_ENGINE_BINARY with SCREENPLAY_NATIVE_BINARY taking precedence", () => {
+    const engineBin = join(tmp, "screenplay-engine-env");
+    const nativeBin = join(tmp, "screenplay-native-env");
+    writeFileSync(engineBin, "#!/bin/sh\n");
+    writeFileSync(nativeBin, "#!/bin/sh\n");
+
+    expect(findNativeBinary({ env: { SCREENPLAY_ENGINE_BINARY: engineBin } })).toEqual({
+      path: engineBin,
+      source: "env",
+    });
+    expect(
+      findNativeBinary({
+        env: { SCREENPLAY_NATIVE_BINARY: nativeBin, SCREENPLAY_ENGINE_BINARY: engineBin },
+      }),
+    ).toEqual({
+      path: nativeBin,
+      source: "env",
+    });
+    expect(
+      "error" in findNativeBinary({ env: { SCREENPLAY_ENGINE_BINARY: join(tmp, "missing") } }),
+    ).toBe(true);
   });
 
   it("refuses Linux cleanly when no env override is set", () => {
