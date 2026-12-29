@@ -1,0 +1,34 @@
+Package {
+    name: "blood_native"
+    version: "0.8.1"
+    caps: [.Stdio, .Fs, .Env, .Process]
+    ffi: Ffi {
+        symbols: ["bn_*"]
+        common: Link {
+            include_dirs: ["include"]
+        }
+        macos: Link {
+            c_sources: [
+                "macos/bn_json.m",
+                "macos/bn_screen.m",
+                "macos/bn_ax.m",
+                "macos/bn_cua.m",
+                "macos/bn_act.m",
+                "macos/bn_menu.m",
+                "macos/bn_capture.m",
+                "macos/bn_host_macos.m",
+            ]
+            c_flags: ["-fobjc-arc"]
+            frameworks: [
+                "Foundation",
+                "AppKit",
+                "CoreGraphics",
+                "ApplicationServices",
+                "ScreenCaptureKit",
+                "ImageIO",
+                "CoreMedia",
+                "CoreVideo",
+            ]
+        }
+    }
+}

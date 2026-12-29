@@ -1,0 +1,180 @@
+namespace blood_native
+
+@derive(Show)
+priv struct TestFail {
+    msg: str
+}
+
+priv fn must_parse(s: str) -> Request fails { TestFail } {
+    match parse_request_with_env(s, false) {
+        .Ok(r) => r
+        .Err(e) => fail TestFail { msg: "expected parse ok for $s, got id=${e.id} code=${e.error.code} msg=${e.error.message}" }
+    }
+}
+
+priv fn must_fail(s: str) -> (i64, str) fails { TestFail } {
+    match parse_request_with_env(s, false) {
+        .Ok(r) => fail TestFail { msg: "expected parse failure for $s, got $r" }
+        .Err(e) => (e.id, e.error.code)
+    }
+}
+
+test "parses each command" {
+    assert must_parse(r#"{"id":1,"cmd":"hello"}"#)?.command == .Hello
+    assert must_parse(r#"{"id":2,"cmd":"windows","app":{"bundleId":"com.apple.TextEdit"}}"#)?.command
+        == .Windows { app: AppSelector { bundle_id: .Some("com.apple.TextEdit") } }
+    assert must_parse(r#"{"id":3,"cmd":"inventory","windowId":"42"}"#)?.command
+        == .Inventory { window_id: "42", max: 500 }
+    assert must_parse(r#"{"id":3,"cmd":"inventory","windowId":"42","max":99999}"#)?.command
+        == .Inventory { window_id: "42", max: 20000 }
+    assert must_parse(r#"{"id":4,"cmd":"rects","windowId":"42","targets":[{"ref":"1.3"},{"id":"save"}]}"#)?.command
+        == .Rects { window_id: "42", targets: [.Ref("1.3"), .Id("save")] }
+    assert must_parse(r#"{"id":5,"cmd":"captureStop"}"#)?.command == .CaptureStop
+    assert must_parse(r#"{"id":6,"cmd":"quit"}"#)?.command == .Quit
+}
+
+test "parses act verbs and targets" {
+    let r = must_parse(
+        r#"{"id":7,"cmd":"act","windowId":"9","target":{"role":"button","name":"7","nth":1},"verb":"press"}"#,
+    )?
+    assert r.command == .Act(ActParams {
+        window_id: "9",
+        target: .Some(.Role { role: "button", name: .Some("7"), nth: .Some(1) }),
+        verb: .Press,
+        route: .None,
+        verify_ms: .None,
+        allow_cua: false,
+    })
+
+    let r2 = must_parse(
+        r#"{"id":8,"cmd":"act","windowId":"9","target":{"ref":"2.5"},"verb":"type","args":{"text":"hi","route":"AXValue","allowCua":true}}"#,
+    )?
+    match r2.command {
+        .Act(a) => {
+            assert a.verb == .Type { text: "hi" }
+            assert a.route == .Some("AXValue")
+            assert a.allow_cua
+        }
+        _ => fail TestFail { msg: "expected Act" }
+    }
+
+    let r3 = must_parse(
+        r#"{"id":9,"cmd":"act","windowId":"9","verb":"menu","args":{"path":["Edit","Select All"]}}"#,
+    )?
+    match r3.command {
+        .Act(a) => {
+            assert a.verb == .Menu { path: ["Edit", "Select All"] }
+            assert a.target.is_none()
+        }
+        _ => fail TestFail { msg: "expected Act" }
+    }
+
+    let r4 = must_parse(
+        r#"{"id":10,"cmd":"act","windowId":"9","target":{"id":"s"},"verb":"scroll","args":{"dy":120}}"#,
+    )?
+    match r4.command {
+        .Act(a) => assert a.verb == .Scroll { dx: 0.0, dy: 120.0, to_visible: false }
+        _ => fail TestFail { msg: "expected Act" }
+    }
+
+    let r5 = must_parse(
+        r#"{"id":11,"cmd":"act","windowId":"9","target":{"id":"s"},"verb":"setRange","args":{"value":40}}"#,
+    )?
+    match r5.command {
+        .Act(a) => assert a.verb == .SetRange { value: 40.0 }
+        _ => fail TestFail { msg: "expected Act" }
+    }
+
+    let r6 = must_parse(
+        r#"{"id":12,"cmd":"act","windowId":"9","target":{"id":"s"},"verb":"setValue","args":{"value":"ok"}}"#,
+    )?
+    match r6.command {
+        .Act(a) => {
+            assert a.verb == .SetValue { value: .Str { value: "ok" } }
+            assert a.command_id_check()
+        }
+        _ => fail TestFail { msg: "expected Act" }
+    }
+}
+
+priv fn ActParams.command_id_check(a: ActParams) -> bool {
+    a.window_id == "9"
+}
+
+test "rejects bad requests with the id when known" {
+    assert must_fail("not json")? == (0, "bad_json")
+    assert must_fail("[1]")? == (0, "bad_json")
+    assert must_fail(r#"{"cmd":"hello"}"#)? == (0, "bad_params")
+    assert must_fail(r#"{"id":"7","cmd":"hello"}"#)? == (0, "bad_params")
+    assert must_fail(r#"{"id":1.5,"cmd":"hello"}"#)? == (0, "bad_params")
+    assert must_fail(r#"{"id":-2,"cmd":"dance"}"#)? == (-2, "unknown_cmd")
+    assert must_fail(r#"{"id":3,"cmd":"dance"}"#)? == (3, "unknown_cmd")
+    assert must_fail(r#"{"id":4,"cmd":"windows","app":{}}"#)? == (4, "bad_params")
+    assert must_fail(r#"{"id":5,"cmd":"act","windowId":"1","verb":"press"}"#)? == (5, "bad_params")
+    assert must_fail(r#"{"id":11,"cmd":"inventory","windowId":42}"#)? == (11, "bad_params")
+    assert must_fail(r#"{"id":12,"cmd":"inventory","windowId":""}"#)? == (12, "bad_params")
+    assert must_fail(r#"{"id":6,"cmd":"act","windowId":"1","target":{"ref":"1.1"},"verb":"hover"}"#)? == (6, "unknown_verb")
+    assert must_fail(r#"{"id":7,"cmd":"act","windowId":"1","verb":"menu","args":{"path":["File"]}}"#)? == (7, "bad_params")
+    assert must_fail(r#"{"id":8,"cmd":"act","windowId":"1","target":{"id":"x"},"verb":"scroll","args":{}}"#)? == (8, "bad_params")
+    assert must_fail(r#"{"id":9,"cmd":"captureStart","windowId":"1","dir":"/tmp/x","format":"png"}"#)? == (9, "unsupported_format")
+    assert must_fail(r#"{"id":10,"cmd":"captureStart","windowId":1}"#)? == (10, "bad_params")
+}
+
+test "capture defaults" {
+    let r = must_parse(r#"{"id":1,"cmd":"captureStart","windowId":"5","dir":"/tmp/f","format":"jpeg"}"#)?
+    match r.command {
+        .CaptureStart { params, fps, .. } => {
+            assert params.quality == 92.0
+            assert !params.cursor
+            assert fps == 60
+            assert params.filter == "window"
+        }
+        _ => fail TestFail { msg: "expected CaptureStart" }
+    }
+}
+
+test "screenshot uses capture options and requires a file" {
+    let r = must_parse(r#"{"id":1,"cmd":"screenshot","windowId":"5","path":"still.jpg"}"#)?
+    match r.command {
+        .Screenshot { params, path } => {
+            assert path == "still.jpg"
+            assert params.window_id == "5"
+            assert params.quality == 92.0
+            assert !params.cursor
+            assert params.filter == "window"
+        }
+        _ => fail TestFail { msg: "expected Screenshot" }
+    }
+    let bad_extras = [r#""dir":"x""#, r#""path":"""#, r#""path":"x","quality":0"#, r#""path":"x","quality":101"#]
+    for extra in bad_extras {
+        assert must_fail("{\"id\":2,\"cmd\":\"screenshot\",\"windowId\":\"5\",$extra}")? == (2, "bad_params")
+    }
+    assert must_fail(r#"{"id":3,"cmd":"screenshot","windowId":"5","path":"x","format":"png"}"#)? == (3, "unsupported_format")
+}
+
+test "env SCREENPLAY_NATIVE_CUA sets allow_cua" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("SCREENPLAY_NATIVE_CUA", "1")
+        match parse_request(r#"{"id":1,"cmd":"act","windowId":"9","verb":"menu","args":{"path":["File","Save"]}}"#) {
+            .Ok(req) => match req.command {
+                .Act(a) => assert a.allow_cua
+                _ => fail TestFail { msg: "expected Act" }
+            }
+            .Err(e) => fail TestFail { msg: "unexpected error: ${e.error.code}" }
+        }
+    }
+}
+
+test "emits canonical JSON for bn_dispatch" {
+    let r1 = must_parse(r#"{"id":1,"cmd":"windows","app":{"bundleId":"com.apple.finder"}}"#)?
+    assert r1.command.cmd_id() == .Some(CMD_WINDOWS)
+    assert r1.command.to_canonical_json() == r#"{"app":{"bundleId":"com.apple.finder"}}"#
+
+    let r2 = must_parse(r#"{"id":2,"cmd":"inventory","windowId":"42"}"#)?
+    assert r2.command.cmd_id() == .Some(CMD_INVENTORY)
+    assert r2.command.to_canonical_json() == r#"{"windowId":"42","max":500}"#
+
+    let r3 = must_parse(r#"{"id":3,"cmd":"act","windowId":"9","verb":"menu","args":{"path":["File","Save"],"verifyMs":250}}"#)?
+    assert r3.command.cmd_id() == .Some(CMD_ACT)
+    assert r3.command.to_canonical_json() == r#"{"windowId":"9","verb":"menu","args":{"path":["File","Save"]},"verifyMs":250,"allowCua":false}"#
+}

@@ -1,0 +1,26 @@
+namespace blood_native
+
+pub extern service NativeHost {
+    fn create(version: [u8]) -> u64 = "bn_create"
+    fn destroy(host: u64) = "bn_destroy"
+    fn dispatch(host: u64, cmd_id: u32, req_json: [u8]) -> i32 = "bn_dispatch"
+    fn result_len(host: u64) -> u64 = "bn_result_len"
+    fn result_copy(host: u64, mut dst: [u8]) -> i32 = "bn_result_copy"
+}
+
+/// Pure Blood service seam over `NativeHost`, allowing `server.blood` to be tested with mock layers.
+pub service NativeBridge {
+    fn create(version: [u8]) -> u64
+    fn destroy(host: u64)
+    fn dispatch(host: u64, cmd_id: u32, req_json: [u8]) -> i32
+    fn result_len(host: u64) -> u64
+    fn result_copy(host: u64, mut dst: [u8]) -> i32
+}
+
+pub layer NativeBridge.Live: NativeBridge needs { NativeHost } {
+    fn create(version: [u8]) -> u64 { NativeHost.create(version) }
+    fn destroy(host: u64) { NativeHost.destroy(host) }
+    fn dispatch(host: u64, cmd_id: u32, req_json: [u8]) -> i32 { NativeHost.dispatch(host, cmd_id, req_json) }
+    fn result_len(host: u64) -> u64 { NativeHost.result_len(host) }
+    fn result_copy(host: u64, mut dst: [u8]) -> i32 { NativeHost.result_copy(host, mut dst) }
+}
