@@ -1977,7 +1977,7 @@ int32_t bn_win_cmd_act(BnWinHost *host, const BnJsonVal *req) {
                 goto cleanup;
             }
             BOOL ro = FALSE;
-            double cur = 0.0, small = 0.0, mn = 0.0, mx = 0.0;
+            double cur = 0.0, small_step = 0.0, mn = 0.0, mx = 0.0;
             HRESULT hr = IUIAutomationRangeValuePattern_get_CurrentIsReadOnly(rp, &ro);
             if (SUCCEEDED(hr) && ro) {
                 IUIAutomationRangeValuePattern_Release(rp);
@@ -1985,7 +1985,7 @@ int32_t bn_win_cmd_act(BnWinHost *host, const BnJsonVal *req) {
                 goto cleanup;
             }
             if (SUCCEEDED(hr)) hr = IUIAutomationRangeValuePattern_get_CurrentValue(rp, &cur);
-            if (SUCCEEDED(hr)) hr = IUIAutomationRangeValuePattern_get_CurrentSmallChange(rp, &small);
+            if (SUCCEEDED(hr)) hr = IUIAutomationRangeValuePattern_get_CurrentSmallChange(rp, &small_step);
             if (SUCCEEDED(hr)) hr = IUIAutomationRangeValuePattern_get_CurrentMinimum(rp, &mn);
             if (SUCCEEDED(hr)) hr = IUIAutomationRangeValuePattern_get_CurrentMaximum(rp, &mx);
             if (FAILED(hr)) {
@@ -1994,8 +1994,8 @@ int32_t bn_win_cmd_act(BnWinHost *host, const BnJsonVal *req) {
                 goto cleanup;
             }
             double val = (verb == BN_VERB_SET_RANGE) ? range_target_val
-                       : (verb == BN_VERB_INCREMENT) ? (cur + small)
-                                                     : (cur - small);
+                       : (verb == BN_VERB_INCREMENT) ? (cur + small_step)
+                                                     : (cur - small_step);
             if (!isfinite(val) || val < mn || val > mx) {
                 IUIAutomationRangeValuePattern_Release(rp);
                 rc = bn_win_set_error(host, "out_of_range", "Choose a value within the target's minimum and maximum.");
