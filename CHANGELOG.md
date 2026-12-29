@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- **3D lift showcase orbit (`frame.tilt` + `s.lift()`).** Elevated plates now gently orbit while lifted when `frame.tilt` is enabled so centered dialogs still show perspective tilt and Z-axis parallax.
+- **`connectionString` auto-PII detector and synthetic replacement.** Detects PostgreSQL, MySQL, MariaDB, MongoDB, Redis, AMQP, and SQL Server URLs in `redact.auto`, deduplicates overlapping detector spans, and replaces them with deterministic demo connection strings under `redact.style: "replace"` and `s.substitute()`.
+
 ### Changed
 
 - **Replaced the Rust `native/` crate with a single unified Blood `screenplay-engine` binary across macOS and Windows.** Ported the native automation protocol core (`blood_native`), macOS Objective-C Accessibility/ScreenCaptureKit bridge, and zero-external-DLL Windows C23 UI Automation/Windows.Graphics.Capture bridge into `blood-render/blood_native/`. Merged native automation (`screenplay-engine native`) and Metal GPU rendering/preview (`render`, `preview`, `bench`) into one `screenplay-engine` binary shipped inside `@screenplay-video/native-darwin-arm64`, `@screenplay-video/native-darwin-x64` (now with Metal GPU support too), and `@screenplay-video/native-win32-x64` (`screenplay-engine.exe`), and deleted `native/` and Cargo completely.
+
+### Fixed
+
+- **Fixed `readme-media` example recording returning render JSON as extra files.** `scripts/record-examples.mjs` `gif` and `readme` makers now discard the `render()` result instead of forwarding it as extra output paths.
 
 ## 0.8.1
 
