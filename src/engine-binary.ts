@@ -201,13 +201,13 @@ export function resolveGpuEngineBinary(
   const gpuOverride = checkEnvOverride(env, "SCREENPLAY_GPU_BINARY");
   if (gpuOverride) return gpuOverride;
 
-  const build = `in a repo checkout with blood-render/, run \`${buildCommandHint(platform)}\`, or set SCREENPLAY_GPU_BINARY to a build of it`;
-
   if (platform === "win32") {
     return {
-      error: `\`screenplay preview\` needs screenplay-engine, which is prebuilt only for macOS (arm64 and x64), not ${platform}-${arch}. Use \`screenplay render <take> --draft\` for a quick look here, or ${build}.`,
+      error: `\`screenplay preview\` needs the Metal GPU renderer in screenplay-engine, which is prebuilt only for macOS (arm64 and x64), not ${platform}-${arch}. Use \`screenplay preview --web\` or \`screenplay render <take> --draft\` on Windows, or set SCREENPLAY_GPU_BINARY to an experimental build.`,
     };
   }
+
+  const build = `in a repo checkout with blood-render/, run \`${buildCommandHint(platform)}\`, or set SCREENPLAY_GPU_BINARY to a build of it`;
 
   const engineOverride = checkEnvOverride(env, "SCREENPLAY_ENGINE_BINARY");
   if (engineOverride) return engineOverride;

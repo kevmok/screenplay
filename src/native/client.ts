@@ -4,6 +4,7 @@
  * closes any running capture and exits cleanly when its Effect Scope closes.
  */
 import { spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Effect, Schema, type Scope } from "effect";
 import { BrowserError, messageOf } from "../errors.js";
@@ -210,10 +211,10 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
     return yield* new BrowserError({ message: binary.error });
   }
 
+  const unifiedEnvPath = process.env.SCREENPLAY_ENGINE_BINARY?.trim();
+  const nativeEnvPath = process.env.SCREENPLAY_NATIVE_BINARY?.trim();
   const fromUnifiedEnv =
-    !opts.binary &&
-    !process.env.SCREENPLAY_NATIVE_BINARY?.trim() &&
-    Boolean(process.env.SCREENPLAY_ENGINE_BINARY?.trim());
+    Boolean(unifiedEnvPath) && !nativeEnvPath && resolve(binary) === resolve(unifiedEnvPath!);
   const args = fromUnifiedEnv || usesNativeSubcommand(binary) ? ["native"] : [];
   const child = yield* Effect.try({
     try: () =>

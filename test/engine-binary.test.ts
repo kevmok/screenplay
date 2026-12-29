@@ -344,6 +344,7 @@ describe("GPU engine resolution", () => {
         resolveModule: () => pkgEngine,
       });
       expect("error" in res && res.error).toContain(`win32-${arch}`);
+      expect("error" in res && res.error).not.toContain("blood_native.main");
 
       expect(
         resolveGpuBinary({
@@ -401,6 +402,9 @@ rl.on("line", (line) => {
       delete process.env.SCREENPLAY_NATIVE_BINARY;
       process.env.SCREENPLAY_ENGINE_BINARY = customNamed;
       expect(await check()).toEqual(["native"]);
+      // Explicit binary path (e.g. from describeNativeHelper) matching SCREENPLAY_ENGINE_BINARY
+      // must also dispatch with ["native"].
+      expect(await check(customNamed)).toEqual(["native"]);
     } finally {
       if (prevEngine === undefined) delete process.env.SCREENPLAY_ENGINE_BINARY;
       else process.env.SCREENPLAY_ENGINE_BINARY = prevEngine;

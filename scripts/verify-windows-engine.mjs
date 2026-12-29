@@ -109,16 +109,20 @@ class JsonLinesProc {
     this.queue = [];
     this.waiters = [];
     this.closed = false;
+    this.exitCode = null;
+    this.exitSignal = null;
     createInterface({ input: this.proc.stdout }).on("line", (line) => {
       if (!line.trim()) return;
       const w = this.waiters.shift();
       if (w) w.resolve(line);
       else this.queue.push(line);
     });
-    this.proc.once("exit", (code) => {
+    this.proc.once("exit", (code, signal) => {
       this.closed = true;
+      this.exitCode = code;
+      this.exitSignal = signal;
       for (const w of this.waiters.splice(0)) {
-        w.reject(new Error(`${bin} exited (${code}). stderr: ${this.stderr}`));
+        w.reject(new Error(`${bin} exited (${code ?? signal}). stderr: ${this.stderr}`));
       }
     });
   }
@@ -146,11 +150,13 @@ class JsonLinesProc {
   async request(obj) {
     return JSON.parse(await this.sendRaw(JSON.stringify(obj)));
   }
-  async close() {
+  async close({ expectZero = true } = {}) {
     this.proc.stdin.end();
+    let timedOut = false;
     await new Promise((r) => {
       if (this.closed) return r();
       const t = setTimeout(() => {
+        timedOut = true;
         this.proc.kill();
         r();
       }, 5_000);
@@ -159,12 +165,25 @@ class JsonLinesProc {
         r();
       });
     });
+    if (expectZero) {
+      assert.equal(
+        timedOut,
+        false,
+        `Process did not exit cleanly after quit. stderr: ${this.stderr}`,
+      );
+      assert.equal(
+        this.exitCode,
+        0,
+        `Expected exit code 0, got code=${this.exitCode} signal=${this.exitSignal}. stderr: ${this.stderr}`,
+      );
+    }
   }
 }
 
 // 3. Protocol smoke checks (always run).
 {
   const engine = new JsonLinesProc(exe, ["native"]);
+  let smokeOk = false;
   try {
     const r1 = await engine.request({ id: 1, cmd: "hello" });
     assert.equal(r1.id, 1);
@@ -200,9 +219,10 @@ class JsonLinesProc {
     const r7 = await engine.request({ id: 6, cmd: "quit" });
     assert.equal(r7.id, 6);
     assert.equal(r7.ok, true);
+    smokeOk = true;
     console.log("PASS: Windows protocol smoke checks (7/7)");
   } finally {
-    await engine.close();
+    await engine.close({ expectZero: smokeOk });
   }
 }
 
@@ -227,6 +247,7 @@ if (values.fixture) {
     assert.equal(reply.ok, true, `${label} failed: ${JSON.stringify(reply)}`);
     return reply.result;
   };
+  let fixtureOk = false;
 
   try {
     const f = await monitor.request({ op: "fixture" });
@@ -379,10 +400,11 @@ if (values.fixture) {
     );
 
     await mustOk("quit", "quit");
+    fixtureOk = true;
   } finally {
     await monitor.request({ op: "quit" }).catch(() => {});
-    await monitor.close();
-    await engine.close();
+    await monitor.close({ expectZero: false });
+    await engine.close({ expectZero: fixtureOk });
     rmSync(work, { recursive: true, force: true });
   }
 }
