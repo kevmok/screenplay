@@ -1,29 +1,34 @@
 /**
- * Locates the `screenplay-gpu` binary, reports on it for `screenplay doctor`, and runs its preview
- * for `screenplay preview`.
+ * Locates the Blood GPU binary (`screenplay-engine`, or legacy `screenplay-gpu`), reports on it
+ * for `screenplay doctor`, and runs its preview for `screenplay preview`.
  *
- * Resolution order:
- * 1. `SCREENPLAY_GPU_BINARY` environment variable (explicit override for tests or custom builds).
- * 2. The optional npm package `@screenplay-video/native-darwin-arm64`, which carries it beside
- *    `screenplay-native`. A release whose GPU build failed ships the package without it.
- * 3. A local Blood build inside this repository (`blood-render/target/screenplay-gpu`).
+ * Resolution order is owned by `src/engine-binary.ts`:
+ * 1. `SCREENPLAY_GPU_BINARY`, then `SCREENPLAY_ENGINE_BINARY` (non-Windows).
+ * 2. Optional npm packages `@screenplay-video/native-darwin-arm64` and
+ *    `@screenplay-video/native-darwin-x64` (`bin/screenplay-engine`, falling back to legacy
+ *    `bin/screenplay-gpu` on `darwin-arm64`).
+ * 3. Local Blood build inside this repository (`blood-render/target/[release|debug]/screenplay-engine`,
+ *    falling back to `screenplay-gpu`).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { constants } from "node:os";
-import { join, resolve } from "node:path";
 import { Effect, Schema } from "effect";
-import { packageRoot } from "./paths.js";
+import {
+  GPU_PACKAGE,
+  GPU_PACKAGES,
+  resolveGpuEngineBinary,
+  type EngineBinarySource,
+  type EngineLookup,
+} from "./engine-binary.js";
 
-export const GPU_PACKAGE = "@screenplay-video/native-darwin-arm64";
+export { GPU_PACKAGE, GPU_PACKAGES };
 
 export interface ResolvedGpuBinary {
   path: string;
-  source: "env" | "package" | "local";
+  source: EngineBinarySource;
 }
 
-/** `screenplay-gpu` was not found, or did not start. */
+/** The GPU engine binary was not found, or did not start. */
 export class GpuBinaryError extends Schema.TaggedError<
   GpuBinaryError,
   { readonly brand: unique symbol }
@@ -32,52 +37,11 @@ export class GpuBinaryError extends Schema.TaggedError<
 }) {}
 
 /** Where to look for the binary. Every default is this machine's own. */
-export interface GpuLookup {
-  platform?: NodeJS.Platform;
-  arch?: string;
-  env?: NodeJS.ProcessEnv;
-  resolveModule?: (id: string) => string;
-  root?: string;
-}
+export type GpuLookup = EngineLookup;
 
-/** Find the `screenplay-gpu` executable on disk, or explain why it is missing. */
+/** Find the GPU executable on disk, or explain why it is missing. */
 export function resolveGpuBinary(opts: GpuLookup = {}): ResolvedGpuBinary | { error: string } {
-  const platform = opts.platform ?? process.platform;
-  const arch = opts.arch ?? process.arch;
-  const env = opts.env ?? process.env;
-
-  const override = env.SCREENPLAY_GPU_BINARY?.trim();
-  if (override) {
-    const path = resolve(override);
-    return existsSync(path)
-      ? { path, source: "env" }
-      : { error: `SCREENPLAY_GPU_BINARY points to ${path}, which does not exist.` };
-  }
-
-  const packaged = platform === "darwin" && arch === "arm64";
-  if (packaged) {
-    const resolveModule = opts.resolveModule ?? createRequire(import.meta.url).resolve;
-    try {
-      const path = resolveModule(`${GPU_PACKAGE}/bin/screenplay-gpu`);
-      if (existsSync(path)) return { path, source: "package" };
-    } catch {
-      // Package not installed, or released without the GPU binary; fall through to local build.
-    }
-  }
-
-  const target = join(opts.root ?? packageRoot, "blood-render", "target");
-  for (const dir of [".", "release", "debug"]) {
-    const local = join(target, dir, "screenplay-gpu");
-    if (existsSync(local)) return { path: local, source: "local" };
-  }
-
-  const build =
-    "in a repo checkout with blood-render/, run `cd blood-render && blood build screenplay_gpu.main -o target/screenplay-gpu`, or set SCREENPLAY_GPU_BINARY to a build of it";
-  return {
-    error: packaged
-      ? `\`screenplay preview\` needs screenplay-gpu, which is not installed. Update screenplay-video without --no-optional (${GPU_PACKAGE} carries it when the release includes it), or ${build}. \`screenplay render\` works without it.`
-      : `\`screenplay preview\` needs screenplay-gpu, which is prebuilt only for macOS on Apple Silicon, not ${platform}-${arch}. Use \`screenplay render <take> --draft\` for a quick look here, or ${build}.`,
-  };
+  return resolveGpuEngineBinary(opts);
 }
 
 /** The renderer SCREENPLAY_RENDERER asks for, `auto` when it is unset, or why its value is none. */
