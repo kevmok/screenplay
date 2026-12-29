@@ -11,6 +11,12 @@ STDAPI CreateDirect3D11DeviceFromDXGIDevice(IDXGIDevice *dxgiDevice, IInspectabl
 static const GUID BN_IID_IClosable = {
     0x30D5A829, 0x7FA4, 0x4026, {0x83, 0xBB, 0xD7, 0x5B, 0xAE, 0x4E, 0xA9, 0x9E}
 };
+static const GUID BN_IID_IDXGIDevice = {
+    0x54EC77FA, 0x1377, 0x44E6, {0x8C, 0x32, 0x88, 0xFD, 0x5F, 0x44, 0xC8, 0x4C}
+};
+static const GUID BN_IID_ID3D11Texture2D = {
+    0x6F15AAF2, 0xD208, 0x4E89, {0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}
+};
 static const GUID BN_IID_IDirect3DDevice = {
     0xA37624AB, 0x8D5F, 0x4650, {0x9D, 0x3E, 0x9E, 0xAE, 0x3D, 0x9B, 0xC6, 0x70}
 };
@@ -497,7 +503,7 @@ static bool bn_wgc_setup(HWND hwnd, BnWgcCtx *ctx, BnCapErr *err) {
 
     /* Wrap IDXGIDevice into WinRT IDirect3DDevice. */
     IDXGIDevice *dxgi = NULL;
-    hr = ID3D11Device_QueryInterface(ctx->d3d_device, &IID_IDXGIDevice, (void **)&dxgi);
+    hr = ID3D11Device_QueryInterface(ctx->d3d_device, &BN_IID_IDXGIDevice, (void **)&dxgi);
     if (FAILED(hr) || !dxgi) {
         bn_cap_err_os(err, "QueryInterface(IDXGIDevice)", hr);
         bn_wgc_ctx_destroy(ctx, false);
@@ -686,7 +692,7 @@ static bool bn_wgc_encode_frame(
     }
 
     ID3D11Texture2D *src_tex = NULL;
-    hr = access->lpVtbl->GetInterface(access, &IID_ID3D11Texture2D, (void **)&src_tex);
+    hr = access->lpVtbl->GetInterface(access, &BN_IID_ID3D11Texture2D, (void **)&src_tex);
     access->lpVtbl->Release(access);
     if (FAILED(hr) || !src_tex) {
         bn_cap_err_os(err, "GetInterface(ID3D11Texture2D)", hr);
