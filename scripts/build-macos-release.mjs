@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
- * Builds, signs, smoke-tests, stages, and uploads the macOS native packages
- * (`@screenplay-video/native-darwin-arm64` including Blood `screenplay-gpu`, and
- * `@screenplay-video/native-darwin-x64`) from an Apple Silicon Mac so GitHub Releases
- * never wait on GitHub's hosted macOS runner pool.
+ * Builds, signs, smoke-tests, stages, and uploads the unified Blood `screenplay-engine` macOS
+ * packages (`@screenplay-video/native-darwin-arm64` and `@screenplay-video/native-darwin-x64`)
+ * from an Apple Silicon Mac so GitHub Releases never wait on GitHub's hosted macOS runner pool.
  *
  * Usage:
  *   bun run build:macos-release [version] [--no-upload] [--out <dir>]
@@ -44,60 +43,58 @@ if (version !== pkgVersion) {
   );
 }
 
-const cargoToml = readFileSync(join(root, "native", "screenplay-native", "Cargo.toml"), "utf8");
-const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargoToml)?.[1];
-if (cargoVersion !== version) {
-  fail(`native/screenplay-native/Cargo.toml version (${cargoVersion}) does not match ${version}.`);
-}
-
-const gpuPkg = readFileSync(join(root, "blood-render", "screenplay_gpu", "package.blood"), "utf8");
-const gpuPkgVersion = /^\s*version:\s*"([^"]+)"/m.exec(gpuPkg)?.[1];
-if (gpuPkgVersion !== version) {
-  fail(
-    `blood-render/screenplay_gpu/package.blood version (${gpuPkgVersion}) does not match ${version}.`,
-  );
+for (const relPkg of [
+  join("blood-render", "blood_native", "package.blood"),
+  join("blood-render", "screenplay_gpu", "package.blood"),
+]) {
+  const text = readFileSync(join(root, relPkg), "utf8");
+  const ver = /^\s*version:\s*"([^"]+)"/m.exec(text)?.[1];
+  if (ver !== version) {
+    fail(`${relPkg} version (${ver}) does not match ${version}.`);
+  }
 }
 
 const env = {
   ...process.env,
-  PATH: `${join(homedir(), ".cargo", "bin")}:${join(homedir(), ".blood", "bin")}:${process.env.PATH ?? ""}`,
+  PATH: `${join(homedir(), ".blood", "bin")}:${process.env.PATH ?? ""}`,
   COPYFILE_DISABLE: "1",
 };
-
-const installedTargets = run("rustup", ["target", "list", "--installed"], { cwd: root, env });
-if (!installedTargets.split(/\r?\n/).includes("x86_64-apple-darwin")) {
-  console.log("Installing Rust target x86_64-apple-darwin...");
-  runInherit("rustup", ["target", "add", "x86_64-apple-darwin"], { cwd: root, env });
-}
-
-console.log(
-  `==> Testing and building screenplay-native (${version}) for darwin-arm64 and darwin-x64...`,
-);
-const nativeDir = join(root, "native");
-runInherit("cargo", ["test", "--release", "--locked"], { cwd: nativeDir, env });
-runInherit("cargo", ["build", "--release", "--locked"], { cwd: nativeDir, env });
-runInherit("cargo", ["build", "--release", "--locked", "--target", "x86_64-apple-darwin"], {
-  cwd: nativeDir,
-  env,
-});
-
-const arm64Native = join(nativeDir, "target", "release", "screenplay-native");
-const x64Native = join(nativeDir, "target", "x86_64-apple-darwin", "release", "screenplay-native");
 
 const bloodVersionOut = run("blood", ["--version"], { cwd: root, env }).trim();
 const bloodVer = /^blood\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/.exec(bloodVersionOut)?.[1];
 if (!bloodVer) fail(`Could not parse Blood toolchain version from "${bloodVersionOut}".`);
-console.log(`==> Testing and building screenplay-gpu (${version}) with Blood ${bloodVer}...`);
+console.log(
+  `==> Testing, checking, linting, and building unified screenplay-engine (${version}) with Blood ${bloodVer}...`,
+);
 
 const bloodDir = join(root, "blood-render");
-const gpuBinary = join(bloodDir, "target", "screenplay-gpu");
-mkdirSync(dirname(gpuBinary), { recursive: true });
+const targetDir = join(bloodDir, "target");
+mkdirSync(targetDir, { recursive: true });
+const arm64Engine = join(targetDir, "screenplay-engine");
+const x64Engine = join(targetDir, "screenplay-engine-x64");
+
 runInherit("blood", ["test"], { cwd: bloodDir, env });
+runInherit("blood", ["check"], { cwd: bloodDir, env });
+runInherit("blood", ["lint"], { cwd: bloodDir, env });
 runInherit("blood", ["pkg", "fetch"], { cwd: bloodDir, env });
-runInherit("blood", ["build", "screenplay_gpu.main", "--opt", "3", "-o", gpuBinary], {
+runInherit("blood", ["build", "screenplay_gpu.main", "--opt", "3", "-o", arm64Engine], {
   cwd: bloodDir,
   env,
 });
+runInherit(
+  "blood",
+  [
+    "build",
+    "screenplay_gpu.main",
+    "--opt",
+    "3",
+    "--target",
+    "x86_64-apple-darwin",
+    "-o",
+    x64Engine,
+  ],
+  { cwd: bloodDir, env },
+);
 
 const noticesCandidates = [
   join(bloodDir, "THIRD-PARTY-NOTICES-BLOOD.md"),
@@ -108,11 +105,10 @@ if (!noticesPath) {
   fail(`Could not find Blood THIRD-PARTY-NOTICES.md in: ${noticesCandidates.join(", ")}`);
 }
 
-console.log("==> Signing and verifying macOS binaries...");
+console.log("==> Signing and verifying macOS arm64 and x64 binaries...");
 for (const [bin, expectedArch] of [
-  [arm64Native, "arm64"],
-  [gpuBinary, "arm64"],
-  [x64Native, "x86_64"],
+  [arm64Engine, "arm64"],
+  [x64Engine, "x86_64"],
 ]) {
   runInherit("codesign", ["--force", "--sign", "-", bin], { cwd: root, env });
   runInherit("codesign", ["--verify", bin], { cwd: root, env });
@@ -122,22 +118,23 @@ for (const [bin, expectedArch] of [
   }
 }
 
-console.log("==> Smoke testing arm64 binaries...");
-const helloOut = execFileSync(arm64Native, [], {
-  input: '{"id":1,"cmd":"hello"}\n',
+console.log("==> Smoke testing arm64 screenplay-engine...");
+const verOut = run(arm64Engine, ["--version"], { cwd: root, env }).trim();
+console.log(`   ${verOut}`);
+if (!verOut.includes(`screenplay-engine ${version}`)) {
+  fail(
+    `Expected screenplay-engine --version to contain "screenplay-engine ${version}", got "${verOut}".`,
+  );
+}
+const helloOut = execFileSync(arm64Engine, ["native"], {
+  input: '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n',
   encoding: "utf8",
   env,
 });
-if (!helloOut.includes('"ok":true')) {
-  fail(`screenplay-native hello smoke test failed: ${helloOut}`);
+if (!helloOut.includes('"ok":true') || !helloOut.includes('"os":"macos"')) {
+  fail(`screenplay-engine native hello smoke test failed: ${helloOut}`);
 }
-const gpuVerOut = run(gpuBinary, ["--version"], { cwd: root, env }).trim();
-console.log(`   ${gpuVerOut}`);
-if (!gpuVerOut.includes(`screenplay-gpu ${version}`)) {
-  fail(
-    `Expected screenplay-gpu --version to contain "screenplay-gpu ${version}", got "${gpuVerOut}".`,
-  );
-}
+runInherit(arm64Engine, ["preview", "--smoke"], { cwd: root, env });
 
 const persistentOut = values.out ? resolve(values.out) : undefined;
 const workDir = persistentOut ?? mkdtempSync(join(tmpdir(), `screenplay-macos-${version}-`));
@@ -152,11 +149,9 @@ try {
       join(root, "scripts", "native-packages.mjs"),
       "stage",
       "darwin-arm64",
-      arm64Native,
+      arm64Engine,
       arm64Stage,
       version,
-      "--gpu",
-      gpuBinary,
       "--blood-notices",
       noticesPath,
     ],
@@ -168,9 +163,11 @@ try {
       join(root, "scripts", "native-packages.mjs"),
       "stage",
       "darwin-x64",
-      x64Native,
+      x64Engine,
       x64Stage,
       version,
+      "--blood-notices",
+      noticesPath,
     ],
     { cwd: root, env },
   );
@@ -211,7 +208,7 @@ try {
         "--title",
         version,
         "--notes",
-        `Draft release staging locally built macOS binaries for ${version}.`,
+        `Draft release staging locally built Blood macOS binaries for ${version}.`,
       ];
       if (version.includes("-")) args.push("--prerelease");
       args.push(arm64Tgz, x64Tgz, sumsFile);

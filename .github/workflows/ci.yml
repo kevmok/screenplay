@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, all-blood-engine]
   workflow_dispatch:
 
 permissions:
@@ -35,20 +35,77 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
-  native:
-    name: native (windows-latest)
-    # Runs on pushes to main and manual runs, so pull requests stay fast on Linux (docs/ci.md).
-    # macOS validation and native/Blood GPU builds run locally on Apple Silicon (docs/releasing.md).
-    if: github.event_name != 'pull_request'
+  engine-windows:
+    name: engine (windows-latest, Blood)
+    # Runs on pushes to main (or all-blood-engine), PRs touching blood-render or CI, and manual runs.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.title, 'blood')
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
+      - name: Preserve canonical LF endings on checkout
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Test and build screenplay-native
-        working-directory: native
+      - uses: ./.github/actions/setup-blood-windows
+
+      - name: Test, check, lint, and build Blood screenplay-engine.exe
+        working-directory: blood-render/blood_native
+        shell: pwsh
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
+          blood test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$PWD\..\target" | Out-Null
+          $out = (Resolve-Path "$PWD\..\target").Path + "\screenplay-engine.exe"
+          blood build blood_native.main --opt 3 -o $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test screenplay-engine.exe on Windows
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "blood-render\target\screenplay-engine.exe").Path
+          $ver = & $exe --version
+          Write-Host "VERSION: $ver"
+          if ($LASTEXITCODE -ne 0 -or $ver -notmatch '^screenplay-engine ') {
+            throw "Unexpected --version output: $ver"
+          }
+          $requests = @(
+            '{"id":1,"cmd":"hello"}',
+            'not-json',
+            '{"id":2,"cmd":"dance"}',
+            '{"id":3,"cmd":"windows","app":{"name":"explorer"}}',
+            '{"id":4,"cmd":"launch","app":{"name":"notepad"}}',
+            '{"id":5,"cmd":"captureStop"}',
+            '{"id":6,"cmd":"quit"}'
+          ) -join "`n"
+          $replies = $requests | & $exe native
+          if ($LASTEXITCODE -ne 0) { throw "screenplay-engine.exe native exited $LASTEXITCODE" }
+          $replies | ForEach-Object { Write-Host $_ }
+          $lines = @($replies | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($lines.Count -ne 7) { throw "Expected 7 reply lines, got $($lines.Count)" }
+          $r1 = $lines[0] | ConvertFrom-Json
+          if (-not $r1.ok -or $r1.result.os -ne "windows" -or -not $r1.result.permissions.accessibility) {
+            throw "Bad hello reply: $($lines[0])"
+          }
+          $r2 = $lines[1] | ConvertFrom-Json
+          if ($r2.ok -or $r2.error.code -ne "bad_json") { throw "Expected bad_json: $($lines[1])" }
+          $r3 = $lines[2] | ConvertFrom-Json
+          if ($r3.ok -or $r3.error.code -ne "unknown_cmd") { throw "Expected unknown_cmd: $($lines[2])" }
+          $r4 = $lines[3] | ConvertFrom-Json
+          if (-not $r4.ok) { throw "Expected ok on windows query: $($lines[3])" }
+          $r5 = $lines[4] | ConvertFrom-Json
+          if ($r5.ok -or $r5.error.code -ne "no_background_launch") { throw "Expected no_background_launch: $($lines[4])" }
+          $r6 = $lines[5] | ConvertFrom-Json
+          if ($r6.ok -or $r6.error.code -ne "capture_not_running") { throw "Expected capture_not_running: $($lines[5])" }
+          $r7 = $lines[6] | ConvertFrom-Json
+          if (-not $r7.ok) { throw "Expected ok on quit: $($lines[6])" }
+          Write-Host "ALL WINDOWS BLOOD SMOKE TESTS PASSED"

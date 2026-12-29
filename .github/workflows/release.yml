@@ -1,8 +1,8 @@
 name: Release
 
 # `bun run release <version>` commits the version and tags it.
-# `bun run build:macos-release <version>` builds and uploads the signed macOS arm64 (native + Blood
-# GPU) and macOS x64 packages to the draft GitHub release for `v<version>`.
+# `bun run build:macos-release <version>` builds and uploads the signed Blood macOS arm64 and x64
+# `screenplay-engine` packages to the draft GitHub release for `v<version>`.
 # Pushing `main` and `v<version>` runs this workflow on Linux and Windows only (no GitHub macOS runner).
 on:
   push:
@@ -24,7 +24,6 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    # The checks CI runs on Linux, about 1.5 minutes from cold caches.
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,8 +41,6 @@ jobs:
           fi
           node scripts/release-notes.mjs "$version" > /dev/null
 
-      # The same checks as CI, with no browser: the e2e files run on the maintainer's machine, in
-      # `bun run validate`, before the release is cut (docs/releasing.md).
       - uses: ./.github/actions/setup
         with:
           chromium: "false"
@@ -54,31 +51,51 @@ jobs:
 
   build-native:
     needs: validate
-    name: build-native (win32-x64)
+    name: build-engine (win32-x64, Blood)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
+      - name: Preserve canonical LF endings on checkout
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Build and test screenplay-native
-        working-directory: native
-        shell: bash
+      - id: blood
+        uses: ./.github/actions/setup-blood-windows
+
+      - name: Test, check, lint, and build Blood screenplay-engine.exe
+        working-directory: blood-render/blood_native
+        shell: pwsh
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
+          blood test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$PWD\..\target" | Out-Null
+          $out = (Resolve-Path "$PWD\..\target").Path + "\screenplay-engine.exe"
+          blood build blood_native.main --opt 3 -o $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage Windows platform npm package
         shell: bash
+        env:
+          BLOOD_NOTICES: ${{ steps.blood.outputs.notices }}
         run: |
           version=$(node -p "require('./package.json').version")
-          node scripts/native-packages.mjs stage win32-x64 native/target/release/screenplay-native.exe staged/win32-x64 "$version"
+          node scripts/native-packages.mjs stage win32-x64 blood-render/target/screenplay-engine.exe staged/win32-x64 "$version" --blood-notices "$BLOOD_NOTICES"
 
-      - name: Smoke test staged binary
+      - name: Smoke test staged Windows binary
         shell: bash
         run: |
-          out=$(printf '{"id":1,"cmd":"hello"}\n' | staged/win32-x64/bin/screenplay-native.exe)
+          staged/win32-x64/bin/screenplay-engine.exe --version
+          out=$(printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | staged/win32-x64/bin/screenplay-engine.exe native)
           echo "$out"
           printf '%s\n' "$out" | grep -q '"ok":true'
 
@@ -93,7 +110,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      # contents: write is required to read assets from a draft release before it is published.
       contents: write
       id-token: write
     steps:
@@ -150,8 +166,8 @@ jobs:
               echo "::error::$dir/package.json version ($pkg_ver) does not match $version."
               exit 1
             fi
+            test -f "$dir/bin/screenplay-engine"
           done
-          test -f staged/native-darwin-arm64/bin/screenplay-gpu
 
       - name: Restore executable permissions and verify staged packages
         run: |
@@ -163,24 +179,20 @@ jobs:
           fi
           for pkg in "${pkgs[@]}"; do
             dir=$(dirname "$pkg")
-            for name in screenplay-native screenplay-gpu; do
-              bin="$dir/bin/$name"
-              if [ -f "$bin" ]; then
-                chmod 0755 "$bin"
-                test -x "$bin"
-              fi
-            done
+            bin="$dir/bin/screenplay-engine"
+            if [ -f "$bin" ]; then
+              chmod 0755 "$bin"
+              test -x "$bin"
+            fi
             tgz=$(cd "$dir" && npm pack --silent)
-            for name in screenplay-native screenplay-gpu; do
-              if [ -f "$dir/bin/$name" ]; then
-                mode=$(tar -tvzf "$dir/$tgz" "package/bin/$name" | awk '{print $1}')
-                echo "$dir: package/bin/$name mode=$mode"
-                case "$mode" in
-                  *x*) ;;
-                  *) echo "::error::$dir $name is not executable in packed tarball ($mode)"; exit 1 ;;
-                esac
-              fi
-            done
+            if [ -f "$bin" ]; then
+              mode=$(tar -tvzf "$dir/$tgz" "package/bin/screenplay-engine" | awk '{print $1}')
+              echo "$dir: package/bin/screenplay-engine mode=$mode"
+              case "$mode" in
+                *x*) ;;
+                *) echo "::error::$dir screenplay-engine is not executable in packed tarball ($mode)"; exit 1 ;;
+              esac
+            fi
             rm -f "${dir:?}/${tgz:?}"
           done
 
@@ -212,15 +224,12 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      # Trusted publishing: npm takes the workflow's OIDC token in place of an npm token, and
-      # adds provenance to the package.
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Trusted publishing needs Node 22.14 or later and npm 11.5.1 or later. Node 24 ships npm 11.
       - uses: ./.github/actions/setup
         with:
           node-version: "24"
@@ -242,8 +251,6 @@ jobs:
 
       - name: Publish to npm
         env:
-          # A repository variable: "stage" publishes with `npm stage publish`, so the version
-          # waits on npmjs.com until a maintainer approves it with 2FA. Anything else publishes.
           MODE: ${{ vars.NPM_PUBLISH_MODE }}
         run: |
           version=$(jq -r .version package.json)
@@ -285,8 +292,6 @@ jobs:
             gh release create "$TAG" --verify-tag --title "$version" --notes-file notes.md "${prerelease[@]}"
           fi
 
-  # A release made with this workflow's token starts no other workflow, so readme-media.yml's
-  # `release: published` trigger never sees it. It is called from here instead.
   readme-media:
     needs: github-release
     permissions:

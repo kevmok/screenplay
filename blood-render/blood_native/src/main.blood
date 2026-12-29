@@ -1,7 +1,36 @@
 namespace blood_native
 
+priv const ENGINE_VERSION: str = "0.8.1"
+
+priv fn dispatch_cli(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Env, NativeBridge }
+    fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("screenplay-engine $ENGINE_VERSION\n")?
+        return 0
+    }
+    if args.is_empty() || (args.len() == 1 && args[0] == "native") {
+        return run_native_with_version(ENGINE_VERSION)
+    }
+    if args[0] == "render" {
+        std.sys.Stdio.write_out("{\"event\":\"error\",\"code\":\"unsupported\",\"message\":\"GPU rendering is not enabled in this platform build yet; use Skia.\"}\n")?
+        return 1
+    }
+    if args[0] == "preview" || args[0] == "bench" {
+        std.sys.Stdio.eprintln("screenplay-engine: native GPU preview/bench is not enabled in this platform build yet; use `screenplay preview --web`.")
+        return 2
+    }
+    std.sys.Stdio.eprintln("Usage: screenplay-engine native | render <plan.json> | preview [take] | bench [take] | --version")
+    2
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, NativeHost, NativeBridge.Live } {
-        run_native_with_version("0.8.1")
+        dispatch_cli(std.os.args()) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("screenplay-engine: stdio error: $kind")
+                1
+            }
+        }
     }
 }
