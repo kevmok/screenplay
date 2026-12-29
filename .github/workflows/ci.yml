@@ -71,43 +71,37 @@ jobs:
           blood build blood_native.main --opt 3 -o $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Smoke test screenplay-engine.exe on Windows
+      - name: Run Windows C23 bridge unit tests (JSON, frames, UIA routes/roles/scroll/effects)
         shell: pwsh
         run: |
+          $jsonTest = Join-Path $env:RUNNER_TEMP "bn_win_json_test.exe"
+          & $env:BLOOD_CC -std=c23 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS `
+            -I blood-render/blood_native/include -I blood-render/blood_native/win `
+            blood-render/blood_native/win/bn_win_json_test.c -o $jsonTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $jsonTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $uiaTest = Join-Path $env:RUNNER_TEMP "bn_win_uia_test.exe"
+          & $env:BLOOD_CC -std=c23 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS `
+            -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS `
+            -I blood-render/blood_native/include -I blood-render/blood_native/win `
+            blood-render/blood_native/win/bn_win_uia_test.c `
+            blood-render/blood_native/win/bn_win_windows.c `
+            blood-render/blood_native/win/bn_win_capture.c `
+            -luser32 -lkernel32 -lole32 -loleaut32 -ldwmapi -lwtsapi32 -ld3d11 -lwindowscodecs -lruntimeobject -luuid `
+            -o $uiaTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $uiaTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify PE imports and live Windows UIA/WGC fixture end-to-end
+        shell: pwsh
+        run: |
+          $fixtureDir = Join-Path $env:RUNNER_TEMP "win-fixture"
+          & blood-render\blood_native\harness\windows\build.ps1 -OutputDirectory $fixtureDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = (Resolve-Path "blood-render\target\screenplay-engine.exe").Path
-          $ver = & $exe --version
-          Write-Host "VERSION: $ver"
-          if ($LASTEXITCODE -ne 0 -or $ver -notmatch '^screenplay-engine ') {
-            throw "Unexpected --version output: $ver"
-          }
-          $requests = @(
-            '{"id":1,"cmd":"hello"}',
-            'not-json',
-            '{"id":2,"cmd":"dance"}',
-            '{"id":3,"cmd":"windows","app":{"name":"explorer"}}',
-            '{"id":4,"cmd":"launch","app":{"name":"notepad"}}',
-            '{"id":5,"cmd":"captureStop"}',
-            '{"id":6,"cmd":"quit"}'
-          ) -join "`n"
-          $replies = $requests | & $exe native
-          if ($LASTEXITCODE -ne 0) { throw "screenplay-engine.exe native exited $LASTEXITCODE" }
-          $replies | ForEach-Object { Write-Host $_ }
-          $lines = @($replies | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          if ($lines.Count -ne 7) { throw "Expected 7 reply lines, got $($lines.Count)" }
-          $r1 = $lines[0] | ConvertFrom-Json
-          if (-not $r1.ok -or $r1.result.os -ne "windows" -or -not $r1.result.permissions.accessibility) {
-            throw "Bad hello reply: $($lines[0])"
-          }
-          $r2 = $lines[1] | ConvertFrom-Json
-          if ($r2.ok -or $r2.error.code -ne "bad_json") { throw "Expected bad_json: $($lines[1])" }
-          $r3 = $lines[2] | ConvertFrom-Json
-          if ($r3.ok -or $r3.error.code -ne "unknown_cmd") { throw "Expected unknown_cmd: $($lines[2])" }
-          $r4 = $lines[3] | ConvertFrom-Json
-          if (-not $r4.ok) { throw "Expected ok on windows query: $($lines[3])" }
-          $r5 = $lines[4] | ConvertFrom-Json
-          if ($r5.ok -or $r5.error.code -ne "no_background_launch") { throw "Expected no_background_launch: $($lines[4])" }
-          $r6 = $lines[5] | ConvertFrom-Json
-          if ($r6.ok -or $r6.error.code -ne "capture_not_running") { throw "Expected capture_not_running: $($lines[5])" }
-          $r7 = $lines[6] | ConvertFrom-Json
-          if (-not $r7.ok) { throw "Expected ok on quit: $($lines[6])" }
-          Write-Host "ALL WINDOWS BLOOD SMOKE TESTS PASSED"
+          $fixtureExe = Join-Path $fixtureDir "MonitorFixture.exe"
+          node scripts/verify-windows-engine.mjs $exe --fixture $fixtureExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

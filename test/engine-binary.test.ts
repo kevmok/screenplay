@@ -52,8 +52,11 @@ describe("engine-binary unified metadata", () => {
   it("detects unified screenplay-engine binaries for the native subcommand", () => {
     expect(usesNativeSubcommand("/pkg/bin/screenplay-engine")).toBe(true);
     expect(usesNativeSubcommand("/pkg/bin/SCREENPLAY-ENGINE")).toBe(true);
+    expect(usesNativeSubcommand("/repo/blood-render/target/screenplay-engine-x64")).toBe(true);
+    expect(usesNativeSubcommand("/repo/blood-render/target/screenplay-engine-arm64")).toBe(true);
     expect(usesNativeSubcommand("C:\\pkg\\bin\\screenplay-engine.exe")).toBe(true);
     expect(usesNativeSubcommand("C:\\pkg\\bin\\SCREENPLAY-ENGINE.EXE")).toBe(true);
+    expect(usesNativeSubcommand("C:\\pkg\\bin\\screenplay-engine-x64.exe")).toBe(true);
     expect(usesNativeSubcommand("screenplay-engine")).toBe(true);
     expect(usesNativeSubcommand("/pkg/bin/screenplay-native")).toBe(false);
     expect(usesNativeSubcommand("C:\\pkg\\bin\\screenplay-native.exe")).toBe(false);
@@ -183,7 +186,9 @@ describe("native engine resolution", () => {
       root: empty,
       resolveModule: notInstalled,
     });
-    expect("error" in err && err.error).toContain("cd blood-render && blood build");
+    expect("error" in err && err.error).toContain(
+      "cd blood-render && blood pkg fetch && blood build",
+    );
     expect("error" in err && err.error).not.toMatch(/cargo|rust/i);
 
     const winErr = findNativeBinary({
@@ -194,7 +199,8 @@ describe("native engine resolution", () => {
       resolveModule: notInstalled,
     });
     expect("error" in winErr && winErr.error).toContain("screenplay-engine.exe");
-    expect("error" in winErr && winErr.error).not.toMatch(/cargo|rust/i);
+    expect("error" in winErr && winErr.error).toContain("blood_native.main");
+    expect("error" in winErr && winErr.error).not.toMatch(/cargo|rust|screenplay_gpu\.main/i);
   });
 
   it("prefers bin/screenplay-engine over legacy bin/screenplay-native on darwin-x64", () => {
@@ -368,14 +374,16 @@ rl.on("line", (line) => {
 
   it("spawns screenplay-engine with ['native'] and legacy/mock binaries with []", async () => {
     const unified = touch("spawn/screenplay-engine", argvResponder, 0o755);
+    const unifiedX64 = touch("spawn/screenplay-engine-x64", argvResponder, 0o755);
+    const customNamed = touch("spawn/custom-engine-bin", argvResponder, 0o755);
     const legacy = touch("spawn/screenplay-native", argvResponder, 0o755);
     const mock = touch("spawn/mock-screenplay-native.mjs", argvResponder, 0o755);
 
-    const check = (binary: string) =>
+    const check = (binary?: string) =>
       Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const client = yield* acquireNativeClient({ binary });
+            const client = yield* acquireNativeClient(binary ? { binary } : {});
             const res = yield* client.request<{ argv: string[] }>("args");
             return res.argv;
           }),
@@ -383,7 +391,21 @@ rl.on("line", (line) => {
       );
 
     expect(await check(unified)).toEqual(["native"]);
+    expect(await check(unifiedX64)).toEqual(["native"]);
     expect(await check(legacy)).toEqual([]);
     expect(await check(mock)).toEqual([]);
+
+    const prevEngine = process.env.SCREENPLAY_ENGINE_BINARY;
+    const prevNative = process.env.SCREENPLAY_NATIVE_BINARY;
+    try {
+      delete process.env.SCREENPLAY_NATIVE_BINARY;
+      process.env.SCREENPLAY_ENGINE_BINARY = customNamed;
+      expect(await check()).toEqual(["native"]);
+    } finally {
+      if (prevEngine === undefined) delete process.env.SCREENPLAY_ENGINE_BINARY;
+      else process.env.SCREENPLAY_ENGINE_BINARY = prevEngine;
+      if (prevNative === undefined) delete process.env.SCREENPLAY_NATIVE_BINARY;
+      else process.env.SCREENPLAY_NATIVE_BINARY = prevNative;
+    }
   });
 });

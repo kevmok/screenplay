@@ -210,7 +210,11 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
     return yield* new BrowserError({ message: binary.error });
   }
 
-  const args = usesNativeSubcommand(binary) ? ["native"] : [];
+  const fromUnifiedEnv =
+    !opts.binary &&
+    !process.env.SCREENPLAY_NATIVE_BINARY?.trim() &&
+    Boolean(process.env.SCREENPLAY_ENGINE_BINARY?.trim());
+  const args = fromUnifiedEnv || usesNativeSubcommand(binary) ? ["native"] : [];
   const child = yield* Effect.try({
     try: () =>
       spawn(binary, args, {

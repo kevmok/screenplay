@@ -89,7 +89,7 @@ export function enginePackagesFor(
  */
 export function usesNativeSubcommand(binaryPath: string): boolean {
   const name = (binaryPath.split(/[\\/]/).pop() ?? "").toLowerCase();
-  return name === "screenplay-engine" || name === "screenplay-engine.exe";
+  return /^screenplay-engine(?:-(?:arm64|x64))?(?:\.exe)?$/.test(name);
 }
 
 function checkEnvOverride(
@@ -129,8 +129,8 @@ function findLocalBinary(root: string, filenames: readonly string[]): string | u
 
 function buildCommandHint(platform: NodeJS.Platform): string {
   return platform === "win32"
-    ? "cd blood-render && blood build screenplay_gpu.main -o target\\screenplay-engine.exe"
-    : "cd blood-render && blood build screenplay_gpu.main -o target/screenplay-engine";
+    ? "cd blood-render && blood pkg fetch && blood build blood_native.main --opt 3 -o target\\screenplay-engine.exe"
+    : "cd blood-render && blood pkg fetch && blood build screenplay_gpu.main --opt 3 -o target/screenplay-engine";
 }
 
 /**

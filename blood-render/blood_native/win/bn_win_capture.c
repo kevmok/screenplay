@@ -11,12 +11,6 @@ STDAPI CreateDirect3D11DeviceFromDXGIDevice(IDXGIDevice *dxgiDevice, IInspectabl
 static const GUID BN_IID_IClosable = {
     0x30D5A829, 0x7FA4, 0x4026, {0x83, 0xBB, 0xD7, 0x5B, 0xAE, 0x4E, 0xA9, 0x9E}
 };
-static const GUID BN_IID_IDXGIDevice = {
-    0x54EC77FA, 0x1377, 0x44E6, {0x8C, 0x32, 0x88, 0xFD, 0x5F, 0x44, 0xC8, 0x4C}
-};
-static const GUID BN_IID_ID3D11Texture2D = {
-    0x6F15AAF2, 0xD208, 0x4E89, {0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD8, 0x4F, 0x9C}
-};
 static const GUID BN_IID_IDirect3DDevice = {
     0xA37624AB, 0x8D5F, 0x4650, {0x9D, 0x3E, 0x9E, 0xAE, 0x3D, 0x9B, 0xC6, 0x70}
 };
@@ -308,7 +302,14 @@ static bool bn_win_dir_is_empty(const wchar_t *dir_w, bool *out_empty) {
     return true;
 }
 
-static bool bn_win_write_all(const wchar_t *path_w, const uint8_t *data, size_t len, bool create_new) {
+static bool bn_win_write_all(
+    const wchar_t *path_w,
+    const uint8_t *data,
+    size_t len,
+    bool create_new,
+    bool *out_created
+) {
+    if (out_created) *out_created = false;
     HANDLE h = CreateFileW(
         path_w,
         GENERIC_WRITE,
@@ -319,6 +320,7 @@ static bool bn_win_write_all(const wchar_t *path_w, const uint8_t *data, size_t 
         NULL
     );
     if (h == INVALID_HANDLE_VALUE) return false;
+    if (out_created) *out_created = true;
 
     size_t off = 0;
     bool ok = true;
@@ -452,7 +454,7 @@ static bool bn_wgc_setup(HWND hwnd, BnWgcCtx *ctx, BnCapErr *err) {
         return false;
     }
 
-    /* Create D3D11 hardware device with BGRA support. */
+    /* Create D3D11 hardware device with BGRA support, falling back to WARP on headless VMs. */
     hr = D3D11CreateDevice(
         NULL,
         D3D_DRIVER_TYPE_HARDWARE,
@@ -466,6 +468,28 @@ static bool bn_wgc_setup(HWND hwnd, BnWgcCtx *ctx, BnCapErr *err) {
         &ctx->d3d_ctx
     );
     if (FAILED(hr) || !ctx->d3d_device || !ctx->d3d_ctx) {
+        if (ctx->d3d_ctx) {
+            ID3D11DeviceContext_Release(ctx->d3d_ctx);
+            ctx->d3d_ctx = NULL;
+        }
+        if (ctx->d3d_device) {
+            ID3D11Device_Release(ctx->d3d_device);
+            ctx->d3d_device = NULL;
+        }
+        hr = D3D11CreateDevice(
+            NULL,
+            D3D_DRIVER_TYPE_WARP,
+            NULL,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            NULL,
+            0,
+            D3D11_SDK_VERSION,
+            &ctx->d3d_device,
+            NULL,
+            &ctx->d3d_ctx
+        );
+    }
+    if (FAILED(hr) || !ctx->d3d_device || !ctx->d3d_ctx) {
         bn_cap_err_os(err, "D3D11CreateDevice", hr);
         bn_wgc_ctx_destroy(ctx, false);
         return false;
@@ -473,7 +497,7 @@ static bool bn_wgc_setup(HWND hwnd, BnWgcCtx *ctx, BnCapErr *err) {
 
     /* Wrap IDXGIDevice into WinRT IDirect3DDevice. */
     IDXGIDevice *dxgi = NULL;
-    hr = ID3D11Device_QueryInterface(ctx->d3d_device, &BN_IID_IDXGIDevice, (void **)&dxgi);
+    hr = ID3D11Device_QueryInterface(ctx->d3d_device, &IID_IDXGIDevice, (void **)&dxgi);
     if (FAILED(hr) || !dxgi) {
         bn_cap_err_os(err, "QueryInterface(IDXGIDevice)", hr);
         bn_wgc_ctx_destroy(ctx, false);
@@ -662,7 +686,7 @@ static bool bn_wgc_encode_frame(
     }
 
     ID3D11Texture2D *src_tex = NULL;
-    hr = access->lpVtbl->GetInterface(access, &BN_IID_ID3D11Texture2D, (void **)&src_tex);
+    hr = access->lpVtbl->GetInterface(access, &IID_ID3D11Texture2D, (void **)&src_tex);
     access->lpVtbl->Release(access);
     if (FAILED(hr) || !src_tex) {
         bn_cap_err_os(err, "GetInterface(ID3D11Texture2D)", hr);
@@ -950,9 +974,17 @@ static bool bn_wgc_run_loop(
         }
 
         if (is_screenshot) {
+            static volatile LONG shot_seq = 0;
+            LONG seq = InterlockedIncrement(&shot_seq);
             size_t plen = wcslen(target_w);
-            wchar_t tmp_suffix[64];
-            swprintf(tmp_suffix, 64, L".%lu.part", (unsigned long)GetCurrentProcessId());
+            wchar_t tmp_suffix[80];
+            swprintf(
+                tmp_suffix,
+                80,
+                L".%lu.%ld.part",
+                (unsigned long)GetCurrentProcessId(),
+                (long)seq
+            );
             size_t slen = wcslen(tmp_suffix);
             wchar_t *tmp_w = (wchar_t *)malloc((plen + slen + 1) * sizeof(wchar_t));
             if (!tmp_w) {
@@ -965,12 +997,14 @@ static bool bn_wgc_run_loop(
             memcpy(tmp_w, target_w, plen * sizeof(wchar_t));
             memcpy(tmp_w + plen, tmp_suffix, (slen + 1) * sizeof(wchar_t));
 
-            bool wrote = bn_win_write_all(tmp_w, jptr, jlen, true);
+            bool tmp_created = false;
+            bool wrote = bn_win_write_all(tmp_w, jptr, jlen, true, &tmp_created);
+            DWORD write_err = wrote ? 0 : GetLastError();
             GlobalUnlock(hmem);
             IStream_Release(mem_stream);
             bool linked = wrote && (CreateHardLinkW(target_w, tmp_w, NULL) != 0);
-            DWORD link_err = linked ? 0 : GetLastError();
-            DeleteFileW(tmp_w);
+            DWORD link_err = linked ? 0 : (wrote ? GetLastError() : write_err);
+            if (tmp_created) DeleteFileW(tmp_w);
             free(tmp_w);
             if (!linked) {
                 snprintf(err->code, sizeof(err->code), "%s", "capture_failed");
@@ -1011,11 +1045,12 @@ static bool bn_wgc_run_loop(
                       bn_win_join_path_w(target_w, tmp_name_w, &tmp_w) &&
                       bn_win_join_path_w(target_w, file_w, &dst_w);
         }
-        bool wrote = name_ok && bn_win_write_all(tmp_w, jptr, jlen, false);
+        bool tmp_created = false;
+        bool wrote = name_ok && bn_win_write_all(tmp_w, jptr, jlen, false, &tmp_created);
         GlobalUnlock(hmem);
         IStream_Release(mem_stream);
         bool moved = wrote && (MoveFileExW(tmp_w, dst_w, MOVEFILE_REPLACE_EXISTING) != 0);
-        if (!moved && tmp_w) DeleteFileW(tmp_w);
+        if (!moved && tmp_created && tmp_w) DeleteFileW(tmp_w);
         free(file_w);
         free(tmp_name_w);
         free(tmp_w);
@@ -1103,7 +1138,7 @@ static bool bn_wgc_run_loop(
                   bn_sb_append(&stats, ",\"cursor\":false,\"border\":false}");
             wchar_t *stats_w = NULL;
             if (sok && bn_win_join_path_w(target_w, L"capture-stats.json", &stats_w)) {
-                (void)bn_win_write_all(stats_w, (const uint8_t *)stats.data, stats.len, false);
+                (void)bn_win_write_all(stats_w, (const uint8_t *)stats.data, stats.len, false, NULL);
                 free(stats_w);
             }
             bn_sb_free(&stats);

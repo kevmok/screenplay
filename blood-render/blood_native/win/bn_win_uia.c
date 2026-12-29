@@ -1215,9 +1215,18 @@ static int32_t bn_win_capture_state_tree(BnWinHost *host, IUIAutomationElement *
 
         BSTR b_id = NULL, b_name = NULL;
         UIA_HWND u_native = NULL;
-        IUIAutomationElement_get_CachedAutomationId(e, &b_id);
-        IUIAutomationElement_get_CachedName(e, &b_name);
-        IUIAutomationElement_get_CachedNativeWindowHandle(e, &u_native);
+        HRESULT h_id = IUIAutomationElement_get_CachedAutomationId(e, &b_id);
+        HRESULT h_name = IUIAutomationElement_get_CachedName(e, &b_name);
+        HRESULT h_native = IUIAutomationElement_get_CachedNativeWindowHandle(e, &u_native);
+        if (FAILED(h_id) || FAILED(h_name) || FAILED(h_native)) {
+            if (b_id) SysFreeString(b_id);
+            if (b_name) SysFreeString(b_name);
+            IUIAutomationElement_Release(e);
+            bn_state_tree_free(out);
+            IUIAutomationElementArray_Release(all);
+            HRESULT first_err = FAILED(h_id) ? h_id : (FAILED(h_name) ? h_name : h_native);
+            return bn_win_set_os_error(host, "state_tree cached property", first_err);
+        }
 
         char *id = NULL, *name = NULL;
         size_t id_len = 0, name_len = 0;

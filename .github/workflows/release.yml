@@ -93,13 +93,12 @@ jobs:
           version=$(node -p "require('./package.json').version")
           node scripts/native-packages.mjs stage win32-x64 blood-render/target/screenplay-engine.exe staged/win32-x64 "$version" --blood-notices "$BLOOD_NOTICES"
 
-      - name: Smoke test staged Windows binary
-        shell: bash
+      - name: Verify staged Windows binary (version, zero non-OS DLL imports, protocol smoke)
+        shell: pwsh
         run: |
-          staged/win32-x64/bin/screenplay-engine.exe --version
-          out=$(printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | staged/win32-x64/bin/screenplay-engine.exe native)
-          echo "$out"
-          printf '%s\n' "$out" | grep -q '"ok":true'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node scripts/verify-windows-engine.mjs staged\win32-x64\bin\screenplay-engine.exe --version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

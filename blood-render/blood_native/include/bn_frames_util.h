@@ -73,7 +73,7 @@ static inline bool bn_sb_append_f64(BnStrBuf *sb, double v) {
 static inline bool bn_sb_append_f64_precise(BnStrBuf *sb, double v) {
     if (!isfinite(v)) return bn_sb_append(sb, "null");
     char tmp[64];
-    int n = snprintf(tmp, sizeof(tmp), "%.15g", v);
+    int n = snprintf(tmp, sizeof(tmp), "%.17g", v);
     if (n < 0) return false;
     return bn_sb_append_n(sb, tmp, (size_t)n);
 }
@@ -213,6 +213,12 @@ static inline bool bn_build_capture_stop_json(
     double *gaps = (count > 1) ? (double *)malloc((count - 1) * sizeof(double)) : NULL;
     double *pts = (count > 0) ? (double *)malloc(count * sizeof(double)) : NULL;
     double *enc = (count > 0) ? (double *)malloc(count * sizeof(double)) : NULL;
+    if ((count > 1 && !gaps) || (count > 0 && (!pts || !enc))) {
+        free(gaps);
+        free(pts);
+        free(enc);
+        return false;
+    }
     for (size_t i = 0; i + 1 < count; i++) gaps[i] = frames[i + 1].t - frames[i].t;
     for (size_t i = 0; i < count; i++) {
         pts[i] = frames[i].arrived - frames[i].t;

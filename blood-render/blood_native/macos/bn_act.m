@@ -124,20 +124,25 @@ static void bn_post_text(int32_t pid, NSString *text) {
     if (!src) return;
     NSUInteger i = 0;
     while (i < text.length) {
-        NSRange seq = [text rangeOfComposedCharacterSequenceAtIndex:i];
-        if (seq.length == 0) break;
-        unichar buf[8];
-        NSUInteger n = MIN(seq.length, (NSUInteger)8);
-        [text getCharacters:buf range:NSMakeRange(seq.location, n)];
+        unichar buf[2];
+        UniCharCount n = 1;
+        buf[0] = [text characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(buf[0]) && i + 1 < text.length) {
+            unichar low = [text characterAtIndex:i + 1];
+            if (CFStringIsSurrogateLowCharacter(low)) {
+                buf[1] = low;
+                n = 2;
+            }
+        }
         for (int down = 1; down >= 0; down--) {
             CGEventRef ev = CGEventCreateKeyboardEvent(src, 0, down ? true : false);
             if (ev) {
-                CGEventKeyboardSetUnicodeString(ev, (UniCharCount)n, buf);
+                CGEventKeyboardSetUnicodeString(ev, n, buf);
                 CGEventPostToPid((pid_t)pid, ev);
                 CFRelease(ev);
             }
         }
-        i += seq.length;
+        i += (NSUInteger)n;
     }
     CFRelease(src);
 }

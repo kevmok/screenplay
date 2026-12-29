@@ -73,10 +73,10 @@ mkdirSync(targetDir, { recursive: true });
 const arm64Engine = join(targetDir, "screenplay-engine");
 const x64Engine = join(targetDir, "screenplay-engine-x64");
 
+runInherit("blood", ["pkg", "fetch"], { cwd: bloodDir, env });
 runInherit("blood", ["test"], { cwd: bloodDir, env });
 runInherit("blood", ["check"], { cwd: bloodDir, env });
 runInherit("blood", ["lint"], { cwd: bloodDir, env });
-runInherit("blood", ["pkg", "fetch"], { cwd: bloodDir, env });
 runInherit("blood", ["build", "screenplay_gpu.main", "--opt", "3", "-o", arm64Engine], {
   cwd: bloodDir,
   env,
