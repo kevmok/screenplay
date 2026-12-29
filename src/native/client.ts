@@ -1,6 +1,6 @@
 /**
- * Effect-scoped JSON-lines RPC client for the `screenplay-native` Rust helper
- * (see `native/PROTOCOL.md`). Spawns one helper process, correlates replies by request id, and
+ * Effect-scoped JSON-lines RPC client for the Blood native engine (`screenplay-engine native`, or
+ * legacy `screenplay-native`). Spawns one engine process, correlates replies by request id, and
  * closes any running capture and exits cleanly when its Effect Scope closes.
  */
 import { spawn } from "node:child_process";
@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { Effect, Schema, type Scope } from "effect";
 import { BrowserError, messageOf } from "../errors.js";
 import type { Rect } from "../types.js";
-import { findNativeBinary } from "./binary.js";
+import { findNativeBinary, usesNativeSubcommand } from "./binary.js";
 
 // ---------------------------------------------------------------------------
 // Wire types (native/PROTOCOL.md)
@@ -145,7 +145,7 @@ export interface NativeCaptureStopResult {
   stats: Record<string, unknown>;
 }
 
-/** A protocol error returned by `screenplay-native` (`ok: false`). */
+/** A protocol error returned by the Blood native engine (`ok: false`). */
 export class NativeProtocolError extends Schema.TaggedError<
   NativeProtocolError,
   { readonly brand: unique symbol }
@@ -196,7 +196,7 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
-/** Spawn `screenplay-native` in the current Effect Scope, closing it cleanly on release. */
+/** Spawn the Blood native engine in the current Effect Scope, closing it cleanly on release. */
 export const acquireNativeClient = Effect.fnUntraced(function* (
   opts: { binary?: string; env?: Record<string, string> } = {},
 ): Effect.fn.Return<NativeClient, BrowserError, Scope.Scope> {
@@ -210,16 +210,17 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
     return yield* new BrowserError({ message: binary.error });
   }
 
+  const args = usesNativeSubcommand(binary) ? ["native"] : [];
   const child = yield* Effect.try({
     try: () =>
-      spawn(binary, [], {
+      spawn(binary, args, {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         env: { ...process.env, ...opts.env },
       }),
     catch: (cause) =>
       new BrowserError({
-        message: `Could not start screenplay-native at ${binary}: ${messageOf(cause)}`,
+        message: `Could not start Blood native engine at ${binary}: ${messageOf(cause)}`,
         cause,
       }),
   });
@@ -271,20 +272,20 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
           message:
             typeof err?.message === "string"
               ? err.message
-              : "screenplay-native returned an unknown error.",
+              : "Blood native engine returned an unknown error.",
         }),
       );
     }
   });
 
   child.on("error", (err) => {
-    rejectAll(`screenplay-native failed to run: ${err.message}`);
+    rejectAll(`Blood native engine failed to run: ${err.message}`);
   });
 
   child.on("exit", (code, signal) => {
     const tail = stderrLines.length ? ` (${stderrLines.slice(-3).join(" | ")})` : "";
     rejectAll(
-      `screenplay-native exited (${signal ? `signal ${signal}` : `code ${code ?? "unknown"}`})${tail}.`,
+      `Blood native engine exited (${signal ? `signal ${signal}` : `code ${code ?? "unknown"}`})${tail}.`,
     );
   });
 
@@ -315,7 +316,7 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
         resume(
           Effect.fail(
             new BrowserError({
-              message: exitReason ?? "screenplay-native is no longer running.",
+              message: exitReason ?? "Blood native engine is no longer running.",
             }),
           ),
         );
@@ -327,7 +328,7 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
         resume(
           Effect.fail(
             new BrowserError({
-              message: `screenplay-native did not answer "${cmd}" within ${timeoutMs} ms.`,
+              message: `Blood native engine did not answer "${cmd}" within ${timeoutMs} ms.`,
             }),
           ),
         );
@@ -345,7 +346,7 @@ export const acquireNativeClient = Effect.fnUntraced(function* (
         resume(
           Effect.fail(
             new BrowserError({
-              message: `Could not send "${cmd}" to screenplay-native: ${messageOf(cause)}`,
+              message: `Could not send "${cmd}" to Blood native engine: ${messageOf(cause)}`,
               cause,
             }),
           ),
