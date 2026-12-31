@@ -35,31 +35,65 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
+  changes:
+    name: detect changed paths
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      engine: ${{ steps.filter.outputs.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: filter
+        shell: bash
+        run: |
+          if git rev-parse --verify HEAD^1 > /dev/null 2>&1; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+          else
+            echo "Could not resolve HEAD^1; running engine jobs."
+            echo "engine=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -Eq '^(blood-render/|\.github/actions/setup-blood|scripts/verify-windows-engine\.mjs|scripts/native-packages\.mjs|scripts/build-macos-release\.mjs|\.github/workflows/ci\.yml$)'; then
+            echo "engine=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "engine=false" >> "$GITHUB_OUTPUT"
+          fi
+
   engine-windows:
     name: engine (windows-latest, Blood)
-    # Runs on pushes to main, PRs with "blood" in the title, and manual runs.
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.title, 'blood')
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - name: Preserve canonical LF endings on checkout
-        shell: bash
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-blood-windows
 
+      - name: Fail-fast C23 bridge syntax check
+        shell: pwsh
+        run: |
+          & $env:BLOOD_CC -fsyntax-only -std=c23 -D_CRT_SECURE_NO_WARNINGS `
+            -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS `
+            -I blood-render/blood_native/include -I blood-render/blood_native/win `
+            blood-render/blood_native/win/bn_win_windows.c `
+            blood-render/blood_native/win/bn_win_uia.c `
+            blood-render/blood_native/win/bn_win_capture.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test, check, lint, and build Blood screenplay-engine.exe
         working-directory: blood-render
         shell: pwsh
         run: |
-          blood pkg fetch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test blood_native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check blood_native
@@ -105,3 +139,69 @@ jobs:
           $fixtureExe = Join-Path $fixtureDir "MonitorFixture.exe"
           node scripts/verify-windows-engine.mjs $exe --fixture $fixtureExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  engine-macos:
+    name: engine (macos-26, Blood)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true') }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-blood-macos
+
+      - name: Test, check, lint, and build Blood screenplay-engine (arm64 + x64)
+        working-directory: blood-render
+        shell: bash
+        run: |
+          echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET} SDK=$(xcrun --show-sdk-version)"
+          blood test
+          blood check
+          blood lint
+          mkdir -p target
+          blood build screenplay_gpu.main --opt 3 -o target/screenplay-engine
+          blood build screenplay_gpu.main --opt 3 --target x86_64-apple-darwin -o target/screenplay-engine-x64
+
+      - name: Ad-hoc sign, verify architectures, and smoke-test arm64 and x64
+        shell: bash
+        run: |
+          version=$(jq -r .version package.json)
+          arm64_bin="blood-render/target/screenplay-engine"
+          x64_bin="blood-render/target/screenplay-engine-x64"
+
+          for pair in "$arm64_bin:arm64" "$x64_bin:x86_64"; do
+            bin="${pair%%:*}"
+            expected_arch="${pair##*:}"
+            codesign --force --sign - "$bin"
+            codesign --verify --strict "$bin"
+            file_info=$(file "$bin")
+            echo "$file_info"
+            echo "$file_info" | grep -q "$expected_arch"
+            minos=$(otool -l "$bin" | awk '/cmd LC_BUILD_VERSION/{f=1} f && $1=="minos"{print $2; exit}')
+            echo "$bin minos=${minos:-unknown}"
+          done
+
+          echo "Smoke-testing arm64..."
+          ver_out=$("$arm64_bin" --version)
+          echo "$ver_out"
+          echo "$ver_out" | grep -q "screenplay-engine $version"
+          hello_out=$(printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | "$arm64_bin" native)
+          echo "$hello_out" | grep -q '"ok":true'
+          echo "$hello_out" | grep -q '"os":"macos"'
+          "$arm64_bin" preview --smoke
+
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Smoke-testing x86_64 via Rosetta..."
+            x64_ver=$(arch -x86_64 "$x64_bin" --version)
+            echo "$x64_ver"
+            echo "$x64_ver" | grep -q "screenplay-engine $version"
+            x64_hello=$(printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | arch -x86_64 "$x64_bin" native)
+            echo "$x64_hello" | grep -q '"ok":true'
+            echo "$x64_hello" | grep -q '"os":"macos"'
+            arch -x86_64 "$x64_bin" preview --smoke
+          else
+            echo "::notice::Rosetta unavailable on this runner; skipping x86_64 runtime smoke test."
+          fi

@@ -1,16 +1,24 @@
 name: Release
 
-# `bun run release <version>` commits the version and tags it.
-# `bun run build:macos-release <version>` builds and uploads the signed Blood macOS arm64 and x64
-# `screenplay-engine` packages to the draft GitHub release for `v<version>`.
-# Pushing `main` and `v<version>` runs this workflow on Linux and Windows only (no GitHub macOS runner).
+# `bun run release <version> --push` bumps package.json (including committed optionalDependencies),
+# the Blood package/version banners, and CHANGELOG.md, commits, tags `v<version>`, and pushes both
+# atomically. This workflow validates, builds Windows + macOS binaries in parallel, publishes all
+# packages to npm via OIDC Trusted Publishing on GitHub-hosted ubuntu-latest runners, and publishes
+# a self-contained GitHub release with all 3 platform tarballs and SHA256SUMS.txt.
+#
+# README media recording runs asynchronously in readme-media.yml via `workflow_run` after Release
+# succeeds so flaky browser takes never block or redden a release.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       skip_macos:
-        description: Skip downloading locally built macOS packages (emergency Windows-only release)
+        description: Skip macOS packages (emergency Windows-only release; Skia fallback on macOS)
+        type: boolean
+        default: false
+      use_draft_macos:
+        description: Download locally built native-darwin-* assets from draft GitHub release instead of building on macos-26
         type: boolean
         default: false
 
@@ -30,16 +38,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the tag against package.json and CHANGELOG.md
+      - name: Verify release manifest parity (tag, package.json, optionalDependencies, Blood, CHANGELOG)
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          version=$(jq -r .version package.json)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::The tag $TAG does not match package.json's version, $version. Tag v$version, or set the version with bun run release."
-            exit 1
-          fi
-          node scripts/release-notes.mjs "$version" > /dev/null
+        run: node scripts/release-check.mjs --tag "$TAG"
 
       - uses: ./.github/actions/setup
         with:
@@ -49,18 +51,19 @@ jobs:
       - name: Format check, lint, typecheck, test and build
         run: bun run validate:ci
 
+      - name: Upload built dist artifact for publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          retention-days: 1
+
   build-native:
     needs: validate
     name: build-engine (win32-x64, Blood)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - name: Preserve canonical LF endings on checkout
-        shell: bash
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -68,12 +71,21 @@ jobs:
       - id: blood
         uses: ./.github/actions/setup-blood-windows
 
+      - name: Fail-fast C23 bridge syntax check
+        shell: pwsh
+        run: |
+          & $env:BLOOD_CC -fsyntax-only -std=c23 -D_CRT_SECURE_NO_WARNINGS `
+            -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS `
+            -I blood-render/blood_native/include -I blood-render/blood_native/win `
+            blood-render/blood_native/win/bn_win_windows.c `
+            blood-render/blood_native/win/bn_win_uia.c `
+            blood-render/blood_native/win/bn_win_capture.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test, check, lint, and build Blood screenplay-engine.exe
         working-directory: blood-render
         shell: pwsh
         run: |
-          blood pkg fetch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test blood_native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check blood_native
@@ -85,67 +97,162 @@ jobs:
           blood build blood_native.main --opt 3 -o $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Stage Windows platform npm package
+      - name: Stage Windows platform npm package and tarball
         shell: bash
         env:
           BLOOD_NOTICES: ${{ steps.blood.outputs.notices }}
         run: |
           version=$(node -p "require('./package.json').version")
-          node scripts/native-packages.mjs stage win32-x64 blood-render/target/screenplay-engine.exe staged/win32-x64 "$version" --blood-notices "$BLOOD_NOTICES"
+          mkdir -p staged tarballs
+          node scripts/native-packages.mjs stage win32-x64 blood-render/target/screenplay-engine.exe staged/native-win32-x64 "$version" --blood-notices "$BLOOD_NOTICES"
+          tar -czf tarballs/native-win32-x64.tar.gz -C staged native-win32-x64
 
       - name: Verify staged Windows binary (version, zero non-OS DLL imports, protocol smoke)
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          node scripts/verify-windows-engine.mjs staged\win32-x64\bin\screenplay-engine.exe --version $version
+          node scripts/verify-windows-engine.mjs staged\native-win32-x64\bin\screenplay-engine.exe --version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-win32-x64
-          path: staged/win32-x64
+          path: staged/native-win32-x64
           retention-days: 1
 
-  publish-native:
-    needs: [validate, build-native]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      id-token: write
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarballs-win32-x64
+          path: tarballs/native-win32-x64.tar.gz
+          retention-days: 1
+
+  build-macos:
+    needs: validate
+    name: build-engine (darwin-arm64 + x64, Blood)
+    if: inputs.skip_macos != true && inputs.use_draft_macos != true
+    runs-on: macos-26
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
-        with:
-          node-version: "24"
-          chromium: "false"
-          build: "false"
+      - id: blood
+        uses: ./.github/actions/setup-blood-macos
 
-      - name: Update npm
+      - name: Test, check, lint, and build Blood screenplay-engine (arm64 + x64)
+        working-directory: blood-render
+        shell: bash
         run: |
-          npm install --global npm@11
-          npm --version
+          echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET} SDK=$(xcrun --show-sdk-version)"
+          blood test
+          blood check
+          blood lint
+          mkdir -p target
+          blood build screenplay_gpu.main --opt 3 -o target/screenplay-engine
+          blood build screenplay_gpu.main --opt 3 --target x86_64-apple-darwin -o target/screenplay-engine-x64
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Ad-hoc sign, verify architectures, and smoke-test arm64 and x64
+        shell: bash
+        run: |
+          version=$(jq -r .version package.json)
+          arm64_bin="blood-render/target/screenplay-engine"
+          x64_bin="blood-render/target/screenplay-engine-x64"
+
+          for pair in "$arm64_bin:arm64" "$x64_bin:x86_64"; do
+            bin="${pair%%:*}"
+            expected_arch="${pair##*:}"
+            codesign --force --sign - "$bin"
+            codesign --verify --strict "$bin"
+            file_info=$(file "$bin")
+            echo "$file_info"
+            echo "$file_info" | grep -q "$expected_arch"
+            minos=$(otool -l "$bin" | awk '/cmd LC_BUILD_VERSION/{f=1} f && $1=="minos"{print $2; exit}')
+            echo "$bin minos=${minos:-unknown}"
+          done
+
+          echo "Smoke-testing arm64..."
+          ver_out=$("$arm64_bin" --version)
+          echo "$ver_out"
+          echo "$ver_out" | grep -q "screenplay-engine $version"
+          hello_out=$(printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | "$arm64_bin" native)
+          echo "$hello_out" | grep -q '"ok":true'
+          echo "$hello_out" | grep -q '"os":"macos"'
+          "$arm64_bin" preview --smoke
+
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Smoke-testing x86_64 via Rosetta..."
+            x64_ver=$(arch -x86_64 "$x64_bin" --version)
+            echo "$x64_ver"
+            echo "$x64_ver" | grep -q "screenplay-engine $version"
+            x64_hello=$(printf '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n' | arch -x86_64 "$x64_bin" native)
+            echo "$x64_hello" | grep -q '"ok":true'
+            echo "$x64_hello" | grep -q '"os":"macos"'
+            arch -x86_64 "$x64_bin" preview --smoke
+          else
+            echo "::notice::Rosetta unavailable on this runner; skipping x86_64 runtime smoke test."
+          fi
+
+      - name: Stage macOS platform npm packages and tarballs
+        shell: bash
+        env:
+          BLOOD_NOTICES: ${{ steps.blood.outputs.notices }}
+          COPYFILE_DISABLE: "1"
+        run: |
+          version=$(jq -r .version package.json)
+          mkdir -p staged tarballs
+          node scripts/native-packages.mjs stage darwin-arm64 blood-render/target/screenplay-engine staged/native-darwin-arm64 "$version" --blood-notices "$BLOOD_NOTICES"
+          node scripts/native-packages.mjs stage darwin-x64 blood-render/target/screenplay-engine-x64 staged/native-darwin-x64 "$version" --blood-notices "$BLOOD_NOTICES"
+          tar -czf tarballs/native-darwin-arm64.tar.gz -C staged native-darwin-arm64
+          tar -czf tarballs/native-darwin-x64.tar.gz -C staged native-darwin-x64
+          (cd tarballs && sha256sum native-darwin-arm64.tar.gz native-darwin-x64.tar.gz > native-darwin-SHA256SUMS.txt)
+          cat tarballs/native-darwin-SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-win32-x64
-          path: staged/native-win32-x64
+          name: native-darwin-arm64
+          path: staged/native-darwin-arm64
+          retention-days: 1
 
-      - name: Download and verify locally built macOS packages
-        if: inputs.skip_macos != true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-darwin-x64
+          path: staged/native-darwin-x64
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarballs-darwin
+          path: |
+            tarballs/native-darwin-arm64.tar.gz
+            tarballs/native-darwin-x64.tar.gz
+          retention-days: 1
+
+  # Optional fallback: isolates contents:write away from publish-native (which holds id-token:write).
+  fetch-draft-macos:
+    needs: validate
+    name: fetch-draft-macos (fallback)
+    if: inputs.use_draft_macos == true && inputs.skip_macos != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify locally built macOS packages from draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           version=$(jq -r .version package.json)
-          mkdir -p macos-assets
+          mkdir -p macos-assets staged
           if ! gh release download "$TAG" --pattern 'native-darwin-*' --dir macos-assets; then
             rel_id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
             if [ -z "$rel_id" ]; then
-              echo "::error::No GitHub release (draft or published) found for $TAG with locally built macOS assets. Run 'bun run build:macos-release $version' on Apple Silicon macOS first, or dispatch with skip_macos=true."
+              echo "::error::No GitHub release (draft or published) found for $TAG with locally built macOS assets. Run 'bun run build:macos-release $version' on Apple Silicon macOS first."
               exit 1
             fi
             gh api "repos/$GITHUB_REPOSITORY/releases/$rel_id/assets" --jq '.[] | select(.name | startswith("native-darwin-")) | "\(.id) \(.name)"' | while read -r aid aname; do
@@ -170,9 +277,78 @@ jobs:
             test -f "$dir/bin/screenplay-engine"
           done
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-darwin-arm64
+          path: staged/native-darwin-arm64
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-darwin-x64
+          path: staged/native-darwin-x64
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarballs-darwin
+          path: |
+            macos-assets/native-darwin-arm64.tar.gz
+            macos-assets/native-darwin-x64.tar.gz
+          retention-days: 1
+
+  # Must stay on GitHub-hosted ubuntu-latest: npm OIDC trusted publishing rejects self-hosted runners.
+  publish-native:
+    needs: [validate, build-native, build-macos, fetch-draft-macos]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.build-native.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.fetch-draft-macos.result == 'success' || needs.fetch-draft-macos.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Verify npm supports trusted publishing (>= 11.5.1)
+        run: |
+          npm_ver=$(npm --version)
+          echo "npm $npm_ver"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            if (!(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))))) {
+              console.error("npm >= 11.5.1 is required for trusted publishing; got " + process.argv[1] + ".");
+              process.exit(1);
+            }
+          ' "$npm_ver"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-win32-x64
+          path: staged/native-win32-x64
+
+      - if: inputs.skip_macos != true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-darwin-arm64
+          path: staged/native-darwin-arm64
+
+      - if: inputs.skip_macos != true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-darwin-x64
+          path: staged/native-darwin-x64
+
       - name: Restore executable permissions and verify staged packages
         run: |
           shopt -s nullglob
+          version=$(jq -r .version package.json)
           pkgs=(staged/native-*/package.json)
           if [ "${#pkgs[@]}" -eq 0 ]; then
             echo "::error::No staged native packages found under staged/."
@@ -180,6 +356,11 @@ jobs:
           fi
           for pkg in "${pkgs[@]}"; do
             dir=$(dirname "$pkg")
+            pkg_ver=$(jq -r .version "$pkg")
+            if [ "$pkg_ver" != "$version" ]; then
+              echo "::error::$pkg version ($pkg_ver) does not match $version."
+              exit 1
+            fi
             bin="$dir/bin/screenplay-engine"
             if [ -f "$bin" ]; then
               chmod 0755 "$bin"
@@ -208,21 +389,33 @@ jobs:
           for pkg in staged/native-*/package.json; do
             dir=$(dirname "$pkg")
             name=$(jq -r .name "$pkg")
-            if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+            if [ "$MODE" != stage ] && [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
               echo "$name@$version is already on npm; skipping."
               continue
             fi
+            set +e
             if [ "$MODE" = stage ]; then
-              (cd "$dir" && npm stage publish --access public --tag "$tag")
+              out=$(cd "$dir" && npm stage publish --access public --tag "$tag" 2>&1)
             else
-              (cd "$dir" && npm publish --access public --tag "$tag")
+              out=$(cd "$dir" && npm publish --access public --tag "$tag" 2>&1)
+            fi
+            rc=$?
+            set -e
+            printf '%s\n' "$out"
+            if [ "$rc" -ne 0 ]; then
+              if printf '%s\n' "$out" | grep -Eqi 'E409|EPUBLISHCONFLICT|cannot publish over the previously published|previously published version'; then
+                echo "::notice::$name@$version conflict treated as already published."
+              else
+                exit "$rc"
+              fi
             fi
           done
 
+  # Must stay on GitHub-hosted ubuntu-latest: npm OIDC trusted publishing rejects self-hosted runners.
   publish:
     needs: [validate, publish-native]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -231,44 +424,69 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          chromium: "false"
+          package-manager-cache: false
 
-      - name: Update npm
+      - name: Verify npm supports trusted publishing (>= 11.5.1)
         run: |
-          npm install --global npm@11
-          npm --version
+          npm_ver=$(npm --version)
+          echo "npm $npm_ver"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            if (!(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))))) {
+              console.error("npm >= 11.5.1 is required for trusted publishing; got " + process.argv[1] + ".");
+              process.exit(1);
+            }
+          ' "$npm_ver"
 
-      - name: Wire optional platform binary dependencies
+      - name: Download built dist artifact from validate job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Verify committed optional platform binary dependencies
         run: |
           version=$(jq -r .version package.json)
           if [ "${{ inputs.skip_macos }}" = "true" ]; then
             node scripts/native-packages.mjs add-optional-deps "$version" --targets win32-x64
           else
-            node scripts/native-packages.mjs add-optional-deps "$version"
+            node scripts/native-packages.mjs verify-optional-deps "$version"
           fi
 
-      - name: Publish to npm
+      - name: Publish to npm (--ignore-scripts; dist built in validate)
         env:
           MODE: ${{ vars.NPM_PUBLISH_MODE }}
         run: |
           version=$(jq -r .version package.json)
-          if [ "$(npm view "screenplay-video@$version" version 2>/dev/null)" = "$version" ]; then
+          if [ "$MODE" != stage ] && [ "$(npm view "screenplay-video@$version" version 2>/dev/null)" = "$version" ]; then
             echo "screenplay-video@$version is already on npm; nothing to publish."
             exit 0
           fi
           tag=latest
           case "$version" in *-*) tag=next ;; esac
+          set +e
           if [ "$MODE" = stage ]; then
-            npm stage publish --tag "$tag"
+            out=$(npm stage publish --tag "$tag" --ignore-scripts 2>&1)
           else
-            npm publish --tag "$tag"
+            out=$(npm publish --tag "$tag" --ignore-scripts 2>&1)
+          fi
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$rc" -ne 0 ]; then
+            if printf '%s\n' "$out" | grep -Eqi 'E409|EPUBLISHCONFLICT|cannot publish over the previously published|previously published version'; then
+              echo "::notice::screenplay-video@$version conflict treated as already published."
+            else
+              exit "$rc"
+            fi
           fi
 
   github-release:
-    needs: publish
+    needs: [publish, build-native, build-macos, fetch-draft-macos]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -278,13 +496,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Publish the GitHub release from CHANGELOG.md
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarballs-win32-x64
+          path: release-assets
+
+      - if: inputs.skip_macos != true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarballs-darwin
+          path: release-assets
+
+      - name: Generate combined SHA256SUMS.txt and publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}"
           node scripts/release-notes.mjs "$version" > notes.md
+          (cd release-assets && sha256sum native-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
           prerelease=()
           case "$version" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$TAG" > /dev/null 2>&1; then
@@ -292,10 +522,4 @@ jobs:
           else
             gh release create "$TAG" --verify-tag --title "$version" --notes-file notes.md "${prerelease[@]}"
           fi
-
-  readme-media:
-    needs: github-release
-    permissions:
-      contents: write
-      pull-requests: write
-    uses: ./.github/workflows/readme-media.yml
+          gh release upload "$TAG" --clobber release-assets/native-*.tar.gz release-assets/SHA256SUMS.txt

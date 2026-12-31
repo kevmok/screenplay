@@ -1,0 +1,167 @@
+name: Setup Blood on macOS
+description: >-
+  Pin Xcode/SDK, MACOSX_DEPLOYMENT_TARGET=15.0, and Blood v0.0.25 on Apple Silicon macOS runners.
+  Caches are restored on all refs and saved only on refs/heads/main.
+inputs:
+  fetch:
+    description: Whether to run `blood pkg fetch` in blood-render/.
+    required: false
+    default: "true"
+outputs:
+  notices:
+    description: Path to Blood THIRD-PARTY-NOTICES.md
+    value: ${{ steps.blood.outputs.notices }}
+  version:
+    description: Pinned Blood toolchain version
+    value: ${{ steps.pins.outputs.blood_version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set pinned toolchain versions and checksums
+      id: pins
+      shell: bash
+      run: |
+        blood_version="0.0.25"
+        blood_sha256="d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
+        blood_root="$HOME/.blood/toolchains/v${blood_version}"
+        {
+          echo "blood_version=${blood_version}"
+          echo "blood_sha256=${blood_sha256}"
+          echo "blood_root=${blood_root}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Select Xcode 26 SDK and pin deployment target
+      shell: bash
+      run: |
+        if [ "$(uname -m)" != "arm64" ]; then
+          echo "::error::setup-blood-macos requires Apple Silicon (arm64); got $(uname -m)."
+          exit 1
+        fi
+        selected=""
+        for candidate in \
+          /Applications/Xcode_26.4.1.app/Contents/Developer \
+          /Applications/Xcode_26.4.app/Contents/Developer \
+          /Applications/Xcode_26.app/Contents/Developer; do
+          if [ -d "$candidate" ]; then
+            selected="$candidate"
+            break
+          fi
+        done
+        if [ -z "$selected" ]; then
+          selected=$(ls -d /Applications/Xcode_26*.app/Contents/Developer 2>/dev/null | sort -V | tail -n 1 || true)
+        fi
+        if [ -n "$selected" ]; then
+          echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$selected"
+        else
+          echo "::warning::No Xcode 26.x bundle found under /Applications; using active developer directory $(xcode-select -p)."
+        fi
+        echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+        xcodebuild -version || true
+        echo "SDK: $(xcrun --show-sdk-version) ($(xcrun --show-sdk-path))"
+
+    - name: Restore Blood macOS toolchain cache
+      id: cache-blood
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.blood_root }}
+        key: macos-blood-${{ runner.arch }}-${{ steps.pins.outputs.blood_version }}-${{ steps.pins.outputs.blood_sha256 }}
+
+    - name: Install and verify Blood macOS toolchain
+      id: blood
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ steps.pins.outputs.blood_version }}
+        BLOOD_SHA256: ${{ steps.pins.outputs.blood_sha256 }}
+        BLOOD_ROOT: ${{ steps.pins.outputs.blood_root }}
+      run: |
+        blood_exe="${BLOOD_ROOT}/blood"
+        if [ ! -x "$blood_exe" ] && [ -x "${BLOOD_ROOT}/bin/blood" ]; then
+          blood_exe="${BLOOD_ROOT}/bin/blood"
+        fi
+        if [ ! -x "$blood_exe" ]; then
+          rm -rf "$BLOOD_ROOT"
+          mkdir -p "$BLOOD_ROOT"
+          archive="${RUNNER_TEMP}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$archive" "$url"
+          actual_sha=$(shasum -a 256 "$archive" | awk '{print $1}')
+          if [ "$actual_sha" != "$BLOOD_SHA256" ]; then
+            rm -f "$archive"
+            echo "::error::Blood ${BLOOD_VERSION} SHA-256 mismatch: expected ${BLOOD_SHA256}, got ${actual_sha}"
+            exit 1
+          fi
+          extract_dir="${RUNNER_TEMP}/blood-extract-${BLOOD_VERSION}"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir"
+          rm -f "$archive"
+          # Handle archives with either a single top-level directory or flat layout.
+          if [ -x "${extract_dir}/blood" ] || [ -x "${extract_dir}/bin/blood" ]; then
+            cp -a "${extract_dir}/." "$BLOOD_ROOT/"
+          else
+            top_dir=$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ -z "$top_dir" ]; then
+              echo "::error::Unexpected archive layout in Blood ${BLOOD_VERSION} tarball."
+              exit 1
+            fi
+            cp -a "${top_dir}/." "$BLOOD_ROOT/"
+          fi
+          rm -rf "$extract_dir"
+          blood_exe="${BLOOD_ROOT}/blood"
+          if [ ! -x "$blood_exe" ] && [ -x "${BLOOD_ROOT}/bin/blood" ]; then
+            blood_exe="${BLOOD_ROOT}/bin/blood"
+          fi
+        fi
+        if [ ! -x "$blood_exe" ]; then
+          echo "::error::blood executable not found under ${BLOOD_ROOT}"
+          find "$BLOOD_ROOT" -maxdepth 3
+          exit 1
+        fi
+        notices=$(find "$BLOOD_ROOT" -name THIRD-PARTY-NOTICES.md | head -n 1)
+        if [ -z "$notices" ]; then
+          echo "::error::THIRD-PARTY-NOTICES.md not found under ${BLOOD_ROOT}"
+          exit 1
+        fi
+        ver_out=$("$blood_exe" --version)
+        case "$ver_out" in
+          "blood ${BLOOD_VERSION}"*) ;;
+          *)
+            echo "::error::Expected Blood ${BLOOD_VERSION}, got: ${ver_out}"
+            exit 1
+            ;;
+        esac
+        echo "Verified ${ver_out}"
+        dirname "$blood_exe" >> "$GITHUB_PATH"
+        echo "notices=${notices}" >> "$GITHUB_OUTPUT"
+
+    - name: Save Blood macOS toolchain cache (main only)
+      if: github.ref == 'refs/heads/main' && steps.cache-blood.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.blood_root }}
+        key: macos-blood-${{ runner.arch }}-${{ steps.pins.outputs.blood_version }}-${{ steps.pins.outputs.blood_sha256 }}
+
+    # Cache only fetched dependencies (blood-render/.blood/pkgs, ~13 MB), not store-main (~954 MB
+    # locally), to stay well within GitHub's 10 GB cache budget and macos-26's 14 GB disk.
+    - name: Restore Blood packages cache
+      id: cache-pkgs
+      if: inputs.fetch == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: blood-render/.blood/pkgs
+        key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.blood_version }}-${{ hashFiles('blood-render/package.lock') }}
+
+    - name: Fetch Blood workspace packages
+      if: inputs.fetch == 'true'
+      working-directory: blood-render
+      shell: bash
+      run: blood pkg fetch
+
+    - name: Save Blood packages cache (main only)
+      if: inputs.fetch == 'true' && github.ref == 'refs/heads/main' && steps.cache-pkgs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: blood-render/.blood/pkgs
+        key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.blood_version }}-${{ hashFiles('blood-render/package.lock') }}

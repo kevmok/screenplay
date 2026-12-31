@@ -1,6 +1,11 @@
 # CI
 
-`.github/workflows/ci.yml` runs the format check, lint, typecheck, the tests that need no browser, and build (`bun run validate:ci`) on Linux (`ubuntu-latest`) for every pull request, push to `main`, and manual run. On pushes to `main`, Blood PRs, and manual runs, it also tests, lints, builds, and smoke-tests the Blood `screenplay-engine.exe` binary on Windows (`windows-latest`). macOS validation and unified Blood engine builds run locally on Apple Silicon (see [Why macOS builds run locally](#why-macos-builds-run-locally) and [releasing.md](releasing.md)).
+`.github/workflows/ci.yml` runs the format check, lint, typecheck, unit tests that need no browser, and build (`bun run validate:ci`) on Linux (`ubuntu-latest`) for every pull request, push to `main`, and manual run.
+
+On pushes to `main`, manual runs, and pull requests touching native/engine paths (`blood-render/**`, `.github/actions/setup-blood*`, `scripts/verify-windows-engine.mjs`, `scripts/native-packages.mjs`, `scripts/build-macos-release.mjs`, or `.github/workflows/ci.yml`), CI also runs:
+
+- **`engine-windows` (`windows-latest`)**: sets up Blood `v0.0.25`, MSVC, and Clang 16+/lld-link via `.github/actions/setup-blood-windows`, runs a fail-fast C23 syntax check (`-fsyntax-only`), runs `blood test/check/lint/build`, executes the Windows C23 bridge unit tests, and verifies PE imports and the live UIA/WGC `MonitorFixture.exe`.
+- **`engine-macos` (`macos-26`)**: sets up Xcode 26 SDK, `MACOSX_DEPLOYMENT_TARGET=15.0`, and pinned Blood `v0.0.25` via `.github/actions/setup-blood-macos`, runs `blood test/check/lint`, builds `darwin-arm64` and cross-compiled `darwin-x64`, ad-hoc signs and verifies both binaries, and smoke-tests `arm64` (plus `x86_64` via Rosetta when available).
 
 ## Which tests run where
 
@@ -50,19 +55,34 @@ All side by side, code-mode failed "out of budget in a sleep, or waiting on a pr
 
 The budget now starts when the script does, and code-mode runs beside the others. In the 4-CPU container, with 8 busy loops running beside the 28 files, `bun run test:ci` passed 6 of 6 (36 to 45 s). With the old budget it passed 1 of 6, failing "out of budget in a sleep" in the other 5. Without the busy loops both passed 6 of 6, in 12 to 14 s.
 
-## Why macOS builds run locally
+## macOS runners and constraints
 
-GitHub Actions no longer runs a hosted macOS job in CI or releases. Free and shared GitHub macOS runner pools routinely stall in queue or fail to acquire a runner altogether, and hosted macOS VMs have no Metal GPU to test `screenplay-engine` anyway.
+CI and releases build macOS on GitHub-hosted `macos-26` arm64 runners (3-core M1, 7 GB RAM, 14 GB disk) with an Apple paravirtual Metal device, pinned Xcode 26 SDK (when present under `/Applications`), and `MACOSX_DEPLOYMENT_TARGET=15.0`.
 
-Instead, maintainers validate macOS locally on Apple Silicon (`bun run validate` and `blood test && blood check && blood lint` in `blood-render/`) before merging or releasing, and upload the signed macOS binaries with `bun run build:macos-release <version>` when cutting a release ([releasing.md](releasing.md)). CI covers Linux (`ubuntu-latest`) on every pull request and push, plus Windows (`windows-latest`) Blood `screenplay-engine.exe` tests, builds, and live protocol smoke tests.
+Historically, releases relied on local Apple Silicon builds because hosted macOS runner pools experienced long queue times (over 22 minutes on `v0.8.0`) and paravirtual Metal runners have tighter memory/disk headroom and potential pipeline caveats (`actions/runner-images#15600`). Because of that:
+
+- `.github/actions/setup-blood-macos` caches only the Blood `v0.0.25` toolchain and `blood-render/.blood/pkgs` (~13 MB), not `blood-render/.blood/store-main` (~954 MB locally).
+- `bun run build:macos-release <version>` remains available as a local/emergency fallback (consumed via `workflow_dispatch` with `use_draft_macos=true`).
+- Both CI and local builds currently **ad-hoc sign** macOS binaries (`codesign --force --sign -`) without Developer ID notarization (see [releasing.md](releasing.md)).
 
 ## Setup and caches
 
-`.github/actions/setup` restores Node 22.19 into the runner's tool cache before `actions/setup-node` looks there: the images carry only the newest Node 22, so it would download 22.19, the lowest version `engines` allows, on every run. Then it restores `node_modules` itself, keyed on the OS, the architecture, the Node and Bun versions and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` installs nothing and only fails when `package.json` no longer matches `bun.lock`, and nothing is built: `validate:ci` builds `dist/` as its last check. On a miss, the install runs in full (from Bun's package cache when there is one), the `prepare` build it runs is thrown away so the tests still run without `dist/`, and the job saves `node_modules` when it passes.
+All composite setup actions (`.github/actions/setup`, `.github/actions/setup-blood-windows`, `.github/actions/setup-blood-macos`) use `actions/cache/restore` on all refs and `actions/cache/save` **only when `github.ref == 'refs/heads/main'`**. This prevents PRs and release tags from duplicating large `node_modules` (~233 MB) and Playwright Chromium (~293 MB) entries across refs against GitHub's 10 GB per-repository cache limit.
 
-Each job has a budget (`timeout-minutes`): 4 minutes on Linux and 6 on macOS, about 3 to 5 times what run 46909831481 took with no cache at all (66 s and 75 s), so a job that hangs, such as an install stalled on the registry, fails within minutes instead of holding a runner for half an hour.
+- **Node & dependencies** (`.github/actions/setup`): restores Node 22.19 into the tool cache before `actions/setup-node`, then restores `node_modules` keyed on OS, arch, Node/Bun versions, and `bun.lock`. On a hit, `bun install --frozen-lockfile --ignore-scripts` verifies lockfile parity without reinstalling.
+- **Blood toolchains & packages**: pinned to `0.0.25` with verified SHA-256 checksums on both Windows (`setup-blood-windows`) and macOS (`setup-blood-macos`). On Windows, Clang ≥ 16 is verified and the LLVM fallback directory (`C:\blood-ci-tools\llvm-21.1.8`) is cached if downloaded. Both platforms cache `blood-render/.blood/pkgs` keyed on `blood-render/package.lock`.
+- **Line endings**: `.gitattributes` enforces canonical LF line endings across platforms (with explicit binary rules for media/archives/executables), replacing workflow-level `git config --global core.autocrlf` overrides.
 
-A cache entry belongs to the branch whose run saved it. A pull request reads its own entries and `main`'s, never another pull request's, so the runs on `main` are the ones that seed every new pull request. A pull request that changes `bun.lock` saves its own entry on its first green run.
+Each job has a `timeout-minutes` budget so a stalled download or compiler hang fails fast:
+
+| Job              | Runner           | Timeout |
+| ---------------- | ---------------- | ------: |
+| `validate`       | `ubuntu-latest`  |   4 min |
+| `changes`        | `ubuntu-latest`  |   2 min |
+| `engine-windows` | `windows-latest` |  20 min |
+| `engine-macos`   | `macos-26`       |  20 min |
+
+In `.github/workflows/release.yml`, `validate` runs with a 5-minute timeout, `build-native` and `build-macos` with 25 minutes each, `publish-native` with 15 minutes, `publish` with 10 minutes, and `github-release` with 5 minutes.
 
 ## Where the time goes
 

@@ -2,32 +2,41 @@
 
 ## Cut a release
 
-On a clean, up to date `main` on Apple Silicon macOS, run `bun run validate` first. CI and the release workflow skip the test files that launch Chromium or start the CLI (see [ci.md](ci.md)), and macOS binaries are built locally so releases never block on GitHub's macOS runner pool:
+On a clean, up to date `main`, run `bun run validate` first (CI skips `*.e2e.test.ts`; see [ci.md](ci.md)), then cut and push in one command:
 
 ```bash
 bun run validate
-bun run release 0.8.1
-bun run build:macos-release 0.8.1
-git push --atomic origin main v0.8.1
+bun run release 0.8.3 --push
 ```
 
-1. `bun run release <version>` bumps `package.json`, `blood-render/blood_native/package.blood`, `blood-render/blood_native/src/main.blood`, `blood-render/screenplay_gpu/package.blood`, and `blood-render/screenplay_gpu/src/main.blood`, renames `CHANGELOG.md`'s `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, commits `"Release <version>"`, and creates the annotated tag `v<version>`. It never pushes. To undo before pushing: `git tag -d v<version> && git reset --hard HEAD~1`.
-2. `bun run build:macos-release <version>` runs locally on Apple Silicon macOS:
-   - Tests, checks, and lints the full Blood workspace (`blood test && blood check && blood lint`).
-   - Builds the unified Blood `screenplay-engine` binary (`screenplay_gpu.main`, `--opt 3`) for `darwin-arm64` and cross-compiles `darwin-x64` (`--target x86_64-apple-darwin`) — both include native Accessibility/ScreenCaptureKit automation plus Metal GPU rendering and preview.
-   - Ad-hoc signs both macOS binaries, verifies their architectures (`arm64` / `x86_64`), and smoke-tests `screenplay-engine --version`, `screenplay-engine native` (`hello`), and `screenplay-engine preview --smoke`.
-   - Stages `@screenplay-video/native-darwin-arm64` and `@screenplay-video/native-darwin-x64` (each carrying `bin/screenplay-engine` plus Blood's third-party notices), packs `native-darwin-arm64.tar.gz`, `native-darwin-x64.tar.gz`, and `native-darwin-SHA256SUMS.txt`, and uploads them to the draft GitHub Release `v<version>`.
-3. Pushing `main` and `v<version>` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml) on Linux and Windows only (no GitHub macOS runner):
-   - **validate** (`ubuntu-latest`) checks the tag against `package.json` and `CHANGELOG.md`, then runs `bun run validate:ci`.
-   - **build-native** (`windows-latest`) sets up Blood `v0.0.25` + MSVC/Clang, tests, checks, lints, builds `blood_native.main` into `screenplay-engine.exe`, smoke-tests it, and stages `@screenplay-video/native-win32-x64`.
-   - **publish-native** (`ubuntu-latest`) downloads the Windows artifact plus the locally built `native-darwin-*.tar.gz` and `native-darwin-SHA256SUMS.txt` from the draft `v<version>` GitHub Release, verifies every SHA-256 checksum and package version, restores `0755` executable modes, and publishes all three `@screenplay-video/native-*` packages to npm via OIDC Trusted Publishing (`--access public`).
-   - **publish** (`ubuntu-latest`) wires all published platform packages into `package.json`'s `optionalDependencies` pinned to the exact release version and runs `npm publish` with npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) and provenance. Versions with a hyphen (`0.9.0-beta.1`) publish to the `next` dist-tag. Versions already on npm are skipped so failed runs can be retried.
-   - **github-release** (`ubuntu-latest`) edits the draft release `v<version>` with the `CHANGELOG.md` release notes and publishes it (`--draft=false`).
-   - **readme-media** (`ubuntu-latest`) records the README examples again and opens or updates the `readme-media` PR if any media changed.
+1. `bun run release <version> [--push]`:
+   - Fetches `origin/main` and tags, and asserts local `main == origin/main` on a clean working tree.
+   - Bumps `package.json`'s `version` **and** committed `optionalDependencies` (pinning `@screenplay-video/native-darwin-arm64`, `darwin-x64`, and `win32-x64` to the exact release version so the tagged commit matches the published npm tarball manifest).
+   - Bumps `blood-render/blood_native/package.blood`, `blood-render/blood_native/src/main.blood`, `blood-render/screenplay_gpu/package.blood`, and `blood-render/screenplay_gpu/src/main.blood`.
+   - Renames `CHANGELOG.md`'s `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`.
+   - Runs `node scripts/release-check.mjs --tag v<version>` to verify exact parity across every file.
+   - Commits `"Release <version>"`, creates the annotated tag `v<version>`, and (with `--push`) pushes `main` and `v<version>` atomically. To undo before pushing: `git tag -d v<version> && git reset --hard HEAD~1`.
+2. Pushing `v<version>` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
+   - **validate** (`ubuntu-latest`, 5m) runs `node scripts/release-check.mjs --tag "$TAG"` (tag == `package.json.version` == `optionalDependencies` == both `package.blood` == both `ENGINE_VERSION` banners == `CHANGELOG.md`), runs `bun run validate:ci`, and uploads `dist/` as an Actions artifact.
+   - **build-native** (`windows-latest`, 25m) sets up pinned Blood `v0.0.25` + MSVC/Clang 16+, runs a fail-fast C23 syntax check, runs `blood test/check/lint/build`, stages `@screenplay-video/native-win32-x64`, packs `native-win32-x64.tar.gz`, verifies PE imports/version/protocol smoke, and uploads both as Actions artifacts.
+   - **build-macos** (`macos-26`, 25m, parallel with Windows) sets up Xcode 26 SDK, `MACOSX_DEPLOYMENT_TARGET=15.0`, and pinned Blood `v0.0.25`, runs `blood test/check/lint`, builds `darwin-arm64` and cross-compiled `darwin-x64`, ad-hoc signs and verifies both binaries, smoke-tests `arm64` (and `x86_64` via Rosetta when available), stages both packages, packs `native-darwin-*.tar.gz`, and uploads them as Actions artifacts.
+   - **publish-native** (`ubuntu-latest`, GitHub-hosted, `contents: read`, `id-token: write`) sets up Node 24 only (no Bun or `node_modules`), verifies `npm >= 11.5.1`, downloads all three staged native package artifacts, verifies versions and `0755` executable modes inside packed tarballs, and publishes all three `@screenplay-video/native-*` packages to npm via OIDC Trusted Publishing (`--access public`). Treats `E409`/`EPUBLISHCONFLICT` as idempotent success.
+   - **publish** (`ubuntu-latest`, GitHub-hosted, `contents: read`, `id-token: write`) sets up Node 24 only, verifies `npm >= 11.5.1`, downloads the `dist` artifact built in `validate`, verifies committed `optionalDependencies`, and runs `npm publish --ignore-scripts` (no double build) with npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) and provenance. Versions with a hyphen (`0.9.0-beta.1`) publish to the `next` dist-tag.
+   - **github-release** (`ubuntu-latest`, `contents: write`) downloads all platform tarballs, generates a combined `SHA256SUMS.txt`, creates or edits release `v<version>` from `CHANGELOG.md`, and uploads all 3 tarballs plus `SHA256SUMS.txt`.
+3. Once `Release` finishes with `success`, [`.github/workflows/readme-media.yml`](../.github/workflows/readme-media.yml) triggers asynchronously via `workflow_run` so flaky Chromium takes never block or redden a release.
+
+> **Important:** Both `publish-native` and `publish` must remain on GitHub-hosted `ubuntu-latest` runners because npm OIDC trusted publishing rejects self-hosted runners.
+
+> **macOS signing status:** macOS binaries built in CI and by `scripts/build-macos-release.mjs` are currently **ad-hoc signed** (`codesign --force --sign -`) without Developer ID, Hardened Runtime, or notarization. This works for npm installs; GitHub Release macOS tarballs downloaded in a browser may be blocked by Gatekeeper unless installed via npm or explicitly allowed.
+
+### Emergency / local fallbacks
+
+- **Local macOS build fallback:** if `macos-26` runners are degraded or unavailable, build locally on Apple Silicon with `bun run build:macos-release <version>` (uploads `native-darwin-*.tar.gz` and `native-darwin-SHA256SUMS.txt` to the draft `v<version>` release), then dispatch `.github/workflows/release.yml` with `use_draft_macos=true`. A separate `fetch-draft-macos` job isolates `contents: write` away from `publish-native`.
+- **Windows-only emergency release:** dispatch `.github/workflows/release.yml` with `skip_macos=true`. Note that this publishes a version whose `optionalDependencies` include only `win32-x64` (macOS falls back to Skia); ship a follow-up patch version to restore macOS packages.
 
 The demo-video skill's own `VERSION` is separate from screenplay's, because setup stamps it on the toolkit it copies; bump it, with an entry in `skills/demo-video/CHANGELOG.md`, when the skill changes.
 
-A failed job can be re-run from the Actions tab. If you ever need an emergency release without a Mac on hand, dispatch `.github/workflows/release.yml` manually with `skip_macos=true` to ship Windows + Skia fallback only.
+A failed job can be re-run from the Actions tab.
 
 ## One-time setup
 
@@ -65,13 +74,15 @@ To approve each version yourself instead, leave **npm publish** unticked, so the
 
 On GitHub, under **Settings**, **Actions**, **General**, **Workflow permissions**, tick "Allow GitHub Actions to create and approve pull requests", so the README media workflow can open its pull request. The default token can stay read-only: each job asks for what it needs.
 
+To make `readme-media` PRs trigger CI automatically without manually closing and reopening them, add a repository secret `README_MEDIA_TOKEN` (a GitHub App token or fine-grained PAT scoped to this repository with `contents: write` and `pull-requests: write`). Without it, the workflow falls back gracefully to `GITHUB_TOKEN`.
+
 ## The README's media
 
-[`.github/workflows/readme-media.yml`](../.github/workflows/readme-media.yml) runs after each release, and by hand from the Actions tab (or `gh workflow run readme-media.yml`). It runs `scripts/record-examples.mjs` on Linux: it serves the demo app, records every scenario in `examples/`, and renders each take into the files in `docs/media`. When a file changed, it pushes them to the `readme-media` branch and opens a pull request, or updates the one that is open. Every take differs a little from the last, so a run nearly always opens one: look at the GIFs in it before merging.
+[`.github/workflows/readme-media.yml`](../.github/workflows/readme-media.yml) runs asynchronously after each successful Release (`workflow_run`), and by hand from the Actions tab (or `gh workflow run readme-media.yml`). It runs `scripts/record-examples.mjs` on Linux: it serves the demo app, records every scenario in `examples/`, and renders each take into the files in `docs/media`. When a file changed, it pushes them to the `readme-media` branch and opens a pull request, or updates the one that is open. Every take differs a little from the last, so a run nearly always opens one: look at the GIFs in it before merging.
 
-A take that fails fails the run, and nothing is pushed. The run's **review** artifact has the summary, each take's `steps.jpg` (for a failed take, a dry run's sheet that ends on the failing step) and its logs. The summary is also on the run's page.
+A take that fails fails the media run only — the Release workflow stays green. The run's **review** artifact has the summary, each take's `steps.jpg` (for a failed take, a dry run's sheet that ends on the failing step) and its logs. The summary is also on the run's page.
 
-The pull request is opened with the workflow's own token, and GitHub starts no workflows for that, so CI does not run on it. Close and reopen it to run CI.
+If `README_MEDIA_TOKEN` is not configured, the pull request is opened with `GITHUB_TOKEN`, and GitHub starts no workflows for it — close and reopen it to run CI.
 
 The examples capture at 2x. Chromium on the Linux runner composites in software, but none of the examples scrolls, so a 2x take still arrives at about 60 fps. If an example starts to scroll and drops frames, run the workflow with a lower `dpr`, such as 1.5. The demo app's text is set in `system-ui`, so the workflow installs Inter and points `system-ui` at it; on macOS, where the committed media were recorded, it is San Francisco.
 

@@ -1,25 +1,38 @@
 #!/usr/bin/env node
-// Cuts a release: `bun run release 0.3.1`.
+// Cuts a release: `bun run release 0.8.3 [--push]`.
 //
-// On a clean main, it sets package.json's version, renames CHANGELOG.md's `## Unreleased` to
-// `## <version>` under a fresh empty `## Unreleased`, commits that as "Release <version>", and tags
-// it `v<version>`. It never pushes: it prints the push command, and pushing the tag runs
-// .github/workflows/release.yml, which publishes to npm and makes the GitHub release.
+// On a clean main matching origin/main, it sets package.json's version and committed
+// optionalDependencies (all three @screenplay-video/native-* packages pinned to the exact release
+// version), updates the Blood engine package versions and ENGINE_VERSION banners, renames
+// CHANGELOG.md's `## Unreleased` to `## <version>` under a fresh empty `## Unreleased`, runs
+// `scripts/release-check.mjs`, commits that as "Release <version>", and tags it `v<version>`.
+// With `--push`, it pushes `main` and `v<version>` atomically.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { EXPECTED_NATIVE_PACKAGES, checkRelease } from "./release-check.mjs";
 
-const version = process.argv[2]?.replace(/^v/, "");
+const { values, positionals } = parseArgs({
+  args: process.argv.slice(2),
+  allowPositionals: true,
+  options: {
+    push: { type: "boolean", default: false },
+  },
+});
+
+const version = positionals[0]?.replace(/^v/, "");
 const semver = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
 if (!version || !semver.test(version))
-  fail("Usage: bun run release <version>, such as `bun run release 0.3.1`.");
+  fail("Usage: bun run release <version> [--push], such as `bun run release 0.8.3 --push`.");
 
 const root = git("rev-parse", "--show-toplevel");
 process.chdir(root);
 const pkgFile = join(root, "package.json");
 const changelogFile = join(root, "CHANGELOG.md");
 const pkgText = readFileSync(pkgFile, "utf8");
-const current = JSON.parse(pkgText).version;
+const pkg = JSON.parse(pkgText);
+const current = pkg.version;
 const tag = `v${version}`;
 
 if (git("status", "--porcelain"))
@@ -28,6 +41,21 @@ if (git("status", "--porcelain"))
   );
 const branch = git("rev-parse", "--abbrev-ref", "HEAD");
 if (branch !== "main") fail(`On ${branch}. Releases are cut from main: \`git switch main\`.`);
+
+// Ensure local main matches origin/main before cutting a release commit/tag.
+try {
+  git("fetch", "origin", "main", "--tags", "--quiet");
+} catch (err) {
+  fail(`Failed to fetch origin/main and tags: ${err.message}`);
+}
+const headSha = git("rev-parse", "HEAD");
+const originMainSha = git("rev-parse", "origin/main");
+if (headSha !== originMainSha) {
+  fail(
+    `Local main (${headSha.slice(0, 7)}) does not match origin/main (${originMainSha.slice(0, 7)}). Pull or push first so the release commit starts from origin/main.`,
+  );
+}
+
 if (git("tag", "--list", tag)) fail(`The tag ${tag} already exists.`);
 if (compare(version, current) <= 0) fail(`${version} is not above package.json's ${current}.`);
 
@@ -43,10 +71,12 @@ const section = after
 if (!section)
   fail("The `## Unreleased` section of CHANGELOG.md is empty: there is nothing to release.");
 
-// A text edit, so package.json keeps its formatting.
-const versionLine = /^(\s*"version":\s*")[^"]+(")/m;
-if (!versionLine.test(pkgText)) fail('package.json has no "version" line.');
-writeFileSync(pkgFile, pkgText.replace(versionLine, `$1${version}$2`));
+// Commit pinned optionalDependencies alongside the version bump so tag and npm tarball manifests match.
+pkg.version = version;
+pkg.optionalDependencies = Object.fromEntries(
+  EXPECTED_NATIVE_PACKAGES.map((name) => [name, version]),
+);
+writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`);
 
 // Keep the Blood engine packages and --version banners in sync with the npm release.
 const nativePkgFile = join(root, "blood-render", "blood_native", "package.blood");
@@ -74,6 +104,11 @@ writeFileSync(
     changelog.slice(unreleased.index + unreleased[0].length),
 );
 
+const check = checkRelease({ root, tag });
+if (!check.ok) {
+  fail(`Release manifest check failed:\n${check.errors.map((e) => `  - ${e}`).join("\n")}`);
+}
+
 git(
   "add",
   "package.json",
@@ -86,16 +121,25 @@ git(
 git("commit", "--quiet", "-m", `Release ${version}`);
 git("tag", "-a", tag, "-m", `screenplay-video ${version}`);
 
-console.log(`Committed "Release ${version}" and tagged ${tag}. Nothing is pushed yet.
+if (values.push) {
+  console.log(`Committed "Release ${version}" and tagged ${tag}. Pushing atomically...`);
+  execFileSync("git", ["push", "--atomic", "origin", "main", tag], { stdio: "inherit" });
+  console.log(
+    `Pushed main and ${tag}. .github/workflows/release.yml will validate, build Windows + macOS binaries, publish to npm, and publish the GitHub release.`,
+  );
+} else {
+  console.log(`Committed "Release ${version}" and tagged ${tag}. Nothing is pushed yet.
 
-Build and upload the macOS native + Blood GPU binaries on Apple Silicon, then push both:
+Push both to trigger .github/workflows/release.yml (builds Windows + macOS on CI, publishes all packages to npm, and publishes the GitHub release):
 
-  bun run build:macos-release ${version}
   git push --atomic origin main ${tag}
 
-The tag runs .github/workflows/release.yml, which checks Linux, builds Windows, pulls the staged
-macOS tarballs, publishes all packages to npm, and publishes the GitHub release. To undo before
-pushing: git tag -d ${tag} && git reset --hard HEAD~1`);
+Emergency local macOS fallback (only needed with workflow_dispatch use_draft_macos=true):
+
+  bun run build:macos-release ${version}
+
+To undo before pushing: git tag -d ${tag} && git reset --hard HEAD~1`);
+}
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
