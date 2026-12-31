@@ -1,13 +1,34 @@
 name: Setup Blood on Windows
-description: Configure MSVC SDK, Clang/lld-link, and pinned Blood v0.0.25 on Windows x64 runners.
+description: >-
+  Configure MSVC SDK, Clang 16+/lld-link, and pinned Blood v0.0.25 on Windows x64 runners.
+  Caches are restored on all refs and saved only on refs/heads/main.
+inputs:
+  fetch:
+    description: Whether to run `blood pkg fetch` in blood-render/.
+    required: false
+    default: "true"
 outputs:
   notices:
     description: Path to Blood THIRD-PARTY-NOTICES.md
     value: ${{ steps.blood.outputs.notices }}
+  version:
+    description: Pinned Blood toolchain version
+    value: ${{ steps.pins.outputs.blood_version }}
 
 runs:
   using: composite
   steps:
+    - name: Set pinned toolchain versions and checksums
+      id: pins
+      shell: pwsh
+      run: |
+        "blood_version=0.0.25" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "blood_sha256=5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "llvm_version=21.1.8" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "llvm_sha256=749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "llvm_root=C:\blood-ci-tools\llvm-21.1.8" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "blood_root=C:\blood-ci-tools\blood-0.0.25" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
     - name: Locate MSVC & Windows SDK (vswhere + Enter-VsDevShell amd64)
       shell: pwsh
       run: |
@@ -39,82 +60,159 @@ runs:
         }
         Write-Host "Entered VsDevShell amd64: $vsPath (SDK $($env:WindowsSDKVersion))"
 
+    - name: Restore LLVM fallback cache
+      id: cache-llvm
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.llvm_root }}
+        key: win-llvm-${{ steps.pins.outputs.llvm_version }}-${{ steps.pins.outputs.llvm_sha256 }}
+
     - name: Ensure Clang 16+ and lld-link are available
+      id: llvm
       shell: pwsh
+      env:
+        LLVM_VERSION: ${{ steps.pins.outputs.llvm_version }}
+        LLVM_SHA256: ${{ steps.pins.outputs.llvm_sha256 }}
+        LLVM_ROOT: ${{ steps.pins.outputs.llvm_root }}
       run: |
+        function Test-Clang16Plus([string]$binDir) {
+          $clang = Join-Path $binDir "clang.exe"
+          $lld = Join-Path $binDir "lld-link.exe"
+          if (-not ((Test-Path -LiteralPath $clang) -and (Test-Path -LiteralPath $lld))) {
+            return $false
+          }
+          $verLine = (& $clang --version | Select-Object -First 1)
+          if ($verLine -match 'clang version\s+(\d+)\.') {
+            $major = [int]$Matches[1]
+            if ($major -ge 16) {
+              Write-Host "Found Clang $major at $binDir ($verLine)"
+              return $true
+            }
+            Write-Host "Skipping Clang $major at $binDir (need >= 16)"
+          }
+          return $false
+        }
+
         $llvmCandidates = @(
           "C:\Program Files\LLVM\bin",
-          "C:\blood-ci-tools\llvm-21.1.8\bin"
+          (Join-Path $env:LLVM_ROOT "bin")
         )
         $llvmBin = $null
         foreach ($cand in $llvmCandidates) {
-          if ((Test-Path -LiteralPath (Join-Path $cand "clang.exe")) -and (Test-Path -LiteralPath (Join-Path $cand "lld-link.exe"))) {
+          if (Test-Clang16Plus $cand) {
             $llvmBin = $cand
             break
           }
         }
+        $downloaded = "false"
         if (-not $llvmBin) {
-          $llvmRoot = "C:\blood-ci-tools\llvm-21.1.8"
-          $llvmBin = Join-Path $llvmRoot "bin"
-          $archive = Join-Path $env:RUNNER_TEMP "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
-          $expectedSha = "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
-          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
-          New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+          $llvmBin = Join-Path $env:LLVM_ROOT "bin"
+          $archive = Join-Path $env:RUNNER_TEMP "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc.tar.xz"
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc.tar.xz"
+          New-Item -ItemType Directory -Force -Path $env:LLVM_ROOT | Out-Null
           curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $url
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM 21.1.8" }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM $env:LLVM_VERSION" }
           $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSha -ne $expectedSha) {
+          if ($actualSha -ne $env:LLVM_SHA256) {
             Remove-Item -LiteralPath $archive -Force
-            throw "LLVM SHA-256 mismatch: expected $expectedSha, got $actualSha"
+            throw "LLVM SHA-256 mismatch: expected $env:LLVM_SHA256, got $actualSha"
           }
-          tar.exe -xf $archive --strip-components=1 -C $llvmRoot
+          tar.exe -xf $archive --strip-components=1 -C $env:LLVM_ROOT
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM archive" }
           Remove-Item -LiteralPath $archive -Force
+          if (-not (Test-Clang16Plus $llvmBin)) {
+            throw "Downloaded LLVM at $llvmBin did not provide Clang >= 16 and lld-link.exe"
+          }
+          $downloaded = "true"
         }
+        "downloaded=$downloaded" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
         "BLOOD_CC=$(Join-Path $llvmBin 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         "BLOOD_WIN_DIRECT_LLD=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
         & (Join-Path $llvmBin "clang.exe") --version
         & (Join-Path $llvmBin "lld-link.exe") --version
 
-    - name: Cache Blood v0.0.25 Windows toolchain
-      id: cache-blood
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.4
+    - name: Save LLVM fallback cache (main only)
+      if: github.ref == 'refs/heads/main' && steps.llvm.outputs.downloaded == 'true' && steps.cache-llvm.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: C:\blood-ci-tools\blood-0.0.25
-        key: win-blood-0.0.25-5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+        path: ${{ steps.pins.outputs.llvm_root }}
+        key: win-llvm-${{ steps.pins.outputs.llvm_version }}-${{ steps.pins.outputs.llvm_sha256 }}
 
-    - name: Install and verify Blood v0.0.25 Windows toolchain
+    - name: Restore Blood Windows toolchain cache
+      id: cache-blood
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.blood_root }}
+        key: win-blood-${{ steps.pins.outputs.blood_version }}-${{ steps.pins.outputs.blood_sha256 }}
+
+    - name: Install and verify Blood Windows toolchain
       id: blood
       shell: pwsh
+      env:
+        BLOOD_VERSION: ${{ steps.pins.outputs.blood_version }}
+        BLOOD_SHA256: ${{ steps.pins.outputs.blood_sha256 }}
+        BLOOD_ROOT: ${{ steps.pins.outputs.blood_root }}
       run: |
-        $bloodVer = "0.0.25"
-        $expectedSha = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
-        $bloodRoot = "C:\blood-ci-tools\blood-$bloodVer"
-        $bloodExe = Join-Path $bloodRoot "blood.exe"
-        if (-not (Test-Path -LiteralPath $bloodExe)) {
-          New-Item -ItemType Directory -Force -Path $bloodRoot | Out-Null
-          $zip = Join-Path $env:RUNNER_TEMP "blood-$bloodVer-windows-x86_64.zip"
-          $url = "https://github.com/anomalyco/blood/releases/download/v$bloodVer/blood-$bloodVer-windows-x86_64.zip"
+        $bloodExe = Join-Path $env:BLOOD_ROOT "blood.exe"
+        $binDir = if (Test-Path -LiteralPath (Join-Path $env:BLOOD_ROOT "bin\blood.exe")) { Join-Path $env:BLOOD_ROOT "bin" } else { $env:BLOOD_ROOT }
+        if (-not (Test-Path -LiteralPath (Join-Path $binDir "blood.exe"))) {
+          New-Item -ItemType Directory -Force -Path $env:BLOOD_ROOT | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip"
           curl.exe -fsSL --retry 3 --retry-delay 5 -o $zip $url
           if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
           $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSha -ne $expectedSha) {
+          if ($actualSha -ne $env:BLOOD_SHA256) {
             Remove-Item -LiteralPath $zip -Force
-            throw "Blood $bloodVer SHA-256 mismatch: expected $expectedSha, got $actualSha"
+            throw "Blood $env:BLOOD_VERSION SHA-256 mismatch: expected $env:BLOOD_SHA256, got $actualSha"
           }
-          Expand-Archive -LiteralPath $zip -DestinationPath $bloodRoot -Force
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:BLOOD_ROOT -Force
           Remove-Item -LiteralPath $zip -Force
+          $binDir = if (Test-Path -LiteralPath (Join-Path $env:BLOOD_ROOT "bin\blood.exe")) { Join-Path $env:BLOOD_ROOT "bin" } else { $env:BLOOD_ROOT }
         }
-        $binDir = if (Test-Path -LiteralPath (Join-Path $bloodRoot "bin\blood.exe")) { Join-Path $bloodRoot "bin" } else { $bloodRoot }
         $exePath = Join-Path $binDir "blood.exe"
         if (-not (Test-Path -LiteralPath $exePath)) {
-          Get-ChildItem -LiteralPath $bloodRoot -Recurse | Select-Object FullName | Out-Host
-          throw "blood.exe not found under $bloodRoot"
+          Get-ChildItem -LiteralPath $env:BLOOD_ROOT -Recurse | Select-Object FullName | Out-Host
+          throw "blood.exe not found under $env:BLOOD_ROOT"
         }
-        $notices = Get-ChildItem -LiteralPath $bloodRoot -Recurse -Filter "THIRD-PARTY-NOTICES.md" | Select-Object -First 1 -ExpandProperty FullName
-        if (-not $notices) { throw "THIRD-PARTY-NOTICES.md not found under $bloodRoot" }
+        $notices = Get-ChildItem -LiteralPath $env:BLOOD_ROOT -Recurse -Filter "THIRD-PARTY-NOTICES.md" | Select-Object -First 1 -ExpandProperty FullName
+        if (-not $notices) { throw "THIRD-PARTY-NOTICES.md not found under $env:BLOOD_ROOT" }
+        $verOut = (& $exePath --version).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "blood.exe --version failed" }
+        if ($verOut -notmatch "^blood\s+$([regex]::Escape($env:BLOOD_VERSION))\b") {
+          throw "Expected Blood $env:BLOOD_VERSION, got: $verOut"
+        }
+        Write-Host "Verified $verOut"
         $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
         "notices=$notices" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-        & $exePath --version
-        if ($LASTEXITCODE -ne 0) { throw "blood.exe --version failed" }
+
+    - name: Save Blood Windows toolchain cache (main only)
+      if: github.ref == 'refs/heads/main' && steps.cache-blood.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pins.outputs.blood_root }}
+        key: win-blood-${{ steps.pins.outputs.blood_version }}-${{ steps.pins.outputs.blood_sha256 }}
+
+    - name: Restore Blood packages cache
+      id: cache-pkgs
+      if: inputs.fetch == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: blood-render/.blood/pkgs
+        key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.blood_version }}-${{ hashFiles('blood-render/package.lock') }}
+
+    - name: Fetch Blood workspace packages
+      if: inputs.fetch == 'true'
+      working-directory: blood-render
+      shell: pwsh
+      run: |
+        blood pkg fetch
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Save Blood packages cache (main only)
+      if: inputs.fetch == 'true' && github.ref == 'refs/heads/main' && steps.cache-pkgs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: blood-render/.blood/pkgs
+        key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.blood_version }}-${{ hashFiles('blood-render/package.lock') }}

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * Builds, signs, smoke-tests, stages, and uploads the unified Blood `screenplay-engine` macOS
- * packages (`@screenplay-video/native-darwin-arm64` and `@screenplay-video/native-darwin-x64`)
- * from an Apple Silicon Mac so GitHub Releases never wait on GitHub's hosted macOS runner pool.
+ * Local/emergency fallback: builds, ad-hoc signs, smoke-tests, stages, and uploads the unified
+ * Blood `screenplay-engine` macOS packages (`@screenplay-video/native-darwin-arm64` and
+ * `@screenplay-video/native-darwin-x64`) from an Apple Silicon Mac. Normal releases build these
+ * directly in CI on `macos-26`; pass `use_draft_macos=true` on `workflow_dispatch` to consume
+ * draft assets produced by this script.
  *
  * Usage:
  *   bun run build:macos-release [version] [--no-upload] [--out <dir>]
@@ -15,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+const PINNED_BLOOD_VERSION = "0.0.25";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
@@ -58,13 +61,20 @@ const env = {
   ...process.env,
   PATH: `${join(homedir(), ".blood", "bin")}:${process.env.PATH ?? ""}`,
   COPYFILE_DISABLE: "1",
+  MACOSX_DEPLOYMENT_TARGET: "15.0",
 };
 
 const bloodVersionOut = run("blood", ["--version"], { cwd: root, env }).trim();
 const bloodVer = /^blood\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/.exec(bloodVersionOut)?.[1];
 if (!bloodVer) fail(`Could not parse Blood toolchain version from "${bloodVersionOut}".`);
+if (bloodVer !== PINNED_BLOOD_VERSION) {
+  fail(
+    `Expected pinned Blood ${PINNED_BLOOD_VERSION}, found ${bloodVer} (${bloodVersionOut}). Update ~/.blood/bin or PINNED_BLOOD_VERSION.`,
+  );
+}
+const sdkVersion = run("xcrun", ["--show-sdk-version"], { cwd: root, env }).trim();
 console.log(
-  `==> Testing, checking, linting, and building unified screenplay-engine (${version}) with Blood ${bloodVer}...`,
+  `==> Testing, checking, linting, and building unified screenplay-engine (${version}) with Blood ${bloodVer}, macOS SDK ${sdkVersion}, MACOSX_DEPLOYMENT_TARGET=${env.MACOSX_DEPLOYMENT_TARGET}...`,
 );
 
 const bloodDir = join(root, "blood-render");
@@ -105,36 +115,31 @@ if (!noticesPath) {
   fail(`Could not find Blood THIRD-PARTY-NOTICES.md in: ${noticesCandidates.join(", ")}`);
 }
 
-console.log("==> Signing and verifying macOS arm64 and x64 binaries...");
+console.log("==> Ad-hoc signing and verifying macOS arm64 and x64 binaries...");
 for (const [bin, expectedArch] of [
   [arm64Engine, "arm64"],
   [x64Engine, "x86_64"],
 ]) {
   runInherit("codesign", ["--force", "--sign", "-", bin], { cwd: root, env });
-  runInherit("codesign", ["--verify", bin], { cwd: root, env });
+  runInherit("codesign", ["--verify", "--strict", bin], { cwd: root, env });
   const fileInfo = run("file", [bin], { cwd: root, env });
   if (!fileInfo.includes(expectedArch)) {
     fail(`Expected ${bin} to be ${expectedArch}, got: ${fileInfo.trim()}`);
   }
+  const otoolOut = run("otool", ["-l", bin], { cwd: root, env });
+  const minos = /cmd LC_BUILD_VERSION[\s\S]*?\bminos\s+([0-9.]+)/.exec(otoolOut)?.[1];
+  console.log(`   ${bin} (${expectedArch}, minos=${minos ?? "unknown"})`);
 }
 
 console.log("==> Smoke testing arm64 screenplay-engine...");
-const verOut = run(arm64Engine, ["--version"], { cwd: root, env }).trim();
-console.log(`   ${verOut}`);
-if (!verOut.includes(`screenplay-engine ${version}`)) {
-  fail(
-    `Expected screenplay-engine --version to contain "screenplay-engine ${version}", got "${verOut}".`,
-  );
+smokeTest(arm64Engine, []);
+
+if (hasRosetta(env)) {
+  console.log("==> Smoke testing x86_64 screenplay-engine via Rosetta...");
+  smokeTest("arch", ["-x86_64", x64Engine]);
+} else {
+  console.warn("Rosetta unavailable; skipping x86_64 runtime smoke test.");
 }
-const helloOut = execFileSync(arm64Engine, ["native"], {
-  input: '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n',
-  encoding: "utf8",
-  env,
-});
-if (!helloOut.includes('"ok":true') || !helloOut.includes('"os":"macos"')) {
-  fail(`screenplay-engine native hello smoke test failed: ${helloOut}`);
-}
-runInherit(arm64Engine, ["preview", "--smoke"], { cwd: root, env });
 
 const persistentOut = values.out ? resolve(values.out) : undefined;
 const workDir = persistentOut ?? mkdtempSync(join(tmpdir(), `screenplay-macos-${version}-`));
@@ -215,12 +220,44 @@ try {
       runInherit("gh", args, { cwd: root, env });
     }
     console.log(
-      `\nUploaded macOS release assets for ${tag}. Next step:\n\n  git push --atomic origin main ${tag}\n`,
+      `\nUploaded macOS release assets for ${tag}. Dispatch release.yml with use_draft_macos=true to consume them.`,
     );
   }
 } finally {
   if (!persistentOut && !values["no-upload"]) {
     rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function smokeTest(bin, prefixArgs) {
+  const verOut = run(bin, [...prefixArgs, "--version"], { cwd: root, env }).trim();
+  console.log(`   ${verOut}`);
+  if (!verOut.includes(`screenplay-engine ${version}`)) {
+    fail(
+      `Expected screenplay-engine --version to contain "screenplay-engine ${version}", got "${verOut}".`,
+    );
+  }
+  const helloOut = execFileSync(bin, [...prefixArgs, "native"], {
+    input: '{"id":1,"cmd":"hello"}\n{"id":2,"cmd":"quit"}\n',
+    encoding: "utf8",
+    env,
+  });
+  if (!helloOut.includes('"ok":true') || !helloOut.includes('"os":"macos"')) {
+    fail(`screenplay-engine native hello smoke test failed: ${helloOut}`);
+  }
+  runInherit(bin, [...prefixArgs, "preview", "--smoke"], { cwd: root, env });
+}
+
+function hasRosetta(childEnv) {
+  try {
+    execFileSync("arch", ["-x86_64", "/usr/bin/true"], {
+      cwd: root,
+      env: childEnv,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
